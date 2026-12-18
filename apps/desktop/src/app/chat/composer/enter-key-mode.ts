@@ -60,16 +60,44 @@ export function composerEnterIntent(event: EnterKeyEvent): ComposerEnterIntent {
   return resolveComposerEnterIntent($composerSendKey.get(), chordOf(event))
 }
 
-/** A sent message's edit box: `newline`, `submit` (save the edit), or null to leave the key alone.
- *  Blur cancels the edit, so its button is not keyboard-reachable and `none` keeps ⌘/Ctrl+Enter
- *  as the save chord there. */
-export function editEnterAction(event: EnterKeyEvent & { key: string }): 'newline' | 'submit' | null {
+/** A sent message's edit box under the send key: `newline`, `submit` (resend the edit, which rewinds and
+ *  reruns the turn), `ignore` (swallow), or null to leave the key to the editor. Under `none` no chord
+ *  resends; the edit's own Send button (Tab reaches it) does. The default mode keeps main's
+ *  Cmd/Ctrl+Enter resend; the queue chord of `mod+enter` has nothing to queue here, so it is swallowed. */
+export function editEnterAction(event: EnterKeyEvent & { key: string }): 'ignore' | 'newline' | 'submit' | null {
   if (event.key !== 'Enter') {
     return null
   }
 
   const sendKey = $composerSendKey.get()
-  const intent = resolveComposerEnterIntent(sendKey === 'none' ? 'mod+enter' : sendKey, chordOf(event))
+  const intent = resolveComposerEnterIntent(sendKey, chordOf(event))
 
-  return intent === 'newline' ? 'newline' : intent === 'submit' || intent === 'queue' ? 'submit' : null
+  if (intent === 'queue') {
+    return sendKey === 'enter' ? 'submit' : 'ignore'
+  }
+
+  return intent === 'native' ? null : intent
 }
+
+/** Runs the edit box's Enter action; true when it took the key. */
+export function handleEditEnter(
+  event: EnterKeyEvent & { key: string; preventDefault: () => void },
+  run: { newline: () => void; submit: () => void }
+): boolean {
+  const action = editEnterAction(event)
+
+  if (!action) {
+    return false
+  }
+
+  event.preventDefault()
+
+  if (action !== 'ignore') {
+    run[action]()
+  }
+
+  return true
+}
+
+/** Whether a keyboard chord may send right now: `none` leaves sending to the Send button alone. */
+export const keyboardMaySend = () => $composerSendKey.get() !== 'none'

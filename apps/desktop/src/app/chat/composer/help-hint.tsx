@@ -30,9 +30,14 @@ function composerHotkeyRows(sendKey: ComposerSendKey): readonly { combos: readon
 
   const sendRows = readonlyKeybindsFor(sendKey).filter(row => row.id === 'composer.send' || row.id === 'composer.newline')
 
-  return COMPOSER_HOTKEY_ROWS.flatMap(row =>
-    row.id === 'composer.sendNewline' ? sendRows.map(({ id, keys }) => ({ combos: keys, id })) : [row]
-  )
+  return COMPOSER_HOTKEY_ROWS.flatMap(row => {
+    if (row.id === 'composer.sendNewline') {
+      return sendRows.map(({ id, keys }) => ({ combos: keys, id }))
+    }
+
+    // No chord sends under `none`, the send-next-queued chord included.
+    return sendKey === 'none' && row.id === 'composer.sendQueued' ? [] : [row]
+  })
 }
 
 export function HelpHint() {

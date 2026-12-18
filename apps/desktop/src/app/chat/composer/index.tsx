@@ -68,7 +68,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import { composerEnterIntent, type ComposerEnterIntent } from './enter-key-mode'
+import { composerEnterIntent, type ComposerEnterIntent, keyboardMaySend } from './enter-key-mode'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -388,8 +388,9 @@ function useEditorBlurComposition({
   }
 }
 
+// Under Send button only no chord sends, a parked prompt included; the queue rows keep their buttons.
 function canDrainQueuedShortcut(busy: boolean, sessionLoading: boolean): boolean {
-  return !busy && !sessionLoading
+  return !busy && !sessionLoading && keyboardMaySend()
 }
 
 function canBrowseSentHistory(
@@ -1232,8 +1233,8 @@ export function ChatBar({
       return
     }
 
-    // Cmd/Ctrl+Shift+K drains the next queued message. Plain Cmd/Ctrl+K is
-    // reserved for the global command palette.
+    // Cmd/Ctrl+Shift+K drains the next queued message (not under Send button
+    // only). Plain Cmd/Ctrl+K is reserved for the global command palette.
     if ((event.metaKey || event.ctrlKey) && !event.altKey && event.shiftKey && event.key.toLowerCase() === 'k') {
       event.preventDefault()
 

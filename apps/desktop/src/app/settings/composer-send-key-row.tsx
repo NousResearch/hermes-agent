@@ -6,12 +6,11 @@ import { formatCombo } from '@/lib/keybinds/combo'
 import { $composerSendKey, type ComposerSendKey, setComposerSendKey } from '@/store/composer-send-key'
 
 import { ListRow } from './primitives'
+import { SETTING_IDS, settingElementId, SETTINGS_MANIFEST } from './settings-manifest'
 
-/** The words a shortcut search matches this row by, beyond its own copy. */
-const SEARCH_TERMS = ['send', 'enter', 'newline', 'return']
-
+/** The page search matches the row by its title and the manifest keywords global search uses. */
 export function composerSendKeyMatches(needle: string, title: string): boolean {
-  return [title, ...SEARCH_TERMS].some(text => text.toLowerCase().includes(needle))
+  return [title, ...SETTINGS_MANIFEST.keybinds.sendKey.keywords].some(text => text.toLowerCase().includes(needle))
 }
 
 /** Keyboard Shortcuts → Send messages with: Enter, ⌘/Ctrl+Enter, or only the Send button. */
@@ -30,7 +29,7 @@ export function ComposerSendKeyRow() {
     <ListRow
       action={<SegmentedControl onChange={setComposerSendKey} options={options} sizing="content" value={sendKey} />}
       description={copy.description[sendKey === 'mod+enter' ? 'modEnter' : sendKey](formatCombo('mod+enter'))}
-      id="keybinds-composer-send-key"
+      id={settingElementId(SETTING_IDS.keybinds.sendKey)}
       title={copy.title}
     />
   )

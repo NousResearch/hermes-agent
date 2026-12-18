@@ -533,7 +533,14 @@ const SEND_KEY_ROWS: Record<ComposerSendKey, readonly KeybindReadonly[]> = {
 
 /** The read-only shortcut map with the composer rows for `sendKey`. */
 export function readonlyKeybindsFor(sendKey: ComposerSendKey): readonly KeybindReadonly[] {
-  return sendKey === 'enter' ? KEYBIND_READONLY : [...SEND_KEY_ROWS[sendKey], ...KEYBIND_READONLY.slice(4)]
+  if (sendKey === 'enter') {
+    return KEYBIND_READONLY
+  }
+
+  const rest = KEYBIND_READONLY.slice(4)
+
+  // No chord sends under `none`, so the send-next-queued chord is off too.
+  return [...SEND_KEY_ROWS[sendKey], ...(sendKey === 'none' ? rest.filter(row => row.id !== 'composer.sendQueued') : rest)]
 }
 
 export const KEYBIND_READONLY: readonly KeybindReadonly[] = [

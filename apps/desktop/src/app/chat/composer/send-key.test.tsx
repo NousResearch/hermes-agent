@@ -10,12 +10,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
+import { clearQueuedPrompts, enqueueQueuedPrompt } from '@/store/composer-queue'
 import { $composerSendKey, type ComposerSendKey } from '@/store/composer-send-key'
 
+import { editEnterAction } from './enter-key-mode'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
 import { ChatBar } from './index'
+
+const QUEUE_KEY = 'send-key-test-session'
 
 const state: ChatBarState = {
   model: { canSwitch: false, model: '', provider: '' },
@@ -35,7 +39,15 @@ function Harness({ onSubmit }: { onSubmit: (text: string) => Promise<boolean> })
     <AssistantRuntimeProvider runtime={runtime}>
       <MemoryRouter>
         <I18nProvider configClient={null} initialLocale="en">
-          <ChatBar busy={false} disabled={false} gateway={null} onCancel={vi.fn()} onSubmit={onSubmit} state={state} />
+          <ChatBar
+            busy={false}
+            disabled={false}
+            gateway={null}
+            onCancel={vi.fn()}
+            onSubmit={onSubmit}
+            queueSessionKey={QUEUE_KEY}
+            state={state}
+          />
         </I18nProvider>
       </MemoryRouter>
     </AssistantRuntimeProvider>
@@ -55,7 +67,8 @@ async function mountWithDraft(sendKey: ComposerSendKey, text: string) {
     fireEvent.input(editor)
   })
 
-  const press = (init: KeyboardEventInit) => act(async () => void fireEvent.keyDown(editor, { key: 'Enter', ...init }))
+  const press = (init: KeyboardEventInit & { key?: string }) =>
+    act(async () => void fireEvent.keyDown(editor, { key: 'Enter', ...init }))
   // The Send button appears once the draft has a payload.
   const send = () =>
     vi.waitFor(() => {
@@ -80,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   mainComposerScope.clear()
+  clearQueuedPrompts(QUEUE_KEY)
   $composerSendKey.set('enter')
 })
 
@@ -94,6 +108,15 @@ describe('composer send key', () => {
 
     await multiline.press({ ctrlKey: true })
     expect(multiline.onSubmit).toHaveBeenCalledTimes(1)
+
+    const edit = (chord: { ctrlKey?: boolean; shiftKey?: boolean }) =>
+      editEnterAction({ ctrlKey: false, key: 'Enter', metaKey: false, shiftKey: false, ...chord })
+
+    expect([edit({}), edit({ ctrlKey: true }), edit({ ctrlKey: true, shiftKey: true })]).toEqual([
+      'newline',
+      'submit',
+      'ignore'
+    ])
     expect(multiline.onSubmit.mock.calls[0]?.[0]).toBe('first paragraph')
     cleanup()
     mainComposerScope.clear()
@@ -102,9 +125,11 @@ describe('composer send key', () => {
 
     await fallback.press({})
     expect(fallback.onSubmit).toHaveBeenCalledTimes(1)
+    expect([edit({}), edit({ ctrlKey: true }), edit({ ctrlKey: true, shiftKey: true })]).toEqual(['submit', 'submit', null])
   })
 
-  it('none: no Enter chord sends, and the Send button still does', async () => {
+  it('none: no chord sends (Enter, the queue drain, an edit resend), and the Send button still does', async () => {
+    enqueueQueuedPrompt(QUEUE_KEY, { attachments: [], text: 'parked prompt' })
     const { onSubmit, press, send } = await mountWithDraft('none', 'long draft')
 
     await press({})
@@ -112,7 +137,13 @@ describe('composer send key', () => {
     await press({ ctrlKey: true })
     await press({ metaKey: true })
     await press({ ctrlKey: true, shiftKey: true })
+    await press({ ctrlKey: true, key: 'K', shiftKey: true })
     expect(onSubmit).not.toHaveBeenCalled()
+
+    // A sent message's edit box: no chord resends it (that rewinds and reruns the turn).
+    for (const chord of [{ ctrlKey: true }, { metaKey: true }, { ctrlKey: true, shiftKey: true }]) {
+      expect(editEnterAction({ ctrlKey: false, key: 'Enter', metaKey: false, shiftKey: false, ...chord })).toBe('ignore')
+    }
 
     const button = await send()
 

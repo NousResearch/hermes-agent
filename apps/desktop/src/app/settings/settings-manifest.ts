@@ -435,6 +435,12 @@ export const SETTINGS_MANIFEST = {
     }
   },
   keybinds: {
+    // The redesign's Send messages with row (composer-send-key-row.tsx); classic draws none.
+    sendKey: {
+      keywords: ['send', 'enter', 'return', 'newline', 'line break', 'Ctrl', 'Command', 'send button'],
+      available: portal => portal,
+      copy: t => ({ label: t.keybinds.sendKey.title, description: t.keybinds.sendKey.description.enter('Ctrl/Cmd+Enter') })
+    },
     hudModifier: {
       subpage: 'hud-gesture',
       keywords: ['HUD', 'summon', 'modifier', 'tap', 'Ctrl', 'Alt', 'Command', 'Option'],

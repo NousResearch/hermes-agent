@@ -114,10 +114,14 @@ class AdmissionRecord:
 
 @dataclass(frozen=True, slots=True)
 class ClaimedAdmission(AdmissionRecord):
-    """The row ``claim`` started: ``transcript_mark`` is the highest ``messages.id`` at the claim, ``queued_owner_epoch`` the ``owner_epoch`` the row held while queued, which ``return_claim`` restores."""
+    """The row ``claim`` started: ``transcript_mark`` is the highest ``messages.id`` at the claim, ``queued_owner_epoch`` the ``owner_epoch`` the row held while queued, which ``return_claim`` restores. ``batch`` is the claimed siblings (``claim(batch=...)``) in FIFO order, each a ``ClaimedAdmission`` with its own ``queued_owner_epoch`` and an empty ``batch``.
+
+    A grouped claim is one execution: every member is started under the same ``(owner_epoch, generation)`` on the same target, and that shared generation is the durable group key. ``return_claim``, ``settle``, ``mark_unknown``, ``recover`` and ``resolve_unknown`` addressed to ANY member move every member of its execution (the started or unknown rows on its target at its generation) together in one transaction.
+    """
 
     transcript_mark: int
     queued_owner_epoch: int | None
+    batch: tuple[ClaimedAdmission, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +149,21 @@ class GateRefusal:
 #: gate's point inside the write, on every attempt, so a drain that began while the write waited still refuses it. The
 #: callable reads owner memory only: it never touches the store or its connection.
 AdmissionGate = GateRefusal | Callable[[], GateRefusal | None] | None
+
+
+def check_batch(head: str | None | AnyHead, batch: Sequence[str]) -> tuple[str, ...]:
+    """``claim``'s ``batch`` as a tuple, or ``invalid_params``: a non-empty batch needs a named ``head``, distinct non-empty text ids and no ``head`` among them."""
+    batch = tuple(batch)
+    if batch and (not isinstance(head, str) or not head or head in batch or len(set(batch)) != len(batch)
+                  or any(not isinstance(item, str) or not item for item in batch)):
+        raise AuthorityRefusal("invalid_params", field="batch")
+    return batch
+
+
+def check_return_batch(members: Iterable[str], batch: Mapping[str, int | None] | None) -> None:
+    """``return_claim``'s ``batch`` must name exactly the execution's other ``members``, else ``invalid_params``."""
+    if set(members) != set(batch or {}):
+        raise AuthorityRefusal("invalid_params", field="batch")
 
 
 def raise_gate(gate: AdmissionGate) -> None:
@@ -263,24 +282,25 @@ class AdmissionRepository(Protocol):
         """
         ...
 
-    def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None, head: str | None | AnyHead = ANY_HEAD) -> ClaimedAdmission | Literal[False] | None:
-        """Start the FIFO head under the next execution generation.
+    def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None, head: str | None | AnyHead = ANY_HEAD, batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:
+        """Start a redirect alone before ordinary FIFO input and its ``batch`` siblings.
 
-        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; an empty queue is ``None``. The claim bumps ``runtime_generation`` and starts the row under ``epoch``.
+        ``batch`` is the exact ordered ids of the queued admissions right after ``head`` that this execution takes too; a non-empty ``batch`` needs ``head`` to name an admission, distinct ids and no ``head`` among them, else ``invalid_params`` (checked before the epoch).
+        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; the queued rows after it must begin with exactly ``batch`` in order (a cancelled, steered or missing sibling) else ``False``, claiming nothing; an empty queue is ``None``. The claim bumps ``runtime_generation`` once and starts the head and every sibling under ``epoch`` at that generation.
         """
         ...
 
-    def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None) -> AdmissionRecord:
+    def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None, batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:
         """Undo a claim whose turn never started (the claim's two updates reversed).
 
-        Order: epoch (``stale_epoch``); the row (``not_found``); a row already ``queued`` with no generation is returned unchanged; otherwise the row must be ``started`` with ``owner_epoch == epoch`` and this ``generation``, the session's ``runtime_generation`` must equal ``generation``, and no worker execution and no steering transfer may be bound to ``(epoch, generation)``, else ``stale_generation``. The row goes back to ``queued`` with ``owner_epoch = queued_owner_epoch`` and no generation (its ``seq`` unchanged) and ``runtime_generation`` back to ``generation - 1``; no revision bump.
+        Order: epoch (``stale_epoch``); the row (``not_found``); a row already ``queued`` with no generation is returned unchanged; otherwise the row must be ``started`` with ``owner_epoch == epoch`` and this ``generation``, the session's ``runtime_generation`` must equal ``generation``, and no worker execution and no steering transfer may be bound to ``(epoch, generation)``, else ``stale_generation``; ``batch`` (the other members' ids to their ``queued_owner_epoch``) must name exactly the execution's other members, else ``invalid_params``. Every member goes back to ``queued`` with its ``queued_owner_epoch`` and no generation (each ``seq`` unchanged) and ``runtime_generation`` back to ``generation - 1``; no revision bump.
         """
         ...
 
     def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         """Settle a started admission.
 
-        Order: outcome (``invalid_params``); epoch; the row (``not_found``); its session (``not_found``); the composite fence (started, owned by ``epoch``, at ``generation``, the session at ``generation``; else ``stale_generation``); then: its workers retire, ``boundary`` closes the turn on the current physical transcript, ``result`` is stored compacted and encoded, the row goes terminal, the steering ``transfers`` settle (delivered ones ``steered`` on ``completed`` else ``interrupted``, undelivered ones queued again), the session revision bumps.
+        Order: outcome (``invalid_params``); epoch; the row (``not_found``); its session (``not_found``); the composite fence (started, owned by ``epoch``, at ``generation``, the session at ``generation``; else ``stale_generation``); then: its workers retire, ``boundary`` closes the turn on the current physical transcript, ``result`` is stored compacted and encoded, the row goes terminal, the steering ``transfers`` settle (delivered ones ``steered`` on ``completed`` else ``interrupted``, undelivered ones queued again), the session revision bumps. Every member of the row's execution settles identically in the same write: ``boundary`` closes the turn once, ``result`` is stored for each member (compacted against that member's own text), every member goes terminal with ``outcome``.
         """
         ...
 
@@ -297,7 +317,7 @@ class AdmissionRepository(Protocol):
         ...
 
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> Literal['unknown', 'terminal']:
-        """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row goes ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
+        """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
     def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
@@ -309,13 +329,13 @@ class AdmissionRepository(Protocol):
         ...
 
     def recover(self, *, epoch: int) -> int:
-        """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown``; returns how many admissions it marked."""
+        """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown`` (a grouped execution's members all share its epoch, so they go together); returns how many admissions it marked."""
         ...
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
         """The operator's resolution of an ``unknown`` admission.
 
-        A row already terminal at ``generation`` (``interrupted``, or with a stored result) replays; a row not ``unknown`` at ``generation`` refuses ``stale_generation``. ``captured`` commits (outcome and stored result) when the row's ``owner_epoch`` is ``epoch``; then the discarded-turn closer runs, with ``notice`` unless ``captured`` committed; the workers retire, the row goes terminal and the revision bumps.
+        A row already terminal at ``generation`` (``interrupted``, or with a stored result) replays; a row not ``unknown`` at ``generation`` refuses ``stale_generation``. ``captured`` commits (outcome and stored result) when the row's ``owner_epoch`` is ``epoch``; then the discarded-turn closer runs, with ``notice`` unless ``captured`` committed; the workers retire, the row goes terminal and the revision bumps. Every ``unknown`` member of the row's execution resolves identically in the same write (one closer, ``captured`` stored for each member, each terminal with the same outcome).
         """
         ...
 

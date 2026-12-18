@@ -20,7 +20,7 @@ from agent.reasoning_effort import (
 # for max_tokens=None because the native API's low internal default truncates output.
 GEMINI_DEFAULT_MAX_OUTPUT_TOKENS = 65535
 
-_HIGH_EFFORTS = {"high", "xhigh", "max", "ultra"}
+_HIGH_EFFORTS = {"high", "xhigh", "max", "ultra", "persistent"}
 
 # (camelCase key, snake_case alias, accepted types, normalizer)
 _THINKING_KEYS = (
@@ -123,7 +123,7 @@ def build_gemini_thinking_config(model: str, reasoning_config: dict | None) -> d
     # Gemini 2.5 takes thinkingBudget; don't guess one from coarse effort levels.
     if normalized_model.startswith("gemini-2.5-"):
         return thinking_config
-    if effort not in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra"}:
+    if effort not in {"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}:
         effort = "medium"
     if gemini_uses_thinking_level(normalized_model):
         if "pro" in normalized_model:

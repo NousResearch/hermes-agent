@@ -68,6 +68,9 @@ def fake_pool_store(monkeypatch):
     def _read(provider=None):
         return dict(store) if provider is None else list(store.get(provider, []))
 
+    monkeypatch.setattr("agent.credential_pool.pool.write_credential_pool", _write)
+    monkeypatch.setattr("agent.credential_pool.pool.read_credential_pool", _read)
+    monkeypatch.setattr("agent.credential_pool.seeding.read_credential_pool", _read)
+    monkeypatch.setattr("agent.credential_pool.providers.read_credential_pool", _read)
     monkeypatch.setattr("agent.credential_pool.write_credential_pool", _write)
-    monkeypatch.setattr("agent.credential_pool.read_credential_pool", _read)
     return store

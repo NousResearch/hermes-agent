@@ -62,6 +62,8 @@ SQLite 副作用触及正在使用的安装。
 
 ### Sessions 表
 
+以下为节选，完整的当前列清单见 `persistence/sqlite/_schema_ddl.py` 中的 `SCHEMA_SQL`（由 `persistence/sqlite/_schema.py` 应用）。完整表还包含网关路由元数据、工作区字段、交接与压缩相关字段、`profile_name`、`archived`、`pinned` 等列：
+
 ```sql
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
@@ -103,6 +105,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_title_unique
 
 ### Messages 表
 
+以下为节选，完整 schema 还包含 `effect_disposition`、`platform_message_id`、`observed`、`active`、`compacted`、`api_content`、`display_kind`、`display_metadata`、`message_uid`、`absorbed_message_uids`、`tool_call_uids` 和 `tool_call_uid`：
+
 ```sql
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -132,39 +136,28 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
 - `reasoning` 存储提供商暴露的原始推理文本
 - 时间戳为 Unix epoch 浮点数（`time.time()`）
 
+### 其他表
+
+上面列出的是使用方最常查询的表。`SCHEMA_SQL` 还声明了 `schema_version`、`system_prompts`、`session_model_usage`、`runtime_epoch`、`session_admissions`、`worker_executions`、`worker_receipts`、`state_meta`、`sessions_change_journal`、`gateway_routing`、`gateway_hygiene_state`、`conversation_generations`、`gateway_heartbeats`、`compression_locks`、`session_turn_leases`、`async_delegations` 和 `resumable_subagents`，以及下文介绍的 `messages_fts` 和 `messages_fts_trigram` 虚拟表。
+
 ### FTS5 全文搜索
 
 ```sql
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content,
-    content=messages,
-    content_rowid=id
+    tool_name,
+    tool_calls,
+    content='messages',
+    content_rowid='id'
 );
 ```
 
-FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT、UPDATE 和 DELETE 时触发：
-
-```sql
-CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages BEGIN
-    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, content)
-        VALUES('delete', old.id, old.content);
-END;
-
-CREATE TRIGGER IF NOT EXISTS messages_fts_update AFTER UPDATE ON messages BEGIN
-    INSERT INTO messages_fts(messages_fts, rowid, content)
-        VALUES('delete', old.id, old.content);
-    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
-END;
-```
+FTS5 表通过三个触发器与 `messages` 表保持同步，分别在 INSERT、UPDATE 和 DELETE 时触发。当前触发器受 `state_meta` 中 `fts_rebuild_high_water` / `fts_rebuild_progress` 标记的约束（使后台 FTS 重建不会重复索引），并覆盖全部三个索引列。确切 SQL 见 `persistence/sqlite/_schema_ddl.py` 中的 `SCHEMA_SQL`。
 
 
 ## Schema 版本与迁移
 
-当前 schema 版本：**11**
+当前 schema 版本：**35**
 
 `schema_version` 表存储单个整数。简单的列添加由 `_reconcile_columns()` 声明式处理（对比实时列与 `SCHEMA_SQL` 并 ADD 缺失列）。版本门控链保留用于无法声明式表达的数据迁移及索引/FTS 变更：
 
@@ -181,8 +174,25 @@ END;
 | 9 | 向 messages 添加 `codex_message_items` 列，用于 Codex Responses 消息 id/phase 重放 |
 | 10 | 添加 `messages_fts_trigram` 虚拟表（trigram tokenizer，用于 CJK / 子串搜索）并回填现有行 |
 | 11 | 重新索引 `messages_fts` 和 `messages_fts_trigram` 以覆盖 `tool_name` + `tool_calls`，从外部内容模式切换为内联模式；删除旧触发器并回填所有消息行 |
+| 16 | 在 `model_config` 中标记委托子智能体行（`$._delegate_from`），使父会话删除导致其成为孤儿后会话选择器仍保持整洁 |
+| 18 | 网关元数据整合：从 `sessions.json` 回填 `display_name` / `origin_json` / `expiry_finalized` |
+| 20 | 按模型的用量归属：根据历史的每会话汇总值填充 `session_model_usage` 行 |
+| 22 | 任务维度的用量归属：重建 `session_model_usage`，使 `task` 列加入 PRIMARY KEY |
+| 23 | FTS 存储重构：用外部内容 FTS 表替换 v11 的内联模式副本（已有数据库需主动选择迁移） |
+| 25 | 将系统提示词快照去重到 `system_prompts` 表（旧的内联 `sessions.system_prompt` 列保留为读取回退） |
+| 29 | Cron 会话移出 trigram（子串/CJK）索引；`messages_fts_trigram_src` 视图和触发器按 `sessions.source` 过滤，并一次性重建以清除历史行 |
+| 30 | 委托子会话（子智能体）同样移出 trigram 索引（`source='subagent'` 或 `$._delegate_from` 标记）。这些行仍保留在 `messages` 和标准 `messages_fts` 词索引中，`session_search` 依然能找到；仅 trigram 影子表缩小。一次性重建方式与 v29 相同 |
+| 31 | 新增 `messages.message_uid`、`absorbed_message_uids`、`tool_call_uids`、`tool_call_uid` 列（声明式添加），为早于该列的行分块回填新的 `message_uid`（每次打开只处理有限的分块，后续打开继续，避免大库长时间持有写锁），并添加 `messages_message_uid_insert` 触发器为缺少该值的插入行生成一个 |
+| 32 | 无数据迁移：仅记录存储已具备 v31 声明的表和列（这些已由 `SCHEMA_SQL` + `_reconcile_columns()` 创建） |
+| 33 | 重新标记 `model_config` 丢失 `$._delegate_from` 标记的委托子智能体行（带父会话的 `source='subagent'`），使父会话恢复时不再把子会话当作续接 |
+| 34 | 将以子智能体身份创建、之后通过 `/handoff` 交接的会话标记为已被对话接管（`$._chat_adopted`），使路由守卫保留它们而不是作为捕获驱逐 |
+| 35 | 在续接操作用其他所有者的会话覆盖了子会话标记的情况下，恢复 `$._delegate_from` 标记，使子会话不再被读作父会话自身的续接 |
 
-声明式列添加使用 `ALTER TABLE ADD COLUMN`，包裹在 try/except 中以处理列已存在的情况（幂等）。每个成功的迁移块完成后版本号递增。
+未列出的版本是由 `_reconcile_columns()` 处理的声明式列添加（仅提升版本号，无数据迁移）。
+
+数据迁移链只在末尾写入一次 `schema_version`；FTS5 不可用时不会写入。
+
+声明式列添加使用 `ALTER TABLE ADD COLUMN`，包裹在 try/except 中以处理列已存在的情况（幂等）。
 
 
 ## 写入竞争处理

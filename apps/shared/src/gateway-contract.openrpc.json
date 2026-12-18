@@ -4004,7 +4004,7 @@
     },
     {
       "name": "shared_metrics.desktop_onboarding",
-      "summary": "Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).",
+      "summary": "Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.",
       "params": [
         {
           "name": "params",
@@ -4016,7 +4016,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/OkResult"
+          "$ref": "#/components/schemas/SharedMetricsDesktopOnboardingResult"
         }
       }
     },
@@ -9124,6 +9124,21 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -10392,6 +10407,23 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "surface": {
+            "anyOf": [
+              {
+                "enum": [
+                  "desktop",
+                  "tui",
+                  "cli"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
           },
           "attachments": {
             "anyOf": [
@@ -12361,6 +12393,18 @@
             "default": false,
             "title": "Queued",
             "type": "boolean"
+          },
+          "interrupt_admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interrupt Admission Id"
           },
           "attachments": {
             "anyOf": [
@@ -20711,6 +20755,18 @@
             "default": null,
             "title": "Session Authority"
           },
+          "reply_surface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Surface"
+          },
           "skin_etag": {
             "default": "",
             "title": "Skin Etag",
@@ -27162,6 +27218,11 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "persistent_reasoning": {
+            "default": false,
+            "title": "Persistent Reasoning",
+            "type": "boolean"
           },
           "reasoning_efforts": {
             "anyOf": [
@@ -35118,6 +35179,21 @@
             "title": "Isnoproject",
             "type": "boolean"
           },
+          "folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Folders"
+          },
           "sessionCount": {
             "default": 0,
             "title": "Sessioncount",
@@ -36528,10 +36604,15 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "remembered": {
+            "title": "Remembered",
+            "type": "boolean"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "remembered"
         ],
         "title": "PromptHistoryAddResult",
         "type": "object"
@@ -37065,6 +37146,26 @@
         "title": "PromptSubmitStatus",
         "type": "string"
       },
+      "PromptSuggestionPayload": {
+        "additionalProperties": false,
+        "description": "``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the\nturn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "turn_id"
+        ],
+        "title": "PromptSuggestionPayload",
+        "type": "object"
+      },
       "ProviderLimit": {
         "additionalProperties": false,
         "description": "``hermes_cli/inventory.py::_apply_limits`` \u2014 ``account``: the whole login is rate-limited until\n``resets_at`` (ISO, absent when unknown); ``models``: only these models are, each until its time.",
@@ -37136,6 +37237,17 @@
             ],
             "default": null,
             "title": "Accounts"
+          },
+          "last_known": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderUsageLastKnown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "on_demand": {
             "anyOf": [
@@ -37304,6 +37416,48 @@
           "state"
         ],
         "title": "ProviderUsageAccount",
+        "type": "object"
+      },
+      "ProviderUsageLastKnown": {
+        "additionalProperties": false,
+        "description": "``hermes_cli/model_picker_usage.py::wire_last_known`` \u2014 the single-account provider's last\ngood reading after a refresh that started later failed: a dated reference, never a live gauge.\n``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;\n``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the\nreading reaches its bounded age and must no longer be shown, even if no new catalog arrives.",
+        "properties": {
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderUsageWindow"
+            },
+            "title": "Windows",
+            "type": "array"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "throttled",
+              "failed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "retry_at": {
+            "title": "Retry At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "windows",
+          "as_of",
+          "expires_at",
+          "reason",
+          "retry_at"
+        ],
+        "title": "ProviderUsageLastKnown",
         "type": "object"
       },
       "ProviderUsageShare": {
@@ -37665,7 +37819,7 @@
       },
       "ReloadMcpParams": {
         "additionalProperties": false,
-        "description": "Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\n``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing).",
+        "description": "Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);\na typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after\n``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no\nclient keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing).",
         "properties": {
           "session_id": {
             "anyOf": [
@@ -37689,6 +37843,18 @@
             "title": "Always",
             "type": "boolean"
           },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Answer"
+          },
           "rev": {
             "anyOf": [
               {
@@ -37707,7 +37873,7 @@
       },
       "ReloadMcpResult": {
         "additionalProperties": false,
-        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs.",
+        "description": "``session``: what the calling local session's MCP servers did (a new policy generation, nothing to\nchange, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect\nbeside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;\n``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:\nthe config revision the servers now hold, ``\"\"`` when the config changed during every pass so none is\nknown loaded (absent: the revision asked for).",
         "properties": {
           "status": {
             "$ref": "#/components/schemas/ReloadMcpStatus"
@@ -37723,6 +37889,18 @@
             ],
             "default": null,
             "title": "Message"
+          },
+          "opted_out": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opted Out"
           },
           "loaded_rev": {
             "anyOf": [
@@ -37830,6 +38008,7 @@
       "ReloadMcpStatus": {
         "enum": [
           "confirm_required",
+          "cancelled",
           "reloaded"
         ],
         "title": "ReloadMcpStatus",
@@ -40655,6 +40834,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -41309,6 +41500,24 @@
               }
             ],
             "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -41928,6 +42137,18 @@
             ],
             "default": null,
             "title": "End Reason"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -46365,6 +46586,25 @@
         "title": "SharedMetricsDesktopOnboardingParams",
         "type": "object"
       },
+      "SharedMetricsDesktopOnboardingResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "recorded": {
+            "title": "Recorded",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "recorded"
+        ],
+        "title": "SharedMetricsDesktopOnboardingResult",
+        "type": "object"
+      },
       "SharedMetricsSetParams": {
         "additionalProperties": false,
         "description": "``send`` is ignored unless ``enabled``; ``first_run`` marks the Desktop first-run answer.",
@@ -46526,7 +46766,7 @@
       },
       "SharedMetricsUpdateRunParams": {
         "additionalProperties": false,
-        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
+        "description": "One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout\nhand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the\nbackend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``\ndownload|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall\ntime, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -46697,6 +46937,7 @@
       },
       "SideAgentParams": {
         "additionalProperties": false,
+        "description": "``attachments`` names exactly the files this side agent sees (never the staged queue\nimplicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather\nthan dropping the files.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -46717,6 +46958,21 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -46724,6 +46980,26 @@
           "text"
         ],
         "title": "SideAgentParams",
+        "type": "object"
+      },
+      "SideAttachment": {
+        "additionalProperties": false,
+        "description": "One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image\n(png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as\n``@file:`` refs.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mime"
+        ],
+        "title": "SideAttachment",
         "type": "object"
       },
       "SkillBrowseItem": {
@@ -47310,6 +47586,21 @@
             ],
             "default": null,
             "title": "Ask Owner"
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SideAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
           }
         },
         "required": [
@@ -47429,6 +47720,18 @@
             ],
             "default": null,
             "title": "Status"
+          },
+          "attachments_used": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Used"
           }
         },
         "title": "SlashExecResult",
@@ -52095,6 +52398,18 @@
             "default": null,
             "title": "Allowed Origins"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
+          },
           "backend": {
             "title": "Backend",
             "type": "string"
@@ -52543,7 +52858,7 @@
       },
       "VaultUpdateParams": {
         "additionalProperties": false,
-        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id.",
+        "description": "A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the\nsaved one (an empty ``password`` is rejected, a login needs one), and an empty optional field\n(``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result\ncarries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to\nreject outdated edits (5195).",
         "properties": {
           "profile": {
             "anyOf": [
@@ -52568,6 +52883,18 @@
             ],
             "default": null,
             "title": "Id"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Revision"
           },
           "label": {
             "anyOf": [
@@ -54923,7 +55250,7 @@
     },
     {
       "name": "prompt.history.add",
-      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape).",
       "params": [
         {
           "name": "params",
@@ -54941,7 +55268,7 @@
     },
     {
       "name": "prompt.history.list",
-      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out.",
       "params": [
         {
           "name": "params",
@@ -56417,6 +56744,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ProjectsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "prompt.suggestion",
+      "summary": "Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PromptSuggestionPayload"
           }
         }
       ]

@@ -98,7 +98,15 @@ export function useNewerPagePin({ budgetCut, groupKeys, groups, holding, session
   const hiddenCount = held ? pinned : budgetCut
   // A grown budget is at least a full page, whose cut leaves the newest group
   // out of its sum (firstVisibleGroupIndex), so the mounted weight does too.
-  const mountedWeight = held ? groups.slice(pinned, -1).reduce((sum, group) => sum + group.weight, 0) : 0
+  // Measure even when `hiddenCount === 0`: a 'window' expand (store window,
+  // REST backfill, or history page) grows the budget before prepended turns
+  // arrive, and MIN_VISIBLE_GROUPS can already hold heavy turns past
+  // `renderBudget + paneBudget`, hiding every newly prepended turn on click.
+  let mountedWeight = 0
+
+  for (let i = hiddenCount; i < groups.length - 1; i++) {
+    mountedWeight += groups[i].weight
+  }
 
   const growBudget = useCallback(
     (budget: number, page: number) => Math.max(budget, mountedWeight) + page,
@@ -215,7 +223,11 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el, 1).kind === 'bottom') {
+          if (!atLiveBottom) {
+            requestToLatest()
+          }
+
           return
         }
 
@@ -271,6 +283,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      requestToLatest,
       restoreFromBottomRef,
       scrollRef,
       sessionKey,
@@ -331,11 +344,21 @@ export function useTranscriptEdgePaging({
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
-      if (!isHistorical || el.hasAttribute('data-timeline-jumping')) {
+      if (el.hasAttribute('data-timeline-jumping')) {
         return
       }
 
       const remaining = el.scrollHeight - el.scrollTop - el.clientHeight
+
+      // A collapse can clamp a reader to the end. A deliberate downward
+      // gesture there emits no scroll event, but should resume follow.
+      if (!isHistorical) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= 1) {
+          requestToLatest()
+        }
+
+        return
+      }
 
       if (
         shouldAutoShowNewer({
@@ -440,6 +463,7 @@ export function useTranscriptEdgePaging({
     loadSettledRef,
     newerAvailable,
     olderAvailable,
+    requestToLatest,
     restoreFromBottomRef,
     scrollRef,
     showEarlier,

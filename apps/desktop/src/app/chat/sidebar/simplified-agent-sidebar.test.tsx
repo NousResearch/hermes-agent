@@ -1173,12 +1173,12 @@ describe('Portal sidebar', () => {
     fireEvent.click(alphaToggle)
     fireEvent.click(betaToggle)
     fireEvent.click(screen.getByText('Pinned plan'))
-    expect(alphaToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(betaToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(resume).toHaveBeenCalledWith('pinned', expect.objectContaining({ profile: 'research' }))
+    expect([alphaToggle, betaToggle].map(toggle => toggle.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
     expect(screen.getAllByText('Pinned plan')).toHaveLength(1)
   })
 
-  it('preserves manual agent expansion when selecting chats and only reveals a pinned chat owner', () => {
+  it('keeps collapsed agents closed when a pinned chat owner is selected (HADESK-996)', () => {
     $sessions.set([...$sessions.get(), makeSessionInfo({ id: 'research-side', title: 'Research side', profile: 'research' })])
     mount()
     const research = screen.getByRole('button', { name: 'Collapse: Research', expanded: true })
@@ -1201,8 +1201,7 @@ describe('Portal sidebar', () => {
       $selectedStoredSessionId.set('pinned')
       $activeGatewayProfile.set('research')
     })
-    expect(research.getAttribute('aria-expanded')).toBe('true')
-    expect(defaultAgent.getAttribute('aria-expanded')).toBe('false')
+    expect([research, defaultAgent].map(button => button.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
     expect(screen.getAllByText('Pinned plan')).toHaveLength(1)
     fireEvent.click(research)
     fireEvent.click(screen.getByText('Pinned plan'))
@@ -1927,7 +1926,7 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('HADESK-439: clicking an untagged pin re-expands a collapsed local device heading under canonical key', () => {
+  it('HADESK-996: clicking an untagged pin keeps a collapsed local device heading closed', () => {
     const view = mount()
     const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
 
@@ -1935,9 +1934,10 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
     expect(heading()?.getAttribute('data-open')).toBe('false')
 
-    // Clicking the untagged pinned chat must re-expand the local device heading.
+    // The pin stays highlighted in Pinned, but the user's collapse stands.
     fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
-    expect(heading()?.getAttribute('data-open')).toBe('true')
+    expect(heading()?.getAttribute('data-open')).toBe('false')
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan')).toBeTruthy()
   })
 
   it('keeps all three baseline chats visible beside an open provisional draft with no Show more button', () => {

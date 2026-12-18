@@ -3,7 +3,9 @@ import { publicHref, splitLocalePath } from './urls.ts';
 
 /** The site-wide share card, and the loop every page shares as og:video (og/design). */
 export const SITE_CARD = '/img/og/docs.png';
-export const SITE_VIDEO = '/img/og/docs.mp4';
+// Discord caches what it fetched for a video URL, including a failed fetch; change `v` whenever
+// docs.mp4 is re-rendered so link previews fetch the new file.
+export const SITE_VIDEO = '/img/og/docs.mp4?v=2';
 
 /** Characters the card fonts (Oswald, Mona Sans) draw: Latin text and common punctuation. Anything else,
  * such as CJK or arrows, would make next/og fetch a fallback font over the network at build time. */

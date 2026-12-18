@@ -133,3 +133,31 @@ def test_command_that_fits_only_beside_deny_is_shown_whole_and_not_called_shorte
     assert "\n" + command in delivered and "/approve" not in delivered and "/deny" in delivered
     assert "Preview shortened" not in delivered and "only Deny is offered" in delivered
     assert pending.card_deny_only is True
+
+
+@pytest.mark.parametrize("reply", ["yes", "/approve all always"])
+def test_deny_only_text_leaves_request_pending_for_denial_or_host_review(reply, pending):
+    from tests.gateway.test_plaintext_approval_routing import _make_event, _make_runner
+
+    adapter, _ = _ntfy()
+    adapter.pause_typing_for_chat = lambda _c: None
+    _render(adapter, "echo " + "A" * 30000)
+    runner, chat = _make_runner()
+    runner._session_key_for_source = lambda source: SESSION
+    if reply == "yes":
+        asyncio.run(runner._handle_active_session_busy_message(_make_event(reply), SESSION))
+        notice = chat._send_with_retry.await_args.kwargs["content"]
+    else:
+        ordinary = _ApprovalEntry({"command": "echo ok"})
+        approval._gateway_queues[SESSION].insert(0, ordinary)
+        notice = asyncio.run(runner._handle_approve_command(_make_event(reply)))
+        assert not ordinary.event.is_set()
+    assert not pending.event.is_set()
+    assert notice and "only Deny" in notice
+    if reply != "yes":
+        assert "0/2" in notice
+    if reply == "yes":
+        asyncio.run(runner._handle_deny_command(_make_event("/deny")))
+        assert pending.result == "deny"
+    else:
+        assert approval.resolve_gateway_approval(SESSION, "once", request_id="r1") == 1

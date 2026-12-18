@@ -296,6 +296,7 @@ def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
 
 
 _SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+RESERVED_DEVICE_NAMES = frozenset({"agent", "user"})
 
 
 def normalize_ssh_owner_tokens(value: Any) -> Optional[dict]:
@@ -311,6 +312,8 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     if not ssh:
         return "entry-missing-ssh-host"
     clean.update(_ssh_fields(ssh))
+    if entry.get("agentExec") is True:
+        clean["agentExec"] = True
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -443,6 +446,10 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if c["kind"] == "ssh" and c["id"] != cid and _ssh_key(c) == _ssh_key(fields):
             raise DuplicateConnection(f'A connection to this SSH host already exists ("{c["label"]}").', c["label"])
     entry = {"id": cid, "kind": "ssh", "label": data["_label"], **fields}
+    if data.get("agentExec") is True:
+        if cid in RESERVED_DEVICE_NAMES:
+            raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
+        entry["agentExec"] = True
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -502,7 +509,7 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")

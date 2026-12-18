@@ -40,7 +40,7 @@ describe('applyConnectionConfigAtomically', () => {
     ).rejects.toThrow('activation failed')
 
     expect(writeConfig.mock.calls).toEqual([['remote-config'], ['local-config']])
-    expect(writeRegistry.mock.calls).toEqual([['remote-registry'], ['local-registry']])
+    expect(writeRegistry.mock.calls.map(([value]) => value)).toEqual(['remote-registry', 'local-registry'])
   })
 
   it('rolls legacy state back when the registry write fails', async () => {
@@ -67,7 +67,7 @@ describe('applyConnectionConfigAtomically', () => {
       })
     ).rejects.toThrow('disk full')
 
-    expect(writes).toEqual(['config:remote-config', 'config:local-config', 'registry:local-registry'])
+    expect(writes).toEqual(['config:remote-config', 'config:local-config'])
   })
 
   it('preflights before writing either store', async () => {

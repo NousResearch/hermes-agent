@@ -3,6 +3,7 @@ import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeou
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { normKey } from '@/store/gateway-socket-entry'
+import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 
 // True when `profile`'s backend route resolves to the SHARED primary backend
 // (global-remote case 3 in resolveProfileBackendRoute). Both shared-primary and
@@ -51,32 +52,71 @@ export async function sharedPrimaryConnection(profile: string): Promise<HermesCo
 export interface PrimaryIdentity {
   connectionId: null | string
   gateway: unknown
+  generation?: number
 }
 
 const primaryRiders = new Map<string, PrimaryIdentity>()
+const routeGenerations = new Map<string, number>()
+
+// A profile can move without replacing the primary. Capture both before IPC.
+export const primaryIdentity = (scope: string): PrimaryIdentity => ({
+  connectionId: $primaryGatewayRoute.get().connectionId,
+  gateway: gatewayState().primaryGateway,
+  generation: routeGenerations.get(scope)
+})
+
+export function forgetPrimaryRiders(scopes: string[]): void {
+  const changed = scopes.some(scope => isPrimaryRider(scope))
+
+  for (const scope of scopes) {
+    primaryRiders.delete(scope)
+    routeGenerations.set(scope, (routeGenerations.get(scope) ?? 0) + 1)
+  }
+
+  if (changed) {
+    noteGatewaySocketState()
+  }
+}
 
 export function notePrimaryRider(owner: PrimaryIdentity, scope: string, rides: boolean): boolean {
+  const current = primaryIdentity(scope)
+  // A late answer still belongs to its request, but cannot update passive readers.
+  const samePrimary = owner.gateway === current.gateway && owner.connectionId === current.connectionId
+  if (!samePrimary || owner.generation !== current.generation) {
+    return rides
+  }
+
+  const changed = rides !== isPrimaryRider(scope, current)
+
   if (rides) {
     primaryRiders.set(scope, owner)
   } else {
     primaryRiders.delete(scope)
   }
 
+  if (changed) {
+    noteGatewaySocketState()
+  }
+
   return rides
 }
 
-export function isPrimaryRider(scope: string, current: PrimaryIdentity): boolean {
+export function isPrimaryRider(scope: string, current = primaryIdentity(scope)): boolean {
   const owner = primaryRiders.get(scope)
 
   return Boolean(owner && owner.gateway === current.gateway && owner.connectionId === current.connectionId)
 }
 
+/** A bare profile routes directly to the primary only for its own profile.
+ *  Other profiles may have a dedicated backend, even on the same machine. */
+export function primaryConnectionForProfile(profile: string): null | string {
+  return normKey(profile) === gatewayState().primaryProfile ? $primaryGatewayRoute.get().connectionId : null
+}
+
 export function isPrimaryRegistryRoute(connectionId: null | string, profile: string): boolean {
   const id = String(connectionId ?? '').trim()
 
-  return (
-    normKey(profile) === gatewayState().primaryProfile && Boolean(id) && id === $primaryGatewayRoute.get().connectionId
-  )
+  return Boolean(id) && id === primaryConnectionForProfile(profile)
 }
 
 /** True when `connectionId` is the window's already-attached source AND main

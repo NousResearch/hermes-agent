@@ -60,7 +60,8 @@ def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None:
 
 def _claimed(row: Mapping[str, Any]) -> ClaimedAdmission:
     return ClaimedAdmission(**{name: row[name] for name in _RECORD_FIELDS}, transcript_mark=row["transcript_mark"],
-                            queued_owner_epoch=row["queued_owner_epoch"])
+                            queued_owner_epoch=row["queued_owner_epoch"],
+                            batch=tuple(_claimed(sibling) for sibling in row.get("batch", ())))
 
 
 class SQLiteAdmissionRepository:
@@ -84,17 +85,18 @@ class SQLiteAdmissionRepository:
         return _record(row), created
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,
-              head: str | None | AnyHead = ANY_HEAD) -> ClaimedAdmission | Literal[False] | None:
+              head: str | None | AnyHead = ANY_HEAD, batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:
         with refused():
             row = store.claim_session_input(self._store.holder(), epoch=epoch, session_id=session_id, gate=gate,
-                                            head=store._ANY_HEAD if head is ANY_HEAD else head)
+                                            head=store._ANY_HEAD if head is ANY_HEAD else head, batch=batch)
         return row if row is None or row is False else _claimed(row)
 
     def return_claim(self, *, epoch: int, admission_id: str, generation: int,
-                     queued_owner_epoch: int | None) -> AdmissionRecord:
+                     queued_owner_epoch: int | None, batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:
         with refused():
             return _record(store.return_session_claim(self._store.holder(), epoch=epoch, admission_id=admission_id,
-                                                      generation=generation, queued_owner_epoch=queued_owner_epoch))
+                                                      generation=generation, queued_owner_epoch=queued_owner_epoch,
+                                                      batch=batch))
 
     def settle(self, *, epoch: int, admission_id: str, generation: int,
                outcome: Literal["completed", "interrupted", "rejected", "failed"],

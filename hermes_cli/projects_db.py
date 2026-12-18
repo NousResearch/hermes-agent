@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from agent.session_worktrees import git_toplevel, main_checkout
 from hermes_cli import profiles
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
@@ -286,6 +287,28 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
         conn.close()
 
 
+def active_project_primary_path(home: Path | str, project_id: str) -> Optional[str]:
+    """The primary folder of the unarchived project *project_id* in ``<home>/projects.db`` when it is
+    an existing directory, else None. Read-only, like :func:`is_active_project_id`."""
+    if not isinstance(project_id, str) or not project_id.strip():
+        return None
+    db_path = Path(home) / "projects.db"
+    if not db_path.is_file():
+        return None
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute("SELECT primary_path FROM projects WHERE id = ? AND archived = 0", (project_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    path = row[0] if row else None
+    return path if isinstance(path, str) and path and os.path.isdir(path) else None
+
+
 def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
     """Look up a project by id first, then by slug."""
     row = (
@@ -552,22 +575,46 @@ def list_discovered_repos(conn: sqlite3.Connection) -> list[dict]:
     return [dict(r) for r in conn.execute("SELECT root, label, last_seen FROM discovered_repos ORDER BY last_seen DESC").fetchall()]
 
 
+def _main_clone_path(target: str, folders: Iterable[str]) -> Optional[str]:
+    """``target`` translated into its repository's main clone when it sits in a linked worktree
+    (``<main>/<same relative path>``), else None. Read from the worktree's own git metadata (its
+    ``commondir``), never from a remote URL, so a separate clone of the same remote never maps here."""
+    top = git_toplevel(target)
+    if top is None:
+        return None
+    main = main_checkout(top, folders=folders)
+    if os.path.normcase(main) == os.path.normcase(top):
+        return None
+    rel = os.path.relpath(os.path.realpath(target), top)
+    return _normalize_path(main if rel == os.curdir else os.path.join(main, rel))
+
+
 def project_for_path(conn: sqlite3.Connection, path: str, *, include_archived: bool = False) -> Optional[Project]:
     """Return the project owning ``path``: a folder owns it when equal or an ancestor, and the longest
-    folder wins so nested projects resolve to the innermost one."""
+    folder wins so nested projects resolve to the innermost one. A linked git worktree outside every
+    folder resolves as the same path inside its main clone, so a project keeps its chats across
+    ``git worktree add``/``remove`` wherever the worktree lives."""
     if not str(path or "").strip():
         return None
+    rows = conn.execute(
+        "SELECT pf.project_id AS pid, pf.path AS folder, p.archived FROM project_folders pf "
+        "JOIN projects p ON p.id = pf.project_id"
+    ).fetchall()
+    folders = [(r["folder"], r["pid"]) for r in rows if include_archived or not r["archived"]]
+
+    def owner(target: str, candidates: Iterable[tuple[str, str]]) -> Optional[str]:
+        matches = ((folder, pid) for folder, pid in candidates
+                   if target == folder or target.startswith(folder.rstrip("/\\") + os.sep))
+        return max(matches, key=lambda match: len(match[0]), default=("", None))[1]
+
     target = _normalize_path(path)
-    sql = "SELECT pf.project_id AS pid, pf.path AS folder FROM project_folders pf JOIN projects p ON p.id = pf.project_id"
-    if not include_archived:
-        sql += " WHERE p.archived = 0"
-
-    def owns(folder: str) -> bool:
-        stem = folder.rstrip("/\\")
-        return target == folder or target.startswith(stem + os.sep) or target.startswith(stem + "/")
-
-    owners = [row for row in conn.execute(sql).fetchall() if owns(row["folder"])]
-    return get_project(conn, max(owners, key=lambda r: len(r["folder"]))["pid"]) if owners else None
+    pid = owner(target, folders)
+    if not pid and folders:
+        # Archived checkout pointers still identify the repo, but cannot win the lookup.
+        main_path = _main_clone_path(target, (r["folder"] for r in rows))
+        if main_path:
+            pid = owner(main_path, ((os.path.realpath(folder), pid) for folder, pid in folders))
+    return get_project(conn, pid) if pid else None
 
 
 def branch_name_for(project: Project, task_id: str, *, title: str = "") -> str:

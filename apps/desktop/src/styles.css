@@ -1085,6 +1085,17 @@
   user-select: none;
 }
 
+/* A next-prompt suggestion paints through the same hint, leaving room at the
+   line's end for its key badge. The badge stands down the moment the editor
+   holds anything, before the draft store catches up with the keystroke. */
+[data-slot='composer-rich-input'][data-prompt-suggestion]:is(:empty, [data-empty])::before {
+  padding-inline-end: 2.5rem;
+}
+
+[data-slot='composer-rich-input']:not(:empty, [data-empty]) ~ [data-slot='composer-prompt-suggestion-hint'] {
+  display: none;
+}
+
 /* Primitive-level pointer cursor for every interactive control (buttons,
    selects, menu items, switches, tabs, summaries). Keeps individual
    components from having to hardcode `cursor-pointer`; explicit cursor

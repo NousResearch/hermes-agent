@@ -132,7 +132,7 @@ def strip_unverified_reasoning_items(
     Consumes its own precondition (a second call removes nothing), so recovery cannot loop.
     Rebinds the filtered list, never mutates a shared one; returns the number of items removed."""
     def unverified_but_sent(item: Any) -> bool:
-        if not isinstance(item, dict) or item.get("type") == "compaction":
+        if not isinstance(item, dict) or item.get("type") == "compaction" or item.get("type") in _TIMING_ITEM_TYPES:
             return False
         kind, model = _canonical_issuer_kind(item.get("_issuer_kind")), item.get("_issuer_model")
         if kind == issuer_kind and model == issuer_model:
@@ -220,7 +220,7 @@ _MAX_RESPONSES_ITEM_ID_LENGTH = 64
 # reported via the ``*_call`` output items below; preflight passes them through.
 _RESPONSES_BUILTIN_TOOL_TYPES = {
     "web_search", "web_search_preview", "file_search", "code_interpreter", "image_generation", "computer_use_preview",
-    "local_shell",
+    "local_shell", "clock",
 }
 
 # Server-side ``*_call`` output items. xAI leaves these ``in_progress`` even when the
@@ -229,8 +229,42 @@ _RESPONSES_BUILTIN_TOOL_TYPES = {
 _CLIENT_VIDEO_CALL_TYPES = frozenset({"video_metadata_call", "video_read_call"})
 _SERVER_SIDE_TOOL_CALL_TYPES = {
     "web_search_call", "file_search_call", "code_interpreter_call",
-    "image_generation_call", "computer_call", "local_shell_call", "mcp_call",
+    "image_generation_call", "computer_call", "local_shell_call", "mcp_call", "clock_call",
 }
+
+
+# GPT-6.3 Astra Persistent reasoning timing items (public Responses API). Stateless replay must resend them in
+# order within the unfinished turn, or the continuation loses its original absolute deadline
+# (https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
+# Field whitelist per type; timing ids are REQUIRED even with store=False (unlike encrypted reasoning ids).
+_TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
+    "reasoning_deadline": ("id", "deadline", "reason"),
+    "current_time_reminder": ("id", "current_time",),
+    "clock_call": ("id", "call_id", "status"),
+    "clock_call_output": ("id", "call_id", "output", "status"),
+}
+_TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
+# ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating
+# ``deadline: "24h"`` does not renew it, so the turn must end instead of continuing.
+REASONING_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
+
+
+def is_persistent_reasoning_request(api_kwargs: Any) -> bool:
+    """Does this Responses request carry ``reasoning.experimental.persistent``?"""
+    reasoning = api_kwargs.get("reasoning") if isinstance(api_kwargs, dict) else None
+    experimental = reasoning.get("experimental") if isinstance(reasoning, dict) else None
+    return isinstance(experimental, dict) and isinstance(experimental.get("persistent"), dict)
+
+
+def downgrade_persistent_reasoning_for_toolless_request(api_kwargs: dict[str, Any], effort: str = "max") -> bool:
+    """Persistent requires the hosted ``clock`` tool. A request that strips tools (iteration-limit summary)
+    gets a fixed ``effort`` for THIS request only; timing items then drop in preflight. Returns True if changed."""
+    if not is_persistent_reasoning_request(api_kwargs):
+        return False
+    reasoning = {k: v for k, v in api_kwargs["reasoning"].items() if k != "experimental"}
+    reasoning["effort"] = effort
+    api_kwargs["reasoning"] = reasoning
+    return True
 
 
 def _nonblank(value: Any) -> TypeGuard[str]:
@@ -683,6 +717,27 @@ def _replay_message_items(
     return replayed
 
 
+def _replay_timing_items(
+    msg: dict[str, Any], *, current_issuer_kind: Optional[str], current_issuer_model: Optional[str],
+) -> list[_ReplayItem]:
+    """Persistent timing items (``reasoning_deadline``/``current_time_reminder``/``clock_call[_output]``) of one
+    assistant row of the CURRENT turn, in output order. Replays only on the issuer and model that minted them;
+    preflight drops them again unless the request itself is Persistent."""
+    replayed: list[_ReplayItem] = []
+    for ri in _as_list(msg.get("codex_reasoning_items")):
+        if not (isinstance(ri, dict) and ri.get("type") in _TIMING_ITEM_TYPES):
+            continue
+        item_issuer = _canonical_issuer_kind(ri.get("_issuer_kind"))
+        item_model = ri.get("_issuer_model")
+        if item_issuer is None or item_issuer != current_issuer_kind or not item_model:
+            continue
+        if _wire_model_identity(item_model) != _wire_model_identity(current_issuer_model):
+            continue
+        wire = {"type": ri["type"], **{k: ri[k] for k in _TIMING_ITEM_FIELDS[ri["type"]] if ri.get(k) is not None}}
+        replayed.append(_ReplayItem.from_stored(ri, wire))
+    return replayed
+
+
 class _WireCallIds:
     """Per-request wire ids for replayed tool pairs.
 
@@ -845,7 +900,13 @@ def _chat_messages_to_responses_input(
     def emit(new_items: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         items.extend(new_items)
         item_sources.extend([msg] * len(new_items))
-    for msg in messages:
+    # Timing items replay only for the unfinished turn: a new user turn renews the deadline (``turn_start``);
+    # an internal continuation row (stop-gate nudge, incomplete retry) stays inside the same turn.
+    current_turn_start = max(
+        (i for i, m in enumerate(messages)
+         if isinstance(m, dict) and m.get("role") == "user" and not m.get("_turn_continuation")), default=-1,
+    )
+    for msg_index, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         role = msg.get("role")
@@ -880,9 +941,14 @@ def _chat_messages_to_responses_input(
         fallback = None
         if not message_items:
             fallback = content_parts or (content_text if content_text.strip() else "" if reasoning_items else None)
+        timing_items = _replay_timing_items(
+            msg, current_issuer_kind=current_issuer_kind, current_issuer_model=current_issuer_model,
+        ) if msg_index > current_turn_start else []
         start_index = len(items) + len(reasoning_items) + len(message_items) + (fallback is not None)
         tool_items = _replay_tool_call_items(msg, start_index=start_index, wire_ids=wire_ids, video_calls=video_calls)
-        replay = [i.wire for i in sorted([*reasoning_items, *message_items, *tool_items], key=lambda i: i.position)]
+        replay = [i.wire for i in sorted(
+            [*reasoning_items, *timing_items, *message_items, *tool_items], key=lambda i: i.position,
+        )]
         # A function_call already follows its reasoning. Inventing an empty assistant
         # message between them changes the replayed turn (Muse can emit corrupt finals).
         # Keep a follower only for reasoning with no other following item, and make it
@@ -1008,6 +1074,7 @@ class _PreflightCtx(NamedTuple):
     sanitize_harmony_tokens: bool
     drop_replay_item_ids: bool
     seen_ids: set
+    persistent: bool = False
 
 
 def _preflight_function_call(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
@@ -1134,7 +1201,19 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
     return _role_message_item(role, validated, item.get("phase"))
 
 
+def _preflight_timing_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> Optional[dict[str, Any]]:
+    """Persistent timing item: whitelisted fields only; dropped unless the request is Persistent (a summary
+    or an effort toggle sends no ``clock``/deadline, and orphaned timing items would 400)."""
+    if not ctx.persistent:
+        return None
+    item_type = item["type"]
+    if item_type in {"clock_call", "clock_call_output"} and not _nonblank(item.get("call_id")):
+        raise ValueError(f"Codex Responses input[{idx}] {item_type} is missing call_id.")
+    return {"type": item_type, **{k: item[k] for k in _TIMING_ITEM_FIELDS[item_type] if item.get(k) is not None}}
+
+
 _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
+    **dict.fromkeys(_TIMING_ITEM_TYPES, _preflight_timing_item),
     "function_call": _preflight_function_call, "function_call_output": _preflight_function_call_output,
     "reasoning": _preflight_encrypted, "compaction": _preflight_encrypted, "message": _preflight_message,
     **dict.fromkeys(
@@ -1146,11 +1225,12 @@ _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
 
 def _preflight_codex_input_items(
     raw_items: Any, *, drop_replay_item_ids: bool = False, sanitize_harmony_tokens: bool = False,
+    persistent: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(raw_items, list):
         raise ValueError("Codex Responses input must be a list of input items.")
     sanitize_text = _neutralize_harmony_tokens if sanitize_harmony_tokens else (lambda text: text)
-    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set())
+    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set(), persistent)
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -1297,8 +1377,15 @@ def _preflight_codex_api_kwargs(
     model = api_kwargs.get("model")
     if not _nonblank(model):
         raise ValueError("Codex Responses request 'model' must be a non-empty string.")
+    from agent.reasoning_effort import is_gpt63_astra_model
+    # Timing items survive only on a Persistent request that also declares the hosted clock (Astra-only).
+    persistent = (
+        is_persistent_reasoning_request(api_kwargs) and is_gpt63_astra_model(model)
+        and any(isinstance(t, dict) and t.get("type") == "clock" for t in _as_list(api_kwargs.get("tools")))
+    )
     input_items = _preflight_codex_input_items(
         raw_input, drop_replay_item_ids=drop_replay_item_ids, sanitize_harmony_tokens=sanitize_harmony_tokens,
+        persistent=persistent,
     )
     normalized: dict[str, Any] = {"model": model.strip()}
     raw_instructions = _str_or_empty(api_kwargs.get("instructions")).strip()
@@ -1444,7 +1531,7 @@ class _OutputScan:
 
     def __init__(self, response_status: Optional[str]) -> None:
         self.content_parts, self.reasoning_parts, self.tool_calls = [], [], []
-        self.reasoning_items_raw, self.message_items_raw = [], []
+        self.reasoning_items_raw, self.message_items_raw, self.timing_items_raw = [], [], []
         self.has_incomplete_items = response_status in _INCOMPLETE_STATUSES
         self.saw_streaming_or_item_incomplete = response_status in {"queued", "in_progress"}
         self.saw_commentary_phase = self.saw_final_answer_phase = self.saw_reasoning_item = False
@@ -1456,11 +1543,14 @@ class _OutputScan:
             if item_type in _CLIENT_VIDEO_CALL_TYPES:
                 self._video_call(item, output_index)
                 continue
-            if item_status in _INCOMPLETE_STATUSES and item_type not in _SERVER_SIDE_TOOL_CALL_TYPES:
+            if (item_status in _INCOMPLETE_STATUSES and item_type not in _SERVER_SIDE_TOOL_CALL_TYPES
+                    and item_type not in _TIMING_ITEM_TYPES):
                 self.has_incomplete_items = True
                 self.saw_streaming_or_item_incomplete = True
             if item_type == "message":
                 self._message(item, item_status, output_index)
+            elif item_type in _TIMING_ITEM_TYPES:
+                self._timing(item, item_type, output_index, issuer_kind, issuer_model)
             elif item_type in {"reasoning", "compaction"}:
                 if item_type == "reasoning":
                     self.saw_reasoning_item = True
@@ -1481,6 +1571,21 @@ class _OutputScan:
                 call = _response_tool_call(item, item_type, len(self.tool_calls))
                 call._codex_output_index = output_index
                 self.tool_calls.append(call)
+
+    def _timing(
+        self, item: Any, item_type: str, output_index: int, issuer_kind: Optional[str], issuer_model: Optional[str],
+    ) -> None:
+        """Persistent timing item → ``codex_reasoning_items`` sidecar (persisted, replayed in order for the
+        unfinished turn by ``_replay_timing_items``). Unstamped items cannot be scoped, so they are not kept."""
+        if not (issuer_kind and issuer_model):
+            return
+        raw: dict[str, Any] = {"type": item_type}
+        for key in _TIMING_ITEM_FIELDS[item_type]:
+            value = _field(item, key)
+            if isinstance(value, str) and value:
+                raw[key] = value
+        raw.update(_issuer_kind=issuer_kind, _issuer_model=issuer_model, _codex_output_index=output_index)
+        self.timing_items_raw.append(raw)
 
     def _video_call(self, item: Any, output_index: int) -> None:
         """Client ``video_read`` request → a Hermes call to the reserved ``video_read`` tool (served locally)."""
@@ -1534,6 +1639,7 @@ def _normalize_codex_response(
     response_status = _lower_or_none(getattr(response, "status", None))
     incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
     response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
+    deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
@@ -1542,8 +1648,8 @@ def _normalize_codex_response(
             msg = "Codex response has empty output but output_text is present (%d chars); synthesizing output item."
             logger.debug(msg, len(out_text))
             content: list[Any] = [SimpleNamespace(type="output_text", text=out_text)]
-        elif response_incomplete_content_filter:
-            # Provider safety block, not a partial answer: finish content_filter, not incomplete.
+        elif response_incomplete_content_filter or deadline_exceeded:
+            # Provider safety block / expired Persistent deadline, not a partial answer to continue.
             content = []
         else:
             raise RuntimeError("Responses API returned no output items")
@@ -1590,7 +1696,7 @@ def _normalize_codex_response(
         content=final_text, tool_calls=tool_calls,
         reasoning="\n\n".join(reasoning_parts).strip() if reasoning_parts else None,
         reasoning_content=None, reasoning_details=None,
-        codex_reasoning_items=scan.reasoning_items_raw or None,
+        codex_reasoning_items=[*scan.reasoning_items_raw, *scan.timing_items_raw] or None,
         # Leaked text must not be replayed as a completed assistant message on the continuation.
         codex_message_items=None if leaked_tool_call_text else (scan.message_items_raw or None),
     )
@@ -1601,7 +1707,14 @@ def _normalize_codex_response(
     trusted_final = (
         response_status == "completed" and issuer_kind not in _untrusted_completed_issuers()
     )
-    if tool_calls:
+    if deadline_exceeded:
+        # Terminal: a continuation (even with "24h" again) cannot renew the cutoff, and a tool result sent
+        # after it 400s. Any calls in this response are not executed; partial text/reasoning is kept.
+        if tool_calls:
+            logger.warning("Persistent deadline exceeded; not executing %d tool call(s) from the final response.", len(tool_calls))
+            assistant_message.tool_calls = []
+        finish_reason = REASONING_DEADLINE_EXCEEDED
+    elif tool_calls:
         finish_reason = "tool_calls"
     elif response_incomplete_content_filter:
         finish_reason = "content_filter"

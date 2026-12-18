@@ -23,7 +23,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
-    list_authenticated_providers, user_alias_table)
+    list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
 
 
@@ -556,7 +556,7 @@ MODEL_SWITCH_ERR_RESET_WITH_FLAGS = "reset_with_flags"
 MODEL_SWITCH_ERROR_TEXT = {
     MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL: "/model --once cannot be combined with --global",
     MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET: "/model --once requires a model or provider.",
-    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max or ultra.",
+    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max, ultra or persistent.",
     MODEL_SWITCH_ERR_RESET_WITH_FLAGS: (
         "/model reset takes no flags — it clears this session's model override so the "
         "configured default applies again.")}
@@ -1847,14 +1847,19 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
     target = str(result.target_provider or "").strip().lower()
     route_changed = selection_route_changed(model_cfg, result)
     from hermes_cli.runtime_provider import _resolves_to_custom  # ollama / vllm aliases keep their key pointer too
-    alias_credential = (alias_credential or {}) if target.startswith("custom") or _resolves_to_custom(target) else {}
+    alias_target = result.target_provider
+    if alias_credential and not (target.startswith("custom") or _resolves_to_custom(target)):
+        if named_alias_needs_custom_route(target, result.base_url, alias_credential):
+            alias_target = "custom"
+        else:
+            alias_credential = None
     stale = list(ENDPOINT_CREDENTIAL_KEYS) if (not target.startswith("custom") or route_changed or alias_credential) else []
     stale += list(ENDPOINT_KEY_POINTER_KEYS) if (route_changed or alias_credential) else []
     for key in stale:
         if key in model_cfg:
             updates[key] = None
     if alias_credential:  # its key on a named entry's route would lose to that entry's at relaunch
-        updates.update(alias_credential, provider=alias_route_provider(result.target_provider, None))
+        updates.update(alias_credential, provider=alias_route_provider(alias_target, None))
     return updates
 
 

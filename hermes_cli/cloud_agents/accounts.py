@@ -59,6 +59,7 @@ class Account:
     #: The login identity (``sub|org claim``): its listings land only while the profile's install
     #: login is still this one (:func:`is_held`).
     login: Optional[str] = None
+    org_claim: Optional[str] = None
 
     def public(self) -> dict[str, Any]:
         return {"id": self.id, "userId": self.user_id, "label": self.label, "org": self.org,
@@ -117,6 +118,8 @@ def remember_install_org(user_id: str, org: Optional[dict]) -> None:
 
 def listed_id(account: Account) -> str:
     """*account*'s id once a listing has named its team (an install token may carry no org claim)."""
+    if account.org_claim:
+        return account.id
     org = _install_orgs.get(account.user_id)
     return account_key(account.user_id, org["id"]) if org and org.get("id") else account.id
 
@@ -135,11 +138,14 @@ def _install_from_token(token: str, portal: str) -> Optional[Account]:
     sub = claims.get("sub")
     if not isinstance(sub, str) or not sub:
         return None
+    claim = _org_id_claim(claims)
     org = _install_orgs.get(sub)
-    org_id = _org_id_claim(claims) or (org or {}).get("id") or _recorded_install_org_id(sub) or _UNKNOWN_ORG
+    if claim and org and org.get("id") != claim:
+        org = None
+    org_id = claim or (org or {}).get("id") or _recorded_install_org_id(sub) or _UNKNOWN_ORG
     label = next((claims[k] for k in ("email", "name") if isinstance(claims.get(k), str) and claims[k]), None)
     return Account(id=account_key(sub, org_id), user_id=sub, label=label, org=org, source="install", portal=portal,
-                   login=f"{sub}|{_org_id_claim(claims) or ''}")
+                   login=f"{sub}|{claim or ''}", org_claim=claim)
 
 
 def install_session(*, fresh: bool = False) -> Optional[tuple[Account, Session]]:

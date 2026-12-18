@@ -196,6 +196,11 @@ class GatewayNotificationOwnershipMixin:
                 except Exception:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
                     return "retry", session_id, None
+            if proof_route and chat_owned(config) and _delegate_parent(config):
+                # The turn's heal climbs only subagent rows, so it stops at a row the chat owns (a worker the user
+                # resumed) instead of following its marker to the chat /resume closed: the owner, when proven.
+                verdict = await self._healed_owner_verdict(session_key, proof_route, session_id, row)
+                return deliver(session_id, row) if verdict[0] == "deliver" else verdict
             if "_delegate_from" not in config:
                 if _is_execution_transcript(row.source, row.created_source, config):
                     return "terminal", session_id, row
@@ -210,11 +215,17 @@ class GatewayNotificationOwnershipMixin:
         """The completion walk's verdict on *row*, a chat closed at a user boundary. A chat a stale worker
         route took over ended session_switch at the takeover; it is the owner (``"deliver"``) only when the
         turn's route heal will hand the route back to it, proved from the route row *proof_route* names."""
+        if not (proof_route and row.end_reason == "session_switch"):
+            return "terminal", session_id, row
+        return await self._healed_owner_verdict(session_key, proof_route, session_id, row)
+
+    async def _healed_owner_verdict(self, session_key: str, proof_route: str, session_id: str, row):
+        """``"deliver"`` when the turn's route heal hands the route off the worker row *proof_route* back to
+        *session_id*, ``"terminal"`` when it will not, ``"retry"`` when the proof could not be read."""
         session_store = cast(Any, self).session_store
         route = session_store._entries.get(session_key) if session_key else None
         # The turn resets a suspended route to a fresh session instead of handing it back.
-        if not (proof_route and row.end_reason == "session_switch") or (
-                route is not None and session_store._route_reset_reason(route)):
+        if route is not None and session_store._route_reset_reason(route):
             return "terminal", session_id, row
         try:
             restored = await cast(Any, self).async_session_store._poisoned_route_owner(session_key, proof_route)

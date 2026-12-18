@@ -39,6 +39,29 @@ jobs:
           [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be a full 40-hex SHA, got: $COMMIT"; exit 1; }
           echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
+      # The calls below restore and save Actions caches in this run's ref scope, which
+      # the ref's own CI and (on main) every release then restore. Code outside that
+      # ref's history must not write them, so an unmerged commit runs from its own
+      # branch: gh workflow run canary-e2e.yml --ref <branch> -f commit=<sha>.
+      - name: Require the commit to be in the dispatched ref's history
+        if: steps.commit.outputs.commit != github.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+          HEAD_SHA: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # compare/BASE...HEAD is "ahead" or "identical" exactly when BASE is an ancestor of HEAD.
+          status=$(gh api "repos/$REPOSITORY/compare/$COMMIT...$HEAD_SHA" --jq .status)
+          case "$status" in
+            ahead|identical) ;;
+            *)
+              echo "::error::$COMMIT is not in the history of $REF_NAME (compare: $status). Dispatch on a branch that contains it: gh workflow run canary-e2e.yml --ref <branch> -f commit=$COMMIT"
+              exit 1
+              ;;
+          esac
+
   ci:
     name: Full CI pipeline
     needs: resolve

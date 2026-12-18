@@ -15,6 +15,7 @@ import socket
 import subprocess
 import threading
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,8 +32,10 @@ class _DesktopDevice:
     def __init__(self, loop, *, deny=False, scope="once", env=None):
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
-        self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
+        self.output_cap: int | None = None  # chars of output kept (the app keeps the last ~1 MiB)
         self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
+        self.before_exec: Callable[[str], str | None] | None = None  # sees each command first; may swap it
+        # (a user's edit meanwhile, or a device whose tool fails whatever its login shell's PATH)
         self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
         self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
@@ -90,7 +93,10 @@ class _DesktopDevice:
             self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
-        argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]
+        command = params["command"]
+        if self.before_exec is not None:
+            command = self.before_exec(command) or command
+        argv = ["bash", "-lc" if params.get("login") else "-c", command]
         proc = subprocess.Popen(argv, cwd=params.get("cwd") or None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True, text=True, env=self.env)
         self._procs[params["exec_id"]] = proc
@@ -99,8 +105,10 @@ class _DesktopDevice:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             out, _ = proc.communicate()
-        cut = self.output_cap is not None and len(out) > self.output_cap
-        out = out[-self.output_cap:] if cut else out  # like the app: the tail is kept past its cap
+        cap = self.output_cap
+        cut = cap is not None and len(out) > cap
+        if cap is not None:
+            out = out[-cap:]  # like the app: the tail is kept past its cap
         return {"result": {"output": out, "exit_code": proc.returncode, "truncated": cut}}
 
     def _cancel(self, params):
@@ -167,7 +175,7 @@ def _turn(chat):
                            _ctx=SimpleNamespace(session_id=chat.session_id))
 
 
-def _call(chat, name, args):
+def _call(chat, name, args, *, task_id=None):
     import tools.builtin.files.tool  # registers the file tools
     import tools.terminal_tool
     from approval.context import reset_current_session_key, set_current_session_key
@@ -177,7 +185,7 @@ def _call(chat, name, args):
     token = set_current_session_key(f"agent:main:local:{chat.session_id}")
     try:
         with owner_scope(chat.authority):
-            return json.loads(handle_function_call(name, args, task_id=chat.session_id))
+            return json.loads(handle_function_call(name, args, task_id=task_id or chat.session_id))
     finally:
         reset_current_session_key(token)
 
@@ -297,6 +305,88 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_device_patch_preserves_bytes_beyond_exec_cap(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target = chat.work / "large.txt"
+        body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+        target.write_bytes(body)
+        args = {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+        # If even a chunk loses its opening fence, no part of the edit may land.
+        client.output_cap = 256 * 1024
+        refused = await asyncio.to_thread(_call, chat, "patch", args.copy())
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+
+        client.output_cap = 1024 * 1024
+        result = await asyncio.to_thread(_call, chat, "patch", args)
+        assert not result.get("error"), result
+        assert target.read_bytes() == body.replace(b"before", b"after")
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+def _large_device_file(chat):
+    target = chat.work / "large.txt"
+    body = b"start\n" + b"abcdefghij\n" * 80000 + b"before\nend\n"
+    target.write_bytes(body)
+    return target, body, {"device": "user", "path": str(target), "old_string": "before", "new_string": "after"}
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_edited_between_chunks(device_chat):
+    """A same-size edit between the chunks of a read passes every length check; the digest refuses
+    the splice and the user's edit survives."""
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        edited = body.replace(b"start\n", b"START\n")
+
+        def edit_once(command):
+            if "tail -c +" in command and target.read_bytes() == body:
+                target.write_bytes(edited)
+
+        client.before_exec = edit_once
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == edited
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_device_patch_refuses_a_file_it_cannot_hash(device_chat):
+    from gateway import user_device_bridge
+
+    client = _DesktopDevice(asyncio.get_running_loop())
+    # A shimmed PATH would not hold: macOS's login shell rebuilds PATH (path_helper).
+    client.before_exec = lambda command: "exit 1" if "sha256sum" in command else None
+    chat = await device_chat(client)
+    token = user_device_bridge.bind_turn(_turn(chat))
+    try:
+        target, body, args = _large_device_file(chat)
+        refused = await asyncio.to_thread(_call, chat, "patch", args)
+        assert refused.get("error"), refused
+        assert target.read_bytes() == body
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
 async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
     """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""
     from gateway import user_device_bridge
@@ -365,6 +455,48 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
     finally:
         user_device_bridge.release_turn(token)
         chat.client.closed = False
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_device_job_follows_its_owner_through_turn_cleanup(device_chat, delegated):
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
+    from gateway import user_device_bridge
+    from terminal_backends.process_registry import process_registry
+    from tools.terminal_tool import clear_task_env_overrides, register_container_alias
+
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    token = user_device_bridge.bind_turn(_turn(chat))
+    child = f"sa-{uuid.uuid4().hex}"
+    owner = child if delegated else chat.session_id
+    process_id = None
+    try:
+        if delegated:
+            register_container_alias(child, chat.session_id)
+            _register_subagent({"subagent_id": child, "agent": SimpleNamespace(_delegate_parent_ref=lambda: chat)})
+        baseline = process_registry.snapshot_running_ids(chat.session_id)
+        started = await asyncio.to_thread(_call, chat, "terminal", {
+            "command": "sleep 60", "background": True, "device": "user"}, task_id=owner)
+        process_id = started["session_id"]
+        assert chat.client.grants, "the process needs the once-grant for polling and cleanup"
+        if delegated:
+            assert process_id not in process_registry.snapshot_running_ids(chat.session_id)
+            result = await asyncio.to_thread(_call, chat, "process_manage", {
+                "action": "handoff", "session_id": process_id, "data": "Wait for the job."}, task_id=child)
+            assert result.get("status") == "handed_off", result
+        killed = await asyncio.to_thread(process_registry.kill_started_since, chat.session_id, baseline,
+                                         source="turn_timeout")
+        assert killed == 1
+        process_id = None
+    finally:
+        if process_id:
+            await asyncio.to_thread(process_registry.kill_process, process_id)
+        if delegated:
+            _unregister_subagent(child)
+            clear_task_env_overrides(child)
+        user_device_bridge.release_turn(token)
         await _close(chat)
 
 

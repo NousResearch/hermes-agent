@@ -86,12 +86,15 @@ class DiscordMediaMixin:
         self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
-        """Upload a long reply file (#152012). Unlike ``send_document``, a message Discord accepted
-        without the attachment is deleted again, so a failed upload leaves nothing in the channel and
-        the caller can send the reply as messages instead."""
+        """Remove a bare caption unless the commentary fallback needs the forum starter."""
         result = await self._send_local_file(chat_id, file_path, caption, file_name=file_name,
                                              not_found="File not found", kind="reply file", metadata=metadata)
         if not result.success and result.message_id:  # accepted without the attachment (#66797)
+            thread_id = (result.raw_response or {}).get("thread_id")
+            if thread_id and metadata and metadata.get("_interim_send"):
+                # Commentary reuses this per-send copy, not the next message's metadata.
+                metadata["thread_id"] = thread_id
+                return result
             await self.delete_message(chat_id, str(result.message_id))
             result.message_id = None
         return result

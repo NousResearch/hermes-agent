@@ -17,7 +17,7 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_run:
-    workflows: ['Deploy Site']
+    workflows: ['Deploy Site', 'Deploy Docs (Vercel)']
     types: [completed]
   workflow_dispatch:
 

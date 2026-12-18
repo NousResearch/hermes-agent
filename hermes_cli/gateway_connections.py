@@ -162,6 +162,12 @@ def find_connection(connection_id: object) -> Optional[dict]:
     return next((c for c in read_registry()["connections"] if c["id"] == connection_id), None)
 
 
+def _machine_source(entry: dict) -> Optional[dict]:
+    if entry.get("cloudAccountId") and entry.get("cloudMachineId"):
+        return {"accountId": entry["cloudAccountId"], "machineId": entry["cloudMachineId"]}
+    return None
+
+
 def _signed_in_ids_gone(before: dict, after: dict) -> list[str]:
     """Ids whose sign-in no longer belongs to them: removed, or re-pointed (``url``/``authMode``)."""
     now = {c["id"]: c for c in after["connections"]}
@@ -180,14 +186,18 @@ def _mutate(change: Callable[[dict], Any], path: Optional[Path] = None) -> tuple
         updated = normalize_registry(updated)
         revision = _revision(doc)
         gone: list[str] = []
+        detached = {}
         if updated != current or doc is None:
             revision += 1
             carried = {k: doc[k] for k in _CARRIED_KEYS if doc and k in doc}
             _replace(path, {"version": 2, "revision": revision, **carried,
                             **{k: updated[k] for k in _REGISTRY_KEYS if k in updated}}, corrupt, still_ours)
             gone = _signed_in_ids_gone(current, updated)
+            links = {c["id"]: _machine_source(c) for c in updated["connections"]}
+            detached = {c["id"]: old for c in current["connections"]
+                        if (old := _machine_source(c)) and old != links.get(c["id"])}
     # After the store lock (one process cannot hold both); read_tokens' URL binding covers the gap.
-    drop_tokens(gone, path.parent)
+    drop_tokens(gone, path.parent, detached=detached)
     return {**updated, "revision": revision}, extra
 
 
@@ -390,6 +400,8 @@ def _tokens_of(entry: dict) -> Optional[dict]:
         found = {**found, "baseUrl": url} if isinstance(found, dict) else None
     if not (isinstance(found, dict) and found.get("accessToken")) or url is None or _bound_url(found) != url:
         return None
+    if found.get("machinePassSource") not in (None, "portal", _machine_source(entry)):
+        return None
     return found
 
 
@@ -432,17 +444,26 @@ def write_tokens(connection_id: str, token_set: Optional[dict], *, issued_by: Op
         _replace(path, doc, corrupt, still_ours)
 
 
-def drop_tokens(connection_ids: list[str], root: Optional[Path] = None) -> None:
+def drop_tokens(connection_ids: list[str], root: Optional[Path] = None, *,
+                detached: Optional[dict[str, dict]] = None) -> None:
     """Forget the sign-ins kept under *connection_ids* (entries removed or re-pointed); no entry
     lookup, so it works after the entry is gone."""
     path = tokens_path(root)
-    if not connection_ids or not path.exists():
+    if not (connection_ids or detached) or not path.exists():
         return
     with _locked(path) as still_ours:
         doc, corrupt, _exists = _token_doc(path)
-        if not any(i in doc["tokens"] for i in connection_ids):
+        # Desktop may be offline. Discard older unmarked machine passes on a link change too,
+        # but keep a separate Portal sign-in or a pass already minted for the new link.
+        removed = set(connection_ids)
+        for key, old in (detached or {}).items():
+            saved = doc["tokens"].get(key)
+            if (isinstance(saved, dict) and saved.get("provider") == "hermes-cloud-agent"
+                    and saved.get("machinePassSource") in (None, old)):
+                removed.add(key)
+        if not removed.intersection(doc["tokens"]):
             return
-        for connection_id in connection_ids:
+        for connection_id in removed:
             doc["tokens"].pop(connection_id, None)
         doc["revision"] += 1
         _replace(path, doc, corrupt, still_ours)

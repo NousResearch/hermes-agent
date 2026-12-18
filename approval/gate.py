@@ -207,6 +207,26 @@ def restrict_gateway_approval_card_to_deny(session_key: str, request_id: Optiona
             entry.card_deny_only = restricted
 
 
+def restrict_gateway_approval_text_to_deny(session_key: str, request_id: Optional[str]) -> None:
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        if entry is not None:
+            entry.card_deny_only = entry.text_deny_only = True
+
+
+def approve_gateway_text_requests(session_key: str, choice: str, request_ids: list[str]) -> Optional[int]:
+    """Settle the authorized selection, or return None if it includes a Deny-only text prompt.
+
+    Check the whole selection before settling any so an /approve all refusal is unambiguous.
+    """
+    with _lock:
+        for rid in request_ids:
+            entry = _entry_for_request(session_key, rid)
+            if entry is not None and entry.text_deny_only:
+                return None
+        return sum(resolve_gateway_approval(session_key, choice, request_id=rid) for rid in request_ids)
+
+
 def resolve_gateway_approval_card(session_key: str, choice: str, request_id: Optional[str], *,
                                   actor_id: Any = None, admin_ids: Any = (), extra: Any = None,
                                   admitted: bool = True) -> int:
@@ -1524,6 +1544,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    if machine_id := current_machine_id():
+        description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,

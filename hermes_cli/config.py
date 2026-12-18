@@ -51,7 +51,7 @@ from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists,
-    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    get_config_backend, path_write_lock as _path_write_lock, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, versioned_cache_entry, versioned_cache_value,
     write_config_document)
 from hermes_cli.config_read_errors import (
@@ -2119,7 +2119,7 @@ def save_config(
                 normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
             _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
-            note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized, preserve_keys=preserve_keys)
             from hermes_cli.config_backups import backup_before_shrink
             backup_before_shrink(config_path, canonical_raw, normalized)
             normalized = EmptyConfigRead.carry(source_config, normalized)
@@ -2209,33 +2209,24 @@ def _read_env_lines(env_path: Path) -> list:
         return _sanitize_env_lines(f.readlines())
 
 
-_ENV_WRITE_LOCK_HOLDERS: dict[str, Any] = {}
-_ENV_WRITE_LOCK_HOLDERS_GUARD = threading.Lock()
-
-
-def _path_write_lock_holder(lock_path: Path) -> Any:
-    """Reentrancy tracker for one canonical sibling lock file (mirrors auth's
-    ``_auth_lock_holder_for``): multiplexed profiles each get their own tracker."""
-    from hermes_cli.auth_store_paths import _resolved_key
-
-    key = _resolved_key(lock_path)
-    with _ENV_WRITE_LOCK_HOLDERS_GUARD:
-        return _ENV_WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
-
-
 @contextmanager
-def _path_write_lock(target_path: Path, label: str = "environment"):
-    """Cross-process lock for *target_path* (``.env``/``config.yaml``) via ``store_lock_path`` +
-    ``auth._file_lock``. Order: ``CONFIG_MUTATION_LOCK`` → ``_CONFIG_LOCK`` → ``_path_write_lock``."""
-    from hermes_cli.auth import _file_lock
-    from hermes_cli.auth_store_paths import store_lock_path
-
-    lock_path = store_lock_path(target_path, append_suffix=True)
-    with _file_lock(
-        lock_path, _path_write_lock_holder(lock_path), 15.0,
-        f"Timed out waiting for the {label} file lock ({target_path})",
-    ):
-        yield
+def user_config_edit(config_path: Path):
+    """Serialize raw edits without blocking other profiles' readers on a busy file."""
+    if not supports_file_tooling():
+        yield require_readable_config_before_write(config_path)
+        return
+    # save_config and patch_keys take _CONFIG_LOCK first. Never wait for it with the file
+    # held: let that writer finish, then retry before reading anything or applying effects.
+    while True:
+        with _path_write_lock(config_path, "config"):
+            if _CONFIG_LOCK.acquire(blocking=False):
+                try:
+                    yield require_readable_config_before_write(config_path)
+                finally:
+                    _CONFIG_LOCK.release()
+                return
+        with _CONFIG_LOCK:
+            pass  # wait without holding the file lock
 
 
 @contextmanager
@@ -2513,19 +2504,11 @@ def get_env_value(key: str) -> Optional[str]:
 
 
 def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
-    """Resolve a Hermes-managed credential preferring ``~/.hermes/.env`` over ``os.environ``, so a
-    deliberate .env edit beats a stale value inherited from the parent shell.
-
-    An unresolved ``op://`` reference left in .env yields to the already-resolved value from the
-    active secret scope (set by the 1Password secret source) — otherwise a provider auth attempt
-    would receive a URL instead of a key. Same carve-out as
-    ``agent.credential_pool.get_env_prefer_dotenv``."""
-    raw = load_env().get(key) or ""
-    if str(raw).lstrip().startswith("op://"):
-        scoped = _scoped_environ_get(key)
-        if scoped:
-            return scoped
-    return raw or _scoped_environ_get(key)
+    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: the load's precedence,
+    so a deliberate ``.env`` edit beats a stale value inherited from the parent shell); else the scoped environ."""
+    from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value
+    load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
+    return prefer_profile_value(key, current_profile_secret_snapshot().values, _scoped_environ_get)
 
 
 # ---- Config display ----
@@ -3025,9 +3008,30 @@ def set_config_value(key: str, value: str, force: bool = False):
         if language_error:
             _exit_invalid(language_error)
 
-    # Read the RAW user config (not merged) so defaults are never dumped back; fail-closed.
+    from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
+    with user_config_edit(config_path) as user_config:
+        key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
+
+    # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
+    env_var = terminal_config_env_var_for_key(key)
+    if env_var and key != "terminal.cwd":
+        save_env_value(env_var, _terminal_env_value(value))
+
+    _touch_skin_file(key, value)
+    if key == "display.language":
+        from agent.i18n import reset_language_cache
+        reset_language_cache()
+
+    print(f"✓ Set {key} = {masked_display_value(key, value)} in {config_destination(config_path)}")
+    if _route_notice:
+        print(_route_notice)
+    if not is_known and not force:
+        _print_unknown_key_notice(key, suggestion)
+
+
+def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
+                  legacy_key: str | None, force: bool) -> tuple[str, Any, str]:
     value = _coerce_config_set_value(key, value)
     # A scalar ``model`` shorthand must become a dict before writing sub-keys, or _set_nested
     # replaces it with an empty dict and the model id is lost.
@@ -3037,7 +3041,7 @@ def set_config_value(key: str, value: str, force: bool = False):
     from hermes_cli.config_section_guard import _guard_section_overwrite
     key = _guard_section_overwrite(key, value, user_config, force)
     value = _refuse_container_type_mismatch(key, value, user_config, force)
-    from hermes_cli.config_secret_refs import config_set_secret_value, masked_display_value
+    from hermes_cli.config_secret_refs import config_set_secret_value
     value = config_set_secret_value(key, value, user_config)
     # A provider switch re-points its block at a new route; the old provider's base_url/api_mode
     # must not survive it (#113719, #40862 for ``model``; #141832 for ``auxiliary.<task>``, where
@@ -3063,25 +3067,7 @@ def set_config_value(key: str, value: str, force: bool = False):
     from hermes_cli.config_backend import pinning_keys
     with pinning_keys(key):  # an explicit set is stored even when it equals the inherited value
         _write_user_config(config_path, user_config)
-
-    # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.
-    env_var = terminal_config_env_var_for_key(key)
-    if env_var and key != "terminal.cwd":
-        save_env_value(env_var, _terminal_env_value(value))
-
-    _touch_skin_file(key, value)
-    if key == "display.language":
-        from agent.i18n import reset_language_cache
-        reset_language_cache()
-
-    print(f"✓ Set {key} = {masked_display_value(key, value)} in {config_destination(config_path)}")
-    if _route_notice:
-        print(_route_notice)
-
-    # Post-write unknown-key notice (#34067): value IS saved, but tell the user the runtime may never read
-    # it and suggest the likely-intended path.
-    if not is_known and not force:
-        _print_unknown_key_notice(key, suggestion)
+    return key, value, _route_notice
 
 
 def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):
@@ -3169,8 +3155,12 @@ def unset_config_value(key: str):
         return
 
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
+    with user_config_edit(config_path) as user_config:
+        key = _unset_user_key(config_path, user_config, key)
+    print(f"✓ Unset {key} from {config_destination(config_path)}")
 
+
+def _unset_user_key(config_path: Path, user_config: dict, key: str) -> str:
     legacy_key = _legacy_gateway_platforms_key(key)
     key, _redirect_note = _redirect_platform_display_key(key)
     if _redirect_note:
@@ -3189,7 +3179,7 @@ def unset_config_value(key: str):
         _exit_invalid(f"Config key not set: {key}")
 
     _write_user_config(config_path, user_config)
-    print(f"✓ Unset {key} from {config_destination(config_path)}")
+    return key
 
 
 # ---- Command handler ----

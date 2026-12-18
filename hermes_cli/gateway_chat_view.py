@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 
 logger = logging.getLogger(__name__)
 
@@ -367,7 +367,7 @@ class GatewayChatView:
         sid, gaps = self.session_id, self.gaps
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
-                                        **({"finite": True} if self.finite else {}),
+                                        **({"finite": True} if self.finite else cli_reply_surface(self.client)),
                                         **({"unattended": True} if self.finite and self.unattended else {}),
                                         **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:
@@ -518,7 +518,8 @@ class GatewayChatView:
         the in-process CLI does (``_confirm_expensive_model_switch``: switch anyway once, or cancel)
         on this composer. Only an explicit yes applies; anything else keeps the current model."""
         from agent.i18n import t
-        from hermes_cli.gateway_mutations import confirm_choice, confirmation_title
+        from approval.slash_confirm import typed_choice
+        from hermes_cli.gateway_mutations import confirmation_title
         choices = [("once", t("cli.model.choice_switch_anyway"), t("cli.model.desc_switch_anyway")),
                    ("cancel", t("cli.model.choice_cancel"), t("cli.model.desc_keep_current_model"))]
         print(f"\n!!! {confirmation_title(refusal)} !!!\n{refusal['confirm_message']}\n")
@@ -528,7 +529,7 @@ class GatewayChatView:
             raw = await self._read_line(self._composer, t("cli.model.confirm_choice_prompt"))
         except (KeyboardInterrupt, EOFError):
             raw = ""
-        if not self.failure and confirm_choice(raw, choices) == "once":
+        if not self.failure and typed_choice(raw, [choice[0] for choice in choices]) == "once":
             return True
         print(t("cli.model.switch_cancelled"))
         return False

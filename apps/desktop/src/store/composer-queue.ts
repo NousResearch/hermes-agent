@@ -65,6 +65,10 @@ export interface QueuedPromptEntry {
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
   submissionId?: string
+  /** On a batch head: the members' submission ids (head first) its first send went out with. A retry
+   *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
+  drainBatch?: string[]
+  interruptTurn?: boolean
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -74,6 +78,7 @@ export const queuedSubmissionId = (entry: Pick<QueuedPromptEntry, 'id' | 'submis
   entry.submissionId ?? entry.id
 
 export interface EnqueueQueuedPromptPayload {
+  interruptTurn?: boolean
   /** Stable id to reuse (a canonical submission id), else one is minted. */
   id?: string
   text: string
@@ -180,6 +185,106 @@ export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 
   const text = entry.text.trim()
 
   return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
+}
+
+/** One queue pop: the entries it sends as ONE message, head first. */
+export interface QueuedDrainBatch {
+  attachments: ComposerAttachment[]
+  displayKind?: 'hidden'
+  displayText?: string
+  entries: QueuedPromptEntry[]
+  submissionId: string
+  transportText: string
+}
+
+// A command executes and a hidden note is a setup line: each is a turn of its own, never joined.
+const drainsAlone = (entry: QueuedPromptEntry) =>
+  Boolean(entry.interruptTurn || entry.displayKind) || [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
+
+// 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
+const hashIds = (ids: string[]) => {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+
+  for (const char of ids.join('\n')) {
+    const code = char.codePointAt(0)!
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
+  }
+
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+/**
+ * Compile one pop of a local queue: the head and every local entry waiting behind it, FIFO, joined
+ * into one message (`\n\n`, the gateway's batch shape) with all their attachments. The run ends at
+ * an owner's row (it runs in its own FIFO slot), at `stopAt` (the row being edited), at a command or
+ * hidden note, and before a follower whose `@terminal` payload is gone (it fails on its own as a
+ * head). A run of one is that entry's send, unchanged. A head whose earlier send of a batch may have
+ * been admitted (`drainBatch`) resends exactly that batch while its members still lead the queue.
+ * Null: the head is missing or cannot resolve its own payload.
+ */
+export function compileQueuedDrainBatch(
+  queue: QueuedPromptEntry[],
+  headId: string,
+  stopAt?: null | string
+): null | QueuedDrainBatch {
+  const start = queue.findIndex(entry => entry.id === headId)
+  const head = queue[start]
+  const headResolved = head && !head.serverStatus ? resolveQueuedPromptTransport(head) : null
+
+  if (!head || !headResolved?.ok) {
+    return null
+  }
+
+  const members: { entry: QueuedPromptEntry; text: string; display?: string }[] = [
+    { entry: head, text: headResolved.transportText, display: headResolved.displayText }
+  ]
+
+  const pinned = head.drainBatch
+  const pinnedRun = pinned?.length && queue.slice(start, start + pinned.length).map(queuedSubmissionId)
+  const followPin = Boolean(pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i]))
+
+  for (const entry of drainsAlone(head) ? [] : queue.slice(start + 1, followPin ? start + pinned!.length : undefined)) {
+    if (entry.serverStatus || entry.id === stopAt || drainsAlone(entry)) {
+      break
+    }
+
+    const resolved = resolveQueuedPromptTransport(entry)
+
+    if (!resolved.ok) {
+      break
+    }
+
+    members.push({ entry, text: resolved.transportText, display: resolved.displayText })
+  }
+
+  if (members.length === 1) {
+    return {
+      attachments: head.attachments,
+      ...(head.displayKind ? { displayKind: head.displayKind } : {}),
+      ...(headResolved.displayText ? { displayText: headResolved.displayText } : {}),
+      entries: [head],
+      submissionId: queuedSubmissionId(head),
+      transportText: headResolved.transportText
+    }
+  }
+
+  const ids = members.map(member => queuedSubmissionId(member.entry))
+  const transportText = members.map(member => member.text).join('\n\n')
+  const displayText = members.map(member => member.display ?? member.text).join('\n\n')
+
+  return {
+    attachments: members.flatMap(member => member.entry.attachments),
+    ...(displayText !== transportText ? { displayText } : {}),
+    entries: members.map(member => member.entry),
+    // The head's id names its run: a different membership is a different message.
+    submissionId: `${ids[0]}+${ids.length - 1}.${hashIds(ids)}`,
+    transportText
+  }
 }
 
 type QueueState = Record<string, QueuedPromptEntry[]>
@@ -405,6 +510,7 @@ export const enqueueQueuedPrompt = (
 
   const entry: QueuedPromptEntry = {
     id: payload.id ?? nextId(),
+    ...(payload.interruptTurn && { interruptTurn: true }),
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
@@ -488,14 +594,20 @@ export const removeQueuedPrompt = (
  * send that creates the session is still in flight. When that send is the queue's own entry, the
  * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
  */
-export const removeSentQueuedPrompt = (
-  drainedFrom: string,
-  id: string,
-  options?: RemoveQueuedPromptOptions
-): boolean =>
-  isFreshDraftScope(drainedFrom)
-    ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
-    : removeQueuedPrompt(drainedFrom, id, options)
+export const removeSentQueuedPrompt = (drainedFrom: string, sent: QueuedPromptEntry[]): void => {
+  // Remove the accepted snapshot in one write. A concurrent edit retains its entry id but
+  // gets a new submission id, so it must survive the acknowledgement of the previous text.
+  const submissions = new Set(sent.map(queuedSubmissionId))
+  const sessions = isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
+
+  for (const sid of sessions) {
+    mutateSession(sid, queue => {
+      const next = queue.filter(entry => entry.serverStatus || !submissions.has(queuedSubmissionId(entry)))
+
+      return next.length === queue.length ? null : next
+    })
+  }
+}
 
 /** Count one more rejected auto-drain attempt against a queued entry and
  *  persist it with the queue (#98015). The in-process retry ladder stays
@@ -535,6 +647,24 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
 
     return queue.map(e => (e.id === id ? { ...e, drainFailures: undefined } : e))
   })
+}
+
+/** Record a batch on its head before its first send (`QueuedPromptEntry.drainBatch`). */
+export const pinQueuedDrainBatch = (key: string | null | undefined, batch: QueuedDrainBatch): void => {
+  const sid = sidOf(key)
+  const [head] = batch.entries
+
+  if (!sid || !head || batch.entries.length < 2) {
+    return
+  }
+
+  const drainBatch = batch.entries.map(queuedSubmissionId)
+
+  mutateSession(sid, queue =>
+    queue.some(entry => entry.id === head.id && entry.drainBatch?.join('\n') !== drainBatch.join('\n'))
+      ? queue.map(entry => (entry.id === head.id ? { ...entry, drainBatch } : entry))
+      : null
+  )
 }
 
 export const promoteQueuedPrompt = (key: string | null | undefined, id: string): boolean => {

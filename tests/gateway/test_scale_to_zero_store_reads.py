@@ -196,13 +196,17 @@ def test_a_bad_row_after_the_store_opened_is_not_blamed_on_the_provider(home, co
     assert not [r for r in caplog.records if "persistence.provider" in r.getMessage()]
 
 
-def test_a_config_backend_that_cannot_serve_the_profile_keeps_the_gateway_awake(home, monkeypatch, caplog):
-    # ConfigBackendUnavailable is a SystemExit: it must not escape the idle check's ``except Exception``.
+def test_store_probe_converts_config_backend_exit_and_warns_once(home, monkeypatch, caplog):
+    # ConfigBackendUnavailable is a SystemExit; the store probe re-raises it as an ordinary error the idle check catches.
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
     open_persistence(profile_scope(home=home), eager=True).close()
     monkeypatch.setenv("HERMES_CONFIG_BACKEND", "remote")
     monkeypatch.delenv("HERMES_CONFIG_INSTANCE_ID", raising=False)
     with caplog.at_level(logging.WARNING, logger="gateway.scale_to_zero"):
-        assert not gateway_is_idle(_idle_runner())
+        with pytest.raises(RuntimeError) as error:
+            profile_has_durable_work(home, now=time.time())
+        assert isinstance(error.value.__cause__, ConfigBackendUnavailable)
         assert not gateway_is_idle(_idle_runner())
     warnings = [r.getMessage() for r in caplog.records if r.name == "gateway.scale_to_zero" and r.levelno == logging.WARNING]
     assert len(warnings) == 1 and str(home) in warnings[0] and "config" in warnings[0]

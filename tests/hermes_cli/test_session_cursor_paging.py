@@ -427,3 +427,28 @@ def test_legacy_readonly_store_without_display_order_supports_before_cursor(tmp_
             assert p3["pagination"]["next_cursor"] is None
 
 
+
+
+def test_damaged_display_index_heals_on_first_read_then_pages_indexed(cursor_client, monkeypatch):
+    """Rows an older build left without display slots are backfilled by the first Desktop read, so neither
+    that read nor any later one falls to the whole-session legacy scan."""
+    from persistence.sqlite.conversation._store import transcript_paging
+
+    db, client, _ = cursor_client
+    _append_messages(db, "cursor-sess", 30, prefix="row")
+    raw_holder(db)._execute_write(lambda conn: conn.execute(
+        "UPDATE messages SET display_order = NULL, display_identity = NULL "
+        "WHERE session_id = ? AND content IN ('row-3', 'row-17')", ("cursor-sess",)))
+
+    def _legacy_scan(*args, **kwargs):
+        raise AssertionError("whole-session legacy display scan")
+    monkeypatch.setattr(transcript_paging, "legacy_display_page_with_cursor", _legacy_scan)
+
+    url = "/api/sessions/cursor-sess/messages?limit=10&order=latest&include_compacted=true"
+    first = client.get(url).json()
+    assert [m["content"] for m in first["messages"]] == [f"row-{i}" for i in range(20, 30)]
+    with raw_holder(db)._read_ctx() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM messages WHERE session_id = ? AND "
+                            "(display_order IS NULL OR display_identity IS NULL)", ("cursor-sess",)).fetchone()[0] == 0
+    older = client.get(f"{url}&before_cursor={first['pagination']['next_cursor']}").json()
+    assert [m["content"] for m in older["messages"]] == [f"row-{i}" for i in range(10, 20)]

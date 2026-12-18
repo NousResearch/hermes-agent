@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -238,6 +239,32 @@ def _with_db(profile: Optional[str], fn: Callable, *, read_only: bool):
         return run()
     from hermes_cli.web_server_sessions import _with_session_maintenance
     return _with_session_maintenance(profile, run)
+
+
+_DISPLAY_INDEX_HEALS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _heal_display_index(profile: Optional[str], segment: str) -> None:
+    """Backfill *segment*'s missing display slots once (``ensure_display_index``, the write the gateway's
+    ``session.transcript`` makes), so its pages stop scanning the whole session: on this process's writer
+    when it owns the home, else under the offline maintenance lock; a home another process owns is left to
+    it. Concurrent reads of one segment wait for one backfill (the rest find it complete)."""
+    from gateway.runtime_ownership import OwnershipConflict, exclusive_maintenance, held_by_this_process
+    from hermes_cli.web_server_sessions import _session_db_path_for_profile
+
+    home = _session_db_path_for_profile(profile).parent
+
+    def heal():
+        with _profile_store(profile, read_only=False) as store:
+            store.messages.ensure_display_index(segment)
+    with _DISPLAY_INDEX_HEALS.setdefault((str(home), segment), threading.Lock()):
+        if held_by_this_process(home):
+            return heal()
+        try:
+            with exclusive_maintenance([home]):
+                heal()
+        except OwnershipConflict:
+            pass  # owned elsewhere: pages read the unindexed path until that owner backfills it
 
 
 # Transcript reads (a page, a prompt window, the timeline, one message) scale with the chat, not the
@@ -1000,12 +1027,14 @@ async def get_session_messages(
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
     parsed_cursor = _parse_before_cursor(before_cursor, order=order, offset=offset, view=view)
 
-    def _read(store):
+    def _read(store, heal=True):
         sid = _resolve_session_id(store, session_id)
         if not sid:
             return None
         # Keep the logical owner in responses while reading its current transcript.
         sid, read_sid = _history_session_id(store, sid, _serving_profile(profile))
+        if heal and include_compacted and not store.messages.display_index_complete(read_sid):
+            return read_sid  # a segment missing display slots: backfill it, then read the index
         # Always page (an omitted limit used to load whole transcripts). Explicit
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
@@ -1025,6 +1054,9 @@ async def get_session_messages(
 
     try:
         result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
+        if isinstance(result, str):
+            await _on_transcript_pool(_heal_display_index, profile, result)
+            result = await _on_transcript_pool(_with_db, profile, functools.partial(_read, heal=False), read_only=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     if result is None:

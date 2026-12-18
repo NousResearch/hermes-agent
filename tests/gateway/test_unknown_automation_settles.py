@@ -6,6 +6,7 @@ run, a ``local_automation_v1`` completion, a native automation envelope) has nob
 settles ``interrupted`` (never replayed), the transcript gets a notice, and the FIFO moves on.
 Real ``SessionStore`` SQLite, two real owner epochs; no store monkeypatching.
 """
+import logging
 import queue
 from types import SimpleNamespace
 
@@ -13,11 +14,12 @@ import pytest
 
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
-from gateway.session_authority import LiveSession, initialize_session_authority
+from gateway.session_authority import LiveSession, admission_row, initialize_session_authority
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_controls import AuthorityConnection
-from hermes_state_keys import CRON_PRINCIPAL_ID
-from hermes_state_runtime import admit_session_input, claim_session_input, list_session_admissions
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from tests.fixtures.storage_read import transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.waiting import async_wait_until
 
 
@@ -40,7 +42,7 @@ def _runner(tmp_path, monkeypatch, executed):
         execution_result.get()['result'] = {'final_response': 'ACK_' + event.text, 'completed': True, 'messages': []}
         return 'ACK_' + event.text
 
-    runner = SimpleNamespace(_session_db=store._db, session_store=store, _draining=False,
+    runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
                              _handle_message=answer, _adapter_for_source=lambda source: None)
     return store, runner
 
@@ -49,9 +51,9 @@ async def _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head):
     """Owner 1 admits a head (via ``admit_head``) and a person's follower, claims the head, dies.
     Owner 2 starts on the same store. Returns (store, owner2, head_id, follower_id)."""
     store, runner = _runner(tmp_path, monkeypatch, executed)
-    db = store._db
+    db = store.persistence
     source = SessionSource(platform=Platform.TELEGRAM, chat_id='gw10')
-    db.create_session('s', source='telegram')
+    seed_session(db, 's', 'telegram')
     first = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
     first.sessions['s'] = LiveSession(source, 's')
     ref = SessionRef('p', 's')
@@ -59,35 +61,36 @@ async def _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head):
     first._schedule = lambda ref: None
     head_id = await admit_head(first, actor, ref)
     follower = await first.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
-    claimed = claim_session_input(db, epoch=first.epoch, session_id='s')
-    assert claimed['admission_id'] == head_id
-    db.append_message('s', 'user', 'HEAD')  # the lost turn got as far as its user row
+    claimed = db.admissions.claim(epoch=first.epoch, session_id='s')
+    assert claimed.admission_id == head_id
+    seed_messages(db, 's', {'role': 'user', 'content': 'HEAD'})  # the lost turn got as far as its user row
     second = await initialize_session_authority(runner, profile_id='p', instance_id='owner-2')
     second.sessions['s'] = LiveSession(source, 's')
     return store, second, head_id, follower.admission_id
 
 
 async def _automation_head(authority, _actor, _ref):
-    row = admit_session_input(authority.db, epoch=authority.epoch, principal_id='automation:agent:main:telegram:dm:gw10',
-                              session_id='s', request_id='completion-1',
-                              payload={'text': 'HEAD', 'local_automation_v1': {'identity': 'proc-1', 'owner': 's'}})
-    return row['admission_id']
+    row, _created = authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id='automation:agent:main:telegram:dm:gw10', session_id='s',
+        request_id='completion-1', payload={'text': 'HEAD', 'local_automation_v1': {'identity': 'proc-1', 'owner': 's'}})
+    return row.admission_id
 
 
 async def _cron_head(authority, _actor, _ref):
-    row = admit_session_input(authority.db, epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID,
-                              session_id='s', request_id='cron:job:exec-1', payload={'text': 'HEAD'})
-    return row['admission_id']
+    row, _created = authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id=CRON_PRINCIPAL_ID, session_id='s', request_id='cron:job:exec-1',
+        payload={'text': 'HEAD'})
+    return row.admission_id
 
 
 async def _webhook_head(authority, _actor, _ref):
     # A webhook delivery: a messaging principal and a native envelope carrying its delivery
     # destination, no automation block. The provider already got its 202; nobody can resend it.
-    row = admit_session_input(authority.db, epoch=authority.epoch, principal_id='messaging:[null,"webhook","r",null,null]',
-                              session_id='s', request_id='delivery-1', payload={'text': 'HEAD', 'native_text_v1': {
-                                  'event': {'message_id': 'delivery-1'}, 'webhook_delivery': {'deliver': 'log'},
-                                  'webhook_route': 'digest'}})
-    return row['admission_id']
+    row, _created = authority.persistence.admissions.admit(
+        epoch=authority.epoch, principal_id='messaging:[null,"webhook","r",null,null]', session_id='s',
+        request_id='delivery-1', payload={'text': 'HEAD', 'native_text_v1': {
+            'event': {'message_id': 'delivery-1'}, 'webhook_delivery': {'deliver': 'log'}, 'webhook_route': 'digest'}})
+    return row.admission_id
 
 
 async def _person_head(authority, actor, ref):
@@ -96,27 +99,28 @@ async def _person_head(authority, actor, ref):
 
 
 def _statuses(db):
-    return {r['admission_id']: (r['status'], r['outcome'])
-            for r in list_session_admissions(db, session_id='s', pending_only=False)}
+    return {r.admission_id: (r.status, r.outcome) for r in db.admissions.list(session_id='s', pending_only=False)}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('admit_head', [_automation_head, _cron_head, _webhook_head],
                          ids=['local_automation_v1', 'cron', 'webhook_delivery'])
-async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, admit_head):
+async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path, monkeypatch, caplog, admit_head):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, admit_head)
     try:
+        assert 'unknown_execution' not in caplog.text  # settled, so no lost-turn barrier to warn about
         # The restart settled the lost automation turn: terminal/interrupted, never `unknown`.
-        assert _statuses(authority.db)[head_id] == ('terminal', 'interrupted')
+        assert _statuses(authority.persistence)[head_id] == ('terminal', 'interrupted')
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']
         await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
         # The follower ran exactly once; the automation input was never replayed.
         assert executed == ['FOLLOWER']
-        assert _statuses(authority.db)[follower_id] == ('terminal', 'completed')
+        assert _statuses(authority.persistence)[follower_id] == ('terminal', 'completed')
         # A Hermes notice in the transcript says the automated delivery was interrupted.
-        messages = authority.db.get_messages('s')
+        messages = transcript_rows(authority.persistence, 's')
         notices = [m for m in messages if m.get('display_kind') == 'failed_turn']
         assert notices and 'automat' in notices[0]['content'].lower(), messages
     finally:
@@ -124,16 +128,21 @@ async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch):
+async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch, caplog):
     executed = []
-    store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
+    with caplog.at_level(logging.WARNING):
+        store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
     try:
-        assert _statuses(authority.db)[head_id] == ('unknown', None)
+        # Boot names the barrier even before any route or adapter recovers to send a pause notice.
+        warnings = [r.getMessage() for r in caplog.records if 'unknown_execution' in r.getMessage()]
+        assert len(warnings) == 1 and f'Session s admission {head_id}' in warnings[0], caplog.text
+        assert '/discard' in warnings[0] and 'not replayed' in warnings[0] and 'HEAD' not in warnings[0]
+        assert _statuses(authority.persistence)[head_id] == ('unknown', None)
         authority._schedule(SessionRef('p', 's'))
         live = authority.sessions['s']
         await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain paused')
         assert executed == []
-        assert _statuses(authority.db)[follower_id] == ('queued', None)
+        assert _statuses(authority.persistence)[follower_id] == ('queued', None)
     finally:
         store.close_all_db_handles()
 
@@ -144,9 +153,9 @@ async def test_automation_fenced_unknown_in_this_owner_settles_on_the_drain(tmp_
     commits that verdict without a restart) settles on the next claim instead of pausing."""
     executed = []
     store, runner = _runner(tmp_path, monkeypatch, executed)
-    db = store._db
+    db = store.persistence
     source = SessionSource(platform=Platform.TELEGRAM, chat_id='gw10')
-    db.create_session('s', source='telegram')
+    seed_session(db, 's', 'telegram')
     authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
     authority.sessions['s'] = LiveSession(source, 's')
     ref = SessionRef('p', 's')
@@ -154,10 +163,10 @@ async def test_automation_fenced_unknown_in_this_owner_settles_on_the_drain(tmp_
     authority._schedule = lambda ref: None
     head_id = await _automation_head(authority, actor, ref)
     follower = await authority.submit(actor, Submission('follower', ref, {'text': 'FOLLOWER'}, 'queue'))
-    claimed = claim_session_input(db, epoch=authority.epoch, session_id='s')
-    assert claimed['admission_id'] == head_id
+    claimed = db.admissions.claim(epoch=authority.epoch, session_id='s')
+    assert claimed.admission_id == head_id
     # The managed-worker verdict: the claimed row is committed ``unknown`` under this same epoch.
-    db._execute_write(lambda c: c.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (head_id,)))
+    assert db.admissions.mark_unknown(epoch=authority.epoch, admission_id=head_id, generation=claimed.generation) == 'unknown'
     try:
         del authority._schedule
         authority._schedule(ref)
@@ -168,7 +177,7 @@ async def test_automation_fenced_unknown_in_this_owner_settles_on_the_drain(tmp_
         assert statuses[head_id] == ('terminal', 'interrupted')
         assert statuses[follower.admission_id] == ('terminal', 'completed')
         # Nothing restarted on this path: the notice must not claim a restart (review #141357).
-        notices = [m['content'] for m in db.get_messages('s') if m.get('display_kind') == 'failed_turn']
+        notices = [m['content'] for m in transcript_rows(db, 's') if m.get('display_kind') == 'failed_turn']
         assert notices and all('restart' not in n.lower() for n in notices), notices
     finally:
         store.close_all_db_handles()
@@ -190,7 +199,7 @@ async def test_messaging_pause_notice_names_discard_and_discard_resumes_the_fifo
         live = authority.sessions['s']
         await async_wait_until(lambda: live.task is not None and live.task.done(), what='drain finished')
         assert executed == ['FOLLOWER']
-        assert _statuses(authority.db)[head_id] == ('terminal', 'interrupted')
+        assert _statuses(authority.persistence)[head_id] == ('terminal', 'interrupted')
         assert 'nothing' in (await discard_lost_turns(authority, 's')).lower()
     finally:
         store.close_all_db_handles()
@@ -201,28 +210,28 @@ async def test_captured_completed_automation_result_gets_no_restart_notice(tmp_p
     """Review #141357 F6: an automation turn fenced ``unknown`` only because its settlement write
     failed, while this owner holds its completed result, commits that result as completed. Its
     transcript must not also claim the turn was interrupted by a restart."""
+    from gateway.session_persistence import authority_persistence
     from gateway.session_results import admission_result
     from gateway.session_settlement_recovery import recover_failed_settlement
     from gateway.session_unattended_unknown import settle_unattended_unknown
     store, runner = _runner(tmp_path, monkeypatch, [])
-    db = store._db
-    db.create_session('s', source='telegram')
+    db = store.persistence
+    seed_session(db, 's', 'telegram')
     authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
     authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gw10'), 's')
     authority._schedule = lambda ref: None
     try:
-        admit_session_input(db, epoch=authority.epoch, principal_id='automation:probe', session_id='s',
+        db.admissions.admit(epoch=authority.epoch, principal_id='automation:probe', session_id='s',
                             request_id='done', payload={'text': 'done'})
-        row = claim_session_input(db, epoch=authority.epoch, session_id='s')
-        db.append_message('s', 'user', 'done')
-        db.append_message('s', 'assistant', 'REAL_FINISHED_ANSWER')
+        row = admission_row(db.admissions.claim(epoch=authority.epoch, session_id='s'))
+        seed_messages(db, 's', {'role': 'user', 'content': 'done'}, {'role': 'assistant', 'content': 'REAL_FINISHED_ANSWER'})
         authority.pending_results[row['admission_id']] = {'result': {
             'final_response': 'REAL_FINISHED_ANSWER', 'completed': True, 'messages': []}, 'usage': {}}
         await recover_failed_settlement(authority, row)
         assert await settle_unattended_unknown(authority, SessionRef('p', 's'))
         assert _statuses(db)[row['admission_id']] == ('terminal', 'completed')
-        assert admission_result(db, row['admission_id'])['result']['final_response'] == 'REAL_FINISHED_ANSWER'
-        assert not [m for m in db.get_messages('s') if m.get('display_kind') == 'failed_turn']
+        assert admission_result(authority_persistence(authority), row['admission_id'])['result']['final_response'] == 'REAL_FINISHED_ANSWER'
+        assert not [m for m in transcript_rows(db, 's') if m.get('display_kind') == 'failed_turn']
     finally:
         store.close_all_db_handles()
 
@@ -235,8 +244,8 @@ async def test_lost_automation_worker_settles_on_its_own_exit_and_runs_the_queue
     from gateway.session_managed_worker import ManagedExecutionUnknown
     from gateway.session_settlement_recovery import recover_failed_settlement
     store, runner = _runner(tmp_path, monkeypatch, [])
-    db = store._db
-    db.create_session('s', source='telegram')
+    db = store.persistence
+    seed_session(db, 's', 'telegram')
     authority = await initialize_session_authority(runner, profile_id='p', instance_id='owner-1')
     authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='gw10'), 's')
     ref = SessionRef('p', 's')

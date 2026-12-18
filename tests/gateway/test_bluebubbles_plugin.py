@@ -1,6 +1,7 @@
 """Tests for the BlueBubbles iMessage gateway adapter."""
 import asyncio
 import json
+import logging
 from unittest.mock import AsyncMock
 
 import httpx
@@ -23,7 +24,9 @@ def _make_adapter(monkeypatch, **extra):
             **extra,
         },
     )
-    return BlueBubblesAdapter(cfg)
+    adapter = BlueBubblesAdapter(cfg)
+    adapter.set_authorization_check(lambda *args, **kwargs: True)  # the runner wires one at startup
+    return adapter
 
 
 class TestBlueBubblesConfigLoading:
@@ -71,8 +74,11 @@ class TestBlueBubblesHelpers:
 
 
 class _FakeBlueBubblesRequest:
-    def __init__(self, payload, password="secret"):
-        self.query = {"password": password}
+    def __init__(self, payload, password=None):
+        from plugins.platforms.bluebubbles.adapter import _webhook_token_for
+
+        # Default: the callback token registered for the "secret" server password in _make_adapter.
+        self.query = {"password": _webhook_token_for("secret") if password is None else password}
         self.headers = {}
         self._body = json.dumps(payload).encode("utf-8")
 
@@ -269,6 +275,25 @@ class TestBlueBubblesAttachmentDownload:
             adapter._download_attachment("att-guid-123", att_meta)
         )
         assert result == "/tmp/test_image.png"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("guid, expected_path", [
+        (".", None), ("..", None),
+        ("../x", "/api/v1/attachment/..%2Fx/download"),
+        ("at.0.ABC", "/api/v1/attachment/at.0.ABC/download"),
+    ])
+    async def test_guid_cannot_leave_attachment_endpoint(self, monkeypatch, guid, expected_path):
+        """A webhook guid stays one segment under /api/v1/attachment/ (CodeQL #2494)."""
+        adapter = _make_adapter(monkeypatch)
+        seen = []
+
+        def answer(request):
+            seen.append(request.url.raw_path.decode().split("?")[0])
+            return httpx.Response(404)
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._download_attachment(guid, {}) is None
+        await adapter.client.aclose()
+        assert seen == ([expected_path] if expected_path else [])
 
 
 class TestBlueBubblesAttachmentSend:
@@ -546,6 +571,236 @@ class TestBlueBubblesTimeoutErrorNormalization:
 
 
 
+class TestBlueBubblesErrorTextNeverCarriesThePassword:
+    """Every REST URL carries ``?password=``; httpx's HTTPStatusError text embeds it (#146420)."""
+
+    @staticmethod
+    def _status_error(url):
+        response = httpx.Response(401, request=httpx.Request("GET", url))
+        return httpx.HTTPStatusError(f"Client error '401 Unauthorized' for url '{url}'",
+                                     request=response.request, response=response)
+
+    @pytest.mark.asyncio
+    async def test_connect_failure_log_masks_password(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch)
+
+        async def failing_get(path):
+            raise self._status_error(adapter._api_url(path))
+        monkeypatch.setattr(adapter, "_api_get", failing_get)
+
+        with caplog.at_level(logging.DEBUG, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter.connect() is False
+        assert "/api/v1/ping?password=***" in caplog.text
+        assert "password=secret" not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_send_failure_result_masks_password(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+
+        async def fake_resolve(chat_id):
+            return "iMessage;+;chat-123"
+        monkeypatch.setattr(adapter, "_resolve_chat_guid", fake_resolve)
+
+        async def failing_post(path, payload):
+            raise self._status_error(adapter._api_url(path))
+        monkeypatch.setattr(adapter, "_api_post", failing_post)
+
+        result = await adapter.send("chat-1", "hello")
+        assert not result.success
+        assert "401 Unauthorized" in result.error
+        assert "password=secret" not in result.error
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["register", "unregister", "upload", "download"])
+    async def test_every_rest_failure_masks_password(self, monkeypatch, caplog, tmp_path, path):
+        """Real httpx 401s (MockTransport) through each remaining REST path's log line or SendResult."""
+        adapter = _make_adapter(monkeypatch)
+        listed = [{"id": 7, "url": adapter._webhook_register_url}] if path == "unregister" else []
+
+        def answer(request):
+            if request.method == "GET" and request.url.path == "/api/v1/webhook":
+                return httpx.Response(200, json={"data": listed})
+            return httpx.Response(401)
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        attachment = tmp_path / "a.txt"
+        attachment.write_bytes(b"x")
+        calls = {
+            "register": adapter._register_webhook,
+            "unregister": adapter._unregister_webhook,
+            "upload": lambda: adapter._send_attachment("iMessage;-;chat-1", str(attachment)),
+            "download": lambda: adapter._download_attachment("att-1", {}),
+        }
+        with caplog.at_level(logging.DEBUG, logger="plugins.platforms.bluebubbles.adapter"):
+            result = await calls[path]()
+        await adapter.client.aclose()
+        text = caplog.text + str(getattr(result, "error", ""))
+        assert "401 Unauthorized" in text
+        assert "password=secret" not in text
+
+
+
+
+class TestBlueBubblesCallbackCredential:
+    """The registered callback URL never carries the server password, and only its token authenticates."""
+
+    @staticmethod
+    def _client(listed, requests):
+        def answer(request):
+            requests.append(request)
+            if request.method == "GET" and request.url.path == "/api/v1/webhook":
+                return httpx.Response(200, json={"data": listed})
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+    @staticmethod
+    def _registered(requests):
+        return [json.loads(r.content)["url"] for r in requests
+                if r.method == "POST" and r.url.path == "/api/v1/webhook"]
+
+    @pytest.mark.asyncio
+    async def test_registered_url_token_authenticates_but_server_password_does_not(self, monkeypatch):
+        from urllib.parse import parse_qs, urlsplit
+        adapter = _make_adapter(monkeypatch, webhook_host="192.0.2.20", send_read_receipts=False)
+        requests = []
+        adapter.client = self._client([], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url.startswith("http://192.0.2.20:8645/bluebubbles-webhook?password=")
+        import hashlib, hmac
+        token = parse_qs(urlsplit(url).query)["password"][0]
+        assert token == hmac.new(b"secret", b"bluebubbles-webhook", hashlib.sha256).hexdigest()
+
+        handled = []
+
+        async def fake_handle_message(event):
+            handled.append(event)
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        event = {"type": "new-message", "data": {"guid": "m-1", "text": "hi", "isFromMe": False,
+                                                    "handle": {"address": "+155****0100"},
+                                                    "chats": [{"guid": "iMessage;-;+155****0100"}]}}
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password="secret"))).status == 401
+        assert (await adapter._handle_webhook(_FakeBlueBubblesRequest(event, password=token))).status == 200
+        await asyncio.sleep(0)
+        assert len(handled) == 1
+
+    @pytest.mark.asyncio
+    async def test_connect_removes_registrations_carrying_the_server_password(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        requests = []
+        adapter.client = self._client([
+            {"id": 1, "url": "http://localhost:8645/bluebubbles-webhook?password=secret"},
+            {"id": 2, "url": "http://old-host:9000/hook?password=secret"},
+            {"id": 3, "url": "http://other:9999/hook?password=unrelated"},
+            {"id": 4, "url": adapter._webhook_register_url},
+        ], requests)
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert sorted(r.url.path for r in requests if r.method == "DELETE") == [
+            "/api/v1/webhook/1", "/api/v1/webhook/2"]
+        assert self._registered(requests) == []  # id 4 already carries the token: reused
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reuse", [True, False])
+    async def test_recovered_listing_drives_cleanup_and_reuse(self, monkeypatch, reuse):
+        adapter = _make_adapter(monkeypatch)
+        listed = [{"id": 1, "url": "http://old/hook?password=secret"}]
+        if reuse:
+            listed.append({"id": 2, "url": adapter._webhook_register_url})
+        calls = []
+
+        def answer(request):
+            calls.append((request.method, request.url.path))
+            if len(calls) == 1:
+                return httpx.Response(503)
+            return httpx.Response(200, json={"status": 200, "data": listed})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        expected = [("GET", "/api/v1/webhook")] * 2 + [("DELETE", "/api/v1/webhook/1")]
+        if not reuse:
+            expected.append(("POST", "/api/v1/webhook"))
+        assert calls == expected
+
+    @pytest.mark.asyncio
+    async def test_unavailable_listing_warns_and_still_registers(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch)
+        calls = []
+
+        def answer(request):
+            calls.append(request.method)
+            return httpx.Response(503 if request.method == "GET" else 200, json={"status": 200})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            adapter.client = client
+            assert await adapter._register_webhook()
+        assert calls == ["GET", "GET", "POST"]
+        assert "check for stale callbacks" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_failed_removal_does_not_stop_later_ones(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        deleted = []
+
+        def answer(request):
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": [
+                    {"id": 1, "url": "http://[bad/hook?password=secret"},
+                    {"id": 2, "url": "http://a/hook?password=secret"},
+                    {"id": 3, "url": "http://b/hook?password=secret"}]})
+            if request.method == "DELETE":
+                deleted.append(request.url.path)
+                return httpx.Response(404 if request.url.path.endswith("/2") else 200)
+            return httpx.Response(200, json={"status": 200, "data": {}})
+        adapter.client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        assert deleted == ["/api/v1/webhook/2", "/api/v1/webhook/3"]
+
+    @pytest.mark.asyncio
+    async def test_advertised_url_drops_its_own_password_field(self, monkeypatch, caplog):
+        adapter = _make_adapter(monkeypatch, webhook_url="https://h.example/bb?password=secret&x=1#frag")
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.INFO, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        assert url == f"https://h.example/bb?x=1&password={adapter._webhook_secret}"
+        assert "secret" not in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("extra, warns", [
+        ({"webhook_host": "192.0.2.20"}, True),
+        ({"webhook_host": "192.0.2.20", "webhook_url": "https://hermes.example.com/bb"}, False),
+        ({"webhook_host": "127.0.0.1"}, False),
+        ({"webhook_host": "0.0.0.0", "webhook_url": "http://127.0.0.1:8645/bb"}, False),
+    ])
+    async def test_advertised_url_is_registered_and_plain_http_remote_warns(self, monkeypatch, caplog, extra, warns):
+        adapter = _make_adapter(monkeypatch, **extra)
+        requests = []
+        adapter.client = self._client([], requests)
+        with caplog.at_level(logging.WARNING, logger="plugins.platforms.bluebubbles.adapter"):
+            assert await adapter._register_webhook() is True
+        await adapter.client.aclose()
+        [url] = self._registered(requests)
+        if "webhook_url" in extra:
+            assert url.startswith(extra["webhook_url"] + "?password=")
+        assert ("plain http" in caplog.text) is warns
+        assert "secret" not in url and "secret" not in caplog.text
+
+    def test_webhook_url_env_reaches_the_adapter(self, monkeypatch):
+        from gateway.config import GatewayConfig
+        from plugins.platforms.bluebubbles.gateway_env import ENV_OVERRIDES
+        monkeypatch.setenv("BLUEBUBBLES_SERVER_URL", "http://localhost:1234")
+        monkeypatch.setenv("BLUEBUBBLES_PASSWORD", "secret")
+        monkeypatch.setenv("BLUEBUBBLES_WEBHOOK_URL", " https://hermes.example.com/bb ")
+        config = GatewayConfig()
+        for step in ENV_OVERRIDES:
+            step(config)
+        assert config.platforms[Platform.BLUEBUBBLES].extra["webhook_url"] == "https://hermes.example.com/bb"
+
 
 class TestBlueBubblesGateBeforeDownload:
     """The require_mention gate must run BEFORE attachments are downloaded (review follow-up)."""
@@ -585,6 +840,31 @@ class TestBlueBubblesGateBeforeDownload:
         assert len(handled) == handled_count
 
 
+class TestBlueBubblesWebhookPassword:
+    @pytest.mark.asyncio
+    async def test_whitespace_only_password_is_unset_and_never_matches(self, monkeypatch):
+        """A blank password must fail closed, not authenticate a webhook that sends the same blanks."""
+        monkeypatch.setenv("BLUEBUBBLES_PASSWORD", "   ")
+        from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+        adapter = BlueBubblesAdapter(PlatformConfig(enabled=True, extra={"server_url": "http://localhost:1234"}))
+        handled = []
+
+        async def fake_handle_message(event):
+            handled.append(event)
+
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        response = await adapter._handle_webhook(_FakeBlueBubblesRequest({
+            "type": "new-message",
+            "data": {"guid": "msg-ws", "text": "hello", "handle": {"address": "+15555550100"},
+                     "isFromMe": False, "chats": [{"guid": "iMessage;-;+15555550100"}]},
+        }, password="   "))
+        await asyncio.sleep(0)
+
+        assert not adapter.password
+        assert response.status == 401
+        assert handled == []
+
+
 class TestBlueBubblesPluginRegistration:
     def test_register_declares_platform_entry_hooks(self):
         """Plugin shape: the former core wiring (_BUILTIN_ADAPTERS row, _send_bluebubbles,
@@ -614,8 +894,8 @@ class TestBlueBubblesPluginRegistration:
         assert "BLUEBUBBLES_SERVER_URL/BLUEBUBBLES_PASSWORD" in captured["install_hint"]
 
     def test_core_wiring_removed(self):
-        import tools.send_message_senders as senders
-        import tools.send_message_tool as smt
+        from gateway.outbound import senders
+        import gateway.outbound.send as smt
         from gateway.run import _BUILTIN_ADAPTERS
         from hermes_cli import gateway_setup_wizard as wiz
 
@@ -625,3 +905,63 @@ class TestBlueBubblesPluginRegistration:
         assert policy is None or not policy.text_direct
         assert not hasattr(senders, "_send_bluebubbles")
         assert all(p["key"] != "bluebubbles" for p in wiz._PLATFORMS)
+
+
+class TestBlueBubblesAttachmentAuthorization:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verdict", [False, None])
+    async def test_attachment_from_unauthorized_sender_is_not_downloaded(self, monkeypatch, verdict):
+        adapter = _make_adapter(monkeypatch, send_read_receipts=False)
+        adapter.set_authorization_check(None if verdict is None else (lambda *args, **kwargs: verdict))
+        handled = []
+
+        async def fake_handle_message(event):
+            handled.append(event)
+
+        download = AsyncMock(return_value="/tmp/cached.jpg")
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        monkeypatch.setattr(adapter, "_download_attachment", download)
+        response = await adapter._handle_webhook(_FakeBlueBubblesRequest({
+            "type": "new-message",
+            "data": {
+                "guid": "msg-att-stranger",
+                "text": "",
+                "handle": {"address": "+155****0199"},
+                "isFromMe": False,
+                "chats": [{"guid": "iMessage;-;+155****0199"}],
+                "attachments": [{"guid": "att-1", "mimeType": "image/jpeg"}],
+            },
+        }))
+        await asyncio.sleep(0)
+
+        assert response.status == 200
+        download.assert_not_awaited()
+        assert [e.media_urls for e in handled] == [[]]  # still dispatched so the runner can deny/pair
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verdict", [False, None, True])
+    async def test_read_receipt_only_for_authorized_senders(self, monkeypatch, verdict):
+        adapter = _make_adapter(monkeypatch, send_read_receipts=True)
+        adapter.set_authorization_check(None if verdict is None else (lambda *args, **kwargs: verdict))
+        mark_read = AsyncMock()
+
+        async def fake_handle_message(event):
+            pass
+
+        monkeypatch.setattr(adapter, "handle_message", fake_handle_message)
+        monkeypatch.setattr(adapter, "mark_read", mark_read)
+        response = await adapter._handle_webhook(_FakeBlueBubblesRequest({
+            "type": "new-message",
+            "data": {
+                "guid": "msg-rr",
+                "text": "hello",
+                "handle": {"address": "+155****0199"},
+                "isFromMe": False,
+                "chats": [{"guid": "iMessage;-;+155****0199"}],
+            },
+        }))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        assert response.status == 200
+        assert mark_read.await_count == (1 if verdict is True else 0)

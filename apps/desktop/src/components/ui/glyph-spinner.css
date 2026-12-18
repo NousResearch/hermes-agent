@@ -30,11 +30,19 @@
      box, and the keyframe travel all derive from this, so they cannot drift
      apart. `em` resolves against the element it is used on, and font-size is
      uniform across this subtree — nothing below .glyph-spinner declares one —
-     so the strip's `em` and the frame's `em` are the same length. */
-  --glyph-spinner-frame-height: 1em;
+     so the strip's `em` and the frame's `em` are the same length.
+
+     The box is taller than the em the braille glyph nominally occupies. Braille
+     comes from a system fallback face whose ink is ~1.33em tall (e.g. at 12px:
+     12px ascent + 4px descent), so a 1em clip window cut the lower dots off —
+     differently in the 16px run-summary cell and the 14px tool-row cell. The
+     negative block margins give the taller window back its original 1em layout
+     footprint, so every caller's cell math is unchanged. */
+  --glyph-spinner-frame-height: 1.5em;
 
   display: block;
-  height: var(--glyph-spinner-frame-height, 1em);
+  height: var(--glyph-spinner-frame-height, 1.5em);
+  margin-block: -0.25em;
   overflow: hidden;
   line-height: 1;
 }
@@ -81,19 +89,23 @@
 }
 
 .glyph-spinner__frame {
-  display: block;
-  height: var(--glyph-spinner-frame-height, 1em);
+  display: flex;
+  height: var(--glyph-spinner-frame-height, 1.5em);
+  align-items: center;
+  justify-content: center;
   /* Clip each frame to its own box. Braille (U+2800..U+28FF) renders from a
      system fallback face — JetBrains Mono has no glyphs in that block — and
-     fallback metrics are not guaranteed to fit the 1em box, so ink from the
-     neighbouring frames could otherwise bleed into the viewport. */
+     fallback metrics are not guaranteed to fit the em box, so ink from the
+     neighbouring frames could otherwise bleed into the viewport. The frame is
+     1.5em tall and its glyph is vertically centred, so the fallback face's
+     ~1.33em of ink fits with room to spare instead of being cut in half. */
   overflow: hidden;
   line-height: 1;
 }
 
 /* Parked, for either of two reasons: the pane is a kept-alive but inactive tab
    (usePaneVisible), or the caller passed `paused` to hold the spinner still
-   while it stays mounted through a fade-out (ChatSwapOverlay). Hidden panes
+   while it stays mounted through a fade-out. Hidden panes
    normally get `content-visibility: hidden`, which already stops animations in
    the skipped subtree, but that containment has a runtime kill switch and
    older pane layers only set `visibility: hidden` — which does NOT stop an
@@ -118,6 +130,6 @@
   }
 
   to {
-    transform: translateY(calc(var(--glyph-spinner-frames, 10) * -1 * var(--glyph-spinner-frame-height, 1em)));
+    transform: translateY(calc(var(--glyph-spinner-frames, 10) * -1 * var(--glyph-spinner-frame-height, 1.5em)));
   }
 }

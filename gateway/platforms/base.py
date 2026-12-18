@@ -3841,8 +3841,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _handle_message_while_active(self, event: MessageEvent, session_key: str) -> None:
         """Route a message that arrived while ``session_key`` is busy: bypass
         commands / clarify replies dispatch inline, everything else is queued."""
-        # The shared runtime's durable FIFO replaces the adapter's busy-message slot.
-        if self._shared_runtime_owns_input(event):
+        # Shared-runtime FIFO, except internal wakes: the dispatch observer re-enters unguarded.
+        if self._shared_runtime_owns_input(event) and not event.internal:
             from gateway.session_ingress_burst import dispatch_busy_burst
             await dispatch_busy_burst(self, event, session_key)  # main's photo/text burst merge
             return

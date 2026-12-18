@@ -2323,6 +2323,10 @@ def _rejects_stream_options(exc: BaseException) -> bool:
         k in body for k in ("extra", "not supported", "unrecognized", "unexpected", "unknown"))
 
 
+def _has_usage_counts(usage: Any) -> bool:  # explicit counts, zero included; a parsed ``{}`` is not a snapshot
+    return all(type(n) is int and n >= 0 for n in (getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)))
+
+
 def _wait_stream_retry_backoff(agent, delay: float, cancelled=None) -> None:
     """Sleep ``delay`` seconds in 0.1s steps, returning early as soon as the agent
     is interrupted or ``cancelled()`` reports the request cancelled (so /stop or a
@@ -2650,11 +2654,7 @@ class _StreamingCall(StreamingWaitMonitor):
         """Worker side: queue a completed metered attempt for the OWNER thread to book. Never
         touches the ledger itself; after ``run()`` closed the ledger a late worker's receipt is
         dropped rather than mutating a later turn."""
-        try:
-            counts = (trailer.usage.prompt_tokens, trailer.usage.completion_tokens)
-        except AttributeError:
-            return
-        if self._request_route[1] == "moa" or not all(type(n) is int and n >= 0 for n in counts):
+        if self._request_route[1] == "moa" or not _has_usage_counts(getattr(trailer, "usage", None)):
             return
         duration = time.time() - float((self.clients.diag or {}).get("started_at") or time.time())
         with self._receipt_lock:
@@ -3052,7 +3052,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 _diag, chunk, model_name, response_id, upstream_provider)
             if not chunk.choices:
                 usage, finish_reason = self._take_choiceless_chunk(_diag, chunk, finish_reason, stream_attempt_id)
-                usage_obj = usage or usage_obj
+                usage_obj = usage if usage and (usage_obj is None or _has_usage_counts(usage)) else usage_obj  # {} never replaces counts
                 continue
 
             choice = chunk.choices[0]
@@ -3061,7 +3061,7 @@ class _StreamingCall(StreamingWaitMonitor):
             # guard can swallow a merged finish chunk (vLLM standalone ':' tokens).
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
-            if hasattr(chunk, "usage") and chunk.usage:
+            if getattr(chunk, "usage", None) and (usage_obj is None or _has_usage_counts(chunk.usage)):
                 usage_obj = chunk.usage
                 self._refresh_held_receipt(stream_attempt_id, chunk)
 

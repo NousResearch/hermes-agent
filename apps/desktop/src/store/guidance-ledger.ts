@@ -23,14 +23,17 @@ import { Codecs, persistentAtom } from '@/lib/persisted'
  *    is the backend's, never a mark here;
  *  - the check-in ("How's Hermes going so far?") is `answered` or `dismissed` (then the tray offers
  *    it); with no mark it is due once two chats have had a task finish;
- *  - the developer-view offer is `accepted` or `declined`; with no mark it may be offered. */
+ *  - the developer-view offer is `accepted` or `declined`; with no mark it may be offered;
+ *  - the specialist offer after a first result is `taken` or `declined`; with no mark it may be
+ *    offered (store/specialist-offer.ts). */
 const TOPIC_MARKS = {
   renameSplash: ['not_applicable', 'seen'],
   firstTimeSplash: ['not_applicable', 'seen'],
   starterIdeas: ['hidden', 'wanted'],
   usageStatsOffer: ['cleared', 'deferred'],
   checkIn: ['answered', 'dismissed'],
-  developerViewOffer: ['accepted', 'declined']
+  developerViewOffer: ['accepted', 'declined'],
+  specialistOffer: ['declined', 'taken']
 } as const
 
 export type GuidanceTopic = keyof typeof TOPIC_MARKS

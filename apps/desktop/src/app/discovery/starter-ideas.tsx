@@ -8,6 +8,7 @@ import type { ComposerTarget } from '../chat/composer/focus'
 
 import { CheckIn } from './check-in'
 import { useFirstTimeCopy } from './first-time-copy'
+import { SpecialistOffer } from './specialist-offer'
 
 interface LandingProps {
   /** The composer the greeting's check-in is sent through, as if typed there. */
@@ -54,6 +55,7 @@ export function LandingGreeting({ target }: LandingProps) {
         <h1 className="discovery-welcome-title">{heading.title}</h1>
         <p className="discovery-landing-subtitle">{heading.line}</p>
       </div>
+      {moment !== 'first' && <SpecialistOffer target={target} />}
     </div>
   )
 }

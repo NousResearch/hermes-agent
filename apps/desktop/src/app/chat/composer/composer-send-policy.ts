@@ -87,13 +87,7 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
     return 'submit'
   }
 
-  const owner = composerEnterPressOwner({
-    doubleTap: isComposerDoubleTap(now, input.lastEnterAt, prefs.doubleEnterMs),
-    pausedEnough: prefs.sendOnPause && input.typedAt > 0 && now - input.typedAt > prefs.typingIdleMs,
-    sendOnDoubleTap: prefs.sendOnDoubleTap,
-    sendOnHold: prefs.sendOnHold,
-    sendOnPause: prefs.sendOnPause
-  })
+  const owner = pressSendOwner(input)
 
   // Named so the caller can put the send through the grace window the user
   // picked for that gesture (send_grace_for).
@@ -109,6 +103,26 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
   }
 
   return prefs.enterNewline ? 'newline' : 'nothing'
+}
+
+
+/** Which send gesture, if any, owns this press.
+ *
+ * A press that breaks the line is doing real work: two of them are two lines,
+ * never an accidental send. Double tap only counts while a bare Enter would do
+ * nothing at all (`enter_newline` off).
+ */
+function pressSendOwner(input: ComposerPressInput) {
+  const { now, prefs } = input
+  const doubleTapSends = prefs.sendOnDoubleTap && !prefs.enterNewline
+
+  return composerEnterPressOwner({
+    doubleTap: doubleTapSends && isComposerDoubleTap(now, input.lastEnterAt, prefs.doubleEnterMs),
+    pausedEnough: prefs.sendOnPause && input.typedAt > 0 && now - input.typedAt > prefs.typingIdleMs,
+    sendOnDoubleTap: doubleTapSends,
+    sendOnHold: prefs.sendOnHold,
+    sendOnPause: prefs.sendOnPause
+  })
 }
 
 export interface PressFacts {

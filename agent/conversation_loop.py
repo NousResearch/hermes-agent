@@ -321,7 +321,7 @@ def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     return joined
 
 
-def _moa_reference_metrics_for_hook(agent: Any) -> Any:
+def _moa_reference_metrics_for_hook(agent: Any) -> list[dict[str, object]] | None:
     """Per-advisor metrics for post_api_request, or None off the MoA path (a plugin only
     sees the aggregator generation; this carries the per-slot advisor spend)."""
     client = getattr(agent, "client", None)
@@ -329,7 +329,10 @@ def _moa_reference_metrics_for_hook(agent: Any) -> Any:
     if not callable(getter):
         return None
     try:
-        return getter()
+        metrics = getter()
+        if not isinstance(metrics, list) or not all(isinstance(row, dict) for row in metrics):
+            return None
+        return metrics
     except Exception:
         return None
 

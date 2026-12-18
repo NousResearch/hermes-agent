@@ -110,6 +110,15 @@ class TestConversationLoopHelper:
         assert _moa_reference_metrics_for_hook(_Agent()) is None
 
 
+    def test_only_advisor_records_reach_hooks(self):
+        from types import SimpleNamespace
+        from agent.conversation_loop import _moa_reference_metrics_for_hook
+
+        records = [slot_metrics(_acct(), "advisor")]
+        for supplied, expected in [(records, records), (object(), None), ([object()], None)]:
+            client = SimpleNamespace(last_reference_metrics=lambda value=supplied: value)
+            assert _moa_reference_metrics_for_hook(SimpleNamespace(client=client)) == expected
+
     def test_a_raising_accessor_is_swallowed(self):
         from agent.conversation_loop import _moa_reference_metrics_for_hook
 

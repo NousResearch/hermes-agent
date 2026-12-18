@@ -2451,9 +2451,9 @@ def estimate_request_tokens_rough(
     return total
 
 
-# Keyed by ``id(tools)``; bounded, oldest-first eviction. Repeated ``str(tools)`` on
-# large schemas stalls GUI event loops under GIL pressure.
-_TOOLS_TOKENS_CACHE: dict[int, tuple[int, str, str, int]] = {}
+# Keyed by ``id(tools)``; bounded, oldest-first eviction. Entries pin the list so the id
+# cannot be recycled into a stale hit (#172852); ``str(tools)`` on big schemas stalls GUI loops.
+_TOOLS_TOKENS_CACHE: dict[int, tuple[int, str, str, int, list[dict[str, Any]]]] = {}
 _TOOLS_TOKENS_CACHE_MAX = 256
 
 
@@ -2472,7 +2472,7 @@ def _estimate_tools_tokens_rough(tools: list[dict[str, Any]]) -> int:
     key = id(tools)
     signature = (len(tools), _tool_name_for_cache(tools[0]), _tool_name_for_cache(tools[-1]))
     cached = _TOOLS_TOKENS_CACHE.get(key)
-    if cached is not None and cached[:3] == signature:
+    if cached is not None and cached[:3] == signature and cached[4] is tools:
         return cached[3]
     # Sum the major schema fields (descriptions + parameters dominate).
     total_chars = 0
@@ -2490,5 +2490,5 @@ def _estimate_tools_tokens_rough(tools: list[dict[str, Any]]) -> int:
     tokens = (total_chars + 3) // 4
     if len(_TOOLS_TOKENS_CACHE) >= _TOOLS_TOKENS_CACHE_MAX:
         _TOOLS_TOKENS_CACHE.pop(next(iter(_TOOLS_TOKENS_CACHE)), None)
-    _TOOLS_TOKENS_CACHE[key] = (*signature, tokens)
+    _TOOLS_TOKENS_CACHE[key] = (*signature, tokens, tools)
     return tokens

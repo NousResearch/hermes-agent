@@ -254,6 +254,27 @@ def apply_attempt_note(conn, task_id, pid, dead) -> None:
     dead.error_text = f"{head} [{note}]{sep}{output}"
 
 
+def _pending_worker_exit(conn, task_id) -> bool:
+    """Reserve a dead local worker's matched result for the crash sweep.
+
+    A settled admission no longer pauses reclaim. On a late tick, TTL or stale
+    recovery would then close the run before the sweep can interpret its exit.
+    Never defer a live worker or a foreign claim to a local dead-PID sweep.
+    """
+    row = conn.execute(
+        "SELECT worker_pid, worker_started_at, claim_lock FROM tasks t "
+        "WHERE id=? AND status='running' AND worker_pid IS NOT NULL AND EXISTS ("
+        "SELECT 1 FROM task_events e WHERE e.task_id=t.id AND e.run_id=t.current_run_id "
+        "AND e.kind='worker_result')", (task_id,)).fetchone()
+    if row is None or not _host_local_lock(row['claim_lock']):
+        return False
+    code = managed_run_exit_code(conn, task_id, row['worker_pid'], row['claim_lock'])
+    if type(code) is not int:
+        return False
+    from hermes_cli.kanban_db_dispatch import _worker_alive
+    return not _worker_alive(row['worker_pid'], row['worker_started_at'])
+
+
 def owner_reclaim_blocked(conn, task_id, *, crash_sweep=False) -> bool:
     """True when a reclaim path must leave this task alone.
 
@@ -265,6 +286,8 @@ def owner_reclaim_blocked(conn, task_id, *, crash_sweep=False) -> bool:
     the shape that used to be unreclaimable forever, because ``bound_interpreter_gone`` was the
     only override and it needs the ``worker_bound`` event that run never wrote.
     """
+    if not crash_sweep and _pending_worker_exit(conn, task_id):
+        return True
     if not owner_reclaim_paused(conn, task_id):
         return False
     if crash_sweep and bound_interpreter_gone(conn, task_id):

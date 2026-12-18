@@ -870,10 +870,10 @@ def _schema_limits() -> str:
     cfg = _load_config()
     timeout = cfg.get("timeout", DEFAULT_TIMEOUT)
     calls = cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
-    duration = f"{timeout}-second" if type(timeout) is int else "configured"
-    if timeout == DEFAULT_TIMEOUT:
+    duration = f"{timeout}-second" if type(timeout) is int and timeout > 0 else "configured"
+    if type(timeout) is int and timeout == DEFAULT_TIMEOUT:
         duration = "5-minute"
-    maximum = f"max {calls} tool calls" if type(calls) is int else "configured tool limit"
+    maximum = f"max {calls} tool calls" if type(calls) is int and calls > 0 else "configured tool limit"
     return f"Limits: {duration} timeout, {maximum} per call. "
 
 

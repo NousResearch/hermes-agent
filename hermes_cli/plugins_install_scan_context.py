@@ -395,8 +395,9 @@ def is_regex_alternation_token(finding: Finding, line: str) -> bool:
 # ── (5b) ``sudo`` in advisory text or a safety disclaimer ─────────────────────────────────────
 # ``sudo_usage`` fires on the bare word. Two shapes are not privilege escalation: (a) an advisory
 # INSTALL/ADMIN HINT the plugin prints/returns — ``return "sudo apt install pass"``, ``"sudo snap
-# install bw"``, ``f"sudo systemctl restart …"`` — ``sudo`` immediately followed by a package manager
-# or admin tool (apt/snap/dnf/systemctl/…) or a ``sudo`` option, inside a string literal on a line
+# install bw"``, ``f"sudo systemctl restart …"``, a permission-repair remedy in an error message
+# (``f'run: sudo chown -R "$(id -un)" "{path}"'``) — ``sudo`` immediately followed by a package manager
+# or admin tool (apt/snap/dnf/systemctl/chown/…) or a ``sudo`` option, inside a string literal on a line
 # that executes nothing; and (b) a SAFETY DISCLAIMER that forbids it — ``Never ask the user for a sudo
 # password``, ``no permissions, xattrs, sudo`` — where a negation governs the word. Both land at medium
 # (a note), CODE files only. A bare command string (``"please run sudo id"``), a ``["sudo", "id"]`` args
@@ -406,6 +407,9 @@ _SUDO_TOKEN = re.compile(r"\bsudo\b(?!\.\w)")
 _SUDO_ADMIN_HINT = re.compile(
     r"\bsudo\s+(?:-[A-Za-z]+\b\s+)*(?:apt|apt-get|snap|dnf|yum|pacman|zypper|apk|brew|port|emerge"
     r"|systemctl|service|launchctl|pip[0-9]*|npm|gem|-u\b|-E\b|-H\b|-n\b)", re.IGNORECASE)
+# A permission-repair remedy (``sudo chown``/``sudo chmod``) counts as a hint only where a quote never
+# executes (Python/JS/TS): in a shell file ``sh -c "sudo chown -R root /"`` runs the quoted text.
+_SUDO_REMEDY_HINT = re.compile(r"\bsudo\s+(?:-[A-Za-z]+\b\s+)*(?:chown|chmod)\b", re.IGNORECASE)
 # ``(?:sudo\s+)?(?:git|…)`` — ``sudo`` inside a REGEX pattern string (the literal ``\s`` whitespace
 # metacharacter marks it as the plugin's OWN command-parser regex, never a real invocation).
 _SUDO_IN_REGEX = re.compile(r"\(\?:?\s*sudo\\s", re.IGNORECASE)
@@ -435,7 +439,10 @@ def is_sudo_inert(finding: Finding, line: str, rel_path: str) -> bool:
         return False
     executes = _executes(line, rel_path)
     spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]
-    admin_hint = {m.start() for m in _SUDO_ADMIN_HINT.finditer(line)}
+    hint_res = [_SUDO_ADMIN_HINT]
+    if Path(rel_path).suffix.lower() in _QUOTES_NEVER_EXECUTE_SUFFIXES:
+        hint_res.append(_SUDO_REMEDY_HINT)
+    admin_hint = {m.start() for rx in hint_res for m in rx.finditer(line)}
     in_regex = _SUDO_IN_REGEX.search(line) is not None
 
     def inert(h: re.Match[str]) -> bool:
@@ -445,6 +452,31 @@ def is_sudo_inert(finding: Finding, line: str, rel_path: str) -> bool:
         return _sudo_in_safety_clause(line, h.start())
 
     return all(inert(h) for h in hits)
+
+
+# ── (5c) ``!``` as regex lookaround syntax in a code literal ─────────────────────────────────────
+# ``inline_shell_exec`` matches the SKILL.md ``!`cmd``` DSL anywhere. In a Python/JS/TS regex,
+# ``(?<!`)`` / ``(?!`)`` is a negative lookaround on a backtick (a Markdown code-span parser:
+# ``r"(?<!`)(?P<tick>`+)(?!`)…"``), and the pattern then reads ``!`)(?P<tick>``` as a snippet. Every
+# snippet START on the line is checked, overlapping, so a real ``!`curl … | sh``` swallowed by an earlier
+# match still counts; each must open with ``(?!``/``(?<!`` inside a string/regex literal in a code file.
+# A snippet in a code literal without the lookaround (a SKILL.md body the plugin writes) and any
+# snippet in SKILL.md or other prose keep full severity.
+_INLINE_SHELL_START = re.compile(r"(?=!`[^`\s][^`\n]*`)")
+
+
+def is_regex_lookaround_backtick(finding: Finding, line: str, rel_path: str) -> bool:
+    """Every ``!```-snippet start on the line is the ``!`` of a ``(?!`` / ``(?<!`` regex lookaround
+    inside a literal, in a file where quotes never execute."""
+    if finding.pattern_id != "inline_shell_exec" or Path(rel_path).suffix.lower() not in _QUOTES_NEVER_EXECUTE_SUFFIXES:
+        return False
+    spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]
+    starts = [m.start() for m in _INLINE_SHELL_START.finditer(line)]
+
+    def lookaround(s: int) -> bool:
+        return line[:s].endswith(("(?", "(?<")) and any(a < s and s + 2 <= b for a, b in spans)
+
+    return bool(starts) and all(lookaround(s) for s in starts)
 
 
 # ── (5b2) ``env``/``printenv`` in a safety disclaimer ────────────────────────────────────────────

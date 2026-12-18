@@ -30,7 +30,8 @@ from hermes_cli.plugins_install_scan_context import (
     is_disclosed_config_note, is_doc_prose, is_env_dump_in_safety_clause, is_hex_in_char_class,
     is_inert_fixture_line, is_json_prose_value, is_locale_catalog, is_loopback_continuation,
     is_loopback_only, is_own_proc_read, is_pip_install_in_prose_literal, is_public_client_key,
-    is_quoted_injection_phrase, is_regex_alternation_token, is_repo_root_traversal,
+    is_quoted_injection_phrase, is_regex_alternation_token, is_regex_lookaround_backtick,
+    is_repo_root_traversal,
     is_self_uninstall_doc, is_sudo_inert, is_test_tree, is_trusted_installer_pipe, logical_line, prose_cap)
 from tools.skills_guard import (
     Finding, ScanResult, SUSPICIOUS_BINARY_EXTENSIONS, _determine_verdict, format_scan_report,
@@ -39,7 +40,7 @@ from tools.skills_guard import (
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
 
-PLUGIN_SCANNER_VERSION = "plugin-guard-v17"
+PLUGIN_SCANNER_VERSION = "plugin-guard-v18"
 
 # Never scanned: VCS internals, caches, vendored envs.
 EXCLUDED_DIRS = {
@@ -352,6 +353,7 @@ def _inert_context_cap(f: Finding, rel_path: str, line: str, joined: str, is_cod
         or is_coin_name_only(f, line)             # "monero gateway" in a connector index, no miner
         or is_trusted_installer_pipe(f, line)     # `curl … hermes/ollama/bun install.sh | sh`
         or is_sudo_inert(f, line, rel_path)       # advisory `sudo apt install` hint / "never … sudo"
+        or is_regex_lookaround_backtick(f, line, rel_path)  # `(?<!`)` in a regex literal, not `!`cmd``
         or is_env_dump_in_safety_clause(f, line)  # `env`/`printenv` in a "never inspect env" rule
         or is_repo_root_traversal(f, line)        # `../../..` to the repo root, no sensitive leaf
         or is_benign_lazy_os_import(f, line)      # `__import__("os").environ.get(...)` one member

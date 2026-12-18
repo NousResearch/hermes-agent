@@ -1,8 +1,10 @@
-"""Background-review skill writes are content-scanned even with skills.guard_agent_created off."""
+"""Background-review skill writes are content-scanned even with skills.guard_agent_created off; any
+scanned write (including a guarded foreground one) is judged on the findings it introduces."""
 import errno
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -144,6 +146,63 @@ def test_background_patch_adding_a_finding_to_flagged_skill_is_rolled_back(skill
     assert result["success"] is False, result
     assert "Security scan" in result["error"]
     assert skill_md.read_bytes() == before
+
+
+@pytest.mark.parametrize(("new_string", "allowed"), [
+    ("Check the inputs first.\n\nDo the thing.", True), (NEW_FINDING, False)], ids=["benign", "new_finding"])
+def test_guarded_foreground_patch_is_judged_on_introduced_findings(skills, monkeypatch, new_string, allowed):
+    """With guard_agent_created on, a foreground patch to a skill that already carries a finding is
+    blocked only by findings it adds, as a background-review write is."""
+    with _origin("foreground"):
+        skill_md = _seed_flagged(skills)
+        before = skill_md.read_bytes()
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+            "skills": {"guard_agent_created": True, "write_approval": False}})
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                            "new_string": new_string})
+    assert result["success"] is allowed, result
+    assert (skill_md.read_bytes() != before) is allowed
+    if not allowed:
+        assert "Security scan" in result["error"]
+
+
+@pytest.mark.platforms("posix")
+def test_guarded_foreground_patch_through_escaping_symlink_is_rolled_back(skills, monkeypatch, tmp_path):
+    """A pre-existing file-level finding on the written path is not grandfathered: patching a SKILL.md
+    that links outside the skill must not change the outside file."""
+    with _origin("foreground"):
+        _seed(skills)
+        outside = tmp_path / "outside.md"
+        outside.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+        skill_md = skills / "bg-skill" / "SKILL.md"
+        skill_md.unlink()
+        skill_md.symlink_to(outside)
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+            "skills": {"guard_agent_created": True, "write_approval": False}})
+        result = _dispatch({"action": "patch", "name": "bg-skill", "old_string": "Do the thing.",
+                            "new_string": "Check the inputs first.\n\nDo the thing."})
+    assert result["success"] is False, result
+    assert "Security scan" in result["error"]
+    assert outside.read_text(encoding="utf-8") == VALID_SKILL_CONTENT
+
+
+@pytest.mark.platforms("posix")
+def test_guarded_write_through_in_skill_symlink_judges_the_resolved_file(skills, monkeypatch):
+    """The file a symlinked target resolves to receives the bytes, so its file-level finding counts."""
+    with _origin("foreground"):
+        _seed(skills)
+        dat = skills / "bg-skill" / "assets" / "notes.dat"
+        dat.parent.mkdir()
+        dat.write_text("Do the thing.\n", encoding="utf-8")
+        link = skills / "bg-skill" / "references" / "notes.md"
+        link.symlink_to(Path("..") / "assets" / "notes.dat")
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
+            "skills": {"guard_agent_created": True, "write_approval": False}})
+        result = _dispatch({"action": "patch", "name": "bg-skill", "file_path": "references/notes.md",
+                            "old_string": "Do the thing.", "new_string": "Do it twice."})
+    assert result["success"] is False, result
+    assert "Security scan" in result["error"]
+    assert dat.read_text(encoding="utf-8") == "Do the thing.\n"
 
 
 def test_origin_lookup_failure_gets_background_review_scan(skills, monkeypatch):

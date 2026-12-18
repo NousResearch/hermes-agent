@@ -1,6 +1,7 @@
-"""Scan baseline for background-review ``skill_manage`` writes: only findings a write introduces
-block it. ``scan_skill`` is reached lazily through ``tools.skill_manager_tool`` so that module
-stays the patch seam; ``_guarded_write`` there owns the write and rollback."""
+"""Scan baseline for scanned ``skill_manage`` writes (background review always, foreground with
+``skills.guard_agent_created``): only findings a write introduces block it. ``scan_skill`` is reached
+lazily through ``tools.skill_manager_tool`` so that module stays the patch seam; ``_guarded_write``
+there owns the write and rollback."""
 
 import contextvars as _ctxvars
 import hashlib
@@ -23,6 +24,12 @@ _replaying_background_write: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
 
 def _background_origin() -> bool:
     return _is_background_review() or _replaying_background_write.get()
+
+
+def _pattern_files(scope: Optional[list[Path]]) -> Optional[list[Path]]:
+    """Files both pattern scans read. A background write reads only its scope (#155510); a guarded
+    foreground write keeps the full scan, so a path the write makes readable is still checked."""
+    return scope if _background_origin() else None
 
 
 def _finding_keys(skill_dir: Path, findings) -> list[tuple[str, str, str, str]]:
@@ -65,7 +72,7 @@ def _aliases(path: Path, target: Path, real: Path, key: Optional[tuple[int, int]
 
 
 def _scan_scope(skill_dir: Path, target: Path) -> list[Path]:
-    """Files a background-origin write's two scans cover: *target* plus every in-skill path that is the
+    """Files a scanned write's two scans cover: *target* plus every in-skill path that is the
     same file: a symlink resolving to it (scanned under its own name's rules) or a hardlink sharing its
     inode. The normal atomic replace gives the target a new inode, so a hardlinked sibling keeps the old
     bytes and cancels against the baseline, but the EXDEV/EBUSY copy fallback and the Windows in-place
@@ -81,15 +88,14 @@ def _scan_scope(skill_dir: Path, target: Path) -> list[Path]:
 
 
 def _scan_baseline(skill_dir: Path, target: Path) -> tuple[Optional[list[Path]], Optional[Counter], Optional[str]]:
-    """Pre-write findings over the scan scope of *target* for a background-origin write, so only findings
-    the write introduces block it (bundled skills already carry flagged examples the fork did not write).
-    (scope, baseline, error); scope None (full scan) outside background origin."""
-    if not _background_origin():
-        return None, None, None
+    """Pre-write findings over the scan scope of *target* for a scanned write, so only findings the
+    write introduces block it (bundled and long-lived skills already carry flagged examples this write
+    did not add). (scope, baseline, error); the caller skips it for writes it does not scan."""
     from tools import skill_manager_tool
     try:
         scope = _scan_scope(skill_dir, target)
-        findings = skill_manager_tool.scan_skill(skill_dir, source="agent-created", files=scope).findings
+        findings = skill_manager_tool.scan_skill(skill_dir, source="agent-created",
+                                                 files=_pattern_files(scope)).findings
         return scope, Counter(_finding_keys(skill_dir, findings)), None
     except Exception as e:  # a required scan that cannot finish must not allow the write
         logger.warning("Security scan failed for %s: %s", skill_dir, e, exc_info=True)
@@ -97,11 +103,19 @@ def _scan_baseline(skill_dir: Path, target: Path) -> tuple[Optional[list[Path]],
 
 
 
-def _introduced_findings(skill_dir: Path, result, baseline: Counter):
+def _introduced_findings(skill_dir: Path, result, baseline: Counter, target: Optional[Path]):
+    """Findings absent from *baseline*. A file-level finding (line 0: escaping symlink, binary) on the
+    written *target* or the in-skill file it resolves to is never grandfathered: its key ignores the
+    bytes, so the write could change them."""
+    written = set()
+    if target is not None:
+        written.add(target.relative_to(skill_dir))
+        if (real := target.resolve()).is_relative_to(root := skill_dir.resolve()):
+            written.add(real.relative_to(root))
     remaining = Counter(baseline)
     new = []
     for f, key in zip(result.findings, _finding_keys(skill_dir, result.findings)):
-        if remaining[key] > 0:
+        if remaining[key] > 0 and not (f.line == 0 and Path(f.file) in written):
             remaining[key] -= 1
         else:
             new.append(f)

@@ -8,11 +8,15 @@ description: "Authoritative reference for Hermes built-in tools, grouped by tool
 
 This page documents Hermes' built-in tools, grouped by toolset. Availability varies by platform, credentials, and enabled toolsets.
 
-**Quick counts (current registry):** ~85 tools — 4 browser tools (`browser_exec`, `browser_cdp`, `browser_dialog`, `browser_vault`), 4 file tools, 2 terminal tools (`terminal`, `process_manage`), 11 desktop-GUI tools (`read_terminal`, `close_terminal`, `desktop_preview`, `drive_preview`, `annotate_preview`, `read_window_below`, `focus_pane`, `react_to_message`, `gui_tour`, `show_tip`, `set_theme` — desktop-app sessions only), 2 web tools, 14 kanban tools (registered when the kanban dispatcher spawns the agent), 1 project tool (`desktop_project`; desktop/GUI sessions), 2 Discord tools, 3 video tools (`video_generate`, `xai_video_edit`, `xai_video_extend`), and a handful of standalone tools (`memory`, `clarify`, `delegate_task`, `execute_code`, `cronjob_manage`, `session_search`, `skill_view`/`skill_manage`/`skills_list`, `text_to_speech`, `image_generate`, `vision_analyze`, `video_analyze`, `todo_list`, `computer_use`, `x_search`).
+**What's in the registry:** the exact number of tools depends on the platform, your configuration and the plugins you have installed, so this page groups tools by toolset instead of giving one total. Built-in groups include 4 browser tools (`browser_exec`, `browser_cdp`, `browser_dialog`, `browser_vault`), 4 file tools, 2 terminal tools (`terminal`, `process_manage`), 11 desktop-GUI tools (`read_terminal`, `close_terminal`, `desktop_preview`, `drive_preview`, `annotate_preview`, `read_window_below`, `focus_pane`, `react_to_message`, `gui_tour`, `show_tip`, `set_theme` — desktop-app sessions only), 2 web tools, 15 kanban tools (registered when the kanban dispatcher spawns the agent or the `kanban` toolset is enabled), 1 project tool (`desktop_project`; desktop/GUI sessions), 2 connection and catalog tools (`manage_connections`, `manage_catalog`), 2 Discord tools, 3 video tools (`video_generate`, `xai_video_edit`, `xai_video_extend`), and standalone tools (`memory`, `clarify`, `delegate_task`, `execute_code`, `cronjob_manage`, `session_search`, `skill_view`/`skill_manage`/`skills_list`, `text_to_speech`, `image_generate`, `vision_analyze`, `video_analyze`, `todo_list`, `computer_use`, `x_search`). The Hermes Mobile plugin, installed by default, adds the 16 [`mobile_device` tools](#mobile_device-toolset-hermes-mobile-plugin).
 
 :::tip[MCP Tools]
 In addition to built-in tools, Hermes can load tools dynamically from MCP servers. MCP tools appear with the prefix `mcp__<server>__` (e.g., `mcp__github__create_issue` for the `github` MCP server). See [MCP Integration](../user-guide/features/mcp.md) for configuration.
 :::
+
+## Agent-to-agent tools
+
+Use [A2A](../user-guide/messaging/a2a.md) to work with a peer agent. `a2a_discover` reads its Agent Card, `a2a_list` shows known peers and conversations, and `a2a_history` recalls a saved conversation by context ID. `a2a_call` sends a message to one peer; `a2a_orchestrate` routes a request by advertised capability. Only send content you intend to share with the receiving agents.
 
 ## `browser` toolset
 
@@ -45,18 +49,19 @@ If the prompt times out part-way, answers the user already locked are kept: the 
 
 ## `connections` toolset
 
-One tool for both kinds of external app. A target is a managed connector (`"gmail"` or
-`{"name": "gmail"}`, authorized through the Nous gateway) or a local MCP server
-(`{"name": "linear", "mcp": true}`, an entry in `mcp_servers`).
+One tool for both kinds of external app. A target is a hosted connector account (`"gmail"` or
+`{"name": "gmail"}`, authorized through the Nous gateway) or a plain MCP server
+(`{"name": "linear", "mcp": true}`, an entry in `mcp_servers`). MCP servers that an installed plugin
+provides are not plain servers; manage them through the plugin.
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
-| `manage_connections` | Managed actions: `display` (desktop app only: a card of every hosted connector, most used apps first, where clicking an app starts its sign-in; any `connectors` slugs are pinned at the top as Suggested; it waits until the user presses Continue or 300 seconds pass and returns `connected`, `newly_connected` and `suggested` slugs, and adds `timed_out: true` when the deadline ended it; on other surfaces it returns the `status` list and tells the user to connect from the desktop app or the portal), `status` (each connector lists its `accounts`: alias, label, status, active), `connect`, `reconnect` (repairs only what is not connected; `force: true` restarts a working one), `rename`. A connect or reconnect target may carry an account name (`{"name": "gmail", "alias": "work"}`): connect with a new name adds another account, and reconnect with a name repairs only that account and deletes nothing. `rename` takes one target, `{"name": "gmail", "alias": "work", "to": "office"}`; `alias` may be the app label of an unnamed account. MCP actions, for `mcp: true` targets already in `mcp_servers` only: `enable` a disabled configured server, `authorize` (OAuth). A new server is added with `hermes mcp add`; a call with the retired `install` action gets an error that says so. In the desktop app, the terminal UI and the classic CLI every action shows a card and blocks until each target is connected, skipped, or the 300-second deadline passes; the result lists targets as `connected`, `skipped` or `not_connected` and carries no link. A connected MCP target carries `tools` (the registered names) and `tools_listing`, and those tools are callable through `tool_describe`/`tool_call` in the same turn. A target with `discovery_error` is authorized but its tools could not be listed; call `enable` or `authorize` for it again to retry discovery without new consent. On surfaces with no card (messaging, scripted dispatch) managed targets return a `connect_url` per app for the user to open, and an MCP target runs at once: `authorize` returns the authorization URL and `enable` reports the outcome. Cannot disconnect, remove or revoke an account; the user does that. | — |
+| `manage_connections` | Managed actions: `display` (desktop app only: a card of every hosted connector, most used apps first, where clicking an app starts its sign-in; any `connectors` slugs are pinned at the top as Suggested; it waits until the user presses Continue or 300 seconds pass and returns `connected`, `newly_connected` and `suggested` slugs, and adds `timed_out: true` when the deadline ended it; on other surfaces it returns the `status` list and tells the user to connect from the desktop app or the portal), `status` (each connector lists its `accounts`: alias, label, status, active), `connect`, `reconnect` (repairs only what is not connected; `force: true` restarts a working one), `rename`. A connect or reconnect target may carry an account name (`{"name": "gmail", "alias": "work"}`): connect with a new name adds another account, and reconnect with a name repairs only that account and deletes nothing. `rename` takes one target, `{"name": "gmail", "alias": "work", "to": "office"}`; `alias` may be the app label of an unnamed account. Plain MCP actions, for `mcp: true` targets: `install` adds a server or updates one (`url` for a remote HTTP/OAuth server, or `command` with `args`/`cwd` for a local stdio server, plus optional `headers`, `env`, `env_keys` and `auth`; secrets are named in `env_keys` and referenced as `${VAR}`, never passed as raw values), `enable`, `disable`, `remove` (also clears its stored OAuth tokens) and `authorize` (OAuth). `status` lists both hosted connectors and plain MCP servers, each server with its `transport`, `state` (`connected`, `disabled`, `needs_auth`, `error`, `not_connected`), `tool_count` and a suggested `next_action`; it can be filtered by `kind`, `state` and `query`. Every change asks the user first. Cron jobs and other runs with nobody to approve can only call `status`, and a server that needs API keys cannot be installed where no card can collect them, because keys are never typed into the chat. In the desktop app, the terminal UI and the classic CLI every action shows a card and blocks until each target is connected, skipped, or the 300-second deadline passes; the result lists targets as `connected`, `skipped` or `not_connected` and carries no link. A connected MCP target carries `tools` (the registered names) and `tools_listing`, and those tools are callable through `tool_describe`/`tool_call` in the same turn. A target with `discovery_error` is authorized but its tools could not be listed; call `enable` or `authorize` for it again to retry discovery without new consent. On surfaces with no card (messaging, scripted dispatch) hosted targets return a `connect_url` per app for the user to open; an MCP change asks for approval through that surface's approval prompt, then runs: `authorize` returns the authorization URL and the other actions report the outcome. It cannot disconnect or revoke a hosted connector account; the user does that from the desktop app or the Nous Portal. | — |
 
 The deadline for one call is five minutes, fixed by the backend when the call starts;
-reopening the chat or restarting the desktop never extends it. The tool is present only when the
-Nous Portal has enabled connectors for the signed-in account (the `managed_tools` claim on its
-token). Other sessions do not see it.
+reopening the chat or restarting the desktop never extends it. Plain MCP server actions work on every
+install. Hosted connector actions need a Nous Portal account with connectors enabled (the
+`managed_tools` claim on its token); without it, `status` reports hosted connectors as unavailable.
 
 ## `code_execution` toolset
 
@@ -74,14 +79,14 @@ token). Other sessions do not see it.
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
-| `delegate_task` | Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final summary returns to you. `tasks` takes one entry per subagent; `action` lists, steers, stops or continues children. | — |
+| `delegate_task` | Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final summary returns to you. `tasks` takes one entry per subagent; Choose `spawn` (default), `list`, `steer`, `stop` or `continue` as the `action`. | — |
 
 ## `file` toolset
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
 | `patch` | Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. Returns a unified diff. Auto-runs syntax checks after editing… | — |
-| `read_file` | Read a text file with line numbers and pagination. Use this instead of cat/head/tail in terminal. Output format: 'LINE_NUM\|CONTENT'. Suggests similar filenames if not found. Use offset and limit for large files. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset. Jupyter notebooks (.ipynb), Word documents (.docx), and Excel workbooks (.xlsx) a… | — |
+| `read_file` | Read numbered text or list a directory. `offset` starts at 1; a negative offset counts back from the end. Use `limit` to bound lines and `next_offset` to continue a truncated result. Supported documents return extracted text. | — |
 | `search_files` | Search file contents or find files by name. Use this instead of grep/rg/find/ls in terminal. Ripgrep-backed, faster than shell equivalents. Content search (target='content'): Regex search inside files. Output modes: full matches with line… | — |
 | `write_file` | Write content to a file, completely replacing existing content. Use this instead of echo/cat heredoc in terminal. Creates parent directories automatically. OVERWRITES the entire file — use 'patch' for targeted edits. For an existing file, call read_file first: write_file refuses (file untouched) when the task has no current full read/write of the file or the file changed on disk since — on refusal, read_file, merge, retry. Auto-runs syntax checks on .py/.json/.yaml/.toml and other linted languages; only NEW errors introduced by the write are surfaced. | — |
 
@@ -122,6 +127,7 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`HERME
 | `kanban_list` | List board tasks with filters. Orchestrator-only; hidden from dispatcher-spawned task workers. | agent with `kanban` toolset |
 | `kanban_complete` | Mark the current task done with a structured handoff payload (results, artifacts, follow-ups). | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_block` | Block the current task on a question for the user — the dispatcher pauses, surfaces the question, and resumes once a human replies. | `HERMES_KANBAN_TASK` or `kanban` toolset |
+| `kanban_schedule` | Park the current task as `scheduled` while it waits for a time or an outside event. This ends the run. With an `until` deadline (or a `SCHEDULED_UNTIL=<ISO 8601>` marker in `reason`) the dispatcher wakes the task once the deadline passes; without one an orchestrator must unblock it. A deadline that cannot be read is refused. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_request_review` | Hand the implementation to a reviewer with `summary`, optional structured `metadata`, and an optional reviewer agent. Moves the same task to `review`; it is not a block and does not affect block-loop accounting. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_request_changes` | Reviewer verdict for an actively claimed review run. Closes the review run, reapplies parent gating, and routes the task back to the original implementer without using a block. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_heartbeat` | Send a progress heartbeat during a long-running operation so the dispatcher knows the worker is still alive. | `HERMES_KANBAN_TASK` or `kanban` toolset |
@@ -132,6 +138,37 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`HERME
 | `kanban_attach` | Attach a file to a task by passing its bytes inline (base64). Stored as a real attachment under the task's attachments dir, capped at 25 MB. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_attach_url` | Attach a file to a task by URL — Hermes downloads it server-side and stores it as a real attachment (capped at 25 MB). Only http/https URLs. | `HERMES_KANBAN_TASK` or `kanban` toolset |
 | `kanban_attachments` | List the files attached to a task: id, filename, content_type, size, uploader, and the absolute on-disk path. | `HERMES_KANBAN_TASK` or `kanban` toolset |
+
+## `mobile_device` toolset (Hermes Mobile plugin) [#mobile_device-toolset-hermes-mobile-plugin]
+
+These tools come from the official **Hermes Mobile** plugin (`hermes-mobile-app-connector`), which is installed by default on Hermes 0.23.6 and newer. They reach a phone paired with the Hermes Agent mobile app. The tools are registered whether or not a phone is paired, but every agent starts with no device access: the user grants each capability (Calendar, Reminders, Health, Contacts, location, alarms) per agent on the phone, and can narrow or revoke it there at any time. See [Phone access through Hermes Mobile](../user-guide/features/tools.md#phone-access-through-hermes-mobile) for pairing and privacy.
+
+| Tool | Grant needed | Result |
+|------|--------------|--------|
+| `mobile_devices` | — | Paired devices for the current profile, their grants, selected calendars and shared Health categories |
+| `mobile_request_result` | — | Status and result of an earlier device request |
+| `mobile_calendar_events` | Calendar read | Up to 50 events from shared calendars over at most 31 days |
+| `mobile_calendar_create` | Calendar write | One new event |
+| `mobile_reminders_list` | Reminders read | A page of reminders with the user's lists |
+| `mobile_reminder_create` | Reminders write | One reminder |
+| `mobile_reminder_complete` | Reminders write | Completion of one reminder |
+| `mobile_reminder_update` | Reminders write | Changes to one reminder (offered when a paired device supports it) |
+| `mobile_health_summary` | Health read | Shared categories over up to two years |
+| `mobile_health_log` | Health write | 1 to 20 new samples in categories shared for logging |
+| `mobile_location` | Location read | Current location, timestamp and accuracy (foreground only) |
+| `mobile_contacts_search` | Contacts read | Up to 10 people matching a query |
+| `mobile_alarms_list` | Alarms | Alarms and timers this agent set |
+| `mobile_alarm_create` | Alarms | One alarm, once or weekly |
+| `mobile_timer_start` | Alarms | One countdown timer |
+| `mobile_alarm_cancel` | Alarms | Cancellation of one alarm or timer |
+
+Device requests are asynchronous. A tool waits up to 20 seconds (`wait_seconds`) for the phone, then returns a pending status; the agent can check later with `mobile_request_result`. Requests expire after five minutes. With `notify_when_ready` (default on), a pending request schedules one follow-up reply in the same profile when its result arrives or it expires. Reminders are iOS only; on Android those tools answer `unavailable`.
+
+## `onboarding` toolset
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `setup_beat` | Shows a first-run setup card. Present only in the desktop app's onboarding chat; it cannot be enabled elsewhere. | — |
 
 ## `project` toolset
 
@@ -299,15 +336,15 @@ Opt-in toolset (not loaded in the default `hermes-cli` set). Add via `--toolsets
 Backends ship as plugins under `plugins/video_gen/<name>/`:
 
 - **xAI Grok-Imagine** — text-to-video and image-to-video (SuperGrok OAuth or `XAI_API_KEY`).
-- **FAL.ai** — Veo 3.1, Pixverse v6, Kling 3.0 / O3 (requires `FAL_KEY`).
+- **FAL.ai** — Veo 3.1, Pixverse v6, Kling 3.0 / O3 / 4.5 Preview (Nous gateway or `FAL_KEY`). Kling 4.5 Preview runs 3-45 s at $0.049/s (480p) or $0.197/s (1080p). When the call gives no `duration`, Hermes sends 10 s, fal's own default; with no supported `resolution` it renders 1080p, so an unspecified clip costs about $1.97.
 - **OpenRouter** — every generative model on OpenRouter's video API (Veo 3.1, Sora 2 Pro, Kling 3, Seedance 2, Wan 3, Hailuo 3, Grok Imagine, FLUX 3 Video, …); text-to-video, image-to-video and reference-to-video; catalog and per-model limits fetched live (requires `OPENROUTER_API_KEY` or a credential added with `hermes auth add openrouter`, billed to your OpenRouter credit).
 - **DeepInfra** — live `video-gen` catalog over the OpenAI-compatible videos endpoint (requires `DEEPINFRA_API_KEY`).
 
-The single `video_generate` tool covers both modalities — pass `image_url` to animate a still, omit it to generate from text alone. The active backend auto-routes to the right endpoint. As with `image_generate`, the model is user-configured (`video_gen.model`) and not selectable by the agent — none of the video tools take a `model` argument. The tool's description is rebuilt at session start to reflect the active backend's actual capabilities (modalities, aspect ratios, resolutions, duration range, max reference images, audio support). See [Video Generation Provider Plugins](../developer-guide/video-gen-provider-plugin.md) for backend authoring.
+The single `video_generate` tool covers both modalities — pass `image_url` to animate a still, omit it to generate from text alone. The active backend auto-routes to the right endpoint. Some models also take source media: on FAL, **Grok Imagine 1.5** edits a clip passed as `video_url` (`xai/grok-imagine-video/edit-video`; the first 8 s are used), and **Infinitalk** turns `image_url` (a face) plus `audio_url` (speech) into a talking avatar (`fal-ai/infinitalk`, 2-28 s set by `duration`). Every result carries a `request_id` (after an upscale, the upscale job's); to edit an earlier result, pass its `video` as `video_url` and its `request_id` as `source_request_id`. An avatar result reports its length as `duration_seconds` (frames / 25 fps); an edit keeps its source's length and reports `duration: 0`. Grok edit takes `resolution` `auto`/`480p`/`720p` and nothing else; Infinitalk takes `resolution` (default `480p`), `duration` 2-28 and `seed` 0-4294967295; reference images/videos/audio, end frames and camera moves can't be combined with either. Limits: Grok edit uses only the first 8 s of the clip; Infinitalk audio may run up to 600 s but only `duration` seconds are animated; on the Nous route the upload route's audio cap applies (100 MiB by default; the speech uploads before the face, so a refused speech never leaves the face uploaded), and video/image size limits are the uploader's (250 MiB per local file; managed images over 50 MiB are downscaled). On the Nous subscription route, source media must be your own: a local file (Hermes uploads it) or an earlier result named by `source_request_id`; other URLs are refused before billing. Inputs the configured model can't take are refused, never silently dropped. As with `image_generate`, the model is user-configured (`video_gen.model`) and not selectable by the agent — none of the video tools take a `model` argument. The tool's description is rebuilt at session start to reflect the active backend's actual capabilities (modalities, aspect ratios, resolutions, duration range, max reference images, audio support). See [Video Generation Provider Plugins](../developer-guide/video-gen-provider-plugin.md) for backend authoring.
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
-| `video_generate` | Generate a video from a text prompt (text-to-video) or animate a still image (image-to-video) using the user's configured video generation backend. Pass `image_url` to animate that image; omit it to generate from text alone. The backend auto-routes to the right endpoint. Returns either an HTTP URL or an absolute file path in the `video` field. | Active `video_gen` plugin + its credential (e.g. `XAI_API_KEY`, `FAL_KEY`) |
+| `video_generate` | Generate a video from a text prompt (text-to-video) or animate a still image (image-to-video) using the user's configured video generation backend. Pass `image_url` to animate that image; omit it to generate from text alone. Models that support them also take an end frame (`end_image_url`), a camera move (`camera_motion`) and reference images, video clips or audio (`reference_image_urls` / `reference_video_urls` / `reference_audio_urls`, reference-to-video), or `video_url` (edit a clip, optionally with `source_request_id`) or `audio_url` (talking avatar from `image_url` + speech); a clip edit or avatar takes none of the reference, end-frame or camera inputs. The backend auto-routes to the right endpoint. Returns either an HTTP URL or an absolute file path in the `video` field. | Active `video_gen` plugin + its credential (e.g. `XAI_API_KEY`, `FAL_KEY`) |
 | `xai_video_edit` | Edit an existing video with xAI Imagine. Provider-specific (separate from `video_generate`). `video_url` must be the public HTTPS MP4 URL from a prior Imagine result. | xAI Imagine credentials (SuperGrok OAuth or `XAI_API_KEY`) |
 | `xai_video_extend` | Extend an existing video with xAI Imagine. Provider-specific (separate from `video_generate`). `video_url` must be the public HTTPS MP4 URL from a prior Imagine result. | xAI Imagine credentials (SuperGrok OAuth or `XAI_API_KEY`) |
 

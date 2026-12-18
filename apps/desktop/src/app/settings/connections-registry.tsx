@@ -20,22 +20,22 @@ import {
 } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Globe, Loader2, Plus, RefreshCw, SearchIcon } from '@/lib/icons'
-import { confirm } from '@/store/confirm'
 import { $activeConnectionId, setConnectionsRegistry } from '@/store/connections'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { cloudMachineLink } from '../../../electron/cloud-machines-types'
-import { connectionTargetKey } from '../../../electron/connection-target'
-
 import { useCloudRegistryWiring } from './cloud-machines-panel'
 import { ConnectionEditorFields } from './connection-editor'
 import { type ConnectionKindMeta, ConnectionRow, ConnectionsEmpty } from './connection-row'
 import { disconnectSavedConnection } from './disconnect-connection'
+import { useUpdateAllMachines } from './machine-version'
+import { SettingsPageHeaderActions } from './page-header-slot'
 import { SectionHeading, SettingsBreadcrumbContext, ToggleRow } from './primitives'
 import { SettingsAddRow, SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+
+const NO_CONNECTIONS: readonly DesktopRegistryConnection[] = []
 
 export interface EditorState {
   // null id → creating a new connection.
@@ -45,6 +45,7 @@ export interface EditorState {
   host: string
   keyPath: string
   remoteHermesPath: string
+  agentExec: boolean
   // ssh remote profile, hydrated on edit so the duplicate key matches the
   // main-process one (user@host:port + profile); the editor doesn't expose it.
   remoteProfile: string
@@ -69,6 +70,7 @@ function editorFromConnection(conn: DesktopRegistryConnection): EditorState {
     host: conn.host ? `${conn.user ? `${conn.user}@` : ''}${conn.host}${conn.port ? `:${conn.port}` : ''}` : '',
     keyPath: conn.keyPath || '',
     remoteHermesPath: conn.remoteHermesPath || '',
+    agentExec: Boolean(conn.agentExec),
     remoteProfile: conn.remoteProfile || '',
     headers: (conn.headerNames || []).map(name => ({ name, stored: true, value: '' }))
   }
@@ -82,6 +84,7 @@ function emptyEditor(kind: DesktopConnectionKind): EditorState {
     host: '',
     keyPath: '',
     remoteHermesPath: '',
+    agentExec: false,
     remoteProfile: '',
     headers: []
   }
@@ -261,6 +264,9 @@ interface ConnectionsRegistrySectionProps {
   advanced?: ReactNode
   /** How many settings `advanced` holds, for the disclosure's count badge. */
   advancedCount?: number
+  /** Redesign-only: sections the page files under the saved-connections card, above Advanced
+   *  (This computer, the Web access link), so Advanced stays the page's last section. */
+  afterMachines?: ReactNode
   /** Only a new-connection form of this kind, kept open (the Webapp's Remote and SSH cards). */
   compose?: 'remote' | 'ssh'
 }
@@ -268,6 +274,7 @@ interface ConnectionsRegistrySectionProps {
 export function ConnectionsRegistrySection({
   advanced,
   advancedCount = 0,
+  afterMachines,
   compose
 }: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
@@ -285,7 +292,6 @@ export function ConnectionsRegistrySection({
   const [removeTarget, setRemoveTarget] = useState<DesktopRegistryConnection | null>(null)
   const [plainTextConfirm, setPlainTextConfirm] = useState(false)
   const [launchModeBusy, setLaunchModeBusy] = useState(false)
-  const [updatingAll, setUpdatingAll] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const pendingSearchTopRef = useRef<null | number>(null)
@@ -427,6 +433,7 @@ export function ConnectionsRegistrySection({
           payload.host = editor.host
           payload.keyPath = editor.keyPath || undefined
           payload.remoteHermesPath = editor.remoteHermesPath.trim()
+          payload.agentExec = editor.agentExec
         }
 
         const result = await bridge.save(payload)
@@ -570,75 +577,9 @@ export function ConnectionsRegistrySection({
     [s]
   )
 
-  // Fan out `hermes update` to every eligible source; per-connection results
-  // land as individual toasts so one dead box doesn't hide the others. Every
-  // listed machine updates and restarts, so ask first and name them; Hermes
-  // Cloud updates its own agents and is skipped by the fan-out.
-  const updateAll = useCallback(async () => {
-    if (!bridge?.updateAll) {
-      return
-    }
-
-    // The plan the dialog names is the plan Electron runs: each listed id rides with the endpoint it
-    // led to when the dialog drew. A machine added meanwhile is not in the plan, and a listed id
-    // pointed elsewhere meanwhile is refused, so nothing is updated without being named.
-    const listed = registry?.connections ?? []
-    // A Hermes Cloud machine (by its machine link: an adopted `remote` row too) is updated by the platform.
-    const targets = listed.filter(connection => connection.kind !== 'cloud' && !cloudMachineLink(connection))
-
-    const confirmed = await confirm({
-      cancelLabel: t.common.cancel,
-      confirmLabel: s.updateAll,
-      description: s.updateAllConfirmDesc,
-      destructive: true,
-      // One row per kind, its machines one per line (the dialog keys rows by label).
-      details: [...new Set(targets.map(connection => connection.kind))].map(kind => ({
-        label: kindMeta[kind].label,
-        value: targets
-          .filter(connection => connection.kind === kind)
-          .map(connection => connection.label)
-          .join('\n')
-      })),
-      title: s.updateAllConfirmTitle
-    })
-
-    if (!confirmed) {
-      return
-    }
-
-    setUpdatingAll(true)
-
-    try {
-      const { results } = await bridge.updateAll({
-        onlyTargets: listed.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
-      })
-
-      for (const row of results) {
-        if (row.ok) {
-          notify({ title: row.label, message: row.detail || s.updateAllDone })
-        } else if (row.skipped && row.reason === 'cloud-managed') {
-          notify({ title: row.label, message: s.updateSkippedCloud })
-        } else if (row.skipped && row.reason === 'target-changed') {
-          notify({ kind: 'warning', title: row.label, message: s.updateSkippedTargetChanged })
-        } else if (
-          row.skipped &&
-          (row.reason === 'darwin-drain-unsupported' || row.reason === 'remote-gateway-attached') &&
-          row.detail
-        ) {
-          // A deliberate per-row skip (a macOS SSH remote whose running serve
-          // Desktop cannot safely stop, or a remote whose own gateway Desktop
-          // attached to and never restarts) — informational, not a failure.
-          notify({ title: row.label, message: row.detail })
-        } else {
-          notifyError(new Error(row.error || row.detail || row.reason || row.label), s.updateAllFailed)
-        }
-      }
-    } catch (err) {
-      notifyError(err, s.updateAllFailed)
-    } finally {
-      setUpdatingAll(false)
-    }
-  }, [bridge, kindMeta, registry?.connections, s, t.common.cancel])
+  const { available: canUpdateAll, busy: updatingAll, run: updateAll } = useUpdateAllMachines(
+    registry?.connections ?? NO_CONNECTIONS
+  )
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),
@@ -810,7 +751,7 @@ export function ConnectionsRegistrySection({
             >
               <Plus className="size-3.5" /> {s.addConnection}
             </Button>
-            {bridge?.updateAll && (registry?.connections.length ?? 0) > 1 && (
+            {canUpdateAll && (
               <Button
                 disabled={updatingAll}
                 onClick={() => {
@@ -841,7 +782,7 @@ export function ConnectionsRegistrySection({
     )
   }
 
-  const updateAllRow = bridge.updateAll && (registry?.connections.length ?? 0) > 1 && (
+  const updateAllRow = canUpdateAll && (
     <SettingsAddRow
       disabled={updatingAll}
       icon="refresh"
@@ -854,35 +795,40 @@ export function ConnectionsRegistrySection({
     </SettingsAddRow>
   )
 
-  // Redesign (856:5142): Saved connections as one list card that ends in "+ Add connection", the
-  // editor as its own card under it, and the launch policy plus page extras under Advanced.
+  // Redesign (856:5142): the saved connections as one list card, the editor as its own card under
+  // it, and the launch policy plus page extras under Advanced. Adding machine is the page header's
+  // action (HADESK-627), and the fleet-wide restart rides inside Advanced with the other machine
+  // chores instead of a footer bar on the list.
   return (
     <>
-      <SettingsGroup description={pages.gateway.savedDesc} title={pages.gateway.saved}>
+      <SettingsPageHeaderActions>
+        <Button
+          disabled={editor !== null}
+          onClick={() => {
+            triggerHaptic('selection')
+            openEditor(emptyEditor('remote'))
+          }}
+          type="button"
+          variant="secondary"
+        >
+          <Plus className="size-4" />
+          {s.addConnection}
+        </Button>
+      </SettingsPageHeaderActions>
+      <SettingsGroup>
         {searchField}
-        <SettingsCard className="gateway-connections-card">
-          {connectionRows}
-          {!editor && (
-            <SettingsAddRow
-              onClick={() => {
-                triggerHaptic('selection')
-                openEditor(emptyEditor('remote'))
-              }}
-            >
-              {s.addConnection}
-            </SettingsAddRow>
-          )}
-          {!editor && updateAllRow}
-        </SettingsCard>
+        <SettingsCard>{connectionRows}</SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}
       </SettingsGroup>
+      {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 1}
+        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >
         {advanced}
         {launchPolicy}
+        {updateAllRow && <SettingsCard>{updateAllRow}</SettingsCard>}
       </SettingsDisclosure>
       {dialogs}
     </>

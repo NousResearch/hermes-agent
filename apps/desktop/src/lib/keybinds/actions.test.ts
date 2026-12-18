@@ -37,6 +37,18 @@ describe('KEYBIND_ACTIONS', () => {
     expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'session.archive')).toHaveLength(1)
   })
 
+  it('binds undo archive to ⌘Z / Ctrl+Z but never inside a text field', () => {
+    expect(keybindAction('session.undoArchive')).toMatchObject({
+      category: 'session',
+      defaults: ['mod+z'],
+      editableTargetPolicy: 'never'
+    })
+    expect(defaultBindings()['session.undoArchive']).toEqual(['mod+z'])
+    expect(en.keybinds.actions['session.undoArchive']).toBe('Undo archive')
+    // ⌘Z is the input's own text undo; the policy keeps the dispatcher out.
+    expect(keybindActionAllowedInEditableTarget('session.undoArchive', 'mod+z')).toBe(false)
+  })
+
   it('binds dictation to ⌃⇧D / Ctrl+Shift+D and keeps it editable on modified combos', () => {
     const action = keybindAction('composer.dictate')
 

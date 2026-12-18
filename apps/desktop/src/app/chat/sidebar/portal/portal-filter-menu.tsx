@@ -66,6 +66,16 @@ export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   }
 }
 
+/** Whether the sidebar's filter & sort view differs from its default, i.e. the list is narrowed or reordered. */
+export function usePortalFilterCustomized(): boolean {
+  const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
+  const statusFilter = useStore($sidebarStatusFilter)
+  const showArchived = useStore($sidebarShowArchived)
+  const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+
+  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+}
+
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
  *  stores and localized copy so choices stay consistent across Classic and Redesign. */
 export function PortalFilterMenu() {
@@ -77,7 +87,7 @@ export function PortalFilterMenu() {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
-  const customized = isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  const customized = usePortalFilterCustomized()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },

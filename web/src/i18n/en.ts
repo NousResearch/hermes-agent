@@ -113,7 +113,7 @@ export const en: Translations = {
     multiplexStandaloneBanner:
       "Your gateway serves only one profile. Not served: {profiles}. Why: {reason}. Fix: hermes gateway migrate --multiplex",
     dashboardDeprecatedBanner:
-      "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends --apply --dry-run`.",
+      "The Web Dashboard is deprecated: the gateway's Webapp (`hermes webapp`) and Hermes Desktop replace it. See what a move would do with `hermes gateway migrate --backends`.",
     dismiss: "Dismiss",
     sharedMetricsTitle: "Help improve Hermes?",
     sharedMetricsBody:
@@ -419,6 +419,7 @@ export const en: Translations = {
     editDescription: "Edit description",
     descriptionSaved: "Description saved",
     reviewBadge: "review",
+    unfinishedDelete: "Delete did not finish",
     autoGenerate: "Auto-generate",
     generating: "Generating…",
     describeFailed: "Could not generate description",

@@ -79,6 +79,7 @@ def test_routes_exact_hidden_session_and_internal_task_proof():
         "turn_id": "turn",
         "execution_generation": 2,
         "member_id": "ops-member",
+        "owner": "in-process",
     }
     assert submit["_hosted_terminal_callback"] is callback
 

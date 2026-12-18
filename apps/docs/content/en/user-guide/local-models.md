@@ -18,9 +18,13 @@ after a model is downloaded.
 
 Local Models is on by default in the desktop app on macOS, Windows, and Linux
 (x64 and arm64), on every release channel. On other platforms, launch the app
-with `--local` to show it. A runtime can already be bundled; its absence
-triggers the managed-tool install path, not an arbitrary latest llama.cpp
-download.
+with `--local` to show it. Desktop bundles leave llama.cpp out of the base
+installer (matching source installs) so users do not download unused GPU
+backends up front; installing from **Settings → Providers → Local Models** or
+Quickstart fetches only the pinned build for your hardware into PM's writable
+tools store, not an arbitrary latest llama.cpp download. On Windows 11 with
+Smart App Control enforced, upstream unsigned llama.cpp downloads can be
+blocked until signed Windows runtime archives are hosted.
 
 Use **Pause** and **Resume** on engine installs, engine updates, catalog models,
 Hugging Face downloads, and quickstart. Paused jobs remain visible when you

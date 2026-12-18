@@ -2,7 +2,7 @@ import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { hermesApi } from '@/api/client'
-import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, finalizeInterruptedMessages, textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { $connection } from '@/store/session'
@@ -152,8 +152,12 @@ describe('truncateSubmitParams', () => {
   })
 
   it('drops renderer-synthetic message ids but keeps durable row ids', () => {
-    // chat-messages/hydration.ts: `${timestamp}-${index}-${role}`
-    expect(truncateSubmitParams(1, '1723456789-0-user', 456)).toEqual({
+    const [stored, legacy] = toChatMessages([
+      { role: 'user', content: 'first', row_id: 456 },
+      { role: 'user', content: 'second', timestamp: 1723456789.25 }
+    ])
+    expect(truncateSubmitParams(1, legacy.id)).toEqual({ confirm_truncate: true, truncate_before_user_ordinal: 1 })
+    expect(truncateSubmitParams(1, stored.id, stored.rowId)).toEqual({
       confirm_truncate: true,
       truncate_before_user_ordinal: 1,
       truncate_before_row_id: 456

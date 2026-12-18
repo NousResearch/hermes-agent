@@ -27,6 +27,7 @@ import { GatewayConnectingOverlay } from './gateway-connecting-overlay'
 // reconnects, leaving chat/settings usable while the reconnect loop runs.
 
 function resetStores() {
+  delete window.document.documentElement.dataset.hermesDesktopHost
   $shellChoice.set(false)
   setGatewayState('idle')
   $gatewaySwitching.set(false)
@@ -55,13 +56,19 @@ function resetStores() {
 }
 
 beforeEach(resetStores)
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
-// The connecting overlay renders "CONN" + a scrambled tail inside one
-// uppercase span; match that node specifically so the recovery overlay's
-// "Lost connection…" copy doesn't read as a false positive.
-const isConnectingShown = () =>
-  screen.queryAllByText((_, el) => /^CONN[/\\|\-_=+<>~:*A-Z]*$/.test(el?.textContent?.trim() ?? '')).length > 0
+const DESKTOP_HEADLINE = 'Loading the desktop app...'
+const WEBAPP_HEADLINE = 'Loading the web app...'
+const SUBTITLE = 'It opens here as soon as your agent is ready. This can take a moment.'
+
+// The loading screen's display line marks it as up; match it by its own text so the recovery
+// overlay's copy never reads as a false positive.
+const loadingShown = () =>
+  screen.queryByText(DESKTOP_HEADLINE) !== null || screen.queryByText(WEBAPP_HEADLINE) !== null
 
 const isRecoveryShown = () =>
   Boolean(
@@ -71,7 +78,7 @@ const isRecoveryShown = () =>
   )
 
 describe('connecting overlay vs recovery surface', () => {
-  it('post-boot socket drops do not re-cover the app with the initial CONNECTING overlay', async () => {
+  it('post-boot socket drops do not re-cover the app with the initial loading screen', async () => {
     // 1. Initial boot succeeded: gateway opened, boot completed (no error).
     setGatewayState('open')
 
@@ -87,7 +94,7 @@ describe('connecting overlay vs recovery surface', () => {
       rerender = result.rerender
     })
 
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
 
     // 2. The remote VPS socket drops (sleep/wake, remote restart, network).
     //    bootCompleted is true, so useGatewayBoot routes this through
@@ -104,7 +111,7 @@ describe('connecting overlay vs recovery surface', () => {
 
     // The initial-boot connecting overlay stays out of the way, so settings and
     // the composer remain reachable during the reconnect loop.
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
     expect(isRecoveryShown()).toBe(false)
 
     // 3. Reconnect loops against the dead remote: gatewayState bounces closed
@@ -120,11 +127,11 @@ describe('connecting overlay vs recovery surface', () => {
       )
     })
     expect($desktopBoot.get().error).toBeNull()
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
     expect(isRecoveryShown()).toBe(false)
   })
 
-  it('soft gateway switch keeps the shell — no fullscreen CONNECTING', async () => {
+  it('soft gateway switch keeps the shell — no fullscreen loading screen', async () => {
     setGatewayState('open')
 
     const { rerender } = render(
@@ -152,11 +159,11 @@ describe('connecting overlay vs recovery surface', () => {
       )
     })
 
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
     expect(isRecoveryShown()).toBe(false)
   })
 
-  it('FIX: confirmed reauth boot.error still surfaces the recovery overlay (not CONNECTING)', async () => {
+  it('FIX: confirmed reauth boot.error still surfaces the recovery overlay (not the loading screen)', async () => {
     // Transport blips no longer set boot.error (toast + background retry).
     // Confirmed OAuth reauth still does — and that recovery surface must win
     // over any residual connecting state so Sign-in / Gateway settings stay reachable.
@@ -180,7 +187,7 @@ describe('connecting overlay vs recovery surface', () => {
     // Escape hatch is reachable; the connecting overlay bows out.
     expect(isRecoveryShown()).toBe(true)
     expect(screen.getByRole('button', { name: en.boot.failure.gatewaySettings })).toBeTruthy()
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
   })
 })
 
@@ -199,8 +206,8 @@ it('says "Waking <name>…" while a machine the window waits on is waking', asyn
     render(<GatewayConnectingOverlay />)
   })
 
-  expect(isConnectingShown()).toBe(true)
-  expect(screen.getByRole('status').textContent).toBe(waking)
+  expect(loadingShown()).toBe(true)
+  expect(screen.getByText(waking)).toBeTruthy()
   dismissNotification('cloud-waking:night-owl')
 })
 
@@ -219,7 +226,7 @@ it('never covers the shell while the app start dials a Cloud primary', async () 
     render(<GatewayConnectingOverlay />)
   })
 
-  expect(isConnectingShown()).toBe(false)
+  expect(loadingShown()).toBe(false)
   $connectionsRegistry.set(null)
 })
 
@@ -238,7 +245,7 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
     await act(async () => {
       render(<GatewayConnectingOverlay />)
     })
-    expect(isConnectingShown()).toBe(true)
+    expect(loadingShown()).toBe(true)
 
     await act(async () => {
       $connectionsRegistry.set({
@@ -253,7 +260,7 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
       await act(async () => vi.advanceTimersByTime(1_000))
     }
 
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
     expect($desktopBoot.get().running).toBe(true)
   } finally {
     $connectionsRegistry.set(null)
@@ -275,10 +282,10 @@ describe('first-run starting screen', () => {
     await act(async () => {
       render(<GatewayConnectingOverlay />)
     })
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
 
     await act(async () => $introView.set('starting'))
-    expect(isConnectingShown()).toBe(true)
+    expect(loadingShown()).toBe(true)
 
     await act(async () => $introView.set('intro'))
 
@@ -287,6 +294,71 @@ describe('first-run starting screen', () => {
       await act(async () => vi.advanceTimersByTime(1_000))
     }
 
-    expect(isConnectingShown()).toBe(false)
+    expect(loadingShown()).toBe(false)
+  })
+})
+
+describe('loading copy by host', () => {
+  const showLoadingScreen = async () => {
+    $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+    setGatewayState('connecting')
+
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+  }
+
+  it('names the Desktop app on native Desktop', async () => {
+    await showLoadingScreen()
+
+    expect(screen.getByText(DESKTOP_HEADLINE)).toBeTruthy()
+    expect(screen.getByText(SUBTITLE)).toBeTruthy()
+    expect(screen.queryByText(WEBAPP_HEADLINE)).toBeNull()
+  })
+
+  it('names the Webapp in a browser tab', async () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    await showLoadingScreen()
+
+    expect(screen.getByText(WEBAPP_HEADLINE)).toBeTruthy()
+    expect(screen.getByText(SUBTITLE)).toBeTruthy()
+    expect(screen.queryByText(DESKTOP_HEADLINE)).toBeNull()
+  })
+})
+
+// jsdom reports no reduced-motion preference; the overlay reads it through `prefersReducedMotion`.
+function stubReducedMotion(on: boolean) {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: on && query.includes('prefers-reduced-motion'),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false
+  }))
+}
+
+// Under reduced motion the exit choreography is skipped outright — no dissolve, no fade — so the
+// screen leaves the instant the gateway opens, with no frame or timer to wait on.
+describe('reduced motion', () => {
+  it('unmounts the loading screen the moment the gateway opens', async () => {
+    stubReducedMotion(true)
+    markOnboardingDecided()
+    $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+    setGatewayState('connecting')
+
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+    expect(loadingShown()).toBe(true)
+
+    await act(async () => {
+      setGatewayState('open')
+    })
+
+    expect(loadingShown()).toBe(false)
   })
 })

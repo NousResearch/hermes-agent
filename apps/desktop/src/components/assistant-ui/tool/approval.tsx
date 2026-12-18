@@ -92,7 +92,7 @@ export const PendingApprovalStack: FC = () => {
       {/* The run summary explains a command approval; a folder or site card is not about the turn's tools. */}
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isCommandApproval)} />
       <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
-      {/* A remote agent asking to act on this computer (Ask every time) waits in the same place. */}
+      {/* A remote agent reaching for this computer the first time waits in the same place. */}
       <DeviceConsentStack />
     </motion.section>
   )

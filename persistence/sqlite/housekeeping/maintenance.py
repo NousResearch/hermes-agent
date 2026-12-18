@@ -15,18 +15,20 @@ import sqlite3
 from storage_errors import is_sqlite_lock_error
 import os
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Optional
 
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    SESSION_PROJECTION_FIELDS,
+    SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
-    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, TreeServeFacts,
+    PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
+    session_fingerprints,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -167,6 +169,17 @@ def _select_matching_ids(conn, batch: list[str], sql_template: str, extra_params
         rows = conn.execute(sql_template.format(ph=_placeholders(chunk)), (*chunk, *extra_params)).fetchall()
         matched.extend(row[0] for row in rows)
     return matched
+
+
+@contextmanager
+def _prune_progress(removed_ids: list[str]):
+    """Record progress on the translated exception, not its SQLite cause."""
+    try:
+        yield
+    except BaseException as exc:
+        if removed_ids:
+            exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
+        raise
 
 
 _GHOST_PREDICATE = (
@@ -359,7 +372,8 @@ class SQLiteSessionMaintenance(SessionPortability):
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
         where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
         removed_ids: list[str] = []
-        try:
+        incomplete = False
+        with _prune_progress(removed_ids):
             with translated():
                 holder = self._store.holder()
                 # Phase 1: scan candidates and lineage map on a pooled read connection (no writer mutex).
@@ -401,28 +415,27 @@ class SQLiteSessionMaintenance(SessionPortability):
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions stopped early after %d committed deletes due to lock contention", len(removed_ids))
                 # Phase 3: reclaim expired tombstones and any newly unreferenced system prompts.
                 def _do_cleanup(conn):
                     prune_retired_tombstones(conn)
-                    if removed_ids:
-                        _delete_unreferenced_system_prompts(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
                     holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
                     if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
+                    incomplete = True
                     logger.warning("prune_sessions deferred post-delete cleanup after %d committed deletes", len(removed_ids))
-        except BaseException as exc:
-            if removed_ids:
-                exc.__dict__["committed_ids"] = tuple(SessionId(sid) for sid in removed_ids)
-            raise
-        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids))
+        return PruneResult(count=len(removed_ids), deleted_ids=tuple(SessionId(sid) for sid in removed_ids),
+                           incomplete=incomplete)
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - 86400
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
@@ -469,7 +482,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
         removed_ids: list[str] = []
-        with translated():
+        with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
             stale_predicate = (
                 f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
@@ -745,6 +758,23 @@ class SQLiteSessionMaintenance(SessionPortability):
                 digest.update(b"\0")
             return fields, digest.digest()
 
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        if max_rows < 0 or max_outside < 0:
+            raise ValueError("max_rows and max_outside must be non-negative")
+        with translated(), self._store.holder()._read_ctx_with_timeout(busy_timeout_s) as conn:
+            own_snapshot = not conn.in_transaction
+            if own_snapshot:
+                conn.execute("BEGIN")
+            try:
+                available = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+                if "id" not in available:
+                    return None
+                fields = tuple(col for col in SESSION_PROJECTION_FIELDS if col in available)
+                return _change_window(conn, fields, available, named_ids, since_revision, max_rows, max_outside)
+            finally:
+                if own_snapshot and conn.in_transaction:
+                    conn.rollback()
+
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:
         inside = _inside_tree(worktree_path)
         with translated(), self._store.holder()._read_ctx_with_timeout(_WORKTREE_READ_BUSY_S) as conn:
@@ -770,6 +800,66 @@ class SQLiteSessionMaintenance(SessionPortability):
             finally:
                 conn.create_function("hermes_inside_tree", 1, None)
         return TreeServeFacts(served=False, chat_ids=frozenset(chats))
+
+
+# Well under SQLite's bound-parameter limit, so any ``max_outside`` reads in whole queries.
+_OUTSIDE_IDS_PER_QUERY = 500
+
+
+def _journal_revision(conn: sqlite3.Connection) -> Optional[int]:
+    """The list revision, when the store keeps the change journal and every trigger that bumps and journals it."""
+    names = (SESSION_CHANGE_JOURNAL, *SESSIONS_LIST_REVISION_TRIGGERS)
+    found = conn.execute(
+        f"SELECT COUNT(*) FROM sqlite_schema WHERE name IN ({', '.join('?' * len(names))})", names,
+    ).fetchone()[0]
+    if found != len(names):  # an older build or an interrupted trigger replacement: bumps may go unjournaled
+        return None
+    row = conn.execute("SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = ?", (SESSIONS_LIST_REVISION_KEY,)).fetchone()
+    return 0 if row is None else int(row[0])
+
+
+def _journaled_ids(conn: sqlite3.Connection, since: Optional[int], revision: Optional[int]) -> Optional[frozenset[str]]:
+    """Rows touched in revisions ``(since, revision]``; None unless every bump in that span is still journaled."""
+    if since is None or revision is None or revision < since:
+        return None
+    rows = conn.execute(
+        f"SELECT session_id FROM {SESSION_CHANGE_JOURNAL} WHERE revision > ? AND revision <= ?", (since, revision),
+    ).fetchall()
+    return frozenset(row[0] for row in rows) if len(rows) == revision - since else None
+
+
+def _change_window(
+    conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
+    since_revision: Optional[int], max_rows: int, max_outside: int,
+) -> Optional[SessionChangeWindow]:
+    columns = ", ".join(fields)
+    revision = _journal_revision(conn)
+    # Plain tuples for the fingerprinted reads: the pool's Row factory costs a conversion per row.
+    tuples = conn.cursor()
+    tuples.row_factory = None
+    # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
+    if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
+        return SessionChangeWindow(session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields), {}, False, revision)
+    if not {"last_activity_at", "started_at"} <= available:
+        return None  # Legacy store without the activity index columns: no stable window to diff.
+    # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
+    rows = session_fingerprints(tuples.execute(
+        f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
+        (max_rows,),
+    ), fields)
+    # A row that left the window is usually just older than newer activity, not deleted; a journaled
+    # row outside it is a write the window cannot see.
+    touched = _journaled_ids(conn, since_revision, revision)
+    missing = sorted({sid for sid in (*named_ids, *(touched or ())) if sid not in rows})
+    if len(missing) > max_outside:
+        return SessionChangeWindow(rows, None, True, revision, touched)
+    outside: dict[str, SessionFingerprint] = {}
+    for start in range(0, len(missing), _OUTSIDE_IDS_PER_QUERY):
+        chunk = missing[start:start + _OUTSIDE_IDS_PER_QUERY]
+        outside.update(session_fingerprints(tuples.execute(
+            f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
+        ), fields))
+    return SessionChangeWindow(rows, outside, True, revision, touched)
 
 
 register_repository("maintenance", SQLiteSessionMaintenance)

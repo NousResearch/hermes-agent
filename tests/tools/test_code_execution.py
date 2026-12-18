@@ -508,7 +508,7 @@ class TestStubSchemaDrift(unittest.TestCase):
 
         # Import the registry and trigger tool registration
         from tools.registry import registry
-        import tools.file_tools
+        import tools.builtin.files.tool
         import tools.web_tools
 
         for tool_name, (sig, doc, args_expr) in _TOOL_STUBS.items():
@@ -571,6 +571,34 @@ class TestStubSchemaDrift(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_schema_does_not_promise_a_nonpositive_deadline(monkeypatch, timeout):
+    from tools import code_execution_tool
+
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"timeout": timeout, "max_tool_calls": 2})
+    assert "configured timeout, max 2 tool calls" in code_execution_tool._schema_limits()
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"max_tool_calls": -3})
+    assert "configured tool limit" in code_execution_tool._schema_limits()
+
+
+def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
+    from tools.schemas import _rewrite_execute_code
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("code_execution: {timeout: 90, max_tool_calls: 2}\n", encoding="utf-8")
+    definition = _rewrite_execute_code({}, {"read_file"})
+    assert definition is not None
+    desc = definition["function"]["description"]
+    assert "90-second timeout, max 2 tool calls per call" in desc
+    result = json.loads(execute_code(
+        f"from hermes_tools import read_file\nprint([bool(read_file({__file__!r}).get('error')) for _ in range(3)])",
+        task_id="limits", enabled_tools=["read_file"],
+    ))
+    assert result["tool_calls_made"] == 2
+    assert result["output"].strip() == "[False, False, True]"
+
 
 class TestBuildExecuteCodeSchema(unittest.TestCase):
     """Tests for build_execute_code_schema — the dynamic schema generator."""

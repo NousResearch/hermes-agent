@@ -23,7 +23,7 @@ This page covers option 1. The container stores all user data (config, API keys,
 
 The workflow builds and tests amd64 and arm64 images. Stable publication uses
 the tested image archives rather than rebuilding them. Only the full release
-promotion moves `stable` and `latest`; a main push does not advance those tags.
+promotion moves `stable` and `latest`; a main push does not advance those tags, and neither does a pull-request preview (`vX.Y.Z-prN-<sha7>` or `…-desktop`), which is built for maintainers, is not a release and may be deleted.
 
 The image's Python environment follows `pyproject.toml` and `uv.lock` (currently
 Python 3.14). Its curated extras are not the native desktop bundle's
@@ -128,24 +128,21 @@ webapp:
 
 Keep `host: 0.0.0.0` inside a container. The default (`127.0.0.1`) is the container's own loopback, which neither a published host port nor a reverse proxy in another container can reach. `hermes webapp --status` inside the container still prints `Serving at http://127.0.0.1:9120`, because that is the loopback view inside the namespace.
 
-Publish port `9120` and provide a [Webapp sign-in provider](features/webapp-auth.md) — a non-loopback `host` refuses to start without one. You can pass env vars on `docker run` (for example username/password on a trusted LAN or VPN):
+A non-loopback `host` or non-loopback `public_url` requires a [Webapp sign-in provider](features/webapp-auth.md) — **Nous Portal OAuth** is recommended. **Never directly port-forward port `9120` to the public internet without a reverse proxy or tunnel terminating SSL/TLS in front of it.** Prefer **Cloudflare Tunnel** (see [Behind a tunnel or reverse proxy](#webapp-behind-a-proxy) below) or **Tailscale Serve**, or bind published ports to loopback (`-p 127.0.0.1:9120:9120`) behind a host TLS reverse proxy:
 
 ```sh
 docker run -d \
   --name hermes \
   --restart unless-stopped \
   -v ~/.hermes:/opt/data \
-  -p 9120:9120 \
-  -e HERMES_DASHBOARD_BASIC_AUTH_USERNAME=admin \
-  -e HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="$(openssl rand -hex 16)" \
-  -e HERMES_DASHBOARD_BASIC_AUTH_SECRET="$(openssl rand -base64 32)" \
+  -p 127.0.0.1:9120:9120 \
   nousresearch/hermes-agent gateway run
 ```
 
-You can also configure sign-in interactively inside the running container and then restart the gateway:
+Then configure **Nous Portal OAuth** inside the container and restart the gateway:
 
-- **Nous Portal OAuth (recommended for tunnels and public hosts):** `docker exec hermes hermes webapp register --public-url https://hermes.example.com`
-- **Username and password (trusted LAN / VPN only):** `docker exec -i hermes hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password`
+- **Nous Portal OAuth (recommended):** `docker exec -it hermes hermes auth add nous && docker exec hermes hermes webapp register --public-url https://hermes.example.com` (or inject `HERMES_DASHBOARD_OAUTH_CLIENT_ID` for declarative container deploys).
+- **Username and password *(discouraged — offline/isolated LAN only, never public internet)*:** `docker exec -i hermes hermes webapp password --username admin --password-stdin < /run/secrets/webapp_password` (or `HERMES_DASHBOARD_BASIC_AUTH_*` env vars — see [Webapp Authentication → Username and password](features/webapp-auth.md#username-password)).
 
 Without `public_url`, links printed by `hermes webapp` inside the container point at the container's own address rather than the published host URL.
 
@@ -256,9 +253,11 @@ When a reverse proxy such as Traefik or nginx runs in another container, set `da
 
 ## Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
-The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6 (also with `--detach`, which starts nothing), changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends --dry-run` in the container first to see the backend it found and its address.
+The dashboard (the `dashboard` slot with `HERMES_DASHBOARD=1`, or the `dashboard` service of the repo's Compose files) is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve the dashboard's address instead, so every chat runs in the gateway. `hermes gateway migrate --backends --apply` does not do this in a container: the slot and the sidecar are declared by the image and the Compose file, which it does not edit, so it exits 6, changes nothing and says why; an exit 3 means something blocks the move, and it prints no steps until you fix what it names. These are the steps for a container. Run `hermes gateway migrate --backends` in the container first to see the backend it found and its address.
 
 The image ships the Webapp prebuilt, so there is nothing to build. Keep the sign-in variables the dashboard used (`HERMES_DASHBOARD_BASIC_AUTH_*`, `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, `HERMES_DASHBOARD_OIDC_*`) or the `dashboard.*` settings in `config.yaml`: the Webapp signs in with the same providers, and a non-loopback `webapp.host` requires one. See [What clients notice after the move](features/web-dashboard.md#after-the-move).
+
+The steps below set `webapp.host` and `webapp.port` in `config.yaml`, which is what the supervised gateway in the image reads. On a host without a container, `hermes gateway run --listen HOST:PORT` (or `HERMES_GATEWAY_LISTEN=HOST:PORT`) binds the Webapp to an address for one foreground run without changing `config.yaml`, which is handy for trying the address before you commit it; the host takes the same values as `webapp.host` (`[::1]:9119` for IPv6). Inside the image `gateway run --listen` is refused, because the s6-supervised gateway would ignore it, unless you also pass `--no-supervise` to run it unsupervised in the foreground.
 
 A dashboard reached through a proxy or tunnel at its own `https://` hostname has that address in `HERMES_DASHBOARD_PUBLIC_URL` or `dashboard.public_url`. The Webapp reads neither: it builds its sign-in callback on `webapp.public_url`. So when `webapp.public_url` is unset, copy the address the dashboard actually used into it. The dashboard takes the first of these that is set to an `http://` or `https://` URL (a blank or malformed value is skipped):
 
@@ -307,7 +306,7 @@ docker exec hermes hermes config set webapp.public_url https://dashboard.example
 
    ```sh
    docker exec hermes hermes webapp --status
-   docker exec hermes hermes gateway migrate --backends --dry-run
+   docker exec hermes hermes gateway migrate --backends
    ```
 
    A gateway that has just started takes a few seconds to serve the address: if `webapp --status` prints "The gateway is not running", wait 5 seconds and run it again.
@@ -439,7 +438,7 @@ Under the hood, `hermes gateway start/stop/restart` inside the container is inte
 
 Two different surfaces reach an agent's gateway from outside, and they behave differently — don't conflate them:
 
-**Hermes Desktop (and the web dashboard).** The Desktop app's **Remote machine** connection talks to a `hermes dashboard` backend (default **port 9119**, enabled by `HERMES_DASHBOARD=1`) — *not* the OpenAI API server. One dashboard backend serves **every** co-located agent: the app's agent switcher sends the target agent with each request and the backend opens that agent's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per agent for Desktop; one `:9119` connection covers them all through the switcher.
+**Hermes Desktop, Hermes Mobile, and the Webapp.** Remote connections from the **Hermes Desktop** app, the **Hermes Mobile** app, and browsers talk to the gateway's **Webapp listener** (default **port 9120**, enabled via `webapp.enabled: true` / `hermes webapp`) — *not* the OpenAI API server. One gateway Webapp listener serves **every** co-located agent: the agent switcher sends the target agent with each request and the gateway opens that agent's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per agent; one `:9120` listener behind a single **Tailscale Serve** route, **Cloudflare Tunnel**, or TLS reverse proxy covers them all.
 
 **OpenAI-compatible API clients (Open WebUI, LobeChat, `/v1/...`).** These talk to each agent's **API server**, which binds **port 8642 for every agent** (resolved from `API_SERVER_PORT` / `platforms.api_server.extra.port` — there is no auto-allocation and no `config.yaml`/`gateway.port` key). If you want a client to reach a *specific* second agent, give that agent a distinct `API_SERVER_PORT` in **its own** `.env`, otherwise its gateway tries to bind 8642 too and conflicts with the default agent:
 
@@ -788,6 +787,12 @@ docker exec -e HERMES_DOCKER_EXEC_AS_ROOT=1 hermes <cmd>
 ```
 
 The shim accepts `1` / `true` / `yes` (case-insensitive). Anything else — including typos like `=0` — falls through to the drop, so silent opt-outs aren't possible. If `s6-setuidgid` isn't available (custom builds that stripped s6-overlay), the shim refuses to run as root and exits 126 instead, surfacing the broken privilege model loudly rather than regressing to the historical footgun where `docker exec hermes login` would write `auth.json` as `root:root` and break the supervised gateway's auth on every chat platform message.
+
+### `PATH` for root and for the `hermes` user
+
+Root contexts resolve commands from root-owned directories only. The image `PATH` (`/opt/hermes/bin`, `/opt/hermes/.venv/bin`, then the system dirs) is what PID 1, the cont-init and service scripts, and root `docker exec` see, and the root-run scripts additionally pin their own `PATH` to the system directories. The `hermes` user's `~/.local/bin` (`/opt/data/.local/bin`: profile aliases from `hermes profile create`, `pip --user`, `uv tool`) sits on the writable data volume, so only processes that already run as `hermes` get it, in its usual place right after `/opt/hermes/.venv/bin` (ahead of the system dirs, so tools installed there still win for the `hermes` user): the container's CMD after the privilege drop, the dashboard, supervised gateways, `docker exec <c> hermes …` (via the shim), and non-root login shells.
+
+A direct, non-login `docker exec` therefore does not find tools installed there by bare name, whether it runs as root or with `--user hermes`: the image `PATH` it gets does not list `~/.local/bin`. Use a login shell as the `hermes` user (`docker exec -it -u hermes hermes bash -l`, then `work chat`, or `docker exec -u hermes hermes bash -lc 'work chat'`), the profile flag (`docker exec hermes hermes -p work chat`), or the tool's absolute path under `/opt/data/.local/bin` as the `hermes` user (`docker exec -u hermes hermes /opt/data/.local/bin/<tool>`).
 
 ### Per-agent gateway supervision [#per-profile-gateway-supervision]
 

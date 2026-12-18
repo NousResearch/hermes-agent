@@ -151,7 +151,7 @@ def _check_default(default: Optional[str], names: list[str], what: str) -> Optio
 
 
 def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
-                        declared: tuple[str, ...] = ()) -> dict[str, Any]:
+                        declared: tuple[str, ...] = (), forwarded: tuple[str, ...] = ()) -> dict[str, Any]:
     from agent.delegation_provider import ROUTE_KEYS
     from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier
     from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
@@ -189,6 +189,12 @@ def _clean_model_option(index: int, entry: dict, stored: dict[str, dict],
     for field in sorted(ROUTE_KEYS - validated):
         if entry.get(field) not in (None, "", [], {}):
             row[field] = entry[field]
+    # ``requires`` is a safety key: a backend that stores it but never passes it on would run the route's task on a
+    # model that lacks the capability. Refuse it unless the backend declares it forwards it (fail closed).
+    if "requires" in row and "requires" not in forwarded:
+        raise _bad_request(f"{label} sets `requires`, but the installed model routes backend does not apply it, so the "
+                           "task would run without that check. Update the plugin that provides model routes, or "
+                           "remove `requires` from this route.")
     # The backend's own keys (DelegationProvider.route_keys, e.g. a ``daybreak`` opt-in) are kept as sent; the
     # backend validates them. Presence decides, not the value: null is a value, absent = the editor turned it off.
     for field in declared:
@@ -230,8 +236,10 @@ async def save_model_routes(body: DelegationModelMapUpdate, profile: Optional[st
     """Replace ``delegation.backends.model_map`` (``options`` + ``default``) after validating every route."""
     def _build(current: dict) -> dict:
         stored = {_text(o, "name"): o for o in current.get("options") or [] if isinstance(o, dict)}
-        declared = next((tuple(b.get("route_keys") or ()) for b in _registered_backends() if b["name"] == MODEL_MAP), ())
-        options = [_clean_model_option(i, dict(o), stored, declared) for i, o in enumerate(body.options)]
+        backend = next((b for b in _registered_backends() if b["name"] == MODEL_MAP), {})
+        declared = tuple(backend.get("route_keys") or ())
+        forwarded = tuple(backend.get("forwarded_route_keys") or ())
+        options = [_clean_model_option(i, dict(o), stored, declared, forwarded) for i, o in enumerate(body.options)]
         names = [o["name"] for o in options]
         duplicate = next((n for n in names if names.count(n) > 1), None)
         if duplicate:

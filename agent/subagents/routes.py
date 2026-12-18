@@ -47,12 +47,17 @@ class TaskRoute:
     # with the parent's: narrowing only). Inspired by Muse Code's custom agent definitions (prompt + tools).
     instructions: Optional[str] = None
     toolsets: Optional[list[str]] = None
+    # A worker route's result bound (chars of summary handed to the parent; the full text spills to a file) and the
+    # label its usage is reported under, so a browse-heavy worker's tokens and cost read apart from the parent's.
+    result_chars: Optional[int] = None
+    usage_label: Optional[str] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        if self.backend == "default" and not self.label:
+        extra = {k: v for k, v in (("usage_label", self.usage_label), ("result_chars", self.result_chars)) if v}
+        if self.backend == "default" and not self.label and not extra:
             return None
-        return {"backend": self.backend, **({"label": self.label} if self.label else {})}
+        return {"backend": self.backend, **({"label": self.label} if self.label else {}), **extra}
 
     def refused_entry(self, index: int) -> dict[str, Any]:
         """Result entry for a task this route refused: no child was built for it."""
@@ -237,23 +242,88 @@ def _profile_route(home: Path) -> TaskRoute:
 
 def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
     """A route without a fallback chain of its own takes ``delegation.fallback_providers`` (an explicit ``[]`` on the
-    route still disables fallback). A profile route keeps its profile's own chain."""
+    route still disables fallback). A profile route keeps its profile's own chain. A route that ``requires`` a
+    capability never inherits one: a fallback model was never checked for it."""
     if route.get("profile") or route.get("fallback_providers") is not None:
         return route
+    if route.get("requires"):
+        return {**route, "fallback_providers": []}
     inherited = config.get("fallback_providers")
     return route if inherited is None else {**route, "fallback_providers": inherited}
 
 
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
+    requires, result_chars, usage_label = _route_worker_terms(route)
     if route.get("profile"):
-        return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
+        if requires:
+            raise DelegationRouteError("a profile route cannot carry 'requires': its profile's own model decides. "
+                                       "Use a model route for a worker that needs a capability.")
+        return replace(_profile_route(_profile_home(route["profile"])), backend=backend,
+                       result_chars=result_chars, usage_label=usage_label)
     instructions, toolsets = _route_persona(route)
     creds = _resolve_delegation_credentials(route, parent_agent)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
+    _check_route_requirements(route, creds, requires)
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
-                     instructions=instructions, toolsets=toolsets)
+                     instructions=instructions, toolsets=toolsets, result_chars=result_chars, usage_label=usage_label)
+
+
+#: Capabilities a route may ``require`` of its own model.
+ROUTE_CAPABILITIES = ("vision",)
+
+
+def _route_worker_terms(route: Mapping[str, Any]) -> tuple[list[str], Optional[int], Optional[str]]:
+    """A route's ``requires``, ``result_chars`` and ``usage_label``, shape-checked. A malformed value refuses the
+    task: silently dropping a requirement would run the task on a model that may lack it."""
+    requires, chars, label = route.get("requires"), route.get("result_chars"), route.get("usage_label")
+    if requires is not None and (not isinstance(requires, list) or not requires
+                                 or not all(r in ROUTE_CAPABILITIES for r in requires)):
+        raise DelegationRouteError(f"this route's 'requires' must be a non-empty list of: "
+                                   f"{', '.join(ROUTE_CAPABILITIES)} (got {requires!r}).")
+    if chars is not None and (isinstance(chars, bool) or not isinstance(chars, int) or chars < 200):
+        raise DelegationRouteError(f"this route's 'result_chars' must be a whole number of at least 200 (got {chars!r}).")
+    if label is not None and (not isinstance(label, str) or not label.strip()):
+        raise DelegationRouteError("this route's 'usage_label' must be non-empty text.")
+    return list(dict.fromkeys(requires or [])), chars, (label.strip() if label else None)
+
+
+def _route_model_capability(capability: str, creds: Mapping[str, Any]) -> Optional[bool]:
+    """True/False when the route's own provider+model is known to have ``capability``, None when unknown. Reads the
+    same lookup image routing trusts (config ``supports_vision`` declarations, then catalogs). The top-level
+    ``model.supports_vision`` describes the main model, so it is only consulted when the route runs that model."""
+    from agent.image_routing import _lookup_supports_vision
+    from hermes_cli.config import load_config_readonly
+    cfg = dict(load_config_readonly() or {})
+    main = cfg.get("model")
+    main_model = (main.get("default") or main.get("model")) if isinstance(main, dict) else main
+    if main_model != creds.get("model"):
+        cfg["model"] = {}
+    return _lookup_supports_vision(str(creds.get("provider") or ""), str(creds.get("model") or ""), cfg)
+
+
+def _check_route_requirements(route: Mapping[str, Any], creds: Mapping[str, Any], requires: list[str]) -> None:
+    """Refuse a route whose explicitly selected model lacks (or is not known to have) a required capability. Never
+    swaps in another model: no explicit model or a fallback chain also refuses, since either could run the task on a
+    model nobody checked."""
+    if not requires:
+        return
+    model = route.get("model")
+    if not isinstance(model, str) or not model.strip():
+        raise DelegationRouteError(f"this route requires {', '.join(requires)} but selects no model of its own, so "
+                                   f"it would run on the parent's model. Choose the worker's model explicitly.")
+    if route.get("fallback_providers"):
+        raise DelegationRouteError("this route requires a capability, so it cannot carry 'fallback_providers': a "
+                                   "fallback model would run the task unchecked. Remove the chain.")
+    for capability in requires:
+        verdict = _route_model_capability(capability, creds)
+        if verdict is not True:
+            state = "does not support" if verdict is False else "is not known to support"
+            raise DelegationRouteError(
+                f"this route requires {capability}, and its model '{model}' {state} it. The task was not run on "
+                f"another model: pick a {capability}-capable model for this route, or declare "
+                f"`supports_vision: true` for it under providers.<provider>.models in config.yaml.")
 
 
 def _route_persona(route: Mapping[str, Any]) -> tuple[Optional[str], Optional[list[str]]]:

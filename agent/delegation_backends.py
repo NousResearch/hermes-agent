@@ -37,12 +37,14 @@ class BackendInfo:
     reason: str = ""
     #: The backend's own route-entry keys settings editors may write (``DelegationProvider.route_keys``).
     route_keys: tuple[str, ...] = ()
+    #: Core route keys the backend passes from its entries to the child (``DelegationProvider.forwarded_route_keys``).
+    forwarded_route_keys: tuple[str, ...] = ()
 
 
-def _route_keys(provider: Any) -> tuple[str, ...]:
+def _route_keys(provider: Any, attr: str = "route_keys") -> tuple[str, ...]:
     # A plugin's answer (possibly a list over the plugin host's wire); anything malformed declares nothing.
     try:
-        raw = provider.route_keys
+        raw = getattr(provider, attr, ())
     except Exception:  # health: allow BLE001 -- a broken plugin property must not hide its backend
         return ()
     if not isinstance(raw, (list, tuple)):
@@ -54,7 +56,8 @@ def _info(name: str) -> BackendInfo:
     provider, reason = backend_status(name)
     if provider is None:
         return BackendInfo(name, name, "", False, reason)
-    return BackendInfo(name, provider.display_name, provider.summary, not reason, reason, _route_keys(provider))
+    return BackendInfo(name, provider.display_name, provider.summary, not reason, reason, _route_keys(provider),
+                       _route_keys(provider, "forwarded_route_keys"))
 
 
 def list_backends() -> list[BackendInfo]:

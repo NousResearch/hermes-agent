@@ -345,6 +345,28 @@ delegation:
 
 A route's `instructions` go into the system prompt of every subagent on that route, so you write a specialist once (a scout, a test writer, a reviewer) instead of repeating its brief in every task. Its `toolsets` cap is intersected with the parent's tools: a route can take tools away, never add them, and a cap that leaves the subagent no tool refuses the task.
 
+#### A browser worker on its own model
+
+Long browsing fills a context window with page text. A route can hand that work to a separate worker on a model you pick, and give the parent only a short, sourced answer:
+
+```yaml
+delegation:
+  provider: openrouter
+  model: google/gemini-3-flash-preview   # the worker's model, chosen explicitly
+  toolsets: [browser, web]               # narrows the worker to browsing
+  instructions: |
+    Keep page text to yourself. Answer in a few lines, each with its source URL.
+  requires: [vision]                     # its model must be able to see screenshots
+  result_chars: 3000                     # the most text the parent receives
+  usage_label: browser worker            # labels this worker's tokens and cost in its result
+```
+
+- `requires: [vision]` checks the route's own model with the same capability lookup image input uses (your `providers.<name>.models.<model>.supports_vision` declaration first, then the model catalogs). A model that cannot see, or is not known to, refuses the task and says how to fix the route; the task never runs on the parent's model or another one. Such a route must name its model and cannot carry `fallback_providers`, and it does not inherit `delegation.fallback_providers`.
+- `result_chars` (at least 200) caps that route's result below the shared `delegation.max_summary_chars`; the full text is saved to a file the parent can page through, as with any trimmed result.
+- `usage_label` appears in the result's `route` beside the worker's own `tokens` and `cost_usd`.
+
+These keys work on the default backend (the `delegation` section, as above) and on any backend route that passes them through. The official Model routes backend (`advanced-delegation`) does not pass them through yet, so Settings › Subagents refuses to save a model route with `requires` until the installed backend says it applies it, instead of storing a check that would never run.
+
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or profile name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 
 **Failures are explicit, never a silent switch.** If the selected backend is missing (plugin not installed or disabled) or reports it cannot run, `delegate_task` returns a tool error naming the backend and the fix, and no subagent starts; it never quietly runs the children on the default route. Within a batch, a task its backend cannot route (an unknown option, a parameter the selected backend does not take, a profile that does not exist, a `service_tier` the route does not offer, an unknown `reasoning_effort`, missing credentials) is refused alone: its result entry has `status: "error"`, the reason, and `route.refused: true`, while the other tasks run. A model route without its own `fallback_providers` uses `delegation.fallback_providers`; `fallback_providers: []` on the route disables fallback for it. A profile route uses that profile's own fallback chain.

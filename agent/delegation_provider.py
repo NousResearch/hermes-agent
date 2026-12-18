@@ -35,8 +35,16 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any 
   leaves the child no tool (the parent lacks or disables them) refuses that task alone. Parent MCP toolsets follow
   ``delegation.inherit_mcp_toolsets`` like any narrowed child.
 
+* ``requires`` - capabilities the route's OWN model must have (today: ``[vision]``). The route must
+  select its model explicitly and carry no fallback chain; a model that lacks the capability, or is
+  not known to have it, refuses that task with the fix instead of running it on another model.
+* ``result_chars`` - the most summary characters the parent receives from this route's child (at
+  least 200); the full text spills to a file the parent can page, as with the global cap.
+* ``usage_label`` - a label the child's result carries in its ``route`` beside its own tokens and
+  cost, so a worker's spend reads apart from the parent's.
+
 A profile route ignores ``instructions`` and ``toolsets`` too: the profile's ``SOUL.md`` and
-toolset config decide them.
+toolset config decide them. It refuses ``requires`` (its profile's model decides).
 
 A backend's own settings live under ``delegation.backends.<backend name>`` (:meth:`DelegationProvider.settings`),
 never beside the core ``delegation`` keys.
@@ -61,6 +69,7 @@ RESERVED_TASK_PARAMETERS = frozenset({
 ROUTE_KEYS = frozenset({
     "model", "provider", "base_url", "api_key", "api_mode", "request_overrides",
     "reasoning_effort", "service_tier", "fallback_providers", "profile", "label", "instructions", "toolsets",
+    "requires", "result_chars", "usage_label",
 })
 
 
@@ -93,6 +102,14 @@ class DelegationProvider(ProviderBase):
         """Keys of this backend's own route entries, beyond core's route fields, that settings editors may write and
         must keep (e.g. a per-route ``daybreak`` opt-in). Editors offer a control only when its key is listed here,
         so an older plugin never gets a setting it would ignore. The backend validates their values itself."""
+        return ()
+
+    @property
+    def forwarded_route_keys(self) -> tuple[str, ...]:
+        """Core route keys (:data:`ROUTE_KEYS`) this backend copies from its own route entries into
+        :meth:`route_task`'s result. Editors use it to tell whether a key they write will reach the child: a key a
+        backend stores but never returns is silently ignored, so an editor refuses a safety key (``requires``) the
+        backend does not list instead of saving a setting that does nothing. Older plugins never define it."""
         return ()
 
     def is_available(self) -> bool:

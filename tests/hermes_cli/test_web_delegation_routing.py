@@ -176,6 +176,31 @@ def test_routing_lists_each_backends_declared_route_keys(client):
     assert backends == {"default": [], "model_map": ["daybreak"], "profile_routes": []}
 
 
+def test_a_requires_route_saves_only_where_the_backend_forwards_it(client, homes):
+    """``requires`` is a safety key: a backend that stores it but never hands it to the child would run the task on a
+    model without the capability. The editor sees which core keys a backend forwards and a save fails closed."""
+    from hermes_cli import plugins as plugins_mod
+    _root, work = homes
+    route = {"name": "browser", "description": "Browser worker", "provider": "openrouter", "model": "see-model",
+             "requires": ["vision"]}
+    listed = {b["name"]: b["forwarded_route_keys"] for b in client.get("/api/delegation/routing?profile=work").json()["backends"]}
+    assert listed["model_map"] == []
+    before = _delegation(work)
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": [route]})
+    assert resp.status_code == 400 and "does not apply it" in resp.text, resp.text
+    assert _delegation(work) == before  # nothing written
+
+    plugin = work / "plugins" / "routes" / "__init__.py"
+    plugin.write_text(plugin.read_text(encoding="utf-8").replace(
+        "    def route_task(", "    forwarded_route_keys = ('requires',)\n\n    def route_task("), encoding="utf-8")
+    plugins_mod._reset_plugin_managers_for_tests()
+    listed = {b["name"]: b["forwarded_route_keys"] for b in client.get("/api/delegation/routing?profile=work").json()["backends"]}
+    assert listed["model_map"] == ["requires"]
+    resp = client.put("/api/delegation/backends/model_map?profile=work", json={"options": [route]})
+    assert resp.status_code == 200, resp.text
+    assert _delegation(work)["backends"]["model_map"]["options"][0]["requires"] == ["vision"]
+
+
 def test_a_declared_route_key_round_trips_and_removing_it_turns_it_off(client, homes):
     _root, work = homes
     route = {"name": "daybreak", "description": "Sol, reduced guardrails", "provider": "openai-codex",

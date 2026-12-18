@@ -10,10 +10,8 @@ its window with the same walk, so the same marker stalled it: no exchange after 
 
 from unittest.mock import patch
 
-from agent.context_compressor import (
-    COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY, SUMMARY_PREFIX, ContextCompressor,
-    _estimate_msg_budget_tokens,
-)
+from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
+from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY, SUMMARY_PREFIX
 
 
 def _compressor() -> ContextCompressor:

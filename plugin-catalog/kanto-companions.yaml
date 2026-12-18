@@ -1,7 +1,7 @@
-﻿name: kanto-companions
+name: kanto-companions
 title: Kanto Companions
 repo: https://github.com/klvnblst/hermes-living-skins
-sha: 0e73739067dc454ed383ee57c8dcb5f38e67cc10
+sha: 945ec13f1835b3b3c2297d7d967e6b6807be07f4
 subdir: dist/kanto-companions
 description: >-
   Pixel-4K living meadow & pond theme for Hermes Desktop with 9 animated companions,
@@ -16,17 +16,17 @@ description: >-
 maintainer: klvnblst
 tier: community
 category: desktop
-version: "3.5.1"
+version: "3.5.2"
 requires_hermes: ">=0.22.2"
 docs_url: https://github.com/klvnblst/hermes-living-skins#readme
-image: https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/banner.png
+image: https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/01-summer-meadow.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/02-spring-sakura.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/03-autumn-sunset.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/04-winter-night.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/05-starter-selection.png
-  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/0e73739067dc454ed383ee57c8dcb5f38e67cc10/screenshots/06-active-chat-veil.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/01-summer-meadow.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/02-spring-sakura.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/03-autumn-sunset.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/04-winter-night.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/05-starter-selection.png
+  - https://raw.githubusercontent.com/klvnblst/hermes-living-skins/945ec13f1835b3b3c2297d7d967e6b6807be07f4/screenshots/06-active-chat-veil.png
 readme: true
 platforms: [linux, macos, windows]
 capabilities:

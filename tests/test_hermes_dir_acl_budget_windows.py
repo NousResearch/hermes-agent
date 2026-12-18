@@ -58,7 +58,8 @@ def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypa
         monotonic=lambda: 0.0 if len(writes) < _ESSENTIAL_GRANTS else float("inf")))
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    update_windows_acl.repair_windows_home_acl(elevated=True)  # the owed step: deferred, not failed
+    # A Full token: the UAC-elevated session the repair is kept for (a Default token skips it).
+    update_windows_acl.repair_windows_home_acl(elevated=True, elevation_type=2)  # deferred, not failed
 
     assert "stopped at its" in capsys.readouterr().err
     after = live._child("""

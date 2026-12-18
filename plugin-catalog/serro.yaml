@@ -1,6 +1,6 @@
 name: serro
 repo: https://github.com/SerroAI/serro-agent-plugin
-sha: c61dcd6afd086a3563889df19c72a2d460c90d8e
+sha: 463d384f3da873bec8a2bfad13e6eebc39ee645b
 subdir: clients/hermes
 title: Serro
 description: >-
@@ -16,8 +16,8 @@ maintainer: serrosid
 tier: community
 category: general
 requires_hermes: ">=0.23.1"
-docs_url: https://github.com/SerroAI/serro-agent-plugin/tree/v0.1.1/clients/hermes#readme
-version: "0.1.1"
+docs_url: https://github.com/SerroAI/serro-agent-plugin/tree/v0.1.2/clients/hermes#readme
+version: "0.1.2"
 known_issues:
   - "The plugin does not add the Serro MCP server: run hermes mcp add serro --url https://mcp.serro.ai/mcp --auth oauth, then sign in."
 capabilities:

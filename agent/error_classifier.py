@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.provider_error_resets import RESET_FIELDS, rate_limit_reset_seconds
 from agent.retry_utils import reset_delay_from_message
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,9 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
     "try again", "retry", "resets at", "reset in", "resets in", "reset after", "available in",
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
+# OpenRouter refusing to reserve credit for the whole output cap; unlike "can only afford N" it names no count.
+_CREDIT_HOLD_402_PATTERNS = ("weight_exceeds_budget", "in_flight_budget", "maximum cost exceeds your available credits",
+                             "current in-flight requests")
 
 # 413 from message text: proxies embed the status or re-wrap Anthropic's "request_too_large" without one.
 _PAYLOAD_TOO_LARGE_PATTERNS = (
@@ -1017,7 +1021,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, c.body, c.headers))
+            c.headers, body_wait=rate_limit_reset_seconds(c.msg, c.body, c.headers))
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
@@ -1446,7 +1450,7 @@ def _status_429(c: _Ctx) -> Verdict:
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
-    reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+    reset = rate_limit_reset_seconds(c.msg, c.body, c.headers)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     return _V_RATE_LIMIT
@@ -1469,9 +1473,7 @@ def _is_nous_route(c: _Ctx) -> bool:
     return bool(c.base_url) and base_url_host_matches(c.base_url, "nousresearch.com")
 
 
-def _classify_402(
-    error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None, response_headers: Any = None,
-) -> Any:
+def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None, headers: Any = None) -> Any:
     """Disambiguate 402: "usage limit, try again in 5 minutes" is a periodic quota, not billing.
     The Nous usage-window code is decisive (its prose names the reset time, which must not
     demote it to a transient rate limit); every other 402 keeps the text rules. A usage-window 402's
@@ -1483,14 +1485,14 @@ def _classify_402(
             context["display_message"] = display
         # No fallback: another model is the user's call (the limit card offers it), never automatic.
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
-    # Message-text signals keep the historical conjunction (usage-limit wording AND a
-    # transient marker): "try again"/"wait" alone is ordinary billing copy, not a reset
-    # promise. Body/header signals cannot rely on wording, so they pass an empty message
-    # to isolate the payload/header scan from the (already checked) message path.
-    msg_signal = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
-        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)
-    payload_signal = _has_usage_limit_transient_signal("", body if isinstance(body, dict) else {}, response_headers)
-    return result_fn(**(_V_RATE_LIMIT if msg_signal or payload_signal else _V_BILLING))
+    # Text needs usage-limit wording AND a transient marker ("try again" alone is billing copy); a reset
+    # field or Retry-After in the body/headers counts alone. A refused credit hold (OpenRouter reserves the
+    # whole output cap first) is tagged: a smaller cap fits, so recovery steps it down before any wait.
+    transient = (any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
+        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)) or _has_usage_limit_transient_signal(
+        "", body if isinstance(body, dict) else {}, headers)
+    hold = {"credit_hold": True} if any(p in f"{error_msg} {body}".lower() for p in _CREDIT_HOLD_402_PATTERNS) else {}
+    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING), error_context=hold)
 
 
 def _usage_window_display_message(body: Any) -> str:
@@ -1712,7 +1714,6 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 
-_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
 
 
@@ -1734,39 +1735,12 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
     if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
-    # OpenRouter can wrap its payload in error.body and preserve HTTP headers
-    # only in metadata.headers; SDKs may also expose the unwrapped payload.
-    payloads += [p["body"] for p in payloads if isinstance(p.get("body"), dict)]
-    if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
+    payloads += [p["body"] for p in payloads if isinstance(p.get("body"), dict)]  # OpenRouter's error.body wrap
+    if any(payload.get(f) not in (None, "") for payload in payloads for f in RESET_FIELDS):
         return True
-    header_sources = [response_headers]
-    for payload in payloads:
-        metadata = payload.get("metadata")
-        if isinstance(metadata, dict):
-            header_sources.append(metadata.get("headers"))
-    return any(
-        headers.get(h) not in (None, "")
-        for headers in header_sources if headers and hasattr(headers, "get")
-        for h in _RESET_HEADERS
-    )
-
-
-def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
-    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
-    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
-    from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
-    for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
-        for name in _RESET_FIELDS:
-            value = payload.get(name)
-            if value in (None, ""):
-                continue
-            if name.endswith("_at") and isinstance(value, (int, float)):
-                return max(0.0, float(value) - time.time())
-            if (seconds := parse_retry_after_seconds(value)) is not None:
-                return seconds
-    if (seconds := parse_retry_after_seconds(response_headers)) is not None:
-        return seconds
-    return reset_delay_from_message(error_msg)
+    # OpenRouter keeps the HTTP headers only in metadata.headers.
+    sources = [response_headers] + [p["metadata"].get("headers") for p in payloads if isinstance(p.get("metadata"), dict)]
+    return any(h.get(k) not in (None, "") for h in sources if h and hasattr(h, "get") for k in _RESET_HEADERS)
 
 
 def _model_id_missing_known_prefix(model: str, provider: str) -> bool:

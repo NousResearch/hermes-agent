@@ -11,7 +11,7 @@ import time
 from typing import Any, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
-from agent.retry_utils import parse_retry_after_seconds
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 
 
 def set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:
@@ -106,3 +106,25 @@ def metadata_header(payload: dict[str, Any], name: str) -> Any:
     if not isinstance(headers, dict):
         return None
     return next((value for key, value in headers.items() if str(key).lower() == name), None)
+
+
+# Body fields naming when a refused window reopens (top level or under ``error``).
+RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
+
+
+def rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
+    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
+    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
+    inner = body.get("error") if isinstance(body, dict) else None
+    for payload in (p for p in (body, inner) if isinstance(p, dict)):
+        for name in RESET_FIELDS:
+            value = payload.get(name)
+            if value in (None, ""):
+                continue
+            if name.endswith("_at") and isinstance(value, (int, float)):
+                return max(0.0, float(value) - time.time())
+            if (seconds := parse_retry_after_seconds(value)) is not None:
+                return seconds
+    if (seconds := parse_retry_after_seconds(response_headers)) is not None:
+        return seconds
+    return reset_delay_from_message(error_msg)

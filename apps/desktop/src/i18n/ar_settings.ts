@@ -941,7 +941,8 @@ export const arSettings = {
           'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
         computerUseOn: 'التحكم في الحاسوب متاح.',
         computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
-        failed: 'تعذر تغيير هذا الإعداد'
+        failed: 'تعذر تغيير هذا الإعداد',
+        notAsked: 'لم يُسأل بعد: سيسألك Hermes أول مرة يحاول فيها هذا الوكيل استخدام هذا الحاسوب.'
       }
     },
     keys: {

@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_decompose_state as decomp_state
 from hermes_cli.kanban_db_graph import decompose_triage_task
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import profiles as profiles_mod
@@ -109,6 +110,14 @@ Default assignee (used when no profile fits a task): {default_assignee}
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
 
 
+#: Typed outcome kinds. ``terminal`` = the card can never be decomposed as it
+#: stands (retrying costs nothing and changes nothing); ``transient`` = a
+#: retryable failure (LLM error, malformed reply, DB hiccup); ``ok`` = done.
+KIND_OK = "ok"
+KIND_TERMINAL = "terminal"
+KIND_TRANSIENT = "transient"
+
+
 @dataclass
 class DecomposeOutcome:
     """Result of decomposing a single triage task."""
@@ -119,6 +128,21 @@ class DecomposeOutcome:
     fanout: bool = False
     child_ids: list[str] | None = None
     new_title: Optional[str] = None
+    kind: str = KIND_OK
+    code: str = ""
+
+
+def _terminal(task_id: str, reason: str, *, code: str = "") -> DecomposeOutcome:
+    return DecomposeOutcome(task_id, False, reason, kind=KIND_TERMINAL, code=code)
+
+
+def _transient(task_id: str, reason: str, *, code: str = "") -> DecomposeOutcome:
+    return DecomposeOutcome(task_id, False, reason, kind=KIND_TRANSIENT, code=code)
+
+
+def _task_events(task_id: str) -> list:
+    with kbc.connect_closing() as conn:
+        return kb.list_events(conn, task_id)
 
 
 def _profile_author() -> str:
@@ -227,13 +251,13 @@ def _apply_single(task: kb.Task, parsed: dict, routing: _Routing, author: str) -
             parsed.get("assignee"), default_assignee=routing.default_assignee, valid_names=routing.valid_names,
         )
     if title_val is None and body_val is None:
-        return DecomposeOutcome(task.id, False, "decomposer returned fanout=false with no title/body")
+        return _transient(task.id, "decomposer returned fanout=false with no title/body", code="empty_reply")
     with kbc.connect_closing() as conn:
         ok = kb.specify_triage_task(
             conn, task.id, title=title_val, body=body_val, assignee=assignee_val, author=author,
         )
     if not ok:
-        return DecomposeOutcome(task.id, False, "task moved out of triage before promotion")
+        return _terminal(task.id, "task moved out of triage before promotion", code="not_triage")
     return DecomposeOutcome(task.id, True, "single task (no fanout)", fanout=False, new_title=title_val)
 
 
@@ -274,10 +298,10 @@ def _clean_children(task_id: str, raw_tasks: list, routing: _Routing) -> tuple[l
 def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str) -> DecomposeOutcome:
     raw_tasks = parsed.get("tasks") or []
     if not isinstance(raw_tasks, list) or not raw_tasks:
-        return DecomposeOutcome(task_id, False, "decomposer returned fanout=true with empty tasks list")
+        return _transient(task_id, "decomposer returned fanout=true with empty tasks list", code="empty_reply")
     children, reason = _clean_children(task_id, raw_tasks, routing)
     if reason:
-        return DecomposeOutcome(task_id, False, reason)
+        return _transient(task_id, reason, code="bad_tasks")
     try:
         with kbc.connect_closing() as conn:
             child_ids = decompose_triage_task(
@@ -289,12 +313,12 @@ def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str) ->
                 auto_promote=routing.auto_promote,
             )
     except ValueError as exc:
-        return DecomposeOutcome(task_id, False, f"DB rejected graph: {exc}")
+        return _transient(task_id, f"DB rejected graph: {exc}", code="bad_tasks")
     except Exception as exc:
         logger.exception("decompose: DB error on task %s", task_id)
-        return DecomposeOutcome(task_id, False, f"DB error: {type(exc).__name__}")
+        return _transient(task_id, f"DB error: {type(exc).__name__}", code="db_error")
     if child_ids is None:
-        return DecomposeOutcome(task_id, False, "task already decomposed or moved out of triage")
+        return _terminal(task_id, "task already decomposed or moved out of triage", code="not_triage")
     return DecomposeOutcome(
         task_id, True, f"decomposed into {len(child_ids)} children", fanout=True, child_ids=child_ids,
     )
@@ -308,10 +332,18 @@ def decompose_task(
 ) -> DecomposeOutcome:
     """Decompose a triage task into a graph of child tasks. Expected failures
     (not in triage, no aux client, API error, malformed/empty reply) surface
-    as ``ok=False``."""
+    as ``ok=False``; ``outcome.kind`` says whether a retry can ever succeed."""
     task, reason = _load_triage_task(task_id)
     if task is None:
-        return DecomposeOutcome(task_id, False, reason)
+        return _terminal(task_id, reason, code="not_triage")
+
+    # Pre-check BEFORE the paid aux call: a card that already carries a
+    # committed decomposition or was parked in triage by the block-loop
+    # breaker can never decompose, so asking the LLM is pure waste (see
+    # #109566). Zero aux calls from here on; the caller gets a typed refusal.
+    refusal_code, refusal_reason = decomp_state.terminal_decompose_refusal(_task_events(task_id))
+    if refusal_code:
+        return _terminal(task_id, refusal_reason, code=refusal_code)
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
@@ -324,11 +356,12 @@ def decompose_task(
         max_tokens=4000, timeout=timeout or 180, log=logger,
     )
     if raw is None:
-        return DecomposeOutcome(task_id, False, reason)
+        code = "aux_unavailable" if reason == "auxiliary client unavailable" else "llm_error"
+        return _transient(task_id, reason, code=code)
 
     parsed = _extract_json_blob(raw, _FENCE_RE)
     if parsed is None:
-        return DecomposeOutcome(task_id, False, "LLM returned malformed JSON")
+        return _transient(task_id, "LLM returned malformed JSON", code="malformed_json")
 
     audit_author = author or _profile_author()
     if not parsed.get("fanout"):

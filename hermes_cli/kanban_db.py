@@ -1963,7 +1963,9 @@ def _latest_event(
 
 def _resume_status_from_events(conn: sqlite3.Connection, task_id: str) -> str:
     """``review`` when the newest lifecycle event carries a review
-    ``resume_status``/``retry_status``/``source_status``, else ``ready`` (legacy)."""
+    ``resume_status``/``retry_status``/``source_status``, ``triage`` when it
+    carries a triage resume (a card auto-decompose parked out of triage),
+    else ``ready`` (legacy)."""
     row = conn.execute(
         "SELECT payload FROM task_events "
         "WHERE task_id = ? AND kind IN ("
@@ -1976,6 +1978,15 @@ def _resume_status_from_events(conn: sqlite3.Connection, task_id: str) -> str:
     for key in ("resume_status", "retry_status", "source_status"):
         if payload.get(key) == "review":
             return "review"
+    if payload.get("resume_status") == "ready":
+        return "ready"
+    for key in ("resume_status", "retry_status"):
+        if payload.get(key) == "triage":
+            return "triage"
+    # ``source_status`` is the fallback: a triage-origin park without an
+    # explicit resume goes back to triage.
+    if payload.get("source_status") == "triage":
+        return "triage"
     return "ready"
 
 
@@ -3074,13 +3085,22 @@ def edit_task(
 def block_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
     kind: Optional[str] = None, expected_run_id: Optional[int] = None,
+    resume_status: Optional[str] = None, expected_status: Optional[str] = None,
 ) -> bool:
-    """``running``/``ready`` -> ``blocked`` (or ``todo`` / ``triage``, see
+    """``running``/``ready``/``triage`` -> ``blocked`` (or ``todo`` / ``triage``, see
     :func:`_route_block`). ``kind='dependency'`` with no incomplete parent is
     re-kinded to ``needs_input`` (sticky) so ``recompute_ready`` cannot
     promote it into a context-free respawn. ``transient`` still counts
     toward the loop breaker so a forever-flaky task escalates. True on any
     transition.
+
+    A ``triage`` card can be parked explicitly (auto-decompose refusing a card
+    it can never decompose, or an operator blocking it by hand): the park lands
+    in ``blocked`` — never back in ``triage`` — and does not advance the loop
+    breaker. ``resume_status`` ("ready" / "triage" / "review") is recorded on
+    the ``blocked`` event so :func:`unblock_task` restores the right phase.
+    ``expected_status`` narrows the UPDATE so a caller parking a triage card
+    never touches one that moved on to ``ready``/``running`` meanwhile.
 
     An already-``blocked`` card that the failure breaker parked UNTYPED
     (``block_kind IS NULL``, no live run) is classified in place when *kind*
@@ -3119,7 +3139,12 @@ def block_task(
                 "kind": kind, "reason": reason, "classified_in_place": True,
             })
             return True
-        source_status = _retry_status_for_run(conn, task_id) if cur_row["status"] == "running" else "ready"
+        if cur_row["status"] == "triage":
+            source_status = "triage"
+        elif cur_row["status"] == "running":
+            source_status = _retry_status_for_run(conn, task_id)
+        else:
+            source_status = "ready"
         requested_kind = kind
         rekind_reason = None
         # ``dependency`` only waits on incomplete parents. A worker filing that
@@ -3136,6 +3161,8 @@ def block_task(
         if rekind_reason:
             payload["requested_kind"] = requested_kind
             payload["rekind_reason"] = rekind_reason
+        if resume_status:
+            payload["resume_status"] = resume_status
         sql = f"""
                 UPDATE tasks
                    SET status        = '{new_status}',
@@ -3144,9 +3171,12 @@ def block_task(
                        worker_pid    = NULL,
                        {set_sql}
                  WHERE id = ?
-                   AND status IN ('running', 'ready')
+                   AND status IN ('running', 'ready', 'triage')
                 """
         params = (*params, task_id)
+        if expected_status is not None:
+            sql += " AND status = ?"
+            params = (*params, expected_status)
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"
             params = (*params, int(expected_run_id))
@@ -3184,6 +3214,13 @@ def _route_block(
     recurrences = prev_recurrences + 1 if prev_kind == kind else 1
     set_sql = "block_kind    = ?,\n                       block_recurrences = ?"
     payload = {"reason": reason, "kind": kind, "recurrences": recurrences, "source_status": source_status}
+    if source_status == "triage":
+        # Parking a triage card (auto-decompose refusing it, or an operator
+        # blocking it by hand) lands in ``blocked``: a triage card was not a
+        # worker re-blocking, so the breaker must not bounce it back to triage.
+        recurrences = prev_recurrences if prev_kind == kind else 1
+        payload["recurrences"] = recurrences
+        return "blocked", "blocked", set_sql, (kind, recurrences), payload
     if recurrences >= BLOCK_RECURRENCE_LIMIT:
         payload["limit"] = BLOCK_RECURRENCE_LIMIT
         return "triage", "block_loop_detected", set_sql, (kind, recurrences), payload
@@ -3505,12 +3542,39 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
 
 def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
-    when that is where it left off), closing any leaked run first."""
+    when that is where it left off), closing any leaked run first. A ``triage``
+    card parked there by the block-loop breaker (``block_loop_detected``) is an
+    operator-requeueable card too: it lands in its pre-loop phase (#122271);
+    fresh triage intake has nothing to unblock and is refused."""
     now = int(time.time())
     with write_txn(conn):
+        status = _task_status(conn, task_id)
+        if status == "triage":
+            # Only the block-loop park is "blocked" in disguise; a fresh triage
+            # intake card is waiting on the decomposer/specifier, not an unblock.
+            from hermes_cli.kanban_decompose_state import last_state_event_kind
+            if last_state_event_kind(list_events(conn, task_id)) != "block_loop_detected":
+                return False
+            _reclaim_dangling_run(
+                conn, task_id, statuses=("triage",), now=now,
+                note="invariant recovery on unblock",
+            )
+            new_status = _landing_status_after_parents(conn, task_id)
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, current_run_id = NULL, scheduled_until = NULL, "
+                "consecutive_failures = 0, last_failure_error = NULL "
+                "WHERE id = ? AND status = 'triage'", (new_status, task_id),
+            )
+            if cur.rowcount != 1:
+                return False
+            _append_event(
+                conn, task_id, "unblocked",
+                {"status": new_status, "resume_status": new_status, "from": "triage"},
+            )
+            return True
         resume_status = (
             _resume_status_from_events(conn, task_id)
-            if _task_status(conn, task_id) == "blocked"
+            if status == "blocked"
             else "ready"
         )
         _reclaim_dangling_run(
@@ -3522,6 +3586,8 @@ def unblock_task(conn: sqlite3.Connection, task_id: str) -> bool:
         new_status = (
             "review"
             if landing_status == "ready" and resume_status == "review"
+            else "triage"
+            if resume_status == "triage"
             else landing_status
         )
         # ``block_kind``/``block_recurrences`` deliberately survive the unblock:

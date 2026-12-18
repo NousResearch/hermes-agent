@@ -11,6 +11,7 @@ import sys
 from typing import List, Tuple
 from hermes_cli.stderr_timestamp import stamp_line, timestamp
 from tools.mcp.models import _env_ref_name, _prepend_path
+from utils.url_safety import SSRFConnectionBlocked, is_always_blocked_url
 import json
 import logging
 import os
@@ -136,6 +137,10 @@ def _build_mcp_http_client(
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder."""
+    if is_always_blocked_url(url):
+        raise SSRFConnectionBlocked(
+            f"Blocked MCP server URL (cloud metadata or ambiguous host): {url}"
+        )
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
     inner_transport = httpx_mod.AsyncHTTPTransport(verify=effective_verify)
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)

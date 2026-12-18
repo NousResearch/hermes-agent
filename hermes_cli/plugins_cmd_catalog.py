@@ -606,7 +606,7 @@ class RepinResult(NamedTuple):
 # Surfaces a re-pin can widen without the user seeing a diff: each is a list of identifiers the
 # new manifest adds (``desktop`` = a Desktop half appeared). Compared as sets — removals are not consent events.
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
-                   "middleware": "middleware",
+                   "middleware": "middleware", "model_providers": "model provider packages",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
                    "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
 
@@ -628,6 +628,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "capabilities": set(_declared_capabilities_from_manifest(manifest, str(manifest.get("name") or "?"))),
         "tools": _list("provides_tools"), "hooks": _list("provides_hooks", "hooks"),
         "middleware": _list("provides_middleware"),
+        "model_providers": _list("provides_model_providers"),
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),

@@ -481,7 +481,8 @@ class _Activation:
                 handle = self.ctx.register_terminal_environment_provider(provider)
             case spi.ProviderProfile():
                 raise ValueError(
-                    "A model profile requires kind: model-provider in plugin.yaml"
+                    "A model profile belongs in a kind: model-provider package; ship it in a "
+                    "directory of this plugin listed under provides_model_providers"
                 )
             case _:
                 raise TypeError("Unknown provider family")

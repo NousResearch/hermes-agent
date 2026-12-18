@@ -1,6 +1,7 @@
 """A native provider keeps its release until the next successful scan or disable."""
 
 import os
+import shutil
 
 import pytest
 
@@ -109,6 +110,85 @@ def test_provider_reload_and_disable(tmp_path, monkeypatch, mode, source):
                 "window": 4096,
                 "pid": pid,
             }
+        finally:
+            manager.unload()
+            if host := manager._running_plugin_host():
+                host.shutdown()
+
+
+@pytest.mark.parametrize("source", [_NATIVE, _SDK], ids=["native", "sdk"])
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, source):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    monkeypatch.setattr(providers, "_BUNDLED_PLUGINS_DIR", empty)
+    parent = tmp_path / "plugins" / "router-kit"
+    replacement = tmp_path / "plugins" / "model-providers" / "kit-route"
+    staged = tmp_path / "staged-replacement"
+    for folder, manifest, window, aliases in (
+        (parent / "route", "name: kit-route\nkind: model-provider\n", 1, ("kit",)),
+        (staged, "name: kit-replacement\nkind: model-provider\n", 2, ()),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "plugin.yaml").write_text(manifest)
+        (folder / "__init__.py").write_text(
+            f"NAME = 'kit-route'\nWINDOW = {window}\nALIASES = {aliases!r}\n" + source
+        )
+    (parent / "plugin.yaml").write_text(
+        "name: router-kit\nversion: 1.0.0\nprovides_model_providers: [route]\n"
+    )
+    (parent / "__init__.py").write_text("from hermes_sdk import Plugin\nplugin = Plugin()\n")
+    # A settled directory stamp: only the plugin lists can tell the next lookup to rescan.
+    settled = 1_700_000_000_000_000_000
+    os.utime(tmp_path / "plugins", ns=(settled, settled))
+    manager = plugins.get_plugin_manager()
+    lookup = providers.get_provider_profile
+
+    def configure(enabled):
+        (tmp_path / "config.yaml").write_text(
+            f"plugins:\n  isolation: {mode}\n  enabled: [{enabled}]\n"
+        )
+
+    def extracted():
+        cache = tmp_path / "cache" / "plugin_host" / "model-providers"
+        return sorted(p.name.split("-")[0] for p in cache.glob("*.json"))
+
+    def served(name):
+        found = lookup(name)
+        assert found is not None, providers.plugin_load_errors()
+        return found.build_extra_body()
+
+    with isolated_provider_registry():
+        try:
+            configure("router-kit")
+            manager.discover_and_load(force=True)
+            held = lookup("kit")
+            assert held is not None and held is lookup("kit-route")
+            pid = held.build_extra_body()["pid"]
+            assert (pid != os.getpid()) == (mode == "host")
+            assert extracted() == (["route"] if mode == "host" else [])
+
+            configure("")
+            manager.discover_and_load(force=True)
+            resolve = providers.bound_profile_resolver()
+            assert resolve("kit") == resolve("kit-route") == (None, None)
+            assert "kit-route" not in {p.name for p in providers.list_providers()}
+            assert extracted() == []
+
+            configure("router-kit")  # no reload: the lookup's miss rechecks the plugin lists
+            assert served("kit-route") == {"window": 1, "pid": pid}
+            assert extracted() == (["route"] if mode == "host" else [])
+
+            replacement.parent.mkdir()
+            staged.rename(replacement)
+            manager.discover_and_load(force=True)
+            assert lookup("kit") is None
+            shutil.rmtree(parent)
+            manager.discover_and_load(force=True)
+            assert served("kit-route") == {"window": 2, "pid": pid}
+            assert held.build_extra_body() == {"window": 1, "pid": pid}
         finally:
             manager.unload()
             if host := manager._running_plugin_host():

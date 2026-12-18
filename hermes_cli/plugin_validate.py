@@ -28,7 +28,7 @@ from hermes_cli.plugin_validate_core_override import check_core_override
 from hermes_cli.plugin_validate_desktop import check_desktop_surface
 from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
-from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES
+from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES, companion_providers
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -678,6 +678,10 @@ def validate_plugin_dir(
     report.add("manifest", True, "plugin.yaml parses")
 
     _check_manifest_fields(report, manifest)
+    try:
+        companion_providers(manifest.get("provides_model_providers"), plugin_dir)
+    except ValueError as exc:
+        report.add("model providers", False, str(exc))
     _check_requires_hermes(report, manifest)
     _check_config_spec(report, manifest)
     _check_requires_env(report, manifest)

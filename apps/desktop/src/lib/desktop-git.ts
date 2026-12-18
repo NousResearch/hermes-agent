@@ -155,6 +155,11 @@ export function scanRemoteWorkspaceRepos(owner?: {
   return fetchRemoteWorkspaceRepos(api)
 }
 
+// A POST route the backend does not serve: 404, or 405 where a GET catch-all
+// (the dashboard SPA, `hermes serve`'s fixed page) owns every other path.
+const isUnservedPost = (error: unknown) =>
+  /no such api endpoint|endpoint is likely missing|(?:^\s*|error:\s*)40[45]\b/i.test(error instanceof Error ? error.message : String(error))
+
 function remoteGitVia(api: GitApi): GitBridge {
   const gitGet = <T>(route: string, params: Record<string, boolean | null | string | undefined>): Promise<T> => {
     const query = new URLSearchParams()
@@ -174,7 +179,25 @@ function remoteGitVia(api: GitApi): GitBridge {
     worktreeList: async repoPath =>
       (await gitGet<{ worktrees: HermesGitWorktree[] }>('worktrees', { path: repoPath })).worktrees,
 
-    worktreeAdd: (repoPath, options) => gitPost('worktree/add', { path: repoPath, ...options }),
+    worktreeAdd: async (repoPath, options) => {
+      try {
+        return await gitPost('worktree/create', { path: repoPath, ...options })
+      } catch (error) {
+        if (!isUnservedPost(error)) {
+          throw error
+        }
+      }
+
+      // A backend from before the ask-first contract: its `/worktree/add` runs
+      // `git init` in any non-Git folder. Send it only for a folder a read proved
+      // is already a repo, or once the user agreed; otherwise refuse the way a
+      // current backend does, so the caller asks first.
+      if (options?.initGit !== true && !(await gitGet('status', { path: repoPath }))) {
+        throw new Error(`409: ${JSON.stringify({ detail: { code: 'worktree_needs_git_init', path: repoPath } })}`)
+      }
+
+      return gitPost('worktree/add', { path: repoPath, ...options })
+    },
 
     worktreeRemove: (repoPath, worktreePath, options) =>
       gitPost('worktree/remove', { force: options?.force ?? false, path: repoPath, worktreePath }),

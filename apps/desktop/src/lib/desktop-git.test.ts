@@ -9,7 +9,7 @@ const repoStatus = vi.fn(async () => ({ branch: 'main' }))
 const worktreeList = vi.fn(async () => [{ branch: 'main', detached: false, isMain: true, locked: false, path: '/r' }])
 const localGit = { repoStatus, review: { stage: vi.fn() }, worktreeList }
 
-const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
+const defaultApi = async ({ path }: { path: string }): Promise<unknown> => {
   if (path.startsWith('/api/git/status')) {
     return { branch: 'remote-main' }
   }
@@ -29,7 +29,9 @@ const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
   }
 
   return { ok: true }
-})
+}
+
+const api = vi.fn(defaultApi)
 
 describe('desktop git facade', () => {
   beforeEach(() => {
@@ -41,6 +43,7 @@ describe('desktop git facade', () => {
     setApiRequestConnection(null)
     vi.unstubAllGlobals()
     vi.clearAllMocks()
+    api.mockImplementation(defaultApi)
     $connection.set(null)
   })
 
@@ -130,8 +133,44 @@ describe('desktop git facade', () => {
     expect(api).toHaveBeenCalledWith({
       body: { existingBranch: 'origin/feature', path: '/srv/work' },
       method: 'POST',
-      path: '/api/git/worktree/add'
+      path: '/api/git/worktree/create'
     })
+  })
+
+  // A backend from before the ask-first contract serves only /worktree/add, which
+  // silently runs `git init` in any non-Git folder: nothing may reach it until a
+  // read proved the folder is already a repo or the user agreed.
+  it('never sends a possibly-initializing add to an old backend for a non-Git folder', async () => {
+    $connection.set({ mode: 'remote' } as never)
+    const posted: string[] = []
+    api.mockImplementation((async ({ method, path }: { method?: string; path: string }) => {
+      if (method === 'POST') {
+        posted.push(path)
+
+        if (path === '/api/git/worktree/create') {
+          throw new Error('404: {"detail":"Not Found"}')
+        }
+
+        return { branch: 'x', path: '/srv/plain/.worktrees/x', repoRoot: '/srv/plain' }
+      }
+
+      return path.startsWith('/api/git/status?path=%2Fsrv%2Frepo') ? { branch: 'main' } : null
+    }) as typeof defaultApi)
+
+    await expect(desktopGit()!.worktreeAdd('/srv/plain', { branch: 'x' })).rejects.toThrow(
+      /worktree_needs_git_init/
+    )
+    expect(posted).toEqual(['/api/git/worktree/create'])
+
+    await desktopGit()!.worktreeAdd('/srv/plain', { branch: 'x', initGit: true })
+    await desktopGit()!.worktreeAdd('/srv/repo', { branch: 'y' })
+    expect(posted).toEqual([
+      '/api/git/worktree/create',
+      '/api/git/worktree/create',
+      '/api/git/worktree/add',
+      '/api/git/worktree/create',
+      '/api/git/worktree/add'
+    ])
   })
 
   it('scans server repositories via /api/chat/workspaces?scan=1 with profile and connection routing', async () => {

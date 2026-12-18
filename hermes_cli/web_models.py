@@ -251,6 +251,7 @@ class GitWorktreeAddBody(BaseModel):
     base: Optional[str] = None
     existingBranch: Optional[str] = None
     ignoreDiskSpace: bool = False  # create it even when the disk is below worktree_min_free_gb
+    initGit: StrictBool = False  # the user agreed to make a non-empty non-Git folder a repo
 
 class GitWorktreeRemoveBody(BaseModel):
     path: str

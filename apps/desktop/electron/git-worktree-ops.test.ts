@@ -80,6 +80,36 @@ test('ensureGitRepo: inits a plain dir with a root commit so worktrees branch', 
   }
 })
 
+test('addWorktree: a non-Git folder with files is left alone until the user agrees to init', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-files-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    await assert.rejects(addWorktree(dir, { name: 'wt' }, 'git'), /worktree_needs_git_init/)
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: 'false' }, 'git'), /worktree_needs_git_init/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
+
+    const result = await addWorktree(dir, { name: 'wt', initGit: true }, 'git')
+    assert.ok(fs.existsSync(path.join(dir, '.git')))
+    assert.ok(fs.existsSync(result.path))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: a low-disk refusal comes before git init, so Cancel leaves no .git', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-lowdisk-'))
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'mine\n')
+
+  try {
+    // A margin no disk has: the free-space gate always refuses.
+    await assert.rejects(addWorktree(dir, { name: 'wt', initGit: true }, 'git', 1e9), /worktree_low_disk/)
+    assert.equal(fs.existsSync(path.join(dir, '.git')), false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('switchBranch: switches a normal checkout branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-switch-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()

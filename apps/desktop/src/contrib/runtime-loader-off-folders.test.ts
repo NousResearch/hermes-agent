@@ -557,4 +557,42 @@ describe('disk plugins that are off', () => {
       write.mockRestore()
     }
   })
+
+  it.each(['throw', 'reject', 'opt-in'])('an imported %s owner keeps its id through duplicate and repair', async mode => {
+    const dispose = vi.fn()
+    vi.stubGlobal('cottonDispose', dispose)
+    const first = { 'plugin.js': `export default {id:'cotton',defaultEnabled:false,
+      ${mode === 'reject' ? 'async' : ''} register(ctx){ctx.onDispose(globalThis.cottonDispose);throw Error('failed')}}` }
+    stubDisk({ first, second: { 'plugin.js': countingPlugin('cotton') } })
+    $pluginDecisions.set(mode === 'opt-in' ? { second: true } : { first: true, second: true })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().cotton).toMatchObject({
+      file: `${root}/first/plugin.js`, status: mode === 'opt-in' ? 'disabled' : 'error'
+    })
+    expect($pluginRecords.get().second.error).toContain('duplicate id')
+    expect(dispose).toHaveBeenCalledTimes(mode === 'opt-in' ? 0 : 1)
+    first['plugin.js'] = countingPlugin('cotton', 2)
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().cotton).toMatchObject({ status: 'loaded', file: `${root}/first/plugin.js` })
+    expect($pluginRecords.get().second.error).toContain('duplicate id')
+  })
+
+  it.each(['catalog', 'package'])('a duplicate enabled by %s cannot replace a failed registration', async action => {
+    const half: Record<string, string> = action === 'catalog'
+      ? { '.hermes-origin.json': JSON.stringify({ catalogName: 'loom', repo: 'weave/loom' }) }
+      : { '.hermes-package.json': packageMarker('loom') }
+    stubDisk({
+      first: { 'plugin.js': `export default {id:'yarn',register(){throw Error('bad yarn')}}` },
+      second: { ...half, 'plugin.js': countingPlugin('yarn') }
+    })
+    $pluginDecisions.set({ first: true, second: false })
+    await discoverRuntimePlugins()
+    if (action === 'catalog') {
+      await enableCatalogDesktopPlugin('loom')
+    } else {
+      await enablePackageDesktopHalf('loom')
+    }
+    expect($pluginRecords.get().yarn).toMatchObject({ file: `${root}/first/plugin.js`, status: 'error' })
+    expect($pluginRecords.get().second.error).toContain('duplicate id')
+  })
 })

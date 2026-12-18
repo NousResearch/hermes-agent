@@ -534,7 +534,7 @@ export async function loadRuntimePlugin(
 
     publishPlugin(
       { ...record, status: 'disabled' },
-      options.entry ? diskHandle(options.entry) : { activate, deactivate: () => unloadRuntimePlugin(plugin.id) }
+      exportHandle(plugin.id, activate, options.entry)
     )
 
     // A disabled plugin still inventories (settings shows it, toggle
@@ -729,12 +729,12 @@ function claimExport(id: string, file?: string) {
     return
   }
   const other = owner.file && disk.get(owner.file)
-  if (!other || owner.status === 'loaded') {
+  if (!other || other.id === id) {
     throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
   }
 
   dropPlugin(id)
-  deferDiskPlugin(other, owner, `disk:${other.file}`)
+  publishPlugin({ ...owner, id: `disk:${other.file}` }, diskHandle(other))
 }
 
 function diskRow(file: string) {
@@ -785,6 +785,16 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
+function exportHandle(id: string, activate: () => void, entry?: DiskPlugin) {
+  if (!entry) {
+    return { activate, deactivate: () => unloadRuntimePlugin(id) }
+  }
+  // A confirmed export owns its id even when registration fails or is opt-in.
+  entry.id = id
+
+  return diskHandle(entry)
+}
+
 // Never retain a module closure behind a disk switch. A retry reads the current file.
 function diskHandle(entry: DiskPlugin) {
   return {
@@ -800,10 +810,10 @@ function diskHandle(entry: DiskPlugin) {
   }
 }
 
-function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null, displaced?: string): true {
+function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true {
   const { file, origin } = entry
   const row = diskRow(file)
-  const id = displaced ?? row?.id ?? inventoryId(origin, file)
+  const id = row?.id ?? inventoryId(origin, file)
   if (row?.status === 'loaded') {
     unloadRuntimePlugin(row.id)
   }

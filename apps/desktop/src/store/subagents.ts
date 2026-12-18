@@ -421,18 +421,17 @@ export function reconcileSubagentSnapshot(
     const id = failedDelegationId(payload)
     const delegationId = str(payload.delegation_id)
     const taskIndex = num(payload.task_index) ?? 0
+    const childSession = str(payload.child_session_id)
 
-    if (
-      !delegationId ||
-      retiredSubagents.get(previous)?.has(id) ||
-      next.some(
-        item =>
-          item.id === id ||
-          (item.delegationId === delegationId && item.taskIndex === taskIndex) ||
-          // The live frame may lack the unit id; the child's own session names the same child.
-          (Boolean(str(payload.child_session_id)) && item.sessionId === str(payload.child_session_id))
-      )
-    ) {
+    // The child's own session is its identity whenever both sides know it: a live roster row carries the unit id
+    // but no task index, so a sibling still running in the same unit would otherwise claim this task's slot.
+    const sameChild = (item: SubagentProgress) =>
+      item.id === id ||
+      (childSession && item.sessionId
+        ? item.sessionId === childSession
+        : item.delegationId === delegationId && item.taskIndex === taskIndex)
+
+    if (!delegationId || retiredSubagents.get(previous)?.has(id) || next.some(sameChild)) {
       continue
     }
 

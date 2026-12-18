@@ -29,3 +29,58 @@ it('hydrates last tool activity without claiming it is active and preserves stre
   expect($subagentsBySession.get().owner).toEqual([])
   expect($subagentsBySession.get().other).toBe(other)
 })
+it('restores a stopped child beside a running sibling of the same unit after a reload', () => {
+  // The live roster row carries the unit id and its own child session but no task index (a fresh renderer
+  // defaults it to 0); it must not claim the stopped child's durable task-0 slot.
+  reconcileSubagentSnapshot(
+    'owner',
+    [
+      {
+        subagent_id: 'sa-b',
+        goal: 'Index the archive',
+        status: 'running',
+        delegation_id: 'deleg_1',
+        child_session_id: 'sess-b'
+      }
+    ],
+    [
+      {
+        delegation_id: 'deleg_1',
+        task_index: 0,
+        goal: 'Write the reports',
+        status: 'interrupted',
+        child_session_id: 'sess-a',
+        stop_receipt: { succeeded: 1, failed: 0, skipped: 1, unknown: 1, calls: [] }
+      }
+    ]
+  )
+
+  const rows = $subagentsBySession.get().owner
+  expect(rows.map(row => [row.goal, row.status, row.sessionId])).toEqual([
+    ['Index the archive', 'running', 'sess-b'],
+    ['Write the reports', 'interrupted', 'sess-a']
+  ])
+  // The same durable row again (next poll) is not added twice.
+  reconcileSubagentSnapshot(
+    'owner',
+    [
+      {
+        subagent_id: 'sa-b',
+        goal: 'Index the archive',
+        status: 'running',
+        delegation_id: 'deleg_1',
+        child_session_id: 'sess-b'
+      }
+    ],
+    [
+      {
+        delegation_id: 'deleg_1',
+        task_index: 0,
+        goal: 'Write the reports',
+        status: 'interrupted',
+        child_session_id: 'sess-a'
+      }
+    ]
+  )
+  expect($subagentsBySession.get().owner).toHaveLength(2)
+})

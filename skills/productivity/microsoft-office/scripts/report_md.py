@@ -105,7 +105,7 @@ def parse_inline(text: str, *, citations=True) -> list:
             if m.group("image"):
                 runs.append(Run(m.group("label"), image=target))
             else:
-                runs.append(Run(m.group("label"), link=target))
+                runs.append(Run(m.group("label"), link=target.replace("&amp;", "&")))
         elif m.group("unsupported"):
             runs.append(Run(m.group(), problem="unsupported Markdown image or link; use an inline image or web link"))
         elif m.group("auto") or m.group("bare"):
@@ -217,7 +217,8 @@ def raw_link_targets(text):
             i = _take_code(lines, i, fence.group(1), [])
             continue
         line = re.sub(r"(`+).+?\1", "", lines[i])
-        yield from re.findall(r"\]\(\s*<?(https?://(?:[^()<>\s]|\([^()\s]*\))+)(?=>|\s|\))", line)
+        for target in re.findall(r"\]\(\s*<?(https?://(?:[^()<>\s]|\([^()\s]*\))+)(?=>|\s|\))", line):
+            yield target.replace("&amp;", "&")
         i += 1
 
 

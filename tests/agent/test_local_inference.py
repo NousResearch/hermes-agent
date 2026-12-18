@@ -252,7 +252,7 @@ def test_an_auxiliary_sdk_client_on_the_sdk_default_transport_never_follows_off_
     from agent.auxiliary_client import _create_openai_client
 
     _set_lock(locked)
-    with patch("agent.process_bootstrap.build_keepalive_http_client", return_value=None):
+    with patch("agent.process_bootstrap._get_proxy_for_base_url", side_effect=RuntimeError("synthetic")):
         client = _create_openai_client(api_key="no-key-required", base_url="http://127.0.0.1:18431/v1")
     hits = []
     _offline(client._client, hits)[0] = "https://cloud.example/v1/chat/completions"

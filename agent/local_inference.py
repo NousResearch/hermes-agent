@@ -241,7 +241,7 @@ def guard_redirects(http_client: Any, *, async_mode: bool = False) -> Any:
 
 
 def locked_sdk_http_client(*, async_mode: bool = False) -> Any:
-    """When the keepalive client cannot be built, the SDK falls back to its own default client,
+    """When the keepalive client cannot be built, callers fall back to the SDK's own default client,
     which follows redirects. Under the lock that fallback gets the same SDK client with the redirect
     guard; unlocked it stays None (the SDK default, unchanged)."""
     if not lock_active():

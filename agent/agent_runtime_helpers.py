@@ -1558,9 +1558,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         )
     if "http_client" not in client_kwargs:
         keepalive_http = agent._build_keepalive_http_client(client_kwargs.get("base_url", ""), verify=httpx_verify)
-        if keepalive_http is None:
-            from agent.local_inference import locked_sdk_http_client
-            keepalive_http = locked_sdk_http_client()
         if keepalive_http is not None:
             client_kwargs["http_client"] = keepalive_http
     # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would

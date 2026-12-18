@@ -299,7 +299,8 @@ def close_shared_transports() -> int:
 
 
 def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False, verify: Any = True) -> Optional[Any]:
-    """httpx client for OpenAI SDK calls with env-only proxy policy (None on failure).
+    """httpx client for OpenAI SDK calls with env-only proxy policy (None on failure: the SDK default
+    client; under local inference only, that default client with the redirect guard).
 
     Explicit no-proxy mounts disable httpx's ``trust_env`` path so macOS system
     proxies (which omit the ExceptionsList) are never applied. ``keepalive_expiry``
@@ -363,7 +364,8 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
         return guard_redirects(client_cls(limits=limits, timeout=timeout, proxy=proxy, mounts=mounts or None, verify=verify),
                                async_mode=async_mode)
     except Exception:
-        return None
+        from agent.local_inference import locked_sdk_http_client
+        return locked_sdk_http_client(async_mode=async_mode)
 
 
 def _install_safe_stdio() -> None:

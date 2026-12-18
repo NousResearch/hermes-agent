@@ -25,7 +25,7 @@ def test_exit_state_keeps_runtime_reserved_until_final_cleanup(tmp_path, monkeyp
         _restart_via_service=False, _restart_detached=False, _draining=True,
         _update_runtime_status=lambda *args: states.append(args),
     )
-    ctx = SimpleNamespace(timed_out=timed_out, active_agents={}, elapsed=lambda: 0)
+    ctx = SimpleNamespace(timed_out=timed_out, active_agents={}, stuck_strikes={}, elapsed=lambda: 0)
     probe = '''
 from gateway.status import acquire_gateway_runtime_lock, release_gateway_runtime_lock
 claimed = acquire_gateway_runtime_lock()

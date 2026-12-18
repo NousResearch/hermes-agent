@@ -1027,7 +1027,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         api = api_execution.get()
         self._live_resume_history = None
         if api is not None and api['history'] is not None:
-            history = api['history']
+            # A resumed headerless request: the caller's frozen copy plus this turn's own stored rows.
+            from gateway.session_crash_resume import with_durable_turn
+            history = with_durable_turn(api['history'], ctx.history)
             tail = history[-1] if history else None
             if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
                 # The door's re-run continues the row its failed attempt persisted (#115325). Only a
@@ -1092,6 +1094,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         API server) continue the work — nobody is present to answer."""
         return bool(getattr(self._runner._delivery_adapter_for(self._ctx.source), "interactive_resume", True))
 
+    def _resume_note_template(self) -> Optional[str]:
+        """The session's owning profile's ``gateway.resume_recovery_note`` (None: the built-in note)."""
+        from gateway.session_crash_resume import recovery_note_template_for_source
+        return recovery_note_template_for_source(self._runner, self._ctx.source)
+
     def _prepare_turn_message(self, agent_history):
         """Prepend recovery/notice guidance to ``ctx.message``.
 
@@ -1138,12 +1145,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
                                            separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
 
-        if resume_pending and (interruption_is_fresh or mark_is_fresh):
+        from gateway.session_crash_resume import crash_resume_active, crash_resume_message, resumed_request_stored
+        if crash_resume_active():
+            # A turn a process death cut short, requeued at boot: a recovery turn, never the request again.
+            # Whether its request was stored is read by turn identity from the durable transcript.
+            ctx.message, persist_override, resumed_kind = crash_resume_message(
+                resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
+                shown=agent_history, stored=resumed_request_stored(ctx.history), template=self._resume_note_template())
+            ctx.persist_user_display_kind = ctx.persist_user_display_kind or resumed_kind
+        elif resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
             had_text = isinstance(ctx.message, str) and bool(ctx.message.strip())
             ctx.message, resumed_persist = _prepare_resume_pending_message(
                 resume_reason, ctx.message, interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history,
+                shown=agent_history, template=self._resume_note_template(),
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
@@ -1165,7 +1180,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if isinstance(ctx.message, str) and not ctx.message.strip() and resume_pending:
             ctx.message = build_resume_recovery_note(
                 resume_reason, "", interactive=self._resume_note_interactive(), history=evidence(),
-                shown=agent_history)
+                shown=agent_history, template=self._resume_note_template())
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):
@@ -1176,6 +1191,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
         if api is not None and isinstance(api.get('content'), list):
+            from gateway.session_crash_resume import crash_resume_active
+            if crash_resume_active() and isinstance(ctx.message, str):
+                # A resumed multimodal request: the recovery text (it quotes the caption when that was
+                # never stored) plus the retained media, never the original parts without the note.
+                media = [part for part in api['content'] if not (isinstance(part, dict) and part.get('type') == 'text')]
+                return [{'type': 'text', 'text': ctx.message}, *media]
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
         from gateway.run_inbound_native_media import consume_native_media, native_media_run_content

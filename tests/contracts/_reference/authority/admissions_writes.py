@@ -13,6 +13,7 @@ from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
 from .._authority import session_runtime
+from ..conversation._turn_policy import coerce_epoch
 from . import admissions_rows as rows
 from .admissions_results import close_discarded_turn, compact_result, encode_result
 
@@ -20,6 +21,28 @@ from .admissions_results import close_discarded_turn, compact_result, encode_res
 CLAIM_FAILPOINT = "admissions.between-generation-and-start"
 #: Failpoint between worker retirement and the terminal writes in settle and resolve_unknown.
 SETTLE_FAILPOINT = "admissions.between-retire-and-terminal"
+
+
+def _turn_ids(row: Mapping[str, Any]) -> set[str]:
+    payload = row["payload"]
+    event = (payload.get("native_text_v1") or {}).get("event") or {}
+    automation = (payload.get("local_automation_v1") or {}).get("identity")
+    return {str(i) for i in (row["admission_id"], event.get("message_id"), automation) if i}
+
+
+def _lost_turn_progress(members: list, entries: list) -> tuple[bool, bool]:
+    """``(stored, finished)`` by the turn's own ``platform_message_id`` (the SQLite ``lost_turn_progress``)."""
+    ids = {i for row in members for i in _turn_ids(row)}
+    own = [i for i, entry in enumerate(entries) if entry.message.role == "user" and entry.message.platform_message_id in ids]
+    if not own:
+        return False, False
+    after = [entry.message for entry in entries[own[0] + 1:] if entry.message.role in ("user", "assistant", "tool")]
+    last = after[-1] if after else None
+    held = last is not None and "pending_silence_turn" in (last.display_metadata or {})
+    finished = (last is not None and last.role == "assistant" and not last.tool_calls and (held or not last.display_kind)
+                and last.finish_reason != "interrupted"
+                and isinstance(last.content, str) and bool(last.content.strip()))
+    return True, finished
 
 
 class AdmissionWritesMixin:
@@ -250,6 +273,45 @@ class AdmissionWritesMixin:
                     row["status"] = "unknown"
                     marked += 1
             return marked
+
+    def resume_lost(self, *, epoch: int, cutoff: float, max_attempts: int, skip_principals: Iterable[str] = (),
+                    skip_sessions: Iterable[str] = (), skip_admissions: Iterable[str] = ()) -> list[str]:
+        skip, closed, declined = set(skip_principals), set(skip_sessions), set(skip_admissions)
+        state = self._state()
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            transcripts = staged.scope.get("messages", {}).get("transcripts", {})
+            resumed, executions = [], {}
+            for row in rows.rows_by_seq(authority):
+                if row["status"] == "unknown":
+                    executions.setdefault((row["target_session_id"], row["owner_epoch"], row["generation"]), []).append(row)
+            for members in executions.values():
+                if any(row["principal_id"] in skip or row["target_session_id"] in closed or row["admission_id"] in declined
+                       or "kanban_card_v1" in row["payload"] for row in members):
+                    continue
+                head = members[0]
+                attempt = max(int((row["payload"].get("crash_resume_v1") or {}).get("attempt") or 0) for row in members)
+                targets = {sid for row in members for sid in (row["target_session_id"], *(row.get("lineage") or []))}
+                entries = sorted((entry for sid in targets for entry in getattr(transcripts.get(sid), "rows", ())),
+                                 key=lambda entry: entry.id)
+                stamps = [coerce_epoch(entry.message.timestamp) for entry in entries]
+                last = max((stamp for stamp in stamps if stamp is not None), default=None)
+                if attempt >= max_attempts or last is None or last < cutoff:
+                    continue
+                stored, finished = _lost_turn_progress(members, entries)
+                if finished:
+                    continue
+                marker = {"attempt": attempt + 1, "stored": stored}
+                if len(members) > 1:
+                    marker["batch"] = head["admission_id"]
+                rows.retire_workers(authority, head, head["owner_epoch"])
+                for row in members:
+                    row["payload"]["crash_resume_v1"] = dict(marker)
+                    row.update(status="queued", outcome=None, owner_epoch=epoch, generation=None)
+                    resumed.append(row["admission_id"])
+                session_runtime(authority, head["target_session_id"])["revision"] += 1
+            return resumed
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
         state = self._state()

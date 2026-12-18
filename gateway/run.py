@@ -47,7 +47,7 @@ from agent.session_activity import ActivityProvenance, AwakeIdleMeter
 from hermes_cli.config import config_exists
 from hermes_cli.terminal_env import apply_terminal_env
 from gateway.run_common import _csv_or_list_to_set
-from gateway.run_resume_evidence import unanswered_tool_calls_record
+from gateway.run_resume_evidence import render_recovery_note, unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
 
@@ -1029,7 +1029,7 @@ def _is_fresh_gateway_interruption(
 
 
 def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
-                               history: Any = (), shown: Any = None) -> str:
+                               history: Any = (), shown: Any = None, template: Optional[str] = None) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
@@ -1037,10 +1037,11 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
     ``history`` and ``shown`` (the replay, default ``history``) decide which calls are named; who can be asked is ``interactive``, never message text.
-    """
-    reason_phrase = (
-        "a gateway restart" if reason == "restart_timeout"
-        else "a gateway shutdown" if reason == "shutdown_timeout" else "a gateway interruption")
+    ``template``: the owning profile's ``gateway.resume_recovery_note`` (the caller resolves it); None = this note."""
+    reason_phrase = {"restart_timeout": "a gateway restart", "shutdown_timeout": "a gateway shutdown"}.get(
+        reason or "", "a gateway interruption")
+    if isinstance(template, str) and template.strip():  # a blank note would hand the model an empty turn
+        return render_recovery_note(template, reason_phrase, message, unanswered_tool_calls_record(history, shown))
     if message:
         resume_guidance = (
             "The user's NEW message below comes first. If it asks to continue, or steers or corrects the "
@@ -1071,10 +1072,8 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
 
 
 def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
-                                    history: Any = (), shown: Any = None) -> tuple[str, str]:
+                                    history: Any = (), shown: Any = None, template: Optional[str] = None) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
-
-    Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
 
     Resume turns replace the startup event's text with a recovery note before entering the agent. When the
     original message is empty (the synthesized auto-resume turn), persist the note too — persisting the
@@ -1083,7 +1082,8 @@ def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history,
+                                                  shown=shown, template=template)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 

@@ -2,7 +2,8 @@
 
 Only the execution copy changes. Each receipt retains its input, fingerprint and queue position
 until the store claims the exact prefix together. Independent executions (commands, hosted tasks,
-API requests, etc.) and changes of sender or reply destination are FIFO boundaries.
+API requests, etc.) and changes of sender or reply destination are FIFO boundaries. So is a boot
+resume: it batches only with the other members of the execution that was lost.
 """
 from copy import deepcopy
 
@@ -57,6 +58,12 @@ def _kind(live, row):
     return ('prompt', key) if key is not None else None
 
 
+def _resumed_execution(row):
+    """The lost execution a boot resume runs again (``crash_resume_v1``), None for fresh input."""
+    marker = row['payload'].get('crash_resume_v1')
+    return marker and marker.get('batch', row['admission_id'])
+
+
 async def _validate(authority, ref, live, row):
     if 'native_text_v1' in row['payload']:
         from gateway.session_envelope import check_native_route
@@ -80,6 +87,9 @@ async def ready_batch(authority, ref, live, pending):
     keys, batch = {}, []
     size = 0
     for row in queued:
+        # A recovery note replaces the resumed input: fresh input in its batch would never reach the model.
+        if batch and _resumed_execution(row) != _resumed_execution(batch[0]):
+            break
         kind = _kind(live, row)
         if not kind or row['request_id'] in live.held_requests:
             break

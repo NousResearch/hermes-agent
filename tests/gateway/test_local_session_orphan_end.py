@@ -145,6 +145,9 @@ async def test_a_viewer_back_within_the_grace_keeps_the_session_open(tmp_path, m
 @pytest.mark.asyncio
 async def test_an_orphan_end_leaves_an_unknown_turn_for_its_user(tmp_path, monkeypatch):
     """Nobody closed the session, so nobody decided to drop the turn a hard-killed owner lost."""
+    # The lost turn stays unknown only with resuming off (or stale / out of attempts); on, boot
+    # requeues it instead (test_admission_resume_lost.py), so there is no unknown turn to keep.
+    (tmp_path / 'config.yaml').write_text('desktop:\n  auto_continue:\n    enabled: false\n')
     armed = _capture_timers(monkeypatch)
     first, _ = await _owner(tmp_path, monkeypatch)
     sid = _create(first).session_id

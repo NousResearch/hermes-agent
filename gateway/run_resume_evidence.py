@@ -10,6 +10,8 @@ before alternation repair. ``unanswered_tool_calls_record`` names the interrupte
 have no result of their own there, and those the replay history does not show with a result (for an id
 several calls share, only when the replay keeps every one those rows answer), up to 8, then a count; or
 says it cannot list them when that read failed.
+A profile's custom note (``gateway.resume_recovery_note``) places that record with ``{calls}``
+(``render_recovery_note``).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from typing import Any, Sequence
 
 from agent.replay_cleanup import strip_interrupted_tool_tails
@@ -155,3 +158,14 @@ def unanswered_tool_calls_record(history: Sequence[dict], shown: Sequence[dict] 
     more = f"\n- … and {len(lines) - _MAX_CALLS} more" if len(lines) > _MAX_CALLS else ""
     return ("\n\nThese tool calls of the interrupted turn have no result in the history (outcome UNKNOWN; they "
             "may have run):\n" + "\n".join(lines[:_MAX_CALLS]) + more)
+
+
+def render_recovery_note(template: str, reason_phrase: str, message: str, calls: str) -> str:
+    """A custom recovery note: ``{reason}``, ``{message}`` and ``{calls}`` substituted in one pass (any other
+    brace text stays literal). A non-empty *calls* record the template does not place follows the note
+    text, and a *message* it does not place follows as the built-in note's does."""
+    values = {"reason": reason_phrase, "message": message, "calls": calls}
+    note = re.sub(r"\{(reason|message|calls)\}", lambda m: values[m.group(1)], template)
+    if "{calls}" not in template:
+        note += calls
+    return note + (f"\n\n{message}" if message and "{message}" not in template else "")

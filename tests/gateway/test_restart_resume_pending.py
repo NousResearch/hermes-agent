@@ -989,6 +989,75 @@ async def test_served_profile_reconnect_resumes_what_boot_deferred():
     assert coder.handle_message.await_args.args[0].source.profile == "coder"
 
 
+_RESUME_ON = "gateway:\n  auto_resume_interrupted: true\n"
+_RESUME_OFF = "gateway:\n  auto_resume_interrupted: false\n"
+_UNREADABLE = "gateway: [auto_resume_interrupted: true\n"  # torn mid-edit write: not YAML
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("launch_cfg, profile_cfg, expected", [
+    (None, None, 1),  # nothing configured anywhere: the shipped global default (on)
+    (None, _RESUME_OFF, 0),  # the session's profile opts out while the global default stays on
+    (_RESUME_OFF, _RESUME_ON, 1),  # the session's profile opts back in under a launch-wide off
+    (_RESUME_OFF, "", 0),  # a profile that sets nothing follows the launch profile
+    (None, _UNREADABLE, 0),  # an unreadable profile config fails safe: no unattended resume
+    (_UNREADABLE, "", 0),  # so does an unreadable launch config the profile falls back to
+], ids=["global-default-on", "profile-off", "profile-on-over-launch-off", "falls-back-to-launch",
+        "unreadable-profile-fails-safe", "unreadable-launch-fails-safe"])
+async def test_startup_auto_resume_toggle_resolves_per_profile(launch_cfg, profile_cfg, expected):
+    """``gateway.auto_resume_interrupted`` is read for the profile owning the interrupted session:
+    its own config.yaml wins, else the launch profile's, else the default. An unreadable config on
+    that chain never resumes unattended (the session waits for its person, as with the toggle off)."""
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import get_routing_process_hermes_home
+    launch = get_routing_process_hermes_home()
+    launch.mkdir(parents=True, exist_ok=True)
+    if launch_cfg is not None:
+        (launch / "config.yaml").write_text(launch_cfg)
+    profile = None
+    if profile_cfg is not None:
+        profile = "coder"
+        get_profile_dir(profile).mkdir(parents=True, exist_ok=True)
+        (get_profile_dir(profile) / "config.yaml").write_text(profile_cfg)
+    runner, adapter = make_restart_runner()
+    source = SessionSource(
+        platform=Platform.TELEGRAM, chat_id="c1", chat_type="dm", user_id="u1", profile=profile
+    )
+    entry = SessionEntry(
+        session_key="agent:main:telegram:dm:c1",
+        session_id="sid-toggle",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        origin=source,
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+        resume_pending=True,
+        resume_reason="restart_interrupted",
+        last_resume_marked_at=datetime.now(),
+    )
+    runner.session_store._entries = {entry.session_key: entry}
+    runner._delivery_adapter_for = lambda source: adapter  # the profile's bot is up
+    adapter.handle_message = AsyncMock()
+
+    assert runner._schedule_resume_pending_sessions() == expected
+    await asyncio.sleep(0)
+
+    assert adapter.handle_message.await_count == expected
+    if not expected:  # a skipped session claims no slot, so the person's next message runs normally
+        assert entry.session_key not in runner._running_agents
+        assert entry.resume_pending is True
+
+
+@pytest.mark.parametrize("profile_cfg, expected", [
+    ("", True), (_RESUME_OFF, False), (_UNREADABLE, False),
+], ids=["default-on", "profile-off", "unreadable-fails-safe"])
+def test_ledger_boot_resume_honours_the_profile_toggle(tmp_path, profile_cfg, expected):
+    """The admission-ledger boot resume reads the same per-profile switch for the store's own profile."""
+    from gateway.session_crash_resume import auto_continue_settings
+    (tmp_path / "config.yaml").write_text(profile_cfg)
+    assert auto_continue_settings(tmp_path)[0] is expected
+
+
 @pytest.mark.asyncio
 async def test_startup_restore_waits_for_resume_before_draining_inbound():
     """Queued inbound turns replay only after startup resume tasks finish."""

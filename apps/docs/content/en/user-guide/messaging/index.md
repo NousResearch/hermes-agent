@@ -1029,9 +1029,43 @@ Set `typing_indicator: false` on any platform where the indicator is unwanted. S
 
 ### Session resume across gateway restarts
 
-When the gateway shuts down with an in-flight tool call or generation, the affected sessions are flagged as `restart_interrupted`. On the next startup, the gateway schedules an auto-resume for each one — the user gets a short heads-up in the chat ("Send any message after restart and I'll try to resume where you left off.") and the session picks up from the last committed turn when they reply.
+When the gateway stops in the middle of a turn — a crash, a reboot, a `kill -9`, or a shutdown whose drain had to interrupt the turn — the next gateway start resumes that turn on its own, with nobody needing to send a message or open the app. This covers messaging chats, Desktop/TUI/CLI sessions, API server requests (`/v1/chat/completions`, `/v1/runs`, `/v1/responses`), webhook and hosted turns, and automation turns (a `/goal` continuation, a `/loop` tick, a background process or async subagent finishing).
 
-Only turns that were actually in flight are resumed, and each resumes once. A chat whose turn had already finished is never answered again just because it was active shortly before a crash. If the gateway was killed after the agent finished a reply but before it was sent, the stored reply is delivered (with a "Recovered reply" notice) instead of being regenerated.
+A resume is not a replay of the dead request. It is a new turn that tells the model the previous turn was interrupted, that tools may already have run, and to check the current state before redoing anything. In the chat it shows as a quiet "resumed interrupted turn" line, never as a message from you. If you had queued a message behind the interrupted turn, the resumed turn runs first and your message runs right after it, in order.
+
+What is never resumed:
+
+- A turn you stopped yourself (Stop, `/stop`, the API's cancel): the decision is saved before the Stop is acknowledged, so a crash right after it does not bring the turn back.
+- A turn on a chat you closed (CLI exit, `/new`, a Desktop close) before the crash: the close settles it.
+- A turn whose final reply was already saved when the gateway died (only the delivery or bookkeeping was lost): it is not answered a second time.
+- Cron jobs (their own schedule decides) and Kanban card attempts (the dispatcher retries them).
+
+A resumed turn is one more execution of a turn whose tools may already have run once. The recovery note tells the model so, but resuming does not deduplicate side effects. A managed-worker turn whose model credentials came only from the client that started it (not from config or the environment) cannot be relaunched after a restart; it falls back to the `/discard` pause.
+
+Resuming is bounded by the same settings the Desktop app's reconnect auto-continue uses:
+
+```yaml
+desktop:
+  auto_continue:
+    enabled: true          # false = a lost turn waits for you (/discard or a new message), as before
+    freshness_minutes: 15  # only turns from a conversation active this recently are resumed
+    max_attempts: 2        # extra executions of one interrupted turn, at most
+```
+
+The on/off switch is per profile, with a global default:
+
+```yaml
+gateway:
+  auto_resume_interrupted: true   # false = this profile's interrupted turns wait for a person
+```
+
+A cron run the restart interrupted is not resumed this way: the scheduler re-runs it after the restart instead (`cron.retry_interrupted`, see [Cron](../features/cron.md#automatic-re-runs-after-a-gateway-restart)).
+
+Each profile's own `config.yaml` (`profiles/<name>/config.yaml`) decides for that profile's sessions. A profile that does not set the key follows the profile the gateway was launched with (on a multiplexing host, the default profile), and that one falls back to the shipped default, `true`. Turning it off stops every boot-time resume of that profile's turns, including the older `resume_pending` resume of a messaging chat; `desktop.auto_continue` keeps bounding the resume as described above. It does not change what happens when you send the next message yourself.
+
+An unreadable `config.yaml` turns resuming off for that profile until it is fixed. A turn older than the window, past its attempts, or with resuming disabled stays as before. A person's chat shows the lost turn and waits for `/discard` or `/reset`, and an unattended automation turn settles as interrupted. The gateway log names each resumed turn (`Turn <id> lost when the gateway stopped is queued to resume`).
+
+Only turns that were actually in flight are resumed, each within its `max_attempts`. A chat whose turn had already finished is never answered again just because it was active shortly before a crash. If the gateway was killed after the agent finished a reply but before it was sent, the stored reply is delivered (with a "Recovered reply" notice) instead of being regenerated.
 
 This behaviour is on by default and is logged at gateway start:
 
@@ -1040,6 +1074,27 @@ Scheduled auto-resume for N restart-interrupted session(s)
 ```
 
 No configuration is required. If you don't want the heads-up, set `gateway_restart_notification: false` on the platform.
+
+#### Custom recovery note
+
+A resumed turn starts with a recovery note to the model: the turn was interrupted, tools may already have run, inspect state before redoing anything. By default it is the built-in English note. `gateway.resume_recovery_note` replaces it with your own text:
+
+```yaml
+gateway:
+  resume_recovery_note: |-
+    [System note: your last turn was cut short by {reason}. Check what already happened before
+    repeating any action, then finish the task.{calls}]
+```
+
+The text is used as written, with three placeholders filled in:
+
+- `{reason}`: `a gateway restart`, `a gateway shutdown` or `a gateway interruption`.
+- `{message}`: the new message you sent while the turn was pending (empty for an automatic resume). If the text has no `{message}`, your message follows the note on its own paragraph, as with the built-in note.
+- `{calls}`: the list of tool calls of the interrupted turn that have no recorded result (empty when there are none). If the text has no `{calls}` and that list is not empty, it is added at the end of the note.
+
+Anything else in braces stays as typed. The built-in note picks its wording per platform (asking you a question only where someone can answer); a custom note is the same everywhere.
+
+Like `auto_resume_interrupted`, the key is read per profile: the profile's own `config.yaml`, else the launch profile's (the default profile on a multiplexing host), else the built-in note. An empty or blank string or a non-text value, or a `config.yaml` that cannot be read, gives the built-in note. A profile can set `resume_recovery_note: ""` to keep the built-in note when the launch profile sets a custom one.
 
 ### Mobile-friendly progress defaults
 

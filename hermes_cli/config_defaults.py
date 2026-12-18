@@ -2136,10 +2136,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # auto-resume is SKIPPED for that boot (inbound messages still served). Gap-based chaining
         # also catches SLOW ~150s crash cycles. max_restarts=0 disables.
         "restart_loop_guard": {"max_restarts": 3, "window_seconds": 60, "max_gap_seconds": 300},
-        # Respawn-storm circuit breaker (complements restart_loop_guard): counts (re)starts in a
-        # sliding window and sleeps an exponential backoff before booting so a crash-looping
-        # supervisor can't hammer the process. max_starts <= 0 disables. Env escape hatches:
-        # HERMES_GATEWAY_MAX_STARTS / HERMES_GATEWAY_START_WINDOW_S.
+        "auto_resume_interrupted": True,  # Boot auto-resume, per profile: own > launch profile > this; bad yaml = off
+        "resume_recovery_note": None,  # Custom resume note: {reason} {message} {calls}; own > launch; unset = built-in
+        # Respawn-storm circuit breaker (complements restart_loop_guard): counts (re)starts in a sliding
+        # window and sleeps an exponential backoff before booting so a crash-looping supervisor can't hammer
+        # the process. max_starts <= 0 disables. Env: HERMES_GATEWAY_MAX_STARTS / HERMES_GATEWAY_START_WINDOW_S.
         "respawn_storm": {"max_starts": 5, "window_seconds": 120},
         # Prefix user messages IN THE MODEL'S CONTEXT with a timestamp (e.g. "[Tue 2026-04-28
         # 13:40:53 CEST]") for temporal awareness. Persisted transcripts stay clean (timestamp is
@@ -2598,13 +2599,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # missing or broken. Empty = System32 OpenSSH, then Git for Windows' ssh.exe, then PATH.
         # Read by the app before its first window; restart to apply. Ignored off-Windows.
         "ssh_path": "",
-        # Auto-continue a turn killed by a crash: resuming re-submits the interrupted prompt if
-        # fresh; a stale one just shows the recovered partial transcript.
+        # Boot resume of a turn a crash/reboot/forced stop cut short, every surface but cron/Kanban,
+        # as a recovery turn; never a Stop, a close or a saved reply. Off: the turn waits for /discard.
         "auto_continue": {
-            "enabled": True,
-            # How recent the interruption must be to auto-continue (minutes).
-            "freshness_minutes": 15,
-            "max_attempts": 2,  # Crash-loop breaker: max automatic re-runs of one interrupted turn.
+            "enabled": True,  # Needs gateway.auto_resume_interrupted on too (the per-profile switch).
+            "freshness_minutes": 15,  # How recent the interruption must be to auto-continue (minutes).
+            "max_attempts": 2,  # Crash-loop breaker: max extra executions of one interrupted turn.
         },
     },
 

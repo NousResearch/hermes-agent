@@ -34,6 +34,9 @@ class Peer:
 
 def _runner(tmp_path, monkeypatch, executed):
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    # The pause/settle path under test is what a lost turn gets once resuming is off (or stale, or out of
+    # attempts); with it on, boot recovery resumes the turn instead (test_admission_resume_lost.py).
+    (tmp_path / 'config.yaml').write_text('desktop:\n  auto_continue:\n    enabled: false\n')
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
 
     async def answer(event):

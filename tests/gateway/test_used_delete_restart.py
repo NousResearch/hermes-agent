@@ -130,7 +130,12 @@ def test_used_api_and_native_delete_restart_exact_retry(tmp_path):
                     assert db.execute('SELECT 1 FROM messages WHERE session_id=?', (sid,)).fetchone() is None
                     assert db.execute('SELECT 1 FROM session_admissions WHERE target_session_id=?', (sid,)).fetchone() is None
                 assert not db.execute('PRAGMA foreign_key_check').fetchall()
-            assert len(peer.requests) == before
+            # Deleted sessions never run again. The busy native turn may still be in flight when the
+            # first daemon stops; then the boot resumes it once as a recovery turn, and nothing else runs.
+            after = [[str(m.get('content')) for m in r['messages'] if m['role'] == 'user'] for r in peer.requests[before:]]
+            # ...and that one is the busy (never deleted) session's own turn: its request, then the note.
+            assert len(after) <= 1 and all(users[0] == 'BLOCK_STARTED' and users[-1].startswith(
+                '[System note: The previous turn was interrupted') for users in after), after
         print(json.dumps({'dispatch_hook_composed': True, 'restart_ordinary': True,
                           'deleted_ids': list(receipts), 'exact_api_reply': first, 'inference_count': before}))
     finally:

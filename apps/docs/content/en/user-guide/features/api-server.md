@@ -126,6 +126,16 @@ recorded by an older release) but no answer, so whether the first attempt ran is
 unknown. It is not permission to resend the work under a new key; the first attempt may
 already have run.
 
+**Crash or restart mid-request.** With `desktop.auto_continue` on (the default), a request
+the gateway was running when it died is resumed once on the next start as a recovery turn:
+the model is told the turn was interrupted and that tools may already have run. Its
+answer settles the original admission, so an exact retry of the key gets that answer and
+never starts another run. A headerless Chat Completions resume sees the caller's history
+plus whatever that request had already stored (its message and tool progress). Resuming
+is one more execution, not exactly-once tool execution. See
+[Session resume across gateway restarts](../messaging/index.md#session-resume-across-gateway-restarts)
+for the limits and the off switch.
+
 After a session is deleted (`DELETE /api/sessions/{id}`), its admissions are kept as
 tombstones. Seven days after the delete they become eligible for pruning; they are
 removed only when a prune pass runs, and until then the key behaves as below.

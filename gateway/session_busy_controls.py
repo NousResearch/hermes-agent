@@ -14,11 +14,13 @@ async def accept_person_input(authority, actor, request):
     lift(live)
     if not request.interrupt_admission_id or authority.runner._draining:
         return
+    from gateway.session_crash_resume import record_user_stop
     from gateway.session_managed_worker import interrupt_managed
     execution = live.event_stream.execution
     if execution.get('admission_id') != request.interrupt_admission_id:
         return
     generation = execution['execution_generation']
+    await record_user_stop(authority, ref, generation)  # a crash from here on never resumes the replaced turn
     try:
         if not interrupt_managed(authority, actor, ref, generation):
             await authority.interrupt(actor, ref, generation)

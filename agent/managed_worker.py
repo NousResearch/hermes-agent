@@ -4,13 +4,17 @@ stdin is the owner's bounded bootstrap/control pipe; a duplicate of stdout is
 reserved for framed events before runtime imports redirect ordinary output.
 Neither assignment secrets nor launch credentials appear in argv or logs.
 """
-# Spawned as a bare ``sys.executable -m``: in a PM install that interpreter carries no dependencies
-# until hermes_bootstrap selects the committed environment, so it must be the first import.
+# The owner launches its selected interpreter. Keep bootstrap's general hardening, but skip
+# launch preparation: it would import live config before this worker binds its frozen policy.
+import sys
+sys._hermes_managed_worker_bootstrap = True
 try:
     import hermes_bootstrap
 except ModuleNotFoundError as exc:
     if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
         raise
+finally:
+    del sys._hermes_managed_worker_bootstrap
 
 import contextlib
 import json
@@ -18,7 +22,6 @@ import logging
 import os
 import re
 from pathlib import Path
-import sys
 import threading
 import time
 

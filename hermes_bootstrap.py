@@ -705,7 +705,9 @@ from hermes_cli._parser import command_argv
 
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
 _pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
-if not _pm_repair:
+# A managed worker is spawned with the owner's already selected interpreter. Preparing a
+# second launch here imports profile config before its frozen worker policy can bind.
+if not _pm_repair and not getattr(sys, '_hermes_managed_worker_bootstrap', False):
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 
     try:

@@ -292,7 +292,13 @@ def _branch(repo: Any, session_id: str, payload: Mapping[str, Any], prepared: Pr
     store, authority, tables = _ctx(repo)
     guards.require_idle(store, authority, tables, list(dict.fromkeys([session_id, target])))
     parent_policy = receipt["policy"]
-    if prepared is None:
+    fork = prepared.values.get("worktree") if prepared is not None else None
+    if payload.get("worktree") and fork is None:
+        # The owner makes the fork's checkout before the commit; without it the child would share the parent's.
+        raise AuthorityRefusal("runtime_coordination_required")
+    if prepared is not None and fork is not None and receipt != prepared.snapshot.receipt:
+        raise rows.revision_conflict(session_id)
+    if prepared is None or "child" not in prepared.values:
         if parent_policy.get("editor_mcp_json"):
             raise AuthorityRefusal("runtime_coordination_required")
     else:

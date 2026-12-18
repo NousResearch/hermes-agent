@@ -134,13 +134,14 @@ import {
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
 import { useArchiveActions } from './archive-actions'
-import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
+import { noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { announceForkWorktree, branchMethodFor, branchRequestParams, storedBranchParams } from './fork-worktree'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -2434,7 +2435,8 @@ export function useSessionActions({
       profile?: null | string,
       branchCount?: number,
       ownerRoute?: SessionOwnerRoute,
-      idempotencyKey?: string
+      idempotencyKey?: string,
+      worktree?: boolean
     ): Promise<boolean> => {
       creatingSessionRef.current = true
 
@@ -2490,31 +2492,13 @@ export function useSessionActions({
 
         // No title: the backend auto-names the branch from its parent's lineage.
         if (!createFlight) {
-          const branchParams = {
-            session_id: sourceSessionId,
-            // Stable per-attempt key: a lost-response retry of session.branch /
-            // session.branch_whole returns the SAME child (#65410).
-            idempotency_key: key,
-            ...(branchCount !== undefined
-              ? { count: branchCount, through_message_id: branchThroughRowId(branchMessages) }
-              : {})
-          }
-
-          const createParams = {
-            cols: 96,
-            source: 'desktop',
-            ...(cwd && { cwd }),
-            ...(profile ? { profile } : {}),
-            ...(parentStoredId && { parent_session_id: parentStoredId }),
-            // Stable per-attempt key: a backend retry after a lost response
-            // returns the SAME child instead of spawning a duplicate (#65410).
-            idempotency_key: key
-          }
+          const branchParams = branchRequestParams({ branchCount, branchMessages, copy, key, sourceSessionId, worktree })
+          const createParams = storedBranchParams({ cwd, key, parentStoredId, profile })
 
           createFlight = (
             sourceSessionId
               ? requestBranchGateway<SessionCreateResponse>(
-                  branchCount === undefined ? 'session.branch_whole' : 'session.branch',
+                  branchMethodFor(branchCount, worktree),
                   branchParams
                 ).catch(err => {
                   if (!isMissingRpcMethod(err)) {
@@ -2655,6 +2639,8 @@ export function useSessionActions({
         branchCreateFlightsRef.current.delete(createKey)
         broadcastSessionsChanged()
 
+        announceForkWorktree(branched, copy)
+
         return true
       } catch (err) {
         // Navigate throw or earlier failure after arming pending — never leave
@@ -2677,7 +2663,8 @@ export function useSessionActions({
                 profile,
                 branchCount,
                 ownerRoute,
-                key
+                key,
+                worktree
               )
             }
           }
@@ -2716,7 +2703,8 @@ export function useSessionActions({
       messages,
       owner,
       runtimeId,
-      storedSessionId
+      storedSessionId,
+      worktree
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
@@ -2797,7 +2785,9 @@ export function useSessionActions({
         cwd?.trim(),
         profile,
         messageId ? branchMessages.length : undefined,
-        ownerRoute
+        ownerRoute,
+        undefined,
+        worktree
       )
     },
     [copy, forkBranch]
@@ -2809,7 +2799,7 @@ export function useSessionActions({
   // chat (often another profile); without it the fork copied the wrong history
   // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
+    (messageId?: string, target?: BranchTarget, historyRowId?: null | number, worktree?: boolean) => {
       if (target && target.runtimeId !== activeSessionIdRef.current) {
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
@@ -2821,7 +2811,8 @@ export function useSessionActions({
           messages: state?.messages ?? [],
           owner: target.owner,
           runtimeId: target.runtimeId,
-          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null
+          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null,
+          worktree
         })
       }
 
@@ -2850,7 +2841,8 @@ export function useSessionActions({
         messageId,
         messages: $messages.get(),
         runtimeId,
-        storedSessionId
+        storedSessionId,
+        worktree
       })
     },
     [

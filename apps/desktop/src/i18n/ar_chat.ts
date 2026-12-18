@@ -503,6 +503,10 @@ export const arChat = {
     branchHistoryUnreadable: 'تعذّرت قراءة السجل المحفوظ للمحادثة، لذا لم يُفرَّع هذا الدور. حاول مرة أخرى.',
     branchTitle: n => `مسودة: تفريع #${n}`,
     branchFailed: 'فشل التفريع',
+    forkWorktreeDone: 'تم التفريع إلى شجرة عمل جديدة',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `المحادثة: حتى هذا الرد. الكود: ${base ? `${base} @ ` : ''}${sha}، وهو الإيداع المسحوب الآن (وليس الكود كما كان عند ذلك الرد)، على الفرع الجديد ${branch}.${dirty ? ' بقيت التعديلات غير المحفوظة في المجلد الأصلي.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'افتح المحادثة قبل تفريعها إلى شجرة عمل.',
     deleteFailed: 'فشل الحذف',
     archived: 'تمت الأرشفة',
     archiveFailed: 'فشلت الأرشفة',

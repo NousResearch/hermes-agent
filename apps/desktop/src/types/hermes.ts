@@ -648,6 +648,28 @@ export interface SessionCreateResponse {
   messages_omitted?: boolean
   session_id: string
   stored_session_id?: string
+  /** A branch forked into its own worktree: where, and which commit it starts from. */
+  worktree?: SessionBranchWorktree
+}
+
+/** `SessionTileDelegate.branchSessionAtMessage`'s arguments; `worktree` forks into a new git worktree. */
+export type BranchAtMessageArgs = [
+  storedId: string,
+  runtimeId: string,
+  messageId: string,
+  row?: null | number,
+  worktree?: boolean
+]
+
+export interface SessionBranchWorktree {
+  branch: string
+  /** The commit the parent had checked out at fork time (NOT the code as of the cutoff turn). */
+  base_sha: string
+  cwd: string
+  /** The parent had uncommitted edits; they stay in the parent's folder. */
+  dirty: boolean
+  path: string
+  source_branch?: null | string
 }
 
 export type ProjectMembershipEdit =

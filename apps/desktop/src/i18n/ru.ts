@@ -4063,6 +4063,7 @@ export const ruOverrides = {
       refresh: 'Обновить',
       moreActions: 'Ещё действия',
       branchNewChat: 'Ветка в новый чат',
+      forkInWorktree: 'Ответвить в новое рабочее дерево',
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
       ...ruErrorCard,
@@ -4347,6 +4348,10 @@ export const ruOverrides = {
     branchHistoryUnreadable: 'Не удалось прочитать сохранённую историю чата, поэтому этот ход не был ответвлён. Попробуйте ещё раз.',
     branchTitle: n => `Черновик: Ветка #${n}`,
     branchFailed: 'Ветвление не удалось',
+    forkWorktreeDone: 'Ответвлено в новое рабочее дерево',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `Беседа: до этого ответа. Код: ${base ? `${base} @ ` : ''}${sha} — коммит, извлечённый сейчас (а не код на момент этого ответа), в новой ветке ${branch}.${dirty ? ' Незафиксированные изменения остались в исходной папке.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'Откройте чат, прежде чем ответвить его в рабочее дерево.',
     deleteFailed: 'Удаление не удалось',
     archived: 'В архиве',
     archiveFailed: 'Архивирование не удалось',

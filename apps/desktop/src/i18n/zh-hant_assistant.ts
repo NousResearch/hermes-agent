@@ -71,6 +71,7 @@ export const zhHantAssistant = {
       refresh: '重新整理',
       moreActions: '更多動作',
       branchNewChat: '在新聊天中分支',
+      forkInWorktree: '在新工作樹中分叉',
       react: '回應',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',

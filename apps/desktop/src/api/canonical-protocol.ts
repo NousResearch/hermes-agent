@@ -123,14 +123,17 @@ function mutationSummary(operation: string, value: Record<string, unknown>): str
 
 // A message-level branch (`count` = the selected prefix) keeps rows through `through_message_id`.
 // Without that durable id the authority would copy the whole history, so it refuses instead.
+// `worktree` asks the authority to make the child's own checkout first (refusing the branch if it can't);
+// the result carries it back as `worktree`.
 function branchBoundary(params: Record<string, unknown>): Record<string, unknown> {
   const through = params.through_message_id
+  const worktree = params.worktree === true ? { worktree: true } : {}
 
-  if (typeof through === 'number' && Number.isInteger(through) && through > 0) { return { through_message_id: through } }
+  if (typeof through === 'number' && Number.isInteger(through) && through > 0) { return { through_message_id: through, ...worktree } }
 
   if (params.count !== undefined) { throw new Error('This message is not saved yet; wait for it to settle, then branch from it again') }
 
-  return {}
+  return worktree
 }
 
 const RELAY_HANDLE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/

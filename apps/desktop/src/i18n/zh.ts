@@ -4774,6 +4774,7 @@ export const zhOverrides = {
       refresh: '刷新',
       moreActions: '更多操作',
       branchNewChat: '在新对话中分支',
+      forkInWorktree: '在新工作树中分叉',
       react: '回应',
       dismissError: '关闭错误',
       errorGenericProvider: 'AI 服务',
@@ -5158,6 +5159,10 @@ export const zhOverrides = {
     branchHistoryUnreadable: '无法读取聊天的已保存记录，因此未能分支此轮对话。请重试。',
     branchTitle: n => `草稿：分支 #${n}`,
     branchFailed: '分支失败',
+    forkWorktreeDone: '已分叉到新工作树',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `对话：截至此回复。代码：${base ? `${base} @ ` : ''}${sha}，即当前检出的提交（而非该回复时的代码），位于新分支 ${branch}。${dirty ? '未提交的更改保留在原文件夹中。' : ''}`,
+    forkWorktreeNeedsLiveChat: '请先打开对话，再将其分叉到工作树。',
     deleteFailed: '删除失败',
     archived: '已归档',
     archiveFailed: '归档失败',

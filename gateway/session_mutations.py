@@ -5,7 +5,9 @@ transactions. Local reset prepares its replacement in the receipt transaction;
 branch/compress/model still require their own prepared runtime publication.
 """
 import asyncio
+import json
 import logging
+import uuid
 from contextlib import nullcontext
 from functools import partial
 
@@ -350,11 +352,19 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
         return {'snapshot': {'receipt': snapshot.receipt, 'target': snapshot.target,
                              'target_revision': snapshot.target_revision}}
 
-    prepared = None
+    prepared = fork = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
         # Discovery launches the child's servers: the fences (receipt, revision, generation, idle) answer first.
         prepared, editor_servers = await prepare_branch_editor(authority, ref, editor_servers, prepare_only)
+        if params['payload'].get('worktree'):
+            # After the fences (an exact retry returns its receipt, never a second checkout) and outside the
+            # receipt transaction (git takes seconds): the child's own checkout, or no child at all.
+            if prepared is None:
+                prepared = await prepare_only()
+            if 'snapshot' in prepared:
+                fork = await asyncio.to_thread(fork_branch_worktree, prepared['snapshot']['receipt']['policy'])
+                prepared = {**prepared, 'worktree': fork}
     if operation in {*_POLICY, 'compress'}:
         prepared = await prepare_only()
         if 'snapshot' in prepared:
@@ -405,6 +415,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
             finally:
+                if fork is not None and not applied:
+                    # Refused, failed or raced by a retry: no chat points at this checkout.
+                    from hermes_cli.worktree_ops import remove_fork_worktree
+                    await asyncio.to_thread(remove_fork_worktree, fork)
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine
                     # session; a refused commit only releases a one-off engine.
@@ -424,6 +438,20 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
         from session_retention import collect_retired_media
         await asyncio.to_thread(collect_retired_media, store, store.scope.profile_dir)
     return result
+
+
+def fork_branch_worktree(policy):
+    """A new git worktree of the commit the parent's folder has checked out, for a ``worktree`` branch.
+    Refuses (``worktree_unavailable``) rather than let the fork run in the parent's own checkout."""
+    from hermes_cli.worktree_ops import fork_worktree_at
+    terminal = json.loads(policy['terminal_json'])
+    if str(terminal.get('TERMINAL_ENV') or 'local').strip().lower() != 'local':
+        raise AuthorityRefusal('worktree_unavailable', field='cwd',
+                               detail="this chat's commands don't run on this computer, so it can't fork into a worktree")
+    try:
+        return fork_worktree_at(policy['cwd'], 'fork-' + uuid.uuid4().hex[:8])
+    except RuntimeError as e:
+        raise AuthorityRefusal('worktree_unavailable', field='cwd', detail=f"couldn't create a worktree: {e}") from e
 
 
 async def _project_result(authority, ref, live, params, result, editor_servers, *, applied):

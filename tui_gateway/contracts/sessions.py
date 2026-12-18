@@ -411,6 +411,17 @@ class SessionBranchParams(SessionParams):
     # #65410: the desktop's mid-chat branch retry reuses the SAME key so a
     # lost-response retry returns the SAME child instead of a duplicate.
     idempotency_key: str | None = None
+    # Give the child its own git worktree of the parent's checked-out commit; refused (no child) when it can't.
+    worktree: bool | None = None
+
+
+class BranchWorktree(Result):
+    path: str
+    cwd: str  # the child's working folder: ``path`` plus the subfolder the parent sat in
+    branch: str
+    base_sha: str  # the commit the parent had checked out when forking, not the code as of the cutoff turn
+    source_branch: str | None = None
+    dirty: bool  # the parent had uncommitted edits, which stay behind
 
 
 class SessionBranchResult(Result):
@@ -421,6 +432,7 @@ class SessionBranchResult(Result):
     message_count: int
     messages: list[TranscriptMessage]
     info: SessionLiveInfo
+    worktree: BranchWorktree | None = None
 
 
 method("session.branch", params=SessionBranchParams, result=SessionBranchResult,

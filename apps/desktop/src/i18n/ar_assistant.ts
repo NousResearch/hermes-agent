@@ -71,6 +71,7 @@ export const arAssistant = {
       refresh: 'تحديث',
       moreActions: 'إجراءات إضافية',
       branchNewChat: 'تفريع إلى محادثة جديدة',
+      forkInWorktree: 'تفريع إلى شجرة عمل جديدة',
       react: 'تفاعل',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {

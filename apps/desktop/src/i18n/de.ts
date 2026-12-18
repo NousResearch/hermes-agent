@@ -5378,6 +5378,7 @@ export const deOverrides = {
       refresh: 'Aktualisieren',
       moreActions: 'Weitere Aktionen',
       branchNewChat: 'In neuem Chat abzweigen',
+      forkInWorktree: 'In neuem Worktree abzweigen',
       react: 'Reagieren',
       dismissError: 'Fehler schließen',
       responseContinuing: 'Wird fortgesetzt…',
@@ -5981,6 +5982,10 @@ export const deOverrides = {
     branchHistoryUnreadable: 'Der gespeicherte Verlauf des Chats konnte nicht gelesen werden, daher wurde dieser Beitrag nicht abgezweigt. Versuche es erneut.',
     branchTitle: n => `Entwurf: Branch #${n}`,
     branchFailed: 'Abzweigen fehlgeschlagen',
+    forkWorktreeDone: 'In neuen Worktree abgezweigt',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `Unterhaltung: bis zu dieser Antwort. Code: ${base ? `${base} @ ` : ''}${sha}, der jetzt ausgecheckte Commit (nicht der Stand zu dieser Antwort), auf neuem Branch ${branch}.${dirty ? ' Nicht committete Änderungen bleiben im ursprünglichen Ordner.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'Öffne den Chat, bevor du ihn in einen Worktree abzweigst.',
     deleteFailed: 'Löschen fehlgeschlagen',
     archived: 'Archiviert',
     archiveFailed: 'Archivieren fehlgeschlagen',

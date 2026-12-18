@@ -13,6 +13,7 @@ from persistence.conversation.sessions import NewSession
 VALID = [
     ("model", {"model": "gpt", "provider": "openai", "reasoning": "high"}, rt.ModelPick("gpt", provider="openai", reasoning="high")),
     ("branch", {"title": "b", "through_message_id": 3, "mcp_servers": {"fingerprint": "f"}}, rt.Branch(title="b", through_message_id=3, mcp_servers_fingerprint="f")),
+    ("branch", {"through_message_id": 3, "worktree": True}, rt.Branch(through_message_id=3, worktree=True)),
     ("reasoning", {"effort": None}, rt.ReasoningPick(None)),
     ("reasoning", {"effort": "XHigh"}, rt.ReasoningPick("XHigh")),
     ("workspace", {"cwd": "/w"}, rt.Workspace("/w")),
@@ -31,7 +32,7 @@ VALID = [
 
 INVALID = [
     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
-    ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
+    ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("branch", {"worktree": "yes"}), ("reasoning", {"effort": "loud"}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
@@ -211,6 +212,10 @@ def test_reset_branch_and_compress_run_their_fences_first(backend, scope_a):
     for command in (rt.Reset(), rt.Branch()):
         with pytest.raises(AuthorityRefusal, match="^runtime_coordination_required$"):
             store.runtime.mutate(epoch, principal_id="p", session_id="s-plain", request_id="x", expected_revision=0, expected_generation=0, command=command, owner=None)
+    # CONTRACT: a fork into a worktree needs the owner's prepared checkout; it never commits sharing the parent's folder.
+    plain_local = _local(store, "create-w")
+    with pytest.raises(AuthorityRefusal, match="^runtime_coordination_required$"):
+        store.runtime.mutate(epoch, principal_id="p", session_id=plain_local, request_id="w", expected_revision=0, expected_generation=0, command=rt.Branch(worktree=True), owner=None)
     sid = _local(store, editor_mcp_json='{"servers": 1}')
     # CONTRACT: a branch of a policy with editor servers needs the owner's prepared selection.
     with pytest.raises(AuthorityRefusal, match="^runtime_coordination_required$"):

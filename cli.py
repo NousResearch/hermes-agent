@@ -558,6 +558,10 @@ def _cleanup_worktree(info: dict[str, str] | None = None) -> None:
     if not Path(wt_path).exists():
         return
     _active_worktree = None
+    if info.get("adapter"):
+        from hermes_cli.worktree_adapter import cleanup_message
+        _cprint(cleanup_message(wt_path))
+        return
     from hermes_cli.worktree_exit import apply_exit_choice
     if apply_exit_choice(info, _cprint):  # an exit-question answer not applied yet (normally none)
         return

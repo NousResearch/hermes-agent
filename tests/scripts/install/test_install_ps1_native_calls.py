@@ -89,6 +89,18 @@ def test_relative_quiet_log_follows_powershell_location(tmp_path, monkeypatch, e
     assert "child-output" in log.read_text(encoding="utf-8")
 
 
+def test_quiet_log_fallback_streams_and_preserves_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "logs" / "install.log").mkdir(parents=True)
+    result = _dot_sourced(r'''
+        function Test-QuietOutput { $true }
+        Invoke-Logged 'step' { cmd /c "echo from-child & exit 3" }
+        Write-Host "exit=$LASTEXITCODE"
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "from-child" in result.stdout and "exit=3" in result.stdout
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_quiet_log_is_private_before_child_output(tmp_path, monkeypatch, existing):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))

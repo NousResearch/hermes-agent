@@ -5699,6 +5699,10 @@ export const frOverrides = {
     },
     tool: {
       copyCode: 'Copier le code',
+      runInTerminal: 'Exécuter dans le terminal',
+      runInTerminalBody: 'Ouvre un nouvel onglet de terminal dans le dossier de cette discussion et y exécute la commande, comme si vous l\'aviez collée puis validée avec Entrée. Elle s\'exécute avec vos propres droits : lisez-la d\'abord.',
+      runInTerminalConfirm: 'Exécuter',
+      runInTerminalUnavailable: 'Cette fenêtre n\'a pas de terminal où l\'exécuter.',
       renderingImage: "Rendu de l'image en cours",
       copyOutput: 'Copier la sortie',
       copyCommand: 'Copier la commande',

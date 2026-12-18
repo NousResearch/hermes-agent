@@ -4158,6 +4158,10 @@ export const ruOverrides = {
     },
     tool: {
       copyCode: 'Копировать код',
+      runInTerminal: 'Запустить в терминале',
+      runInTerminalBody: 'Открывает новую вкладку терминала в папке этого чата и запускает там команду, как если бы вы вставили её и нажали Enter. Она выполняется с вашими правами, поэтому сначала прочитайте её.',
+      runInTerminalConfirm: 'Запустить',
+      runInTerminalUnavailable: 'В этом окне нет терминала для запуска.',
       renderingImage: 'Рендеринг изображения',
       copyOutput: 'Копировать вывод',
       copyCommand: 'Копировать команду',

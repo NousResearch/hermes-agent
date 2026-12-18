@@ -4967,6 +4967,10 @@ export const zhOverrides = {
     },
     tool: {
       copyCode: '复制代码',
+      runInTerminal: '在终端中运行',
+      runInTerminalBody: '在此对话的文件夹中打开新的终端标签页并运行该命令，效果等同于粘贴后按回车。它以你自己的权限运行，请先确认内容。',
+      runInTerminalConfirm: '运行',
+      runInTerminalUnavailable: '此窗口没有可用于运行的终端。',
       renderingImage: '正在渲染图片',
       copyOutput: '复制输出',
       copyCommand: '复制命令',

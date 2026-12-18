@@ -5674,6 +5674,10 @@ export const esOverrides = {
     },
     tool: {
       copyCode: 'Copiar código',
+      runInTerminal: 'Ejecutar en la terminal',
+      runInTerminalBody: 'Abre una nueva pestaña de terminal en la carpeta de este chat y ejecuta el comando allí, como si lo pegaras y pulsaras Intro. Se ejecuta con tus propios permisos, así que léelo antes.',
+      runInTerminalConfirm: 'Ejecutar',
+      runInTerminalUnavailable: 'Esta ventana no tiene una terminal donde ejecutarlo.',
       renderingImage: 'Renderizando imagen',
       copyOutput: 'Copiar salida',
       copyCommand: 'Copiar comando',

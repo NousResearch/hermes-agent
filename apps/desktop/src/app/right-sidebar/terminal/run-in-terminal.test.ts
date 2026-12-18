@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest'
 
+import { isRunnableShellFence } from '@/components/chat/shell-fence'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { $connectionsRegistry } from '@/store/connections'
 
 import { $terminalInjection } from '../store'
 
-import { runInTerminal, terminalReaches } from './run-in-terminal'
+import { runInNewTerminal, runInTerminal, sendWhenPasteReady, terminalReaches } from './run-in-terminal'
 import { $activeTerminal, $activeTerminalId, $terminals } from './terminals'
 
 const registry: DesktopConnectionsRegistry = {
@@ -78,4 +79,42 @@ it('the Webapp runs a disconnect on the settings machine through its relay, neve
   expect(picked?.id).not.toBe('mini-tab')
   expect(picked?.connectionId).toBe('homelab')
   expect($terminalInjection.get()).toEqual({ command: 'external logout', terminalId: picked?.id })
+})
+
+it('Run on a chat shell fence opens its own tab, and a multi-line script reaches the shell as one paste', () => {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { terminal: {} }
+  $terminals.set([{ auto: true, cwd: '', id: 'busy-tab', kind: 'user', title: 'vim' }])
+  $activeTerminalId.set('busy-tab')
+
+  expect(runInNewTerminal('cd app\nnpm install\n')).toBe(true)
+  const queued = $terminalInjection.get()
+  // A new tab is in front and the command is queued for it, never for the tab that was busy.
+  expect(queued?.terminalId).toBe($activeTerminalId.get())
+  expect(queued?.terminalId).not.toBe('busy-tab')
+
+  // A fresh shell has not asked for bracketed paste yet: the script waits for it, then goes as one entry.
+  let parsed = () => {}
+  const term = { modes: { bracketedPasteMode: false }, onWriteParsed: (cb: () => void) => ((parsed = cb), { dispose() {} }) }
+  const sent: string[] = []
+  sendWhenPasteReady(term, queued!.command, data => sent.push(data))
+  expect(sent).toEqual([])
+  term.modes.bracketedPasteMode = true
+  parsed()
+  expect(sent).toEqual(['\x1b[200~cd app\rnpm install\x1b[201~\r'])
+
+  // One line is sent exactly as typed, bracketed paste or not (the provider-disconnect path).
+  const single: string[] = []
+  sendWhenPasteReady(term, 'claude logout', data => single.push(data))
+  expect(single).toEqual(['claude logout\r'])
+})
+
+it('only shell fences whose text is exactly what would run get a Run control', () => {
+  expect(isRunnableShellFence('bash', 'ls -la\npwd')).toBe(true)
+  expect(isRunnableShellFence('Shell', 'echo hi')).toBe(true)
+  expect(isRunnableShellFence('python', 'print(1)')).toBe(false)
+  expect(isRunnableShellFence(undefined, 'ls')).toBe(false)
+  expect(isRunnableShellFence('sh', '  \n ')).toBe(false)
+  // An escape sequence or a bidi override makes the terminal act on something the fence does not show.
+  expect(isRunnableShellFence('bash', 'echo ok\x1b[201~; rm -rf ~')).toBe(false)
+  expect(isRunnableShellFence('bash', 'echo "\u202Ehello"')).toBe(false)
 })

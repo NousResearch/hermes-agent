@@ -5692,6 +5692,10 @@ export const deOverrides = {
     },
     tool: {
       copyCode: 'Code kopieren',
+      runInTerminal: 'Im Terminal ausführen',
+      runInTerminalBody: 'Öffnet einen neuen Terminal-Tab im Ordner dieses Chats und führt den Befehl dort aus, als hättest du ihn eingefügt und Enter gedrückt. Er läuft mit deinen eigenen Rechten, also lies ihn vorher.',
+      runInTerminalConfirm: 'Ausführen',
+      runInTerminalUnavailable: 'Dieses Fenster hat kein Terminal, in dem er laufen kann.',
       renderingImage: 'Rendert Bild',
       copyOutput: 'Ausgabe kopieren',
       copyCommand: 'Befehl kopieren',

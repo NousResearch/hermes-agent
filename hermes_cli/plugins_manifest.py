@@ -36,7 +36,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "pip_dependencies", "provides_browser_providers", "provides_web_providers",
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
-    "requires_hermes", "python_runtime", "provides_locales", "requires_auth", "oauth", "config_keys",
+    "requires_hermes", "python_runtime", "telemetry_namespace", "provides_locales", "requires_auth", "oauth", "config_keys",
     "provides_model_providers",
 }
 
@@ -425,6 +425,7 @@ class PluginManifest:
     # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
     # loads from there only while this plugin passes its own load gate.
     provides_model_providers: list[str] = field(default_factory=list)
+    telemetry_namespace: str = ""
 
 
 def companion_providers(raw: object, parent: Path) -> list[str]:
@@ -642,6 +643,7 @@ def parse_manifest_file(
             optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
             provides_middleware=data.get("provides_middleware", []),
+            telemetry_namespace=data.get("telemetry_namespace", ""),
             provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).

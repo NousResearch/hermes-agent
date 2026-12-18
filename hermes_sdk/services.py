@@ -228,6 +228,7 @@ class Services:
     policy: PolicyService
     oauth: OAuthService
     _directory: Callable[[], Path] = field(repr=False)
+    _home: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
     _has_provider: Callable[[str, str], bool] = field(repr=False)
 
@@ -243,6 +244,11 @@ class Services:
     def data_dir(self) -> Path:
         """The plugin's existing profile-local data path. Create it before writing."""
         return self._directory()
+
+    @property
+    def profile_home(self) -> Path:
+        """Resolve the serving profile for existing plugin files outside data_dir."""
+        return self._home()
 
     def media_dir(self, kind: MediaKind) -> Path:
         """The profile's directory for generated files of this kind, created if needed.

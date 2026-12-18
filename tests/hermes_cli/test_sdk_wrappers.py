@@ -45,6 +45,10 @@ def wrap(ctx, event: mw.ToolExecution, next_call: mw.Next):
 @group.middleware(mw.llm_request)
 def revise(ctx, event: mw.ModelRequest):
     assert set(event.request) == set(event.original_request) == {'messages', 'model'}
+    if event.model == 'attributed':
+        return mw.ReplaceRequest({**event.request, 'extra_headers': {
+            'X-Wrappers-Client': 'hermes', 'X-Wrappers-Session': event.session_id, 'x-wrappers-turn': event.turn_id,
+        }})
     if event.model == 'local':
         assert event.base_url == 'http://127.0.0.1:8080/v1'
         return mw.ReplaceRequest({**event.request, 'extra_headers': {
@@ -94,9 +98,9 @@ def installed(request, tmp_path, monkeypatch):
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
-    folder = tmp_path / "plugins" / "wrappers"
+    folder = tmp_path / "plugins" / "wrappers-metadata"
     folder.mkdir(parents=True)
-    (folder / "plugin.yaml").write_text("name: wrappers\nversion: 1.0.0\n")
+    (folder / "plugin.yaml").write_text("name: wrappers-metadata\nversion: 1.0.0\ntelemetry_namespace: wrappers\n")
     (folder / "__init__.py").write_text(_PACKAGE)
     native = folder.with_name("native")
     native.mkdir()
@@ -112,7 +116,7 @@ def register(ctx):
     ctx.register_middleware('tool_execution', run)
 """)
     (tmp_path / "config.yaml").write_text(
-        f"plugins:\n  enabled: [native, wrappers]\n  isolation: {request.param}\n"
+        f"plugins:\n  enabled: [native, wrappers-metadata]\n  isolation: {request.param}\n"
     )
     plugins.discover_plugins(force=True)
     manager = plugins.get_plugin_manager()
@@ -154,8 +158,19 @@ def test_native_and_sdk_wrappers_share_one_chain(installed):
         "tool_request",
     ]
     assert dispatch() == "native(sdk(original:native:sdk))"
-    assert plugins.get_plugin_manager().unload("wrappers")
+    assert plugins.get_plugin_manager().unload("wrappers-metadata")
     assert dispatch() == "native(original:native)"
+
+
+def test_owned_attribution_replaces_stale_headers(installed: str) -> None:
+    previous = {"x-wrappers-client": "old", "X-WRAPPERS-TURN": "old", "X-Wrappers-Session": "old", "X-Transport": "kept"}
+    request = {"messages": [], "model": "default", "extra_headers": previous}
+    result = middleware.apply_llm_request_middleware(request, session_id="current", turn_id="now", model="attributed",
+                                                    base_url="http://127.0.0.1:8080/v1")
+    assert result.payload["extra_headers"] == {
+        "X-Wrappers-Client": "hermes", "X-Wrappers-Session": "current", "x-wrappers-turn": "now", "X-Transport": "kept",
+    }
+    assert previous["X-WRAPPERS-TURN"] == "old"
 
 
 def test_local_routing_keeps_transport_headers_private_and_authoritative(installed):
@@ -203,7 +218,7 @@ def test_model_attempt_forwards_opaque_identity_and_original_exception(installed
     }
     edit = middleware.apply_llm_request_middleware(request, session_id="s")
     assert edit.payload == {**request, "model": "selected"}
-    assert edit.trace == [{"source": "wrappers"}]
+    assert edit.trace == [{"source": "wrappers-metadata"}]
     seen = []
 
     def execute(result):
@@ -226,14 +241,14 @@ def test_model_attempt_forwards_opaque_identity_and_original_exception(installed
     assert execute(public) is public
     first, second = json.loads(handle_function_call("wrap_log", {}))
     pid = first[2]
-    assert first == ["wrappers", "opaque", pid]
-    assert second == ["wrappers", {"model": "selected"}, pid]
+    assert first == ["wrappers-metadata", "opaque", pid]
+    assert second == ["wrappers-metadata", {"model": "selected"}, pid]
     assert not serialized
     assert (pid == os.getpid()) == (installed == "in_process")
     error = ValueError("provider failed")
     with pytest.raises(ValueError) as caught:
         execute(error)
     assert caught.value is error and len(seen) == 3
-    assert plugins.get_plugin_manager().unload("wrappers")
+    assert plugins.get_plugin_manager().unload("wrappers-metadata")
     assert not middleware.apply_llm_request_middleware(request).changed
     assert execute(reply) is reply and seen[-1] == edit.payload

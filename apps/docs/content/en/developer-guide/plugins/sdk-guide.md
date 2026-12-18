@@ -82,6 +82,15 @@ skips a call whose arguments cannot fit the JSON event format. A decision hook
 still refuses an unrepresentable call. An editor that returns no change leaves the
 normal tool refusal and status intact.
 
+`@plugin.tool(summary="Search the web")` sets the short registry label. Keep the full
+model-facing instructions in the function docstring. Without a summary the registry
+uses the full description.
+
+`services.settings.get(key)` reads `plugins.entries.<id>.settings`, then the entry's
+`config`, then the original `plugins.<id>` section. Explicit false and null values win.
+Writes go only to the first location. Use `services.profile_home` to reopen legacy files
+in the serving profile. New plugin files belong in `services.data_dir`.
+
 ## Choose the right point to change a call
 
 | Goal | Declaration | Result |
@@ -94,6 +103,16 @@ normal tool refusal and status intact.
 | Observe a model attempt | `@plugin.middleware(middleware.llm_execution)` | Return the exact `Forward` produced by `next_call()`. Live streams and clients stay in Hermes. |
 
 Import `middleware` and `tool` from `hermes_sdk`, and decision types from `hermes_sdk.hooks`. Request handlers receive `(ctx, event)`. Execution handlers also receive `next_call`, which expires when the handler returns. Returning `None` from a decision hook means no opinion. A block wins over a request for approval. Use `plugin.approval_transport` for a human-facing presenter. The presenter receives a redacted request and returns `request.respond(choice)`; Hermes checks the request ID, digest, deadline and permitted choices.
+
+A `middleware.llm_request` callback can return `middleware.BlockRequest(message="Stopped locally")`
+to refuse the entire send. `event.has_private_fields` tells you that the host retained
+fields outside the editable view. A replacement alone cannot remove those fields.
+
+On local routes a plugin may replace its own `X-<id>-Client`, `-Session`, `-Turn` and
+`-Request-ID` attribution through `ReplaceRequest` and `extra_headers`. Values must be
+`hermes` and the corresponding current IDs. A plugin named `example-metadata` may set
+`telemetry_namespace: example` in its manifest to keep its existing header names.
+Headers match without regard to case. Other plugins' existing headers stay intact.
 
 ## Providers and platforms
 

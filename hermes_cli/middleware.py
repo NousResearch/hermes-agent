@@ -93,6 +93,10 @@ def _apply_request_chain(
     )
 
 
+class RequestBlocked(Exception):
+    """A policy refusal is final, not a transport failure."""
+
+
 def apply_llm_request_middleware(request: dict[str, Any], **context: Any) -> RequestMiddlewareResult:
     """Apply registered LLM request middleware; ``{"request": {...}}`` replaces the provider kwargs."""
     from hermes_cli.plugins import has_middleware
@@ -260,15 +264,26 @@ _MODEL_INPUTS = frozenset({
 _MODEL_OUTPUTS = frozenset({"id", "model", "choices", "output", "usage", "content", "stop_reason"})
 
 
-def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: object) -> dict[str, str]:
+def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: object, namespace: str) -> dict[str, str]:
     """Check the returned wire values on the sender, without sending private headers to the plugin."""
     if not event.base_url or not isinstance(additions, dict):
         raise ValueError("Routing tags require a local model endpoint")
     merged = dict(existing)
     reserved = {name.lower() for name in existing}
+    owned = {f"x-{namespace}-{key}": value for key, value in (
+        ("client", "hermes"), ("session", event.session_id), ("session-id", event.session_id),
+        ("turn", event.turn_id), ("turn-id", event.turn_id), ("request-id", event.api_request_id),
+    )} if namespace else {}
     for name, value in additions.items():
         if not isinstance(name, str) or not isinstance(value, str) or not value.isascii() or not value.isprintable():
             raise ValueError("Invalid local routing tag")
+        lower = name.lower()
+        if lower in owned:
+            if not value or owned[lower] != value:
+                raise ValueError("Telemetry must match this request")
+            merged = {k: v for k, v in merged.items() if k.lower() != lower}
+            merged[name] = value
+            continue
         if name == "x-initiator":
             valid = value in ("user", "agent")
         elif name == "x-hermes-request-id":
@@ -286,7 +301,8 @@ def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: o
     return merged
 
 
-def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelRequest | None = None) -> dict:
+def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelRequest | None = None,
+                   namespace: str = "") -> dict:
     from hermes_sdk.projection import thaw
 
     edits = thaw(replacement)
@@ -296,7 +312,7 @@ def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelReq
         return edits
     private = {k: v for k, v in current.items() if k not in _MODEL_INPUTS}
     if route is not None and "extra_headers" in edits:
-        private["extra_headers"] = _routing_headers(route, private.get("extra_headers") or {}, edits.pop("extra_headers"))
+        private["extra_headers"] = _routing_headers(route, private.get("extra_headers") or {}, edits.pop("extra_headers"), namespace)
     if edits.keys() - _MODEL_INPUTS:
         raise ValueError("Unsupported model request field")
     return private | edits
@@ -321,6 +337,15 @@ class SdkMiddleware:
 
     kind: str
     apply: Callable[..., Any]
+    namespace: str = ""
+
+    def owned_by(self, plugin_id: str, declared: str) -> SdkMiddleware:
+        name = declared or plugin_id
+        if declared and (not isinstance(name, str) or not (plugin_id == name or plugin_id.startswith(name + "-"))):
+            raise ValueError("Telemetry namespace must be a prefix of the plugin ID")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name) or name == "hermes":
+            name = ""
+        return SdkMiddleware(self.kind, self.apply, name)
 
     def __call__(self, **payload: Any) -> Any:
         from hermes_sdk.projection import project
@@ -330,6 +355,7 @@ class SdkMiddleware:
         key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
         current = payload[key]
         if key == "request":
+            payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
             for field_name in (key, "original_request"):
                 payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
         event = project(target.event, payload)
@@ -337,7 +363,10 @@ class SdkMiddleware:
             return self._execute(event, key, current, payload["next_call"])
         rewrite = self.apply(event)
         if rewrite is not None:
-            rewrite[key] = _replace_input(key, current, rewrite[key], route=event if isinstance(event, ModelRequest) else None)
+            if self.kind == LLM_REQUEST_MIDDLEWARE and "blocked" in rewrite:
+                raise RequestBlocked(rewrite["blocked"])
+            route = event if isinstance(event, ModelRequest) else None
+            rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
         return rewrite
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
@@ -403,7 +432,7 @@ def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | No
 
 def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
     from hermes_sdk.projection import thaw
-    from hermes_sdk.middleware import MiddlewareContext, ReplaceArgs, ReplaceRequest
+    from hermes_sdk.middleware import BlockRequest, MiddlewareContext, ReplaceArgs, ReplaceRequest
 
     def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
         if isinstance(event, dict):
@@ -414,6 +443,9 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
         answer = wrapper.callback(ctx, event)
         if answer is None:
             return None
+        if type(answer) is BlockRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
+            message = answer.message.strip() if isinstance(answer.message, str) else ""
+            return {"blocked": message or "Request blocked by plugin"}
         if type(answer) is ReplaceArgs and wrapper.target.name == TOOL_REQUEST_MIDDLEWARE:
             edit = {"args": thaw(answer.args)}
         elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:

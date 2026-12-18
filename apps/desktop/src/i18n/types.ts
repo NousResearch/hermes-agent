@@ -937,6 +937,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -3198,6 +3200,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
+    useSuggestion: string
     browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
@@ -4386,6 +4390,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       moreActions: string
       branchNewChat: string
       react: string
+      /** Reply / quote-reply to an earlier message (HADESK-838). */
+      reply: string
+      replyingTo: (author: string) => string
+      replyTargetUser: string
+      replyTargetAgent: string
+      cancelReply: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
       responseContinuing: string
@@ -4690,7 +4700,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
-    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string
@@ -4708,6 +4717,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

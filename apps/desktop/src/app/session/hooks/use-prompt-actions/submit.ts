@@ -33,6 +33,7 @@ import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, n
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
+import { replyToWire } from '@/store/reply-target'
 import {
   $activeSessionId,
   $sessions,
@@ -85,6 +86,7 @@ import {
   SessionRecoveryAborted,
   type SubmitTextOptions,
   submitWithAgentNoteFallback,
+  submitWithReplyToFallback,
   withSessionBusyRetry,
   withSessionNotFoundResume
 } from './utils'
@@ -431,7 +433,8 @@ function seedSubmitTurn(
     // and the settle paths clear it as before. `??` on our side too:
     // a queued send that loses the settle race against a still-live
     // turn must not restart that turn's clock.
-    turnStartedAt: state.turnStartedAt ?? enteredAt
+    turnStartedAt: state.turnStartedAt ?? enteredAt,
+    submittedTurnAt: enteredAt
   }
 }
 
@@ -482,21 +485,39 @@ function pausedOnLostTurn(storedSessionId: null | string | undefined, runtimeId:
   return Boolean(queueKey && queuePausedOnLostTurn(queueKey))
 }
 
-/** Whether a send to an owner-held queue is admitted behind work instead of starting a turn: a
- *  drain, a target mid-turn, or an owner FIFO paused on a lost turn. That last one holds every
- *  new send until the user's Discard; arming it as a turn start showed Stop on an idle session,
- *  since no turn goes live and the owner's running=false reads as a pre-start report. */
-function admitsToOwnerQueue(
+/** Capture the running turn before uploads. A slow attachment must never stop a successor.
+ *  Drains and lost-turn holds are queue admissions, not optimistic turn starts. */
+function submissionRoute(
   options: SubmitTextOptions | undefined,
-  guardSessionId: null | string,
+  sessionId: null | string,
   foregroundBusy: boolean,
   selectedStoredSessionId: null | string
-): boolean {
-  return Boolean(
-    options?.fromQueue ||
-      isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
-      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
+) {
+  const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? sessionId)
+  const states = $sessionStates.get()
+  const busy = isTargetSessionBusy(states, sessionId, foregroundBusy)
+  const interruptId = serverQueue && options?.interruptTurn && sessionId ? states[sessionId]?.turnAdmissionId : null
+  // Preserve the running turn while staging, even though the wire requests priority.
+  const queueAdmission = serverQueue && Boolean(
+    interruptId || options?.fromQueue || busy ||
+      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), sessionId)
   )
+
+  const delivery = interruptId
+    ? { interrupt_admission_id: interruptId }
+    : options?.fromQueue || queueAdmission ? { queued: true } : {}
+
+  // The original stream stays live until acceptance. A newer start event wins a late ACK.
+  function showAcceptedInterrupt(
+    result: SubmitReceipt, id: string, stored: string | null | undefined,
+    update: SubmitPromptDeps['updateSessionState'], seed: (state: ClientSessionState) => ClientSessionState
+  ) {
+    if (interruptId && result.status === 'queued') {
+      update(id, state => state.turnAdmissionId === interruptId ? seed(state) : state, stored)
+    }
+  }
+
+  return { showAcceptedInterrupt, delivery, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -584,7 +605,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
-      const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
       // workspace-relative paths the remote gateway can resolve). Seed the
@@ -622,20 +642,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // not the foreground flag: an explicit target (tile, queue drain) is
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
-      const hasSendable = Boolean(visibleText || attachments.length || hasImage)
+      const { showAcceptedInterrupt, delivery, queueAdmission, blocked } = submissionRoute(
+        options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
+      )
 
-      const guardSessionId = options?.sessionId ?? activeSessionIdRef.current
-      const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? guardSessionId)
-
-      const queueAdmission =
-        serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
-
-      if (
-        !hasSendable ||
-        (!serverQueue &&
-          !options?.fromQueue &&
-          isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
-      ) {
+      if (blocked || (!visibleText && !attachments.length)) {
         return false
       }
 
@@ -900,7 +911,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         timestamp: submittedAt,
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
-        ...(options?.voiceAside && { voiceAside: true as const })
+        ...(options?.voiceAside && { voiceAside: true as const }),
+        // The quote header paints immediately; the stored row carries the same metadata.
+        ...(options?.replyTo && { replyTo: options.replyTo })
       })
 
       const releaseBusy = () => {
@@ -1393,7 +1406,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // the next turn untouched — without it, losing the settle race
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
-          ...((options?.fromQueue || queueAdmission) && { queued: true }),
+          ...delivery,
+          ...(options?.replyTo && { reply_to: replyToWire(options.replyTo) }),
           ...(titlePreview && { title_preview: titlePreview })
         })
 
@@ -1446,7 +1460,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 const params: Record<string, unknown> = { ...prepared.params, session_id: liveId }
 
                 try {
-                  return await submitWithAgentNoteFallback(params, sendPrompt)
+                  return await submitWithAgentNoteFallback(params, sent =>
+                    submitWithReplyToFallback(sent, sendPrompt)
+                  )
                 } catch (error) {
                   // A retry whose payload no longer matches its admitted original (an attachment send
                   // offered back as text) is that original: settled as the dedupe it is, no new turn.
@@ -1470,7 +1486,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                   let result: SubmitReceipt
 
                   try {
-                    result = await submitWithAgentNoteFallback(legacyParams, sendPrompt)
+                    result = await submitWithAgentNoteFallback(legacyParams, sent =>
+                      submitWithReplyToFallback(sent, sendPrompt)
+                    )
                   } catch (legacyError) {
                     // "session not found" is refused before admission: nothing ran under this identityless
                     // send, so the stale-runtime recovery below may offer it again on the recovered runtime
@@ -1621,6 +1639,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
+          showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
           noteAcceptedPromptSubmit(receiptSessionId)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {

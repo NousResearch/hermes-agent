@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig, load_gateway_config
+from gateway.platforms.base import CachedMedia
 from gateway.platforms.event import MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
@@ -851,7 +852,7 @@ def test_typed_reply_to_a_voice_note_keeps_its_type_and_reaches_stt(is_voice, fr
         from gateway.run import GatewayRunner, _event_media_is_stt_input
 
         adapter = _make_adapter()
-        cached = SimpleNamespace(
+        cached = CachedMedia(
             path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
         adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
         media = SimpleNamespace(file_name="voice.ogg")
@@ -881,7 +882,7 @@ async def test_observed_group_voice_reply_keeps_typed_clarify_answer(adjacent):
 
     adapter = _make_adapter(allowed_chats=["-100"], group_allowed_chats=["-100"],
                             observe_unmentioned_group_messages=True)
-    cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
     adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
     msg = _group_message("2")
     msg.reply_to_message = SimpleNamespace(message_id=10, voice=SimpleNamespace(file_name="voice.ogg"),

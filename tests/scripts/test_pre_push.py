@@ -645,3 +645,10 @@ def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_c
     (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
     proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    "changed", ["scripts/ci/state_db_access_allowlist.tsv", "scripts/ci/check_backend_imports.py"]
+)
+def test_the_state_db_allowlist_triggers_the_full_backend_imports_guard(changed):
+    assert pre_push._full_guard_triggers([changed], [], [changed])["backend-imports"] is True

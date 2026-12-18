@@ -19,6 +19,7 @@ import pytest
     ("env_file", "service_identity_unverified"), ("dynamic_user", "service_identity_unverified"),
     ("wrong_command", "service_identity_unverified"), ("command_profile", "profile_mismatch"),
     ("dropin_home", "profile_mismatch"), ("manager_home", "profile_mismatch"),
+    ("manager_quoting", "deadline"), ("manager_quoted_home", "deadline"),
 ])
 def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypatch, case, reason):
     from hermes_cli import gateway_runtime as runtime
@@ -80,6 +81,14 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
     if case == "manager_home":
         props['Environment'] = 'HERMES_SUPERVISED_CHILD=1'
         manager_env = f'HERMES_HOME={tmp_path / "other"}\n'
+    if case == "manager_quoting":
+        # Session variables (fish MANPAGER, libguestfs GUESTFISH_PS1) as systemctl prints them (#142207).
+        manager_env = "\n".join([r"MANPAGER=$'sh -c \'col -bx | bat -l man -p\''",
+                                 r"GUESTFISH_PS1=$'\\[\\e[1;32m\\]><fs>\\[\\e[0;31m\\] '", r"TABBED=$'a\tb\001'"]) + "\n"
+    if case == "manager_quoted_home":
+        # The space in "custom root" makes systemctl quote the home; identity binds the decoded path.
+        props['Environment'] = 'HERMES_SUPERVISED_CHILD=1'
+        manager_env = f"HERMES_HOME=$'{home}'\n"
     if case == "default":
         # An older default install may rely on the user manager's HOME.
         props['Environment'] = 'HERMES_SUPERVISED_CHILD=1'
@@ -108,6 +117,25 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
     assert all('--no-ask-password' in cmd for cmd in starts)
     assert unit.read_bytes() == original
     assert not (home / 'logs').exists()
+
+
+@pytest.mark.parametrize("line,expected", [
+    # Each escape systemd's shell_maybe_quote writes, decoded (#142207).
+    (r"V=$'sh -c \'col -bx\''", "sh -c 'col -bx'"), (r"V=$'a\\b'", "a\\b"),
+    (r"V=$'\a\b\f\n\r\t\v'", "\a\b\f\n\r\t\v"), (r"V=$'x\001\177y'", "x\x01\x7fy"),
+    ("V=$'❯ ok'", "❯ ok"), (r"HERMES_HOME=$'/h/o\'brien root'", "/h/o'brien root"), ("V=plain", "plain"),
+    # Anything systemd does not write is refused, never guessed at.
+    (r"V=$'a\qb'", None), (r"V=$'a\x41'", None), (r"V=$'a\4'", None), ("V=$'open", None),
+    ("V=$'a'b'", None), (r"V=a\b", None), ("V=it's", None), ("NOEQUALS", None),
+])
+def test_manager_environment_decodes_only_systemd_quoting(line, expected):
+    from hermes_cli.gateway_runtime_service_identity import Unverified, manager_environment_pairs
+    key = line.partition("=")[0]
+    if expected is None:
+        with pytest.raises(Unverified):
+            manager_environment_pairs(f"HOME=/h\n{line}\n")
+    else:
+        assert manager_environment_pairs(f"HOME=/h\n{line}\n") == {"HOME": "/h", key: expected}
 
 
 @pytest.mark.parametrize("configured,command,reason", [

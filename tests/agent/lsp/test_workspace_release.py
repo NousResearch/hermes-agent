@@ -16,6 +16,7 @@ import agent.lsp
 from agent.lsp.manager import LSPService
 from agent.lsp.servers import SERVERS, ServerContext, ServerDef, SpawnSpec
 from agent.lsp.workspace import clear_cache
+from tests.agent.lsp.test_service import check_edit
 
 MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
 
@@ -150,9 +151,8 @@ def test_workspace_removal_releases_only_its_language_servers(entry, mock_pyrigh
     svc = _service()
     monkeypatch.setattr(agent.lsp, "_service", svc)  # the process-wide singleton the removal paths reach
     try:
-        svc.snapshot_baseline(str(gone / "x.py"))
-        assert svc.get_diagnostics_sync(str(gone / "x.py"), delta=False)
-        assert svc.get_diagnostics_sync(str(kept / "x.py"), delta=False)
+        assert check_edit(svc, gone / "x.py").diagnostics
+        assert check_edit(svc, kept / "x.py").diagnostics
         clients = dict(svc._clients)
         procs = {key: c._proc for key, c in clients.items()}  # asyncio subprocess handles
 
@@ -160,7 +160,6 @@ def test_workspace_removal_releases_only_its_language_servers(entry, mock_pyrigh
 
         assert not gone.exists(), "the production removal path must have removed the tree"
         assert all(gone_s not in f for c in svc._clients.values() for f in c.workspace_folders)
-        assert all(not p.startswith(gone_s) for p in svc._delta_baseline)
         if len(clients) == 2:  # single-root: the released process is gone, the sibling's is not
             (gone_key,) = [k for k in clients if k[1] == gone_s]
             assert gone_key not in svc._clients and gone_key not in svc._last_used
@@ -169,7 +168,7 @@ def test_workspace_removal_releases_only_its_language_servers(entry, mock_pyrigh
             (client,) = svc._clients.values()
             assert client.workspace_folders == [kept_s] and client.is_running
         assert svc.release_workspace(gone_s) == 0
-        assert svc.get_diagnostics_sync(str(kept / "x.py"), delta=False)
+        assert check_edit(svc, kept / "x.py").diagnostics
     finally:
         svc.shutdown()
 
@@ -179,7 +178,7 @@ def test_reaper_shuts_down_client_whose_root_was_deleted(mock_pyright, tmp_path)
     repo = _make_repo(tmp_path, "repo")
     svc = _service()
     try:
-        assert svc.get_diagnostics_sync(str(repo / "x.py"), delta=False)
+        assert check_edit(svc, repo / "x.py").diagnostics
         (key,) = svc._clients
         proc = svc._clients[key]._proc
 

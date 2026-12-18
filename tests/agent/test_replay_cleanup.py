@@ -6,6 +6,8 @@ same way. Regression coverage for #29086 (WebUI session permanently stuck
 because the dangling tool-call tail was replayed on every resume).
 """
 
+import pytest
+
 from agent.replay_cleanup import (
     strip_dangling_tool_call_tail,
     sanitize_replay_history,
@@ -102,6 +104,55 @@ from agent.turn_context import build_api_messages
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
+
+
+@pytest.mark.parametrize("order,adjacent", [
+    (("c1", "c2"), False), (("c2", "c1"), False), (("c2", "c1", "c3", "c4"), False),
+    (("c1", "c2", "c3"), True), (("c2", "c1", "c3"), True), (("c2", "c3", "c1"), True),
+])
+def test_resume_keeps_unknown_action_with_completed_sibling(tmp_path, order, adjacent):
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(db, "s", "cli")
+        batch = _assistant_tc("terminal")
+        receipts = [{"role": "tool", "tool_call_id": key, "content": "receipt"}
+                    for key in order if key in {"c2", "c3"}]
+        batch["tool_calls"] = [dict(_assistant_tc("read_file" if key in {"c2", "c3"} else "terminal")["tool_calls"][0], id=key)
+                               for key in order]
+        prefix = [{"role": "assistant", "content": "checking"}] if adjacent else []
+        seed_messages(db, "s", _user("start"), *prefix, batch, *receipts, _user("resume"))
+        views = db.messages.read_resume_conversations("s")
+        history = [row.as_openai_message() for row in views.model]
+        results = {row["tool_call_id"]: row for row in history if row["role"] == "tool"}
+        assert results["c2"]["content"] == "receipt"
+        assert results["c1"]["effect_disposition"] == "unknown"
+        assert "Inspect current state before retrying" in results["c1"]["content"]
+        assert history[-1]["content"] == "resume"
+        wire = _wire(_send(_SendAgent(), history))
+        assert "UNKNOWN" in wire and "receipt" in wire and "_projected_orphan" not in wire
+        assert tuple(row["tool_call_id"] for row in json.loads(wire) if row["role"] == "tool") == order
+        assert len(views.display) == 3 + len(prefix) + len(receipts)
+        assert db.messages.read_resume_conversations("s") == views
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("live", [None, "batch", "receipt"])
+def test_adjacent_assistant_projects_only_persisted_batches(live):
+    from session_rules.turns import repair_message_sequence
+
+    batch = _assistant_tc("terminal")
+    batch["tool_calls"].append(dict(batch["tool_calls"][0], id="c2"))
+    receipt = _tool("done")
+    batch["_db_persisted"] = live != "batch"
+    receipt["_db_persisted"] = live != "receipt"
+    rows = [{"role": "assistant", "content": "checking", "_db_persisted": True}, batch, receipt]
+    repair_message_sequence(None, rows)
+    assert not rows[0].get("_db_persisted")
+    assert rows[1] is receipt
+    assert [row["tool_call_id"] for row in rows[1:]] == (["c1"] if live else ["c1", "c2"])
+    if not live:
+        assert rows[2]["_projected_orphan"] and repair_message_sequence(None, rows) == 0
 
 
 class _SendAgent:

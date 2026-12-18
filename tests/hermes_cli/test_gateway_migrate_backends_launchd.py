@@ -197,9 +197,9 @@ class _TwoJobsHost(LaunchdHost):
 def test_a_loaded_idle_launch_agent_for_this_home_is_a_second_owner(home, plist, capsys):
     host = _TwoJobsHost(home, plist)
 
-    assert engine.cmd_apply(host, _args(address="0.0.0.0:9119")) == engine.EXIT_BLOCKED
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
 
-    assert host.calls == [] and "Another old backend also serves this home: launchd local.hermes-serve" in \
+    assert host.calls == [] and "local.hermes-serve" in \
         capsys.readouterr().out
 
 

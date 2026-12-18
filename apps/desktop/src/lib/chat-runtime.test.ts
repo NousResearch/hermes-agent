@@ -205,6 +205,13 @@ describe('messageCreatedAt', () => {
 })
 
 describe('toRuntimeMessage timeline metadata', () => {
+  it('keeps localization hints and process output on system messages', () => {
+    const row = { id: 'notice', role: 'system' as const, parts: [] }
+    const process = { noticeKind: 'process_complete', asyncResultKind: 'process', asyncResult: 'ok' } as const
+    expect(toRuntimeMessage({ ...row, ...process }).metadata?.custom).toMatchObject(process)
+    expect(toRuntimeMessage({ ...row, failedTurn: true }).metadata?.custom).toMatchObject({ failedTurn: true })
+  })
+
   it('does not expose a fabricated visible timestamp for timestamp-less history', () => {
     const runtime = toRuntimeMessage({
       id: 'old-message',

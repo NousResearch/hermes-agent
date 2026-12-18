@@ -465,7 +465,9 @@ def named_profile_is_deleted(profile_home: str | Path) -> bool:
 # listed, served, ticked, or seeded with the default install's credentials.
 _PROFILE_IDENTITY_MARKERS = ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db")
 # Canonical named-profile id grammar; every profile-directory gate imports this one object.
-PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+# ``\Z``, not ``$``: ``$`` also matches before a trailing newline, and the id reaches shell
+# command lines (the dashboard's open-terminal) and wrapper/unit names.
+PROFILE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 
 
 def named_profile_has_identity(profile_home: str | Path) -> bool:
@@ -1120,7 +1122,7 @@ _IGNORED_MANAGED_VALUES = frozenset({"brew", "homebrew"})
 _MANAGED_FALSE_VALUES = frozenset({"false", "0", "no", "off"})
 
 
-def get_managed_system(home: str | Path | None = None) -> str | None:
+def get_managed_system(home: str | Path | None = None, *, use_process_env: bool = True) -> str | None:
     """Return the package manager owning this install, if any.
     Signals: HERMES_MANAGED env var (systemd service) or a ``.managed`` marker file in
     HERMES_HOME (NixOS activation script — interactive shells don't see the service env).
@@ -1128,8 +1130,9 @@ def get_managed_system(home: str | Path | None = None) -> str | None:
 
     ``home`` names the home whose marker file is read, for callers that already resolved it
     (:func:`get_scratch_dir` at boot, before ``--profile`` re-homes the process).
-    Defaults to the effective home."""
-    marker = os.getenv("HERMES_MANAGED", "").strip().lower() or None
+    Defaults to the effective home. Pass ``use_process_env=False`` for another
+    profile's file policy: only that home's marker describes its manager."""
+    marker = (os.getenv("HERMES_MANAGED", "").strip().lower() or None) if use_process_env else None
     managed_marker = (Path(home) if home is not None else get_hermes_home()) / ".managed"
     if marker is None and managed_marker.exists():
         try:

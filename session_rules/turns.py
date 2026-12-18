@@ -16,6 +16,10 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.recovery import project_partial_batches
+from session_rules.tool_result_order import (
+    drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1564,91 +1568,6 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
     return collapsed, repairs
 
 
-def _drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
-    """Pass 1: drop tool results not following a known assistant tool call. Consumes the whole
-    alias group (call_id/id/response_item_id/composite) so a duplicate keyed on a sibling
-    alias is not replayed to strict providers."""
-    repairs = 0
-    known_tool_ids: dict[str, int] = {}  # alias -> group id; reset by assistant/user turns
-    # Pass 1: drop stray tool messages that don't follow a known assistant tool call. A Responses call can
-    # have several equivalent spellings (call_id, id, response_item_id, or a composite ``call|item`` id), so
-    # consume the whole alias group when one spelling is matched. Alias expansion lives in
-    # ``agent.message_sanitization.tool_call_id_variants`` / ``tool_result_id_variants`` (single policy
-    # owner) — which also handles SDK tool_call objects, keeping the dict-or-object tolerance.
-    matched_tool_groups: set = set()
-    next_tool_group = 0
-    filtered: list[dict] = []
-    leading: list[dict] = []
-    for msg in messages:
-        role = msg.get("role") if isinstance(msg, dict) else None
-        if role in ("assistant", "user"):
-            # An assistant turn starts a new tool-result run; a user turn closes it (later tool
-            # messages are orphans).
-            known_tool_ids = {}
-            matched_tool_groups = set()
-            for tc in (msg.get("tool_calls") or []) if role == "assistant" else ():
-                variants = tool_call_id_variants(tc)
-                if variants:
-                    for tc_id in variants:
-                        known_tool_ids.setdefault(tc_id, next_tool_group)
-                    next_tool_group += 1
-        elif role == "tool":
-            result_variants = tool_result_id_variants(msg.get("tool_call_id"))
-            candidate_groups = {
-                known_tool_ids[tc_id] for tc_id in result_variants
-                if tc_id in known_tool_ids and known_tool_ids[tc_id] not in matched_tool_groups
-            }
-            if result_variants and not candidate_groups:
-                _retire_dropped_row(filtered, msg, leading)
-                repairs += 1
-                continue
-            if candidate_groups:
-                matched_tool_groups.add(min(candidate_groups))
-        filtered.append(msg)
-    _retire_leading_drops(filtered, leading)
-    return filtered, repairs
-
-
-def _prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
-    """Pass 2: prune tool_calls not answered in the IMMEDIATELY following tool run (a displaced
-    result masks the per-call stub pass and strict providers 400). Payload-empty turns are
-    dropped; codex interims exempt."""
-    repairs = 0
-    pruned: list[dict] = []
-    leading: list[dict] = []
-    for i, msg in enumerate(messages):
-        if not (
-            isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")
-            and not _is_codex_interim(msg)
-        ):
-            pruned.append(msg)
-            continue
-        answered: set = set()
-        for follower in messages[i + 1:]:
-            if not (isinstance(follower, dict) and follower.get("role") == "tool"):
-                break
-            tid = (follower.get("tool_call_id") or "").strip()
-            if tid:
-                answered.update(tool_result_id_variants(tid))
-        kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
-        if len(kept_calls) != len(msg["tool_calls"]):
-            repairs += 1
-            if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):
-                # Pruned calls were the only payload; drop the turn (empty assistant messages 400).
-                _retire_dropped_row(pruned, msg, leading)
-                continue
-            if kept_calls:
-                msg["tool_calls"] = kept_calls
-            else:
-                msg.pop("tool_calls", None)
-            # tool_calls is part of the persisted row; rewriting it on a stamped dict stales the
-            # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
-            msg.pop(_DB_PERSISTED_MARKER, None)
-        pruned.append(msg)
-    _retire_leading_drops(pruned, leading)
-    return pruned, repairs
-
-
 def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 3: merge consecutive plain-text user messages (no user input lost)."""
     def _plain_text(content: Any) -> bool:
@@ -1728,8 +1647,8 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
 
 
 _SEQUENCE_REPAIR_PASSES = (
-    _merge_consecutive_assistants, _drop_stray_tool_results, _prune_unanswered_tool_calls,
-    _merge_consecutive_users,
+    project_partial_batches, _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
+    order_tool_results_by_call, _merge_consecutive_users,
 )
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
@@ -1753,9 +1672,9 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
-    merge consecutive assistant turns (BEFORE orphan detection so the merged tool_call-id union is
-    known); drop stray tool results; prune unanswered tool_calls; merge consecutive user turns. A user
-    turn directly after an assistant turn is valid and left alone.
+    project missing effects from durable batches; merge consecutive assistants (so the tool_call-id union is
+    known); the tool-run passes of ``session_rules.tool_result_order``; merge consecutive user turns.
+    A user turn directly after an assistant turn is valid and left alone.
     """
     if not messages:
         return 0

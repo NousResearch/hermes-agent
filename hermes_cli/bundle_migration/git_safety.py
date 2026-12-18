@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import closing, suppress
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -660,11 +660,22 @@ def _read_state_db_schema_version(db_path: Path) -> int | None:
         db_path.lstat()
     except FileNotFoundError:
         return None
-    with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
-        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-        if not row or not isinstance(row[0], int):
-            raise ValueError("Missing or invalid schema version")
-        return row[0]
+    from persistence import PersistenceError
+    from persistence.core.admin import AdminUnsupported
+    from persistence_assembly import open_store_admin
+
+    try:
+        # A file check: naming the provider keeps the door from loading (and seeding) the current home.
+        admin = open_store_admin(db_path, provider="sqlite")
+        if isinstance(admin, AdminUnsupported):
+            raise ValueError(f"Cannot read the schema version: the {admin.backend_kind} store has no {admin.capability}")
+        version = admin.schema_version_of(db_path, timeout_s=1)
+    # RuntimeError: resolving a symlink loop on Python 3.11 and 3.12.
+    except (PersistenceError, RuntimeError) as exc:
+        raise OSError(f"Cannot read the schema version of {db_path}: {exc}") from exc
+    if version is None:
+        raise ValueError("Missing or invalid schema version")
+    return version
 
 
 def _bundle_schema_version() -> int | None:

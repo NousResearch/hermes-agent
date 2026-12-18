@@ -535,6 +535,43 @@ def test_maintenance_requires_unique_installed_leaf(plugin_home, monkeypatch, ca
     assert "baz" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("verb", ["update", "remove", "dashboard"])
+@pytest.mark.parametrize("key, alias", [("tools/same", "same"), ("tools/different", "same"), ("tools/same", "baz")])
+def test_maintenance_counts_masked_install(plugin_home, monkeypatch, capsys, verb, key, alias):
+    from hermes_cli.plugins_cmd_remove import dashboard_remove_user_plugin
+
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    working = _write_plugin(root, key, f"name: {alias}\n")
+    broken = _write_plugin(root, "extras/same", "name: [\n")
+    if alias == "baz":
+        _write_plugin(root, "other/alias", "name: extras/same\n")
+    monkeypatch.setattr("hermes_cli.plugins_cmd_update.update_one", lambda *a, **kw: pytest.fail("updated"))
+    if verb == "dashboard":
+        assert not dashboard_remove_user_plugin("same")["ok"]
+    else:
+        with pytest.raises(SystemExit) as exc:
+            getattr(plugins_cmd, f"cmd_{verb}")("same")
+        assert exc.value.code == 1
+        message = capsys.readouterr().out
+        assert "Ambiguous" in message and key in message and "extras/same" in message
+    assert working.is_dir() and broken.is_dir()
+    assert plugins_cmd._user_installed_plugin_dir("extras/same") == broken
+    assert plugins_cmd._user_installed_plugin_dir(key) == working
+    entry = plugins_cmd._find_plugin_entry("same")
+    assert entry and entry[4] == working
+
+
+def test_maintenance_counts_install_behind_bundled_key(plugin_home, tmp_path):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    _write_plugin(tmp_path / "bundled", "extras/same", "name: bundled-name\n")
+    broken = _write_plugin(root, "extras/same", "name: [\n")
+    _write_plugin(root, "tools/different", "name: same\n")
+    assert plugins_cmd._user_installed_plugin_dir("same") is None
+    assert plugins_cmd._user_installed_plugin_dir("extras/same") == broken
+
+
 @pytest.mark.parametrize("winner", ["bundled", "entrypoint"])
 def test_catalog_name_reaches_hidden_install(plugin_home, monkeypatch, tmp_path, winner):
     home, _, _ = plugin_home

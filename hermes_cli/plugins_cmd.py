@@ -510,7 +510,7 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
 
 def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> Text:
     """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
-    entries = _discover_all_plugins()
+    entries = _discover_all_plugins(for_maintenance=True) if downloaded_only else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
@@ -786,7 +786,7 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False) -> Optional[
     entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
     ``web/exa``) only when unique; else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
-    entries = _discover_all_plugins()
+    entries = _discover_all_plugins(for_maintenance=True) if for_maintenance else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias
     target = legacy_plugin_alias(name) or name  # ``observability/langfuse`` -> its catalog plugin
     name_matches = [entry for entry in entries if target == entry[0]]
@@ -1020,7 +1020,7 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
             seen[key] = row
 
 
-def _with_diagnostics(seen: dict, broken: dict) -> list:
+def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> list:
     """Keep a broken nested row addressable by key without borrowing a working plugin's name."""
     if broken:
         from hermes_cli.plugin_identity import plugin_identity
@@ -1028,13 +1028,18 @@ def _with_diagnostics(seen: dict, broken: dict) -> list:
         aliases = {alias for name, *_, key in seen.values() for alias in plugin_identity(key, name)}
         # A leaf is a lookup shortcut, not an activation identity. It cannot claim a flat key.
         leaves = {key.rsplit("/", 1)[-1] for key in seen if isinstance(key, str)}
+        declared = {row[0] for row in seen.values() if isinstance(row[0], str)} if for_maintenance else set()
         for key, row in broken.items():
-            if key not in aliases:
+            if for_maintenance and row[3] in ("user", "git") and isinstance(key, str) and "/" in key:
+                # Neither a display alias nor a bundled fallback can replace an installed folder.
+                # Count its fallback name against a declaration, otherwise let all leaves compete.
+                seen[key] = row if row[0] in declared else (key, *row[1:])
+            elif key not in aliases:
                 seen.setdefault(key, (key, *row[1:]) if row[0] in aliases or row[0] in leaves else row)
     return list(seen.values())
 
 
-def _discover_all_plugins() -> list:
+def _discover_all_plugins(*, for_maintenance: bool = False) -> list:
     """``(name, version, description, source, dir_path, key)`` for every plugin the loader sees,
     in ``PluginManager.discover_and_load`` order: bundled, user, then entry points — which never
     displace a directory plugin of the same key (see ``PluginManager._discover_and_load_inner``)."""
@@ -1051,7 +1056,7 @@ def _discover_all_plugins() -> list:
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
-    return _with_diagnostics(seen, broken)
+    return _with_diagnostics(seen, broken, for_maintenance=for_maintenance)
 
 
 def _category_active_names() -> set:

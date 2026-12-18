@@ -212,6 +212,7 @@ class GatewayInboundMixin(
             and not executing_admission.get()
         ):
             self._queue_startup_restore_event(event)
+            event._gateway_deferred = True
             return None
 
         if is_internal:
@@ -1365,13 +1366,14 @@ class GatewayInboundMixin(
             ack.cancel()
             await asyncio.gather(ack, return_exceptions=True)
 
-    async def _handle_message(self, event: MessageEvent) -> Optional[str]:
+    async def _handle_message(self, event: MessageEvent) -> Any:
         """Handle an incoming message from any platform: auth → command check → running-agent
         interrupt → get/create session → build context → run agent → return response."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
+        from gateway.platforms.event import FILTERED
         _admitted = await self._hm_admit_event(event)
         if _admitted is None:
-            return None
+            return None if getattr(event, "_gateway_deferred", False) else FILTERED
+        from gateway.run import _AGENT_PENDING_SENTINEL
         event, source, is_internal = _admitted
         if not is_internal:
             from hermes_cli.observability.shared_metrics_events import record_gateway_slash_command

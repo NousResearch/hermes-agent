@@ -155,5 +155,5 @@ async def test_incomplete_codex_turn_closes_transcript_without_slack_delivery(mo
     assert boundary == FAILED_TURN_NOTICE
     assert adapter.processing_hooks == [
         ("start", "m-1"),
-        ("complete", "m-1", ProcessingOutcome.SUCCESS),
+        ("complete", "m-1", ProcessingOutcome.FILTERED),
     ]

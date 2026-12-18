@@ -501,6 +501,15 @@ def test_success_outcome_completes_row_without_reply_anchor(adapter):
     adapter._record_discord_processing_complete(failed_event, ProcessingOutcome.FAILURE)
     assert adapter._discord_message_is_persistently_complete("94") is False
 
+    filtered = make_message(message_id=941)
+    filtered_event = MessageEvent(
+        text=filtered.content, message_type=MessageType.TEXT,
+        raw_message=filtered, message_id="941",
+    )
+    adapter._record_discord_processing_start(filtered_event, emoji_ack=False)
+    adapter._record_discord_processing_complete(filtered_event, ProcessingOutcome.FILTERED)
+    assert adapter._discord_message_is_persistently_complete("941") is True
+
 
 @pytest.mark.asyncio
 async def test_redispatch_of_one_message_is_bounded(adapter, monkeypatch):

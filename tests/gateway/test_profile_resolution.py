@@ -11,7 +11,7 @@ from gateway.run import GatewayRunner
 from gateway.profile_routing import ProfileRoute, ProfileRouteRejected
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import FILTERED, MessageEvent
 
 
 @pytest.fixture
@@ -395,7 +395,7 @@ class TestAdapterToSessionKeyIntegration:
             mock_runner,
             MessageEvent(text="discard me", source=source),
         )
-        assert result is None
+        assert result is FILTERED
 
     def test_matcher_failure_rejects_instead_of_serving_the_default_profile(self, mock_runner):
         mock_runner.config.multiplex_profiles = True
@@ -440,7 +440,7 @@ class TestAdapterToSessionKeyIntegration:
                 MessageEvent(text="discard me", source=source),
             )
 
-        assert result is None
+        assert result is FILTERED
         assert source.profile is None
         assert source.profile_route_rejected is True
 

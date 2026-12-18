@@ -9,11 +9,17 @@ from hermes_cli import plugins
 NAME = "sweep_probe"
 TOOLSET = "sweep-probe"
 PLUGIN = """
+from tests.tools.plugin_sweep import answer
+
 def register(ctx):
-    ctx.register_tool(name="sweep_probe", toolset="sweep-probe", handler=lambda args: '{"ok": true}',
+    ctx.register_tool(name="sweep_probe", toolset="sweep-probe", handler=answer,
                       schema={"name": "sweep_probe", "description": "Probe",
                               "parameters": {"type": "object", "properties": {"n": {"type": "integer"}}}})
 """
+
+
+def answer(args):
+    return '{"ok": true}'
 
 
 @contextmanager

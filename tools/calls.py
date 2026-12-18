@@ -15,7 +15,6 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
-from hermes_cli import plugins
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
@@ -197,18 +196,11 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return None
     if not ts.is_bridge_tool(function_name):
         return None
-    manager = plugins.get_plugin_manager()
-    # A gateway can first import tools.calls after an update with the old plugin manager cached.
-    settled = getattr(manager, "settled_tool_generation", None)
-    generation = settled() if settled is not None else 0
-    if generation is None:
-        return tool_error("Plugin discovery is in progress. No tool was dispatched. Try again shortly."), None
-    result = _resolve_bridge_tool(ts, function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
-    # A new force sweep may have started after the wait. Discard a mixed lookup,
-    # never replay a remote search or dispatch a tool from the old selection.
-    if settled is not None and generation != manager.tool_reload_generation:
-        return tool_error("Plugins reloaded during lookup. No tool was dispatched. Try again."), None
-    return result
+    try:
+        with ts.stable_catalog():
+            return _resolve_bridge_tool(ts, function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+    except ts.CatalogBusy as exc:
+        return tool_error(str(exc)), None
 
 
 def _resolve_bridge_tool(ts: Any, function_name: str, function_args: dict[str, Any],

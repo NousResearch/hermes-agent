@@ -362,28 +362,16 @@ def _append_skipped_tool_results(
     return True
 
 
-class _CatalogBusy(RuntimeError):
-    """A pre-execution lookup overlapped a plugin reload."""
-
-
 def _read_deferred_catalog(agent, resolve):
-    """Read a profile's settled, uncollapsed catalog without caching it on the agent."""
-    from hermes_cli.plugins import get_plugin_manager
-    from tools import schemas
+    """Read the session's uncollapsed catalog without caching it on the agent."""
+    from tools import deferral, schemas
 
-    manager = get_plugin_manager()
-    settled = getattr(manager, "settled_tool_generation", None)
-    generation = settled() if settled is not None else 0
-    if generation is None:
-        raise _CatalogBusy("Plugin discovery is in progress. No tool was dispatched. Try again shortly.")
-    result = resolve(schemas.get_tool_definitions(
-        enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-        disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-        quiet_mode=True, skip_tool_search_assembly=True,
-    ) or [])
-    if settled is not None and generation != manager.tool_reload_generation:
-        raise _CatalogBusy("Plugins reloaded during lookup. No tool was dispatched. Try again.")
-    return result
+    with deferral.stable_catalog():
+        return resolve(schemas.get_tool_definitions(
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None),
+            disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+            quiet_mode=True, skip_tool_search_assembly=True,
+        ) or [])
 
 
 def _tool_search_scoped_names(agent) -> frozenset:
@@ -412,7 +400,7 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
 
     try:
         target = _read_deferred_catalog(agent, lambda defs: deferral.resolve_session_call(function_args, defs))
-    except _CatalogBusy as exc:
+    except deferral.CatalogBusy as exc:
         return function_name, function_args, str(exc)
     except Exception:
         logger.exception("Could not resolve the deferred tool")

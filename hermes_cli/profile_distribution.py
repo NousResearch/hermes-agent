@@ -58,6 +58,9 @@ def _is_installer_owned_path(parts: tuple[str, ...]) -> bool:
     """Entries a distribution never writes: credential stores (and Hermes' copies of them) at any
     depth, the recipient's shell-hook approvals, and runtime-owned entries nested under otherwise
     distribution-owned roots."""
+    # Replacing a held lock lets a second writer acquire a different inode.
+    if parts[0].rstrip(" .").casefold() == "config.yaml.lock":
+        return True
     if profile_path_is_private(parts) or is_consent_store(parts[0]):
         return True
     if len(parts) < 2:
@@ -430,7 +433,7 @@ def _shipped_cron_store(entries: list[tuple[Path, tuple[str, ...]]]) -> Optional
     return None
 
 
-def _merge_cron_store(src: Path, home: Path) -> None:
+def _merge_cron_store(src: Path, home: Path, *, recipient: Path | None = None) -> None:
     """Merge a distribution's cron store into profile *home* by job id; new jobs arrive paused.
 
     Nothing is written when a shipped job cannot be scheduled (unparseable schedule, past
@@ -438,7 +441,7 @@ def _merge_cron_store(src: Path, home: Path) -> None:
     from cron import jobs as cron_jobs
     from cron.job_definition import import_job_definitions
 
-    dest = home.joinpath(*_CRON_STORE_REL)
+    dest = (recipient or home).joinpath(*_CRON_STORE_REL)
     try:
         with tempfile.TemporaryDirectory(prefix="hermes_dist_cron_") as tmp:
             staged_store = Path(tmp) / "cron"
@@ -576,7 +579,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     A top-level owned directory, and an owned container (``_is_container``), is merged per
     authored root. ``cron/jobs.json`` is special: it is one multi-record runtime store, so
     shipped definitions merge by job id instead of replacing the file."""
-    from hermes_cli.config_backend import drop_other_access, require_file_tooling
+    from hermes_cli.config_backend import drop_other_access, path_write_lock, require_file_tooling
     require_file_tooling("Profile distribution install")
     entries = list(_owned_entries(staged, manifest))
     for _, rel in entries:
@@ -590,12 +593,15 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     staging_root = target if target.is_dir() else target.parent
     with tempfile.TemporaryDirectory(prefix=".dist-config-", dir=staging_root) as tmp:
         prepared = Path(tmp) / "config.yaml"
-        replace = shipped is not None and not (preserve_config and config.exists())  # config-reader: ok — file tooling
-        if replace:
+        recipient = read_consent_config(config)
+        replace = shipped is not None and not (preserve_config and recipient is not None)
+        if shipped is not None:
             shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
-            recipient = read_consent_config(config)
             try:
-                reset_shared_consent(prepared, recipient)
+                if replace:
+                    reset_shared_consent(prepared, recipient)
+                else:
+                    read_consent_config(prepared)
             except InvalidConsentConfig as exc:
                 location = (f"{redact_log_urls(manifest.source)} at {revision}: config.yaml"
                             if revision else str(shipped))
@@ -607,15 +613,26 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                     f"Could not read approvals in the distribution ({location}): {exc.reason}. "
                     "Correct the source or obtain a corrected release and retry."
                 ) from None
+        if replace:
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
-        if installing:
+        _preflight_distribution(target, entries, manifest, installing, Path(tmp))
+        fresh = not target.exists()
+        if installing and fresh:
             clear_named_profile_deleted(target)
-            _bootstrap_user_dirs(target)
         target.mkdir(parents=True, exist_ok=True)
-        _copy_non_config_entries(entries, target)
-        if replace:
-            _publish_config(prepared, config, recipient)
+        # A writer can save during preparation. Recheck before the first live copy,
+        # then serialize cooperating saves until the prepared config is in place.
+        with path_write_lock(config, "config") if replace else contextlib.nullcontext():
+            if replace and read_consent_config(config) != recipient:
+                raise ValueError(f"{config} changed during the copy; retry the operation.")
+            if installing:
+                if not fresh:
+                    clear_named_profile_deleted(target)
+                _bootstrap_user_dirs(target)
+            _copy_non_config_entries(entries, target)
+            if replace:
+                os.replace(prepared, config)
     drop_other_access(config)
 
     # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
@@ -626,14 +643,25 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     write_manifest(target, manifest)
 
 
-def _publish_config(prepared: Path, config: Path, recipient: dict | None) -> None:
-    from hermes_cli.config_backend import path_write_lock
+def _preflight_distribution(target: Path, entries, manifest: DistributionManifest, installing: bool, scratch: Path) -> None:
+    from hermes_cli.profiles import _PROFILE_DIRS
 
-    # Keep normal saves possible during the copy, but never undo one at publication.
-    with path_write_lock(config, "config"):
-        if read_consent_config(config) != recipient:
-            raise ValueError(f"{config} changed during the copy; retry the operation.")
-        os.replace(prepared, config)
+    yaml.safe_dump(manifest.to_dict(), sort_keys=False, default_flow_style=False)
+    cron_store = _shipped_cron_store(entries)
+    required = _PROFILE_DIRS if installing else (["cron"] if cron_store else [])
+    for name in required:
+        path = target / name
+        if os.path.lexists(path) and not path.is_dir():
+            raise FileExistsError(f"Expected a profile directory at {path}")
+    if cron_store is not None:
+        # Exercise the scheduler's schedule checks without opening a live lock or
+        # claiming a new profile. Never publish this snapshot: the scheduler must
+        # merge the latest jobs itself, under its own lock, on the live filesystem.
+        current = target.joinpath(*_CRON_STORE_REL)
+        if current.exists():
+            (scratch / "cron").mkdir()
+            shutil.copyfile(current, scratch.joinpath(*_CRON_STORE_REL))
+        _merge_cron_store(cron_store, scratch, recipient=target)
 
 
 def _copy_non_config_entries(entries, target: Path) -> None:

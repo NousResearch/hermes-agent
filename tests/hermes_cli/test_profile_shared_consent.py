@@ -318,7 +318,7 @@ def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monk
     copy = shutil.copy2
 
     def fail_persona(source, dest, *args, **kwargs):
-        if dest == target / "SOUL.md":
+        if Path(source).name == "SOUL.md":
             raise PermissionError("persona locked")
         return copy(source, dest, *args, **kwargs)
 
@@ -330,27 +330,56 @@ def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monk
 
 
 @pytest.mark.parametrize("reinstall", [False, True])
-def test_concurrent_edit_stops_config_replacement(profile_env, tmp_path, monkeypatch, reinstall):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_concurrent_edit_stops_config_replacement(profile_env, tmp_path, monkeypatch, reinstall, explicit):
+    from concurrent.futures import ThreadPoolExecutor
     from hermes_cli.config import atomic_config_replace
+    from hermes_cli.profile_distribution import read_manifest
 
     src = _dist_source(tmp_path, [])
-    local = install_distribution(str(src)).target_dir / "config.yaml"
-    atomic_config_replace(local, {"command_allowlist": ["one", "two"]})
+    (src / "SOUL.md").write_text("v1", encoding="utf-8")
+    target = install_distribution(str(src)).target_dir
+    local = target / "config.yaml"
+    atomic_config_replace(local, CONSENT_KINDS["plugin_grant"])
+    edited = {"command_allowlist": ["mine"], "plugins": {"entries": {"demo": {"granted_capabilities": []}}}}
+    owned = ["distribution.yaml", "config.yaml", "skills", "SOUL.md", "cron/jobs.json"] if explicit else []
+    (src / "cron").mkdir()
+    (src / "cron/jobs.json").write_text(json.dumps({"jobs": [{"id": "daily", "schedule": "0 9 * * *"}]}),
+                                        encoding="utf-8")
+    write_manifest(src, DistributionManifest(name="shared", version="0.2.0", distribution_owned=owned))
     (src / "SOUL.md").write_text("v2", encoding="utf-8")
-    copy = shutil.copy2
+    skill = src / "skills/demo/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("new skill", encoding="utf-8")
+    copy = shutil.copymode
 
-    def edit_during_copy(source, target, **kwargs):
-        if Path(source).name == "SOUL.md":
-            atomic_config_replace(local, {"command_allowlist": ["one"]})
-        return copy(source, target, **kwargs)
+    def other_files():
+        return {p.relative_to(target): p.read_bytes() for p in target.rglob("*") if p.is_file() and p != local}
 
-    monkeypatch.setattr(shutil, "copy2", edit_during_copy)
-    with pytest.raises(ValueError, match="changed.*retry"):
-        if reinstall:
-            install_distribution(str(src), force=True)
-        else:
-            update_distribution("shared", force_config=True)
-    assert _consent(local.parent)["command_allowlist"] == ["one"]
+    def edit_during_copy(source, dest, **kwargs):
+        if Path(source) == src / "config.yaml":
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(atomic_config_replace, local, edited).result(timeout=10)
+        return copy(source, dest, **kwargs)
+
+    before = other_files()
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copymode", edit_during_copy)
+        with pytest.raises(ValueError, match="changed.*retry"):
+            if reinstall:
+                install_distribution(str(src), force=True)
+            else:
+                update_distribution("shared", force_config=True)
+    assert yaml.safe_load(local.read_text(encoding="utf-8")) == edited
+    installed = read_manifest(target)
+    assert installed is not None and installed.source == str(src)
+    assert other_files() == before
+    updated = update_distribution("shared", force_config=True)
+    assert read_manifest(target) == updated.manifest and updated.manifest.version == "0.2.0"
+    assert (target / "SOUL.md").read_text(encoding="utf-8") == "v2"
+    assert (target / "skills/demo/SKILL.md").read_bytes() == skill.read_bytes()
+    assert json.loads((target / "cron/jobs.json").read_text(encoding="utf-8"))["jobs"][0]["id"] == "daily"
+    assert _consent(target) == {"command_allowlist": ["mine"], "granted_capabilities": []}
 
 
 @pytest.mark.parametrize("definitions", [

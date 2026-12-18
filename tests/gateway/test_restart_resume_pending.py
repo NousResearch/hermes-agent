@@ -319,11 +319,21 @@ class TestResumePendingSystemNote:
         assert "submit_order" in seen and '"sku": "SKU-7"' in seen and "call_order_1" in seen
         assert "outcome UNKNOWN" in seen
 
-    @pytest.mark.parametrize(('answers', 'text', 'case'), [
-        (0, '', 'plain'), (1, '', 'plain'), (1, 'continue', 'plain'), (2, '', 'plain'), (1, '', 'cached'),
-        (1, '', 'merged'), (1, '', 'observed'), (1, '', 'addressed'), (1, '', 'mismatched'), (1, '', 'read_failure'),
+    # answers = stored results (read first, then write); named = calls the note must list;
+    # shown = tool results the model-facing history keeps.
+    @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
+        pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
+        pytest.param('plain', 1, '', {'call_write'}, ['read data'], id='read-result-only'),
+        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data'], id='read-result-only-user-text'),
+        pytest.param('plain', 2, '', set(), ['read data', 'saved'], id='both-results'),
+        pytest.param('cached', 1, '', set(), ['read data', 'saved'], id='newer-live-history-has-write'),
+        pytest.param('merged', 1, '', {'call_write'}, ['read data'], id='merged-request'),
+        pytest.param('observed', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-results'),
+        pytest.param('addressed', 1, '', set(), ['read data'], id='later-addressed-message'),
+        pytest.param('mismatched', 1, '', set(), ['read data'], id='last-user-mismatch'),
+        pytest.param('read_failure', 1, '', set(), ['read data'], id='evidence-read-fails'),
     ])
-    def test_reopened_transcript_names_only_missing_results(self, tmp_path, answers, text, case):
+    def test_reopened_transcript_names_only_missing_results(self, tmp_path, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
         from gateway.turn_context import TurnContext
 
@@ -363,7 +373,6 @@ class TestResumePendingSystemNote:
                 live = reopened.load_transcript(sid, repair_alternation=False)
                 live.append({'role': 'tool', 'tool_call_id': 'call_write', 'content': 'saved'})
                 agent = MagicMock(session_id=sid, _session_messages=live)
-                results.append(('call_write', 'saved'))
             history, _, _ = turn._load_turn_history(agent, cached)
             if case == 'read_failure':
                 from gateway.session_transcript import TranscriptReadError
@@ -373,12 +382,11 @@ class TestResumePendingSystemNote:
             else:
                 persist, _ = turn._prepare_turn_message(history)
             assert ctx.message is not None and 'UNKNOWN effect' in ctx.message
-            missing_write = len(results) < 2 and case not in ('addressed', 'mismatched', 'read_failure')
-            assert ('call id call_read)' in ctx.message) == (answers == 0)
-            assert ('call id call_write)' in ctx.message) == missing_write
-            assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == missing_write
-            assert ('outcome UNKNOWN' in ctx.message) == missing_write
-            assert [m['content'] for m in history if m['role'] == 'tool'] == [r for _, r in results]
+            for call_id in ('call_read', 'call_write'):
+                assert (f'call id {call_id})' in ctx.message) == (call_id in named)
+            assert ('write_file' in ctx.message and 'target.txt' in ctx.message) == ('call_write' in named)
+            assert ('outcome UNKNOWN' in ctx.message) == bool(named)
+            assert [m['content'] for m in history if m['role'] == 'tool'] == shown
             assert persist == (text or ctx.message)
         finally:
             reopened.close_all_db_handles()

@@ -14,7 +14,6 @@
 
 import {
   agentUserDeviceMode,
-  type DeviceAuthorizeRequestParams,
   type DeviceAuthorizeResult,
   type UserDeviceAgent,
   type UserDeviceDeclaration,
@@ -28,6 +27,7 @@ import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 
+import { $deviceConsents, type DeviceConsentRequest } from './device-consents'
 import { respondToServerRequest } from './server-requests'
 
 export const $userDevice = atom<UserDeviceState | null>(null)
@@ -137,23 +137,7 @@ export function isThisDevice(deviceId: unknown): boolean {
 
 // The first-use card: an agent not asked yet reaching for this computer.
 
-export interface DeviceConsentRequest {
-  /** The agent asking: the answer is saved for it alone. */
-  agent: UserDeviceAgent
-  params: DeviceAuthorizeRequestParams
-  requestId: string
-  sessionId: string
-  summary: string
-  /** Clears the chat's needs-input mark once the card is gone. */
-  settled: () => void
-  /**
-   * True once the request was withdrawn or its chat stopped (a stopped chat's request is declined by
-   * this check): the answer must never hand that chat a grant.
-   */
-  gone: () => boolean
-}
-
-export const $deviceConsents = atom<DeviceConsentRequest[]>([])
+export { $deviceConsents, type DeviceConsentRequest }
 
 export function parkDeviceConsent(request: DeviceConsentRequest): void {
   $deviceConsents.set([...$deviceConsents.get().filter(item => item.requestId !== request.requestId), request])

@@ -290,9 +290,13 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def _short_file_label(ref: ContextReference) -> str:
+    return ref.raw.removeprefix("@file:").replace(ref.target, Path(ref.target).name, 1)
+
+
 def _chip_label(ref: ContextReference) -> str:
     if ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
-        return Path(ref.target).name
+        return _short_file_label(ref)
     return ref.raw
 
 
@@ -499,7 +503,8 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
         # block alone carries the message (same shape as the binary path) — a warning
         # would duplicate it in "--- Context Warnings ---".
         return None, _oversized_text_reference_block(ref, path, text_tokens)
-    return None, f"📄 {ref.raw if _agent_visible_path(path) else path.name} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
+    label = ref.raw if _agent_visible_path(path) else _short_file_label(ref)
+    return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
 def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
@@ -818,7 +823,7 @@ def _on_disk_reference_block(ref: ContextReference, path: Path, descriptor: str,
     tools run — hand the model the path and a nudge instead of a dead-end warning."""
     visible = _agent_visible_path(path)
     if visible is None:
-        return f"📎 {path.name} ({descriptor}) — {reason} File unavailable in this sandbox."
+        return f"📎 {_short_file_label(ref)} ({descriptor}) — {reason} File unavailable in this sandbox."
     try:
         size = format_bytes(path.stat().st_size)
     except OSError:

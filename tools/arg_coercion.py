@@ -38,6 +38,10 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
+    entry = registry.get_entry(tool_name)
+    if entry is not None and entry.strict_args:
+        return args
+
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
         if not prop_schema:

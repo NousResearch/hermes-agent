@@ -51,6 +51,7 @@
         "hermes_cli.plugin_provider_requests",
         "hermes_constants",
         "hermes_platform",
+        "hermes_sdk",
         "hermes_secret_port",
         "hermes_state:AsyncSessionDB",
         "hermes_state:DEFAULT_DB_PATH",

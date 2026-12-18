@@ -29,6 +29,7 @@ device id but each keeps its own per-agent settings. Every request names the ses
 from __future__ import annotations
 
 import threading
+import time
 from typing import Any, Callable, Mapping, Optional
 
 from gateway.session_controls import _profile_label
@@ -96,11 +97,57 @@ def _key(authority, session_id) -> tuple[str, str]:
     return str(authority.profile_id), str(session_id)
 
 
+# Which computers this process can reach right now, for jobs that need one (cron/device_requirement.py):
+# the connections declaring a device now (pruned once closed or Off) and, per device, when it last declared.
+_declarers: dict[int, Any] = {}
+_last_declared: dict[str, dict[str, Any]] = {}
+
+
+def _prune_declarers() -> None:
+    for key, t in list(_declarers.items()):
+        if getattr(t, "closed", False) or not getattr(t, "user_device", None):
+            del _declarers[key]
+
+
+def _note_presence(transport, device: Optional[Mapping[str, Any]]) -> None:
+    with _lock:
+        _declarers[id(transport)] = transport
+        _prune_declarers()
+        if device and device.get("device_id"):
+            _last_declared[str(device["device_id"])] = {
+                "device_id": str(device["device_id"]), "hostname": str(device.get("hostname") or ""),
+                "declared_at": time.time()}
+
+
+def _names(entry: Mapping[str, Any]) -> set[str]:
+    return {str(entry.get(k) or "").casefold() for k in ("device_id", "hostname")} - {""}
+
+
+def device_presence(name: str, profile: str = "default") -> dict[str, Any]:
+    """Whether the computer called *name* (its device id or host name) is connected to this process
+    with Execution on this computer not turned Off (for the whole computer or for *profile*'s agent):
+    ``{"online", "last_seen"}`` (``last_seen`` is the epoch of its latest declaration, ``None`` when it
+    never connected to this process)."""
+    wanted = str(name or "").strip().casefold()
+    with _lock:
+        _prune_declarers()
+        transports = list(_declarers.values())
+        seen = [e for e in _last_declared.values() if wanted in _names(e)]
+    online = any(
+        isinstance(d := getattr(t, "user_device", None), Mapping) and wanted in _names(d)
+        and d.get("mode") != "off" and profile not in (d.get("off_profiles") or ())
+        and not getattr(t, "closed", False)
+        for t in transports)
+    return {"online": bool(wanted) and online,
+            "last_seen": max((e["declared_at"] for e in seen), default=None)}
+
+
 def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     """``client.capabilities {device}``: record it on *transport* and move every session whose
     sticky device is this connection to the new declaration (``None``: the setting went Off, the
     route is withdrawn)."""
     transport.user_device = dict(device) if device else None
+    _note_presence(transport, device)
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
     device_off = not device or device.get("mode") == "off"

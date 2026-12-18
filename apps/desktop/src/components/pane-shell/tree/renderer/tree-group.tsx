@@ -706,6 +706,37 @@ function zoneCollapse(opts: {
   }
 }
 
+function PageHeaderMenu({ menu, children }: {
+  menu: Omit<Parameters<typeof ZoneMenu>[0], 'children'>
+  children: ReactNode
+}) {
+  return (
+    <ZoneMenu {...menu}>
+      <div className="contents">{children}</div>
+    </ZoneMenu>
+  )
+}
+
+function CollapseButton({ minimized, minimizeLabel, toggleCollapse }: {
+  minimized: boolean
+  minimizeLabel: string
+  toggleCollapse: () => void
+}) {
+  const { t } = useI18n()
+  return (
+    <button
+      aria-label={minimized ? t.zones.restore : minimizeLabel}
+      className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
+      data-slot="zone-minimize"
+      onClick={toggleCollapse}
+      onPointerDown={e => e.stopPropagation()}
+      type="button"
+    >
+      <Codicon name={minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
+    </button>
+  )
+}
+
 function headerDoubleClick(enabled: boolean, toggleCollapse: () => void) {
   return (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!enabled || event.defaultPrevented) {
@@ -964,13 +995,12 @@ export function TreeGroup({
 
   const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
 
-  const { gapMenu } = zoneHeader
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
 
   const zoneMenu = {
     closable,
-    gapMenu,
+    gapMenu: zoneHeader.gapMenu,
     minimizable,
     minimizeLabel,
     minimized: node.minimized,
@@ -1037,7 +1067,7 @@ export function TreeGroup({
       {/* Keep the header INSIDE its zone: titlebar drops use the same panel
           bounds, strip refs, focus ownership and split geometry as the body. */}
       {shouldRenderPanelHeader({ headerVisible, portal, topEdge, verticalCollapse }) && (
-        <HeaderContextMenu gapMenu={gapMenu}>
+        <HeaderContextMenu gapMenu={zoneHeader.gapMenu}>
           <div
             className={cn(
               'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
@@ -1053,13 +1083,9 @@ export function TreeGroup({
             )}
             {headerLeading}
             {pageHeader && headerVisible ? (
-              <ZoneMenu {...zoneMenu}>
-                {/* A plain DOM node for Radix's asChild trigger: ZonePageHeader is a
-                    component that does not forward the ref/props the trigger needs. */}
-                <div className="contents">
-                  <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
-                </div>
-              </ZoneMenu>
+              <PageHeaderMenu menu={zoneMenu}>
+                <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
+              </PageHeaderMenu>
             ) : headerVisible && stripShown && compactTabs ? (
               <CompactZoneTabs
                 activeId={activeId}
@@ -1096,18 +1122,7 @@ export function TreeGroup({
                   trailing={
                     <>
                       {stripTrailing}
-                      {minimizable && (
-                        <button
-                          aria-label={node.minimized ? t.zones.restore : minimizeLabel}
-                          className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
-                          data-slot="zone-minimize"
-                          onClick={toggleCollapse}
-                          onPointerDown={e => e.stopPropagation()}
-                          type="button"
-                        >
-                          <Codicon name={node.minimized ? 'chevron-up' : 'chevron-down'} size="0.75rem" />
-                        </button>
-                      )}
+                      {minimizable && <CollapseButton minimized={Boolean(node.minimized)} minimizeLabel={minimizeLabel} toggleCollapse={toggleCollapse} />}
                       <StripDropCaret groupId={node.id} stripRef={stripRef} />
                     </>
                   }

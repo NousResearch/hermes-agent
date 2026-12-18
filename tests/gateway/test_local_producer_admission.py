@@ -13,6 +13,8 @@ resolved. Regression coverage for #139377 and #139699.
 import asyncio
 from contextlib import closing
 import json
+import logging
+import os
 import queue
 import sqlite3
 from types import SimpleNamespace
@@ -287,8 +289,7 @@ def test_retained_exit_without_a_session_store_remains_inspectable(tmp_path, mon
     assert not (tmp_path / 'state.db').exists()
 
 
-@pytest.mark.asyncio
-async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+def _compress_messaging(messaging):
     from persistence.conversation.lineage import CompressionChild
     from persistence.conversation.messages import NewMessage
 
@@ -298,6 +299,13 @@ async def test_retained_exit_reports_admission_of_each_batched_process_after_com
                                          [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
                                          require_compression_lease=False)
     assert runner.session_store.advance_compression_session(messaging.route, root, child) is not None
+    return child
+
+
+@pytest.mark.asyncio
+async def test_retained_exit_reports_admission_of_each_batched_process_after_compression(messaging):
+    db, runner, root = messaging.authority.persistence, messaging.runner, messaging.owner
+    child = _compress_messaging(messaging)
     events = [messaging.event('completion', session_id=process, parent_session_id=child, exit_code=7, output='done')
               for process in ('proc_one', 'proc_two')]
     accepted = await asyncio.gather(*(runner._enqueue_process_completion_notification('done', e) for e in events))
@@ -330,6 +338,45 @@ async def test_retained_exit_matches_only_the_settled_local_process_incarnation(
     assert len(gateway.rows(primary, sid)) == 1
 
 
+def test_retained_exit_requires_proof_after_compression_during_config_outage(messaging, monkeypatch, caplog):
+    from gateway.session_context import scoped_current_session_id
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_constants import get_hermes_home
+    from terminal_backends.process_registry import ProcessRegistry
+    from terminal_backends.process_registry_results import load_completed_results
+
+    event = messaging.event('completion', exit_code=7)
+    _poll_retained(event)
+    _poll_retained(messaging.event('completion', session_id='proc_two', exit_code=3))
+    child = _compress_messaging(messaging)
+    _poll_retained(messaging.event('completion', session_id='proc_mine', parent_session_id=child, exit_code=5))
+    # Oldest receipt loads last, so the owned one is served only if it survives the earlier failed proof.
+    receipts = get_hermes_home() / 'logs' / 'process-results'
+    oldest = min(path.stat().st_mtime for path in receipts.glob('proc_*.json')) - 60
+    os.utime(receipts / 'proc_mine.json', (oldest, oldest))
+    reads = []
+
+    def unavailable():
+        reads.append('config')
+        raise ConfigBackendUnavailable('offline')
+
+    def withheld():
+        return [r for r in caplog.records if 'Could not verify access' in r.getMessage()]
+
+    with scoped_current_session_id(child):
+        with monkeypatch.context() as outage:
+            outage.setattr('hermes_cli.config.load_config_readonly', unavailable)
+            with caplog.at_level(logging.WARNING, logger='terminal_backends.process_registry'):
+                # One outage withholds every foreign parent's receipt after one failed proof, under one WARNING.
+                assert set(load_completed_results()) == {'proc_mine'}
+                assert len(reads) == 1 and len(withheld()) == 1
+                message = withheld()[0].getMessage()
+                assert 'proc_job' in message and 'proc_two' in message and 'proc_mine' not in message
+                assert ProcessRegistry().poll(event['session_id'])['status'] == 'not_found'
+        assert {r.levelno for r in withheld()} == {logging.WARNING}
+        assert ProcessRegistry().poll(event['session_id'])['exit_code'] == 7
+
+
 def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, monkeypatch):
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
@@ -341,6 +388,32 @@ def test_retained_exit_survives_config_outage_during_admission_lookup(tmp_path, 
     event = dict(session_id='proc_offline', command='job', parent_session_id='parent',
                  session_key='route', started_at=1.0, exit_code=7)
     assert _poll_retained(event)['completion_handoff']['admission'] == 'unknown'
+
+
+def test_retained_exit_is_withheld_with_one_warning_under_an_unsupported_provider(messaging, monkeypatch, caplog):
+    import persistence_assembly
+    from gateway.session_context import scoped_current_session_id
+    from hermes_constants import get_hermes_home
+    from terminal_backends.process_registry import ProcessRegistry
+    from terminal_backends.process_registry_results import load_completed_results
+
+    for process in ('proc_job', 'proc_two'):
+        _poll_retained(messaging.event('completion', session_id=process, exit_code=7))
+    child = _compress_messaging(messaging)
+    _poll_retained(messaging.event('completion', session_id='proc_mine', parent_session_id=child, exit_code=5))
+    config, attempts = get_hermes_home() / 'config.yaml', []
+    resolve = persistence_assembly._provider_for_home
+    monkeypatch.setattr(persistence_assembly, '_provider_for_home', lambda home: attempts.append(home) or resolve(home))
+
+    with scoped_current_session_id(child):
+        config.write_text(json.dumps({'persistence': {'provider': 'unsupported'}}))
+        with caplog.at_level(logging.WARNING, logger='terminal_backends.process_registry'):
+            assert set(load_completed_results()) == {'proc_mine'}
+        [warning] = [r.getMessage() for r in caplog.records if 'Could not verify access' in r.getMessage()]
+        assert len(attempts) == 1 and 'unsupported' in warning
+        assert 'proc_job' in warning and 'proc_two' in warning and 'proc_mine' not in warning
+        config.write_text(json.dumps({'persistence': {'provider': 'sqlite'}}))
+        assert ProcessRegistry().poll('proc_job')['exit_code'] == 7
 
 
 async def _drain_one(runner, event):

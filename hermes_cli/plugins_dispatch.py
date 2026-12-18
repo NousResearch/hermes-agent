@@ -671,7 +671,7 @@ class PluginDispatchMixin:
 
     def run_held_transforms(self, callbacks: tuple[Callable, ...], **kwargs: Any) -> tuple[Optional[str], bool]:
         """An SDK holder composes rewrites. Native-only holders keep the first nonempty
-        answer. A failed mixed chain must not expose an unfinished reply."""
+        answer. A failed SDK edit withholds the reply even if another hook succeeded."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
@@ -680,7 +680,7 @@ class PluginDispatchMixin:
         failed: list = []
         delivery = Delivery(STREAM_HOLDING_HOOK, callbacks, kwargs, held=True)
         results = self._run_hook_callbacks(delivery, failed)
-        if failed and any(isinstance(cb, SdkCallback) for cb in callbacks):
+        if any(isinstance(cb, SdkCallback) for cb in failed):
             return None, True
         for ret in results:
             if isinstance(ret, str) and ret:

@@ -71,8 +71,8 @@ def _codex_finish_reason(response: Any) -> str:
 
 def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str, bool]:
     """``(finish_reason, blank_stop)``. ``blank_stop``: a Chat ``stop`` with no tool call, no
-    reasoning and no visible text (the final-response gate's own predicate), whose output the
-    empty-response path never keeps."""
+    reasoning and only empty or whitespace text. Leave reasoning markup and rich content
+    to final response assembly, outside the transport retry handler."""
     if agent.api_mode == "codex_responses":
         finish_reason = _codex_finish_reason(response)
         # A function_call cut off by max_output_tokens is not a text turn to continue: the
@@ -97,7 +97,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> tuple[str
     blank_stop = (
         finish_reason == "stop" and agent.api_mode == "chat_completions"
         and not (normalized.tool_calls or normalized.reasoning or normalized.provider_data)
-        and not agent._has_content_after_think_block(normalized.content or "")
+        and (normalized.content is None or (isinstance(normalized.content, str) and not normalized.content.strip()))
     )
     return finish_reason, blank_stop
 

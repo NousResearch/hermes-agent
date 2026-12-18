@@ -348,6 +348,9 @@ class ManagedWorker:
         self.control({'type': 'stop'})
 
     def respond(self, kind, prompt_id, value):
+        # A handed-off worker reads its next owner's controls: the prompt stays pending for that owner.
+        if self.handed_off:
+            raise AuthorityRefusal('runtime_draining')
         self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})
 
     def send(self, frame):

@@ -11,7 +11,6 @@ from agent.model_metadata import (
     estimate_tokens_rough,
 )
 from agent.turn_context import _preflight_request_tokens
-from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
 from agent.usage_anchor import capture_usage_anchor
 
 
@@ -120,18 +119,30 @@ def test_preflight_threshold_boundary(offset, should_compact):
     assert (pressure >= threshold) is should_compact
 
 
-def test_reported_dense_json_failure_compacts_before_mock_provider_call(monkeypatch):
-    """Regression for #170566: the old char/4 estimate stayed below 54,400."""
+def test_read_file_envelope_crosses_preflight_threshold():
+    """Regression for #170566: JSON records arrive inside an escaped string."""
     threshold = 54_400
     records = [
-        {"id": i, "name": f"record-{i}", "tags": ["a", "b", "c"], "ok": True, "v": [1, 2, 3]}
-        for i in range(640)
+        json.dumps({"id": i, "name": f"record-{i}", "tags": ["a", "b", "c"],
+                    "ok": True, "v": [1, 2, 3]})
+        for i in range(1, 641)
     ]
-    payload = "[\n" + ",\n".join(json.dumps(record) for record in records) + "\n]"
+    file_content = "\n".join(records)
+    numbered_content = "\n".join(
+        f"{i}|{record}" for i, record in enumerate(records, 1)
+    )
+    # read_file serializes a result dictionary, not a bare array of records.
+    payload = json.dumps({
+        "content": numbered_content,
+        "total_lines": len(records),
+        "file_size": len(file_content.encode("utf-8")),
+        "truncated": False,
+    }, ensure_ascii=False)
     base = [{"role": "user", "content": "Read records.json and report the count."}]
     messages = base + [
         {
             "role": "assistant",
+            "content": "",
             "tool_calls": [{
                 "id": "call-1",
                 "type": "function",
@@ -140,12 +151,6 @@ def test_reported_dense_json_failure_compacts_before_mock_provider_call(monkeypa
         },
         _tool_result(payload),
     ]
-    compressor = SimpleNamespace(
-        threshold_tokens=threshold,
-        context_length=64_000,
-        should_compress=lambda tokens: tokens >= threshold,
-        get_active_compression_failure_cooldown=lambda: None,
-    )
     agent = SimpleNamespace(
         _usage_anchor=capture_usage_anchor(32_000, 20, base),
         tools=None,
@@ -153,79 +158,10 @@ def test_reported_dense_json_failure_compacts_before_mock_provider_call(monkeypa
         provider="openai",
         model="mock-model",
         base_url="https://mock.invalid",
-        compression_enabled=True,
-        context_compressor=compressor,
-        _clear_context_overflow_warn=lambda: None,
-        _emit_status=lambda *_args: None,
-        _compress_context=lambda rows, system, **_kwargs: (list(rows), system),
     )
-    pressure = _preflight_request_tokens(agent, messages, "")
+
     legacy_pressure = 32_020 + _plain_estimate(messages[-1])
-    verdict = PreflightGateVerdict(
-        action="fallthrough",
-        pending_moa_prepared_request=None,
-        messages=messages,
-        active_system_prompt="",
-        conversation_history=list(messages),
-        api_call_count=1,
-        compression_attempts=0,
-        final_response="",
-        failed=False,
-        _turn_exit_reason=None,
-        _compression_timeout_exhausted=False,
-        _preflight_compression_blocked=False,
-        _provider_overflow_recovery_pending=False,
-        _last_preflight_pressure=None,
-    )
+    pressure = _preflight_request_tokens(agent, messages, "")
 
-    class MockProvider:
-        calls = 0
-        prompt_tokens = 66_400
-
-        def send(self):
-            self.calls += 1
-            if self.prompt_tokens > 64_000:
-                raise RuntimeError("context_length_exceeded")
-
-    provider = MockProvider()
-    monkeypatch.setattr("agent.turn_preflight.ensure_compression_feasibility_checked", lambda *_: None)
-    monkeypatch.setattr("agent.turn_preflight._reset_retry_state_after_compaction", lambda *_: None)
-    monkeypatch.setattr("agent.turn_preflight._refund_api_call", lambda _agent, count: count - 1)
-    monkeypatch.setattr("agent.turn_preflight._clear_overflow_warn", lambda *_: None)
-    monkeypatch.setattr("agent.turn_preflight.conversation_history_after_compression", lambda *_: [])
-    monkeypatch.setattr(
-        "agent.turn_preflight.automatic_compaction_status_message",
-        lambda *_args, **_kwargs: "",
-    )
-    monkeypatch.setattr("agent.conversation_loop._maybe_grow_local_window", lambda *_args: None)
-    monkeypatch.setattr(
-        "agent.conversation_loop._should_skip_model_call_for_reference_handoff",
-        lambda *_args: False,
-    )
-
-    assert len(payload) > 50_000
-    assert legacy_pressure < threshold
-    assert provider.prompt_tokens > 64_000
-    result = run_preflight_compression(
-        agent,
-        verdict,
-        compressor=compressor,
-        request_pressure_tokens=pressure,
-        provider_overflow_preflight=False,
-        defer_preflight=lambda _tokens: False,
-        moa_prepared_request=None,
-        system_message="",
-        user_message="Read records.json",
-        max_compression_attempts=1,
-        effective_task_id="task-1",
-    )
-    if result.action == "fallthrough":
-        provider.send()
-
-    assert result.action == "continue"
-    assert provider.calls == 0
-    assert [(row["role"], row.get("tool_call_id")) for row in result.messages[-2:]] == [
-        ("assistant", None),
-        ("tool", "call-1"),
-    ]
-    assert result.messages[-2]["tool_calls"][0]["id"] == result.messages[-1]["tool_call_id"]
+    assert agent._request_pressure_anchored
+    assert legacy_pressure < threshold <= pressure

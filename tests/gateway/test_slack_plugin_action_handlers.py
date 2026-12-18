@@ -338,3 +338,20 @@ class TestPluginActionClickerAuthorization:
         for uid in ("U_OUTSIDER", "U_OK"):
             asyncio.run(wrapped(AsyncMock(), *_click(uid)))
         assert calls == ["U_OK"]
+
+    def test_null_body_fields_do_not_break_the_gate(self):
+        """``user: null`` is refused and acked; ``message``/``channel: null`` still dispatch."""
+        adapter = SlackAdapter(PlatformConfig(enabled=True, token="xoxb-fake"))
+        adapter.set_authorization_check(lambda uid, _chat_type, _chat_id: uid == "U_OK")
+        calls: list = []
+
+        async def cb(ack, body, action):
+            calls.append(body["user"]["id"])
+
+        wrapped = _wired_plugin_wrapper(adapter, cb)
+        refused_ack = AsyncMock()
+        asyncio.run(wrapped(refused_ack, {"user": None}, {"action_id": "plugin_btn"}))
+        refused_ack.assert_awaited_once_with()
+        asyncio.run(wrapped(AsyncMock(), {"user": {"id": "U_OK"}, "message": None, "channel": None},
+                            {"action_id": "plugin_btn"}))
+        assert calls == ["U_OK"]

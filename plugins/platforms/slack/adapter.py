@@ -1661,10 +1661,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # vars captured as default args (``_cb=_cb``) would be silently clobbered at dispatch.
         def _make_wrapper(cb, plugin_name):
             async def _wrapped(ack, body, action):
-                *_, channel_id, user_name, user_id = self._interaction_fields(body, action)
+                user, channel = body.get("user") or {}, body.get("channel") or {}
                 team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
-                if not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
-                    logger.warning("[Slack] Unauthorized plugin '%s' click by %s - ignoring", plugin_name, user_id)
+                if not self._is_interactive_user_authorized(user.get("id", ""), channel_id=channel.get("id", ""), user_name=user.get("name", "unknown"), team_id=team_id):
+                    logger.warning("[Slack] Unauthorized plugin '%s' click by %s - ignoring", plugin_name, user.get("id"))
                     return await ack()  # same gate as the built-in buttons; still ack so Slack won't retry
                 try:
                     await cb(ack, body, action)

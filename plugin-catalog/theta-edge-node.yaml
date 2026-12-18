@@ -1,17 +1,18 @@
 name: theta-edge-node
-repo: https://github.com/bonesnasty/hermes-theta-edge-node
-sha: "3634cd8b2496db84ae8a2f771e7c3e1e51973023"
-version: "0.3.0"
-description: "Run and monitor a Theta Edge Node from Hermes Desktop: install, launch, stop, track TFUEL rewards and node-wallet value, and export the node wallet locally. Disclosure — Windows only. First-run setup and Reinstall/Update download Theta's official Edge Node installer from theta-mkt-api.thetatoken.org (via assets.thetatoken.org or its S3 bucket) and run it silently after checking it against a SHA-256 and Theta Labs signing certificate pinned in the plugin, so a newer Theta build installs only after a catalog update. The pane launches and stops the node and, when Auto-launch is on, relaunches it at Desktop start if it was running when Desktop last closed. Wallet values come from eth-rpc-api.thetatoken.org and api.coingecko.com. The wallet export decrypts the node's keystore with your node password and shows the private key in the local pane only; the agent tools read status and the wallet address, never key material."
+repo: https://github.com/ThetaPollinator/hermes-theta-edge-node
+sha: "ea9522d47beead1c22e4c5fa3beb4a8115ecb0d4"
+version: "0.5.0"
+description: "Theta Edge Node control room for Hermes Desktop: verified install with install recheck/rescan, live node sync, uptime supervision, Windows login start, node-wallet vault login, worker rewards, auto-sweep of TFUEL to Theta EdgeCloud, and agent tools. Disclosure — Windows only. First-run setup and Reinstall/Update download Theta's official Edge Node installer from theta-mkt-api.thetatoken.org (via assets.thetatoken.org or its S3 bucket) and run it silently after checking it against a SHA-256 and Theta Labs signing certificate pinned in the plugin. The plugin starts/stops Theta Edge Node.exe and, with Keep running on, a background supervisor relaunches it every 45 s if it stopped; Start at Windows login writes HKCU Run. Wallet values come from eth-rpc-api.thetatoken.org and api.coingecko.com; pending worker rewards also query modelsvc.lavita.ai and fedml-reward-svc.thetatoken.org with the public wallet address. Wallet login stores the node password as a login item in the local Hermes credential vault (encrypted at rest); the keystore copy lives in plugin-data with a user-only ACL. When the user enables Auto-send to Theta EdgeCloud, the plugin signs and broadcasts a TFUEL transfer to the user's EdgeCloud deposit address (balance minus reserve above the minimum). Agent tools: theta_node_control (status/start/stop/recheck/install), theta_tec_sweep (status/configure/sweep_now), and theta_wallet_send (off by default, per-transfer TFUEL ceiling, requires an unlocked wallet). Private key export is local-pane only."
 maintainer: bonesnasty
 tier: community
 category: desktop
-requires_hermes: ">=0.21.5"
-docs_url: https://github.com/bonesnasty/hermes-theta-edge-node#readme
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/ThetaPollinator/hermes-theta-edge-node#readme
+image: https://raw.githubusercontent.com/ThetaPollinator/hermes-theta-edge-node/ea9522d47beead1c22e4c5fa3beb4a8115ecb0d4/assets/catalog-banner.png
 platforms: [windows]
 readme: true
 capabilities:
-  provides_tools: [theta_node_status, theta_wallet_address]
+  provides_tools: [theta_node_status, theta_wallet_address, theta_node_control, theta_wallet_send, theta_tec_sweep]
   provides_hooks: []
   provides_middleware: []
   requires_env: []

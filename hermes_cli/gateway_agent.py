@@ -13,6 +13,7 @@ from typing import Any
 
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -1499,6 +1500,13 @@ class GatewayAgent:
             return out
         self._session_messages = out["messages"]
         self._usage_outran_transcript = False  # this turn's result is the transcript its usage priced
+        # Paperclip's classic -q client has no --usage-file handoff. When its
+        # trusted launcher provides a private receipt path, export only this
+        # exact admission's native usage, never stored/session-cumulative counts.
+        paperclip_usage_path = os.environ.get("PAPERCLIP_HERMES_USAGE_FILE")
+        if paperclip_usage_path:
+            from hermes_cli.oneshot import _write_usage_file
+            _write_usage_file(paperclip_usage_path, {**usage, "session_id": self.session_id})
         calls = stored.get("api_calls")
         # An interrupted turn's own count includes the attempt Ctrl-C cut off (the agent counts a call
         # before the request goes out). Only a response prices the ask: fall back to the gateway's

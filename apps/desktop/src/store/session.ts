@@ -219,6 +219,11 @@ export function sessionBelongsToProfile(
   })
 }
 
+export async function ownedSessionRowById(storedSessionId: string, profile: string, getSession: (id: string) => Promise<SessionInfo>): Promise<null | SessionInfo> {
+  const row = await getSession(storedSessionId)
+  return ((row.profile ?? '').trim() || 'default') === (profile.trim() || 'default') ? row : null
+}
+
 /**
  * The profile that owns a session, from SYNC known sources only: the session
  * row (the cross-profile aggregator tags each row) then the owner hint recorded

@@ -546,24 +546,24 @@ describe('useDesktopIntegrations', () => {
       expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('parent-session')
     })
 
-    // Pins the reachability contract of the by-id resolve branch: the
-    // `sessionBelongsToProfile(sessions, remembered, activeProfile)` gate
-    // above the repair uses the SAME `sessions` array and the SAME
-    // `sessionMatchesStoredId` predicate as `rowFor`, so whenever
-    // `repairOwnerHintsForRestore(remembered)` runs, `rowFor(remembered)`
-    // finds the row — an id absent from the list is cleared before the
-    // repair, it never reaches it (evidence for the #97809 review reply).
-    it('clears an unlisted remembered id instead of restoring it', async () => {
+    // Rewritten with the by-id ownership fix: the old verdict ("an id absent
+    // from the list is cleared before the repair") pinned the exact gap that
+    // let a workspace route win the boot route — the list slice omitting a row
+    // is not proof the id is stale. Ownership now settles against the fetched
+    // row (authoritative by id), and the fetched connection tag pins the same
+    // exact route #97809 requires, so the hint survives. A foreign-profile or
+    // orphaned id still clears — pinned by "never persists or restores a
+    // session owned by another profile".
+    it('restores an unlisted profile-owned id resolved by id, keeping its connection hint', async () => {
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-session')
       stubGetSession({ connection_id: 'ssh-proxmox', id: 'unlisted-session', profile: 'default' })
       setSessionOwnerHint('unlisted-session', { connectionId: 'ssh-proxmox', profile: 'default' })
 
       render({ profileReady: true, sessions: [session({ id: 'other-session', profile: 'default' })] })
 
-      await waitFor(() =>
-        expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
-      )
-      expect(navigate).not.toHaveBeenCalledWith('/unlisted-session', { replace: true })
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/unlisted-session', { replace: true }))
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('unlisted-session')
+      expect(getSessionOwnerHint('unlisted-session')?.connectionId).toBe('ssh-proxmox')
     })
 
     it('drops a legacy local owner hint when auto-restoring an untagged delegate parent (#97809)', async () => {
@@ -1724,6 +1724,124 @@ describe('useDesktopIntegrations', () => {
       } finally {
         unmount()
       }
+    })
+  })
+
+  describe('remembered session persistence vs workspace routes', () => {
+    // By-id stub for the ownership/restore ladder: the session row exists on
+    // the backend but its row is missing from the current sidebar list slice.
+    const stubSessionById = (row: Partial<SessionInfo>) => {
+      vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementation(
+        async (request: { path?: string }) => {
+          if (request.path?.startsWith('/api/sessions/')) {
+            return session({ profile: 'default', ...row })
+          }
+
+          throw new Error(`unexpected api call: ${request.path}`)
+        }
+      )
+    }
+
+    it('persists and restores a profile-owned session whose row is missing from the list', async () => {
+      // A workspace page was remembered earlier; the session the user actually
+      // opened is owned by this profile but its row is absent from the current
+      // list slice (hidden/partial list) — the open session must still win.
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/capabilities')
+      stubSessionById({ id: 'unlisted-owned' })
+
+      const opened = render({
+        locationPathname: '/unlisted-owned',
+        profileReady: true,
+        routedSessionId: 'unlisted-owned',
+        sessions: [session({ id: 'other-session', profile: 'default' })]
+      })
+
+      await waitFor(() =>
+        expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('unlisted-owned')
+      )
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/unlisted-owned')
+
+      // Cold start: the persisted session route must restore over the default route.
+      opened.unmount()
+      render({ profileReady: true, sessions: [session({ id: 'other-session', profile: 'default' })] })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/unlisted-owned', { replace: true }))
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('unlisted-owned')
+    })
+
+    it('never persists or restores a session owned by another profile', async () => {
+      // Both legs run with the foreign row MISSING from the list slice, so the
+      // by-id ownership ladder itself must refuse it — listed foreign rows are
+      // pinned by "does NOT overwrite remembered state when session ownership
+      // fails validation".
+      stubSessionById({ id: 'coder-session', profile: 'coder' })
+
+      // Persist side: the routed session belongs to another profile, so no
+      // remembered id/route may be written under the active profile's keys.
+      const opened = render({
+        activeProfile: 'ops',
+        locationPathname: '/coder-session',
+        profileReady: true,
+        routedSessionId: 'coder-session',
+        sessions: [session({ id: 'ops-live', profile: 'ops' })]
+      })
+
+      await Promise.resolve()
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.ops')).toBeNull()
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.ops')).toBeNull()
+
+      // Restore side: a stale foreign id under the active profile's keys must
+      // clear without navigating — by-id resolution alike.
+      opened.unmount()
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.ops', 'coder-session')
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.ops', '/coder-session')
+
+      render({
+        activeProfile: 'ops',
+        profileReady: true,
+        sessions: [session({ id: 'ops-live', profile: 'ops' })]
+      })
+
+      await waitFor(() => expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.ops')).toBeNull())
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('does not let a workspace route overwrite a remembered session that validates', async () => {
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'my-session')
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/my-session')
+
+      const opened = render({
+        locationPathname: '/capabilities',
+        profileReady: true,
+        routedSessionId: null,
+        sessions: [session({ id: 'my-session', profile: 'default' })]
+      })
+
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/my-session')
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('my-session')
+
+      // And the remembered session still wins at the next cold start.
+      opened.unmount()
+      render({ profileReady: true, sessions: [session({ id: 'my-session', profile: 'default' })] })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/my-session', { replace: true }))
+    })
+
+    it('does not let a workspace route overwrite a remembered session whose row is missing', () => {
+      // The by-id persistence above wrote a session the current list slice
+      // does not carry; a later visit to /capabilities must not out-rank it.
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'unlisted-owned')
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/unlisted-owned')
+
+      render({
+        locationPathname: '/capabilities',
+        profileReady: true,
+        routedSessionId: null,
+        sessions: [session({ id: 'other-session', profile: 'default' })]
+      })
+
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/unlisted-owned')
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('unlisted-owned')
     })
   })
 })

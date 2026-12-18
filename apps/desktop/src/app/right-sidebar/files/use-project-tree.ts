@@ -367,22 +367,28 @@ async function revalidateTree(
 
     const byId = new Map(existing.filter(node => !node.placeholder).map(node => [node.id, node]))
 
-    return Promise.all(
+    const next = await Promise.all(
       entries.map(async entry => {
         const prev = byId.get(entry.path)
 
         if (prev?.isDirectory && prev.children) {
-          return { ...prev, children: await reconcile(prev.id, prev.children) }
+          const children = await reconcile(prev.id, prev.children)
+
+          return children === prev.children ? prev : { ...prev, children }
         }
 
         return prev ?? makeNode(entry.path, entry.name, entry.isDirectory)
       })
     )
+
+    return next.length === existing.length && next.every((node, index) => node === existing[index]) ? existing : next
   }
 
   const nextData = await reconcile(rootPath, state.data)
 
   setProjectTree(latest =>
+    nextData !== latest.data &&
+    latest.data === state.data &&
     latest.cwd === cwd &&
     latest.requestId === state.requestId &&
     latest.loaded &&
@@ -550,6 +556,29 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
 
     void loadRoot(cwd, { connectionKey })
   }, [connectionKey, cwd])
+
+  // Background terminal jobs and external editors can write after Hermes has
+  // emitted its last tool event. Reconcile visible local listings as a fallback.
+  useEffect(() => {
+    if (!cwd || connection?.mode === 'remote') {
+      return
+    }
+
+    let running = false
+    const timer = window.setInterval(() => {
+      if (running || document.visibilityState === 'hidden') {
+        return
+      }
+      running = true
+      void revalidateTree(cwd, { dirs: [], full: true }, connectionKey)
+        .catch(() => undefined)
+        .finally(() => {
+          running = false
+        })
+    }, 4_000)
+
+    return () => window.clearInterval(timer)
+  }, [connection, connectionKey, cwd])
 
   // Self-heal: an errored root re-probes every few seconds while the tree is
   // mounted. Each attempt bumps requestId, so a persistent error re-arms the

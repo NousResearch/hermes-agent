@@ -52,6 +52,7 @@ import {
   knownSessionProfile,
   lineageAliases,
   mergeSessionPage,
+  ownedSessionRowById,
   rememberedSessionProfile,
   resolveComposerSessionKey,
   rotateFreshDraftKey,
@@ -86,6 +87,38 @@ import {
 } from './session-states'
 
 const session = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ id: 'live', ...over })
+
+describe('ownedSessionRowById', () => {
+  const fetchRow = (row: Partial<SessionInfo>) => vi.fn(async () => session(row))
+
+  it('returns the by-id row when its profile matches (row missing from the list)', async () => {
+    const getSession = fetchRow({ id: 'unlisted-owned', profile: 'default' })
+
+    await expect(ownedSessionRowById('unlisted-owned', 'default', getSession)).resolves.toMatchObject({
+      id: 'unlisted-owned'
+    })
+  })
+
+  it('answers null for a row owned by another profile', async () => {
+    const getSession = fetchRow({ id: 'ai-session', profile: 'ai-engineer' })
+
+    await expect(ownedSessionRowById('ai-session', 'default', getSession)).resolves.toBeNull()
+  })
+
+  it('treats an untagged row like the listed gate: owned by the default profile', async () => {
+    const getSession = fetchRow({ id: 'untagged', profile: '' })
+
+    await expect(ownedSessionRowById('untagged', '', getSession)).resolves.not.toBeNull()
+  })
+
+  it('rejects on fetch failure so callers keep known-safe remembered state', async () => {
+    const getSession = vi.fn(async () => {
+      throw new Error('gateway offline')
+    })
+
+    await expect(ownedSessionRowById('x', 'default', getSession)).rejects.toThrow('gateway offline')
+  })
+})
 
 describe('composer model persistence scope', () => {
   const local = { baseUrl: '', connectionId: 'local', mode: 'local' } as never

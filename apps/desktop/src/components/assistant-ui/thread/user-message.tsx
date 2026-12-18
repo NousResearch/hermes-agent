@@ -7,9 +7,10 @@ import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-u
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
 import {
+  BACKGROUND_BATCH_RE,
+  isBackgroundProcessNotification,
   messageAttachmentRefs,
-  messageContentText,
-  PROCESS_NOTIFICATION_RE
+  messageContentText
 } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
@@ -254,6 +255,18 @@ const AgentMessageNote: FC<{ text: string }> = ({ text }) => {
 }
 
 const ProcessNotificationNote: FC<{ text: string }> = ({ text }) => {
+  // A folded gateway batch keeps its header line as the headline and folds the
+  // individual `[IMPORTANT: Background process …]` bodies (plus the internal
+  // footer) into the collapsible report.
+  const header = BACKGROUND_BATCH_RE.exec(text)?.[0]
+
+  if (header) {
+    const headline = header.slice('[IMPORTANT: '.length, -1)
+    const report = text.slice(header.length).trim()
+
+    return <BackgroundResult process report={report} text={headline} />
+  }
+
   const body = text.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, '')
   const newline = body.indexOf('\n')
   const headline = (newline === -1 ? body : body.slice(0, newline)).trim()
@@ -630,7 +643,7 @@ export const UserMessage: FC<{
 
   // Injected background-process notification, not a human prompt — render the
   // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
+  if (isBackgroundProcessNotification(messageText.trim())) {
     return (
       <MessagePrimitive.Root
         className="flex w-full min-w-0 flex-col items-stretch"

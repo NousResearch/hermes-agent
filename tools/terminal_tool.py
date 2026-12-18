@@ -1926,16 +1926,14 @@ def _handle_terminal(args, **kw):
                 "background=true, pty=true)."
             )
         if persist_on_release:
-            return tool_error(
-                "persist_on_release only applies to background commands (a foreground "
-                "process is awaited inline and has nothing to persist). Retry as "
-                "terminal(command=..., background=true, persist_on_release=true)."
-            )
+            return tool_error("persist_on_release only applies to background commands (a foreground process is awaited inline and has nothing to persist). Retry as terminal(command=..., background=true, persist_on_release=true).")
     if notify is not None:
         if isinstance(notify, bool):
             notify_on_complete = notify
             watch_patterns = None
         elif isinstance(notify, list):
+            if not notify or any(not isinstance(p, str) or not p.strip() for p in notify):
+                return tool_error("notify list must be non-empty strings; for an exit ping use notify=true.")
             watch_patterns = notify
             notify_on_complete = False
         else:

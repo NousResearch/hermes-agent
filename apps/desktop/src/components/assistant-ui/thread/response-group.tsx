@@ -7,7 +7,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
-import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { contentHasVisibleText, isBackgroundProcessNotification, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
@@ -35,7 +35,7 @@ export function responseMessageRole(message: GroupMessage): string {
   const background =
     message.role === 'system'
       ? Boolean(custom?.asyncResult || custom?.asyncResultKind)
-      : message.role === 'user' && PROCESS_NOTIFICATION_RE.test(messageContentText(message.content))
+      : message.role === 'user' && isBackgroundProcessNotification(messageContentText(message.content))
 
   return background ? 'background' : message.role
 }

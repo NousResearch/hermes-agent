@@ -27,6 +27,9 @@ from persistence.sqlite.conversation._store.tool_preview import (
 
 _SYNTHETIC_PROMPT = re.compile(
     r"^\s*(?:\[IMPORTANT: Background process |\[ASYNC (?:DELEGATION )?(?:BATCH )?COMPLETE\b|"
+    # Batched completion fold header (gateway/session_automation._FOLD_HEADER), kept as
+    # one anchored alternative: the fixed sentence ends in "]"; [^\]]*] covers its tail.
+    r"\[IMPORTANT: \d+ background process results arrived while this session was busy\.[^\]]*\]|"
     r"A background fan-out of \d+ subagent\(s\) you dispatched earlier has finished\.|"
     r"A background subagent you dispatched earlier has finished\.)",
     re.IGNORECASE,

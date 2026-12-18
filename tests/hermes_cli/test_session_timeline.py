@@ -27,6 +27,10 @@ def _write_sql(store, sql, params=()):
 
 @pytest.fixture
 def timeline_store(tmp_path, monkeypatch):
+    # db.append lazily imports the conversation loop, whose bootstrap would resolve
+    # dependencies against the physical checkout; the interpreter already exists, so
+    # isolate that unrelated bootstrap while keeping SessionDB/HTTP/guard real.
+    monkeypatch.setattr("pm.environments.activate_dependencies", lambda *_a, **_k: None)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / ".hermes"
     home.mkdir()
@@ -72,6 +76,8 @@ def test_timeline_pages_project_human_prompts_without_tool_payloads(timeline_sto
 @pytest.mark.parametrize("legacy", [False, True])
 def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline_store, legacy):
     from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from gateway.run_notifications import INTERNAL_NOTIFICATION_FOOTER
+    from gateway.session_automation import _FOLD_HEADER
 
     db, client, _ = timeline_store
     sid = "timeline-root"
@@ -92,6 +98,9 @@ def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline
         {"role": "user", "content": "[IMPORTANT: Background process 12 completed]"},
         {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE] completed"},
         {"role": "user", "content": "A background subagent you dispatched earlier has finished."},
+        {"role": "user", "content": _FOLD_HEADER.format(count=2) + "\n\nfirst batch result"},
+        {"role": "user", "content": _FOLD_HEADER.format(count=3)
+         + "\n\nsecond batch result\n\n" + INTERNAL_NOTIFICATION_FOOTER},
         {"role": "user", "content": SUMMARY_PREFIX + "handoff\n" + _SUMMARY_END_MARKER + "\nlive ask",
          "_compressed_summary": True, "display_kind": "hidden"},
         {"role": "assistant", "content": "live answer"},
@@ -102,6 +111,7 @@ def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline
     if legacy:
         _write_sql(db, "UPDATE messages SET display_identity = NULL, display_order = NULL WHERE session_id = ?", (sid,))
     timeline = client.get(f"/api/sessions/{sid}/timeline").json()
+    assert timeline["pagination"]["total"] == 3
     assert [entry["preview"] for entry in timeline["entries"]] == ["old ask", "retained ask", "live ask"]
     anchor = timeline["entries"][1]["row_id"]
     response = client.get(f"/api/sessions/{sid}/messages/around?row_id={anchor}&limit=2")

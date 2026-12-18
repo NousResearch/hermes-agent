@@ -281,6 +281,63 @@ class TestTerminalToolSchema:
         assert "error" in result
         assert "background=true" in result["error"]
 
+    def test_notify_list_of_non_strings_rejected(self):
+        """`notify: [true]` is the shape a caller emits when it means "ping me
+        on exit". Reading it as a pattern list silently disabled
+        notify_on_complete and never matched a line, so the caller waited
+        forever. It must fail loud and name the correct form."""
+        from tools.terminal_tool import _handle_terminal
+        for bad in ([True], [True, "ERR"], ["ERR", 1], [""], []):
+            result = json.loads(
+                _handle_terminal(
+                    {"command": "echo hi", "background": True, "notify": bad},
+                    task_id="t1",
+                )
+            )
+            assert "error" in result, f"{bad!r} was accepted silently"
+            assert "notify=true" in result["error"], bad
+
+    def test_notify_string_list_still_watches(self):
+        """A genuine pattern list keeps working: the validation must not turn
+        a legitimate watch call into an error."""
+        from tools.terminal_tool import _handle_terminal
+        captured = {}
+
+        def fake_terminal(**kwargs):
+            captured.update(kwargs)
+            return json.dumps({"status": "started"})
+
+        with patch("tools.terminal_tool.terminal_tool", side_effect=fake_terminal):
+            result = json.loads(
+                _handle_terminal(
+                    {"command": "tail -f app.log", "background": True, "notify": ["ERR", "READY"]},
+                    task_id="t1",
+                )
+            )
+        assert "error" not in result
+        assert captured["watch_patterns"] == ["ERR", "READY"]
+        assert captured["notify_on_complete"] is False
+
+    def test_notify_true_keeps_completion_ping(self):
+        """`notify: true` stays the completion-ping form."""
+        from tools.terminal_tool import _handle_terminal
+        captured = {}
+
+        def fake_terminal(**kwargs):
+            captured.update(kwargs)
+            return json.dumps({"status": "started"})
+
+        with patch("tools.terminal_tool.terminal_tool", side_effect=fake_terminal):
+            result = json.loads(
+                _handle_terminal(
+                    {"command": "sleep 1", "background": True, "notify": True},
+                    task_id="t1",
+                )
+            )
+        assert "error" not in result
+        assert captured["notify_on_complete"] is True
+        assert captured["watch_patterns"] is None
+
 
 # =========================================================================
 # Code execution tool blocked params

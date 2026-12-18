@@ -18,6 +18,7 @@ import {
   getRememberedRoute,
   getRememberedSessionId,
   getSessionOwnerHint,
+  ownedSessionRowById,
   requestSessionResume,
   resolveComposerSessionKey,
   sessionBelongsToProfile,
@@ -193,8 +194,27 @@ function restoreRememberedSession(
   // The route is `/` here, so only a departure from now on may cancel this restore.
   leftNewChatRef.current = false
   void resolveRememberedSessionId(last, getSession)
-    .then(remembered => {
-      if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
+    .then(async remembered => {
+      if (!remembered) {
+        setRememberedSessionId(null, activeProfile)
+
+        return
+      }
+
+      // A row the list slice omits is not proof the id is stale: listed rows
+      // keep the synchronous list+profile gate, unlisted ones settle ownership
+      // against the fetched row (authoritative by id).
+      const listed = sessions.some(row => sessionMatchesStoredId(row, remembered))
+
+      if (listed && !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
+        setRememberedSessionId(null, activeProfile)
+
+        return
+      }
+
+      const ownedRow = listed ? undefined : await ownedSessionRowById(remembered, activeProfile, getSession)
+
+      if (!listed && !ownedRow) {
         setRememberedSessionId(null, activeProfile)
 
         return
@@ -212,7 +232,21 @@ function restoreRememberedSession(
         return
       }
 
-      repairOwnerHintsForRestore(sessions, remembered)
+      if (ownedRow) {
+        // Same owner hygiene as the listed path, sourced from the fetched
+        // row: a connection-tagged row pins its exact route, an untagged one
+        // drops a stale hint (#97809).
+        const ownerRoute = sessionOwnerRouteFromRow(ownedRow)
+
+        if (ownerRoute) {
+          setSessionOwnerHint(remembered, ownerRoute)
+        } else {
+          forgetSessionOwnerHintsForSession(remembered)
+        }
+      } else {
+        repairOwnerHintsForRestore(sessions, remembered)
+      }
+
       announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
@@ -260,6 +294,10 @@ interface RememberNavigationInput {
   locationPathname: string
   resumeExhaustedSessionId: null | string | undefined
   routedSessionId: null | string
+  // Monotonic token for the async by-id persistence below: a slow resolve for
+  // an earlier open session must never clobber the route remembered for a
+  // session routed while it was in flight.
+  sessionPersistTokenRef: { current: number }
   sessions: readonly RememberedSession[]
 }
 
@@ -268,6 +306,7 @@ function rememberNavigation({
   locationPathname,
   resumeExhaustedSessionId,
   routedSessionId,
+  sessionPersistTokenRef,
   sessions
 }: RememberNavigationInput): void {
   // Remember the open chat (session id for notifications/resume) AND the last
@@ -291,6 +330,8 @@ function rememberNavigation({
     // an orphan chat while the sidebar highlights its parent (#56983).
     // `/branch` children also carry parent_session_id but ARE user-facing —
     // source, not parenthood, is the discriminator.
+    sessionPersistTokenRef.current += 1
+
     const routedRow = sessions.find(session => sessionMatchesStoredId(session, routedSessionId))
 
     const rememberedSessionId = routedRow?.source === 'subagent' ? routedRow.parent_session_id || null : routedSessionId
@@ -302,8 +343,57 @@ function rememberNavigation({
         activeProfile
       )
     }
+  } else if (
+    routedSessionId &&
+    !exhausted &&
+    !sessions.some(row => sessionMatchesStoredId(row, routedSessionId))
+  ) {
+    // The open session's row is missing from the current list slice, so the
+    // synchronous profile gate above cannot see it — settle ownership by id.
+    // A foreign-profile row, an orphaned delegate child, or a failed fetch
+    // writes nothing, so known-safe navigation survives; the token drops this
+    // in-flight write when another session is routed while it resolves.
+    const token = ++sessionPersistTokenRef.current
+
+    void resolveRememberedSessionId(routedSessionId, getSession)
+      .then(async remembered => {
+        if (!remembered || !(await ownedSessionRowById(remembered, activeProfile, getSession))) {
+          return null
+        }
+
+        return remembered
+      })
+      .then(rememberedSessionId => {
+        if (!rememberedSessionId || token !== sessionPersistTokenRef.current) {
+          return
+        }
+
+        setRememberedSessionId(rememberedSessionId, activeProfile)
+        setRememberedRoute(
+          rememberedSessionId === routedSessionId ? locationPathname : sessionRoute(rememberedSessionId),
+          activeProfile
+        )
+      })
+      .catch(() => undefined)
   } else if (!routedSessionId && !isOverlayView(appViewForPath(locationPathname))) {
-    setRememberedRoute(locationPathname, activeProfile)
+    // A workspace page may only take over remembered navigation when no
+    // remembered session would still win the next cold start: the restore
+    // ladder prefers the remembered route, so writing `/capabilities` over
+    // the route of a session this profile owns made the app boot into the
+    // workspace page instead of the last session. An unlisted remembered id
+    // counts as valid (the by-id restore resolves it); only a listed row
+    // that proves foreign yields, so stale memory cannot pin forever.
+    const remembered = getRememberedSessionId(activeProfile)
+
+    const rememberedOwnsNavigation =
+      remembered !== null &&
+      (!sessions.some(row => sessionMatchesStoredId(row, remembered)) ||
+        sessionBelongsToProfile(sessions, remembered, activeProfile))
+
+    if (!rememberedOwnsNavigation) {
+      setRememberedRoute(locationPathname, activeProfile)
+    }
+
     setLastFocusedChat(null, undefined)
   }
 }
@@ -483,6 +573,7 @@ export function useRememberedNavigation({
 }: RememberedNavigationParams): void {
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
+  const sessionPersistTokenRef = useRef(0)
   const [focusedOwnerWaitOver, setFocusedOwnerWaitOver] = useState(false)
   const { userActed, userInput } = useUserInputSinceShown()
 
@@ -541,7 +632,14 @@ export function useRememberedNavigation({
       }
     }
 
-    rememberNavigation({ activeProfile, locationPathname, resumeExhaustedSessionId, routedSessionId, sessions })
+    rememberNavigation({
+      activeProfile,
+      locationPathname,
+      resumeExhaustedSessionId,
+      routedSessionId,
+      sessionPersistTokenRef,
+      sessions
+    })
   }, [
     activeProfile,
     creatingSessionRef,

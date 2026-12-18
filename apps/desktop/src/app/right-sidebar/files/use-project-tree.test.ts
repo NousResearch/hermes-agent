@@ -64,6 +64,31 @@ describe('useProjectTree', () => {
     expect(result.current.data.find(n => n.name === 'README.md')?.isDirectory).toBe(false)
   })
 
+  it('shows files written outside Hermes without a tool event', async () => {
+    vi.useFakeTimers()
+    try {
+      readDir.mockResolvedValue(ok([{ name: 'docs', path: '/p/docs', isDirectory: true }]))
+      const { result } = renderHook(() => useProjectTree('/p'))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(result.current.data.map(node => node.name)).toEqual(['docs'])
+
+      readDir.mockResolvedValue(
+        ok([
+          { name: '.planning', path: '/p/.planning', isDirectory: true },
+          { name: 'docs', path: '/p/docs', isDirectory: true }
+        ])
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000)
+      })
+      expect(result.current.data.map(node => node.name)).toEqual(['.planning', 'docs'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('records rootError when readDir returns an error', async () => {
     readDir.mockResolvedValueOnce({ entries: [], error: 'EACCES' })
 

@@ -125,6 +125,9 @@ async def export_session(connection, ref, params):
 
 async def session_history(connection, ref, params):
     """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it."""
+    if isinstance(ref.session_id, str) and ref.session_id:
+        from gateway.session_local_migration import local_segment_owner
+        ref = local_segment_owner(connection.authority, connection.actor, ref)
     _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_local_recovery import transcript_target

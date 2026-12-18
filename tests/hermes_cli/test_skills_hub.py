@@ -616,13 +616,28 @@ def test_install_composed_path(home, category):
     assert f"Files will be at: {home}/skills/{expected + '/' if category else ''}demo/" in sink.getvalue()
 
 
+@pytest.mark.parametrize("query, official", [("demo", False), ("other", False), ("demo", True)])
+def test_short_name_resolution_shows_literal_identifiers(monkeypatch, query, official):
+    from hermes_cli import skills_hub as hub
+
+    identifier = "owner/repo/[one:rocket:]/demo"
+    matches = [_meta("demo", identifier, "official" if official else "github")]
+    if official:
+        matches.append(_meta("demo", "other/demo"))
+    _stub_search(monkeypatch, matches)
+    console, sink = _sink_console()
+    assert hub._resolve_short_name(query, [], console) == (identifier if query == "demo" else "")
+    assert identifier in sink.getvalue()
+
+
 def test_ambiguous_install_keeps_shortcodes_in_table(monkeypatch, hub_env):
     from hermes_cli import skills_hub as hub
     from tools import skills_hub_search
     from tools.skills_hub_models import SkillMeta
     from tools.skills_hub_official import OptionalSkillSource
 
-    matches = [SkillMeta("demo", "d", "github", key, "community") for key in ("a/:rocket:", "b/q::rocket:z")]
+    identifiers = ("a/:rocket:", "b/q::rocket:z", "owner/repo/[one:rocket:]/demo", "owner/repo/[two]/demo")
+    matches = [SkillMeta("demo", "d", "github", key, "community") for key in identifiers]
     monkeypatch.setattr(hub, "_sources", lambda: [OptionalSkillSource()])
     monkeypatch.setattr(skills_hub_search, "unified_search", lambda *a, **kw: matches)
     sink = StringIO()

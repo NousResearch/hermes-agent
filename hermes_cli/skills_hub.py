@@ -258,19 +258,19 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     exact = _exact_name_hits(results, name)
 
     if len(exact) == 1:
-        c.print(f"[dim]Resolved to: {exact[0].identifier}[/]")
+        c.print(f"[dim]Resolved to: {_display_value(exact[0].identifier, before_tag=True)}[/]", emoji=False)
         attempt["registry"] = exact[0].source  # the adapter that served it overrides this
         return exact[0].identifier
     if len(exact) > 1:
         official = [r for r in exact if r.source == "official"]  # outranks community mirrors
         if len(official) == 1:
-            c.print(f"[dim]Resolved to: {official[0].identifier} (official catalog)[/]")
+            c.print(f"[dim]Resolved to: {_display_value(official[0].identifier)} (official catalog)[/]", emoji=False)
             attempt["registry"] = "official"
             return official[0].identifier
         c.print(f"\n[yellow]Multiple skills named '{name}' found:[/]")
         table = _table("Source", "Trust", _ident_col("bold cyan"))
         for r in exact:
-            table.add_row(r.source, _trust_cell(r.trust_level, r.source), r.identifier)
+            table.add_row(r.source, _trust_cell(r.trust_level, r.source), _display_value(r.identifier))
         c.print(table)
         c.print("[bold]Use the full identifier to install a specific one.[/]\n")
         attempt["failure_class"] = "ambiguous"
@@ -278,7 +278,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     if results:
         c.print(f"[yellow]No exact match for '{name}'. Did you mean one of these?[/]")
         for r in results[:5]:
-            c.print(f"  [cyan]{r.name}[/] — {r.identifier}")
+            c.print(f"  [cyan]{_display_value(r.name, before_tag=True)}[/] — {_display_value(r.identifier)}", emoji=False)
         c.print()
         attempt["failure_class"] = "not_found"
         return ""

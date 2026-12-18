@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import threading
 import time
 from typing import Callable, Optional
@@ -65,7 +66,33 @@ def _inactivity_watchdog_loop(
     return False
 
 
-def raise_inactivity_timeout(agent, job_name: str, limit_s: float, tripped_idle: Optional[float] = None) -> None:
+def _finite_activity_stamp(agent) -> Optional[float]:
+    stamp = getattr(agent, "_last_activity_ts", None)
+    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and math.isfinite(stamp):
+        return float(stamp)
+    return None
+
+
+def agent_idle_seconds(agent, *, now: Optional[float] = None) -> float:
+    """Seconds since the agent's last activity stamp; falls back to diagnostics only when absent."""
+    # AIAgent._touch_activity stamps this same clock; a diagnostic serializer
+    # that raises or blocks must never reset the watchdog's idle sample to zero.
+    stamp = _finite_activity_stamp(agent)
+    if stamp is not None:
+        return max(0.0, (time.time() if now is None else now) - stamp)
+    if not hasattr(agent, "get_activity_summary"):
+        return 0.0
+    try:
+        activity = agent.get_activity_summary()
+        return float(activity.get("seconds_since_activity", 0.0) or 0.0)
+    except Exception:
+        logger.debug("agent_idle_seconds: get_activity_summary failed", exc_info=True)
+        return 0.0
+
+
+def raise_inactivity_timeout(
+    agent, job_name: str, limit_s: float, tripped_idle: Optional[float] = None, *, now: Optional[float] = None,
+) -> None:
     """Log the agent's last activity, hard-interrupt it and raise TimeoutError.
 
     *tripped_idle* is the idle sample the watchdog crossed *limit_s* on. The activity summary is
@@ -73,8 +100,19 @@ def raise_inactivity_timeout(agent, job_name: str, limit_s: float, tripped_idle:
     (a stream resuming after a host sleep) would otherwise be reported as "idle for 1s (limit 600s)",
     a figure that cannot explain its own kill.
     """
+    # Sample the agent's activity clock directly. Diagnostics are not a liveness
+    # dependency: a blocked/raising get_activity_summary must not hold cleanup here.
+    stamp = _finite_activity_stamp(agent)
     _activity = {}
-    if hasattr(agent, "get_activity_summary"):
+    if stamp is not None:
+        _activity = {
+            "seconds_since_activity": max(0.0, (time.time() if now is None else now) - stamp),
+            "last_activity_desc": getattr(agent, "_last_activity_desc", None) or "unknown",
+            "api_call_count": getattr(agent, "_api_call_count", 0),
+            "max_iterations": getattr(agent, "max_iterations", 0),
+            "current_tool": getattr(agent, "_current_tool", None),
+        }
+    elif hasattr(agent, "get_activity_summary"):
         with contextlib.suppress(Exception):
             _activity = agent.get_activity_summary()
     _last_desc = _activity.get("last_activity_desc", "unknown")

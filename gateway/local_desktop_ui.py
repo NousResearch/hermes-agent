@@ -284,8 +284,13 @@ def _ask(turn, agent, method, params, timeout):
 
 
 def _read_block(turn, agent, method, timeout):
-    return lambda start=None, count=None: _ask(
-        turn, agent, method, {k: v for k, v in (("start", start), ("count", count)) if v is not None}, timeout)
+    from tools.desktop_ui import with_preview_lane
+
+    def read(start=None, count=None):
+        params = {k: v for k, v in (("start", start), ("count", count)) if v is not None}
+        # A delegated worker reads only its own Browser tab (the runtime's lane, never a tool argument).
+        return _ask(turn, agent, method, with_preview_lane(params) if method == "preview.read" else params, timeout)
+    return read
 
 
 def _preview_action(turn, agent, payload) -> str:
@@ -300,7 +305,9 @@ def _preview_action(turn, agent, payload) -> str:
             return _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
         if state == "unanswered":
             bridge["retry_at"] = now + _PREVIEW_ACTION_REPROBE_COOLDOWN_S
-    answer = _ask(turn, agent, "preview.act", payload,
+    from tools.desktop_ui import with_preview_lane
+    # A delegated worker acts only in its own Browser tab (the runtime's lane, never a tool argument).
+    answer = _ask(turn, agent, "preview.act", with_preview_lane(payload),
                   _PREVIEW_ACTION_TIMEOUT_S if state == "answered" else _PREVIEW_ACTION_PROBE_TIMEOUT_S)
     with _lock:
         if answer:

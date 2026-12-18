@@ -96,6 +96,18 @@ def test_gui_reads_are_server_requests_to_the_session_viewers(window):
     assert terminal["params"] == {"session_id": "canon", "start": 0, "count": 2}
 
 
+def test_a_workers_browser_open_read_and_action_carry_its_runtime_lane_only(window):
+    local_viewer_events.wire(window.turn, window.agent)
+    window.agent.drive_preview_callback({"action": "click", "ref": "a", "lane": "sa-forged"})
+    with desktop_ui.preview_lane_scope("sa-0-build-a"):
+        _emit("preview.open", {"url": "http://127.0.0.1:5173"})
+        window.agent.read_preview_callback()
+        window.agent.drive_preview_callback({"action": "click", "ref": "a", "lane": "sa-forged"})
+    lanes = [(f["method"], f["params"].get("lane")) for f in window.requests if f["method"].startswith("preview.")]
+    assert lanes == [("preview.act", None), ("preview.read", "sa-0-build-a"), ("preview.act", "sa-0-build-a")]
+    assert window.published[-1] == ("preview.open", {"url": "http://127.0.0.1:5173", "lane": "sa-0-build-a"})
+
+
 def test_set_theme_applies_and_picks(window):
     local_viewer_events.wire(window.turn, window.agent)
     assert window.agent.theme_callback({"accent": "violet"}) == {"applied": {"accent": "violet"}}

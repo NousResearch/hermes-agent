@@ -43,6 +43,15 @@ def preview_lane() -> str:
     return _PREVIEW_LANE.get()
 
 
+def with_preview_lane(params: dict) -> dict:
+    """``params`` for a Browser read/action request carrying the runtime's lane: a ``lane`` the
+    caller (tool arguments) supplied is dropped, the current worker's lane is stamped."""
+    stamped = {k: v for k, v in params.items() if k != "lane"}
+    if lane := preview_lane():
+        stamped["lane"] = lane
+    return stamped
+
+
 @contextmanager
 def preview_lane_scope(lane: str) -> Iterator[None]:
     """Run a delegated worker's conversation as Browser lane ``lane``."""

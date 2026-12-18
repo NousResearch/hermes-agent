@@ -680,7 +680,7 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1',
-                                 'slash-exec-attachments-v1'],
+                                 'slash-exec-attachments-v1', 'prompt-reply-expected-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -1052,7 +1052,7 @@ class AuthorityConnection:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
+                                   'display_kind', 'title_preview', 'reply_expected',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')
@@ -1065,6 +1065,8 @@ class AuthorityConnection:
         from gateway.session_cli_turn import submit_cli_turn_fields
         payload = {'text': params.get('text'), **admit_finite(params, submitter=(self, ref)), **submit_surface_fields(params),
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
+        if 'reply_expected' in params:
+            payload['reply_expected'] = params['reply_expected']
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
         elif use_staged_images and not self.explicit_attachments_client():

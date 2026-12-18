@@ -2575,9 +2575,9 @@ def _relay_sync_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # The progress hook is installed per TASK, so every attempt (retries, recovery rungs, fallbacks)
     # must stream through _create_with_progress or the compression watchdog sees silence (#98466).
     # Recovery rungs / credential retries keep the task's ``no_progress_timeout`` window; the
@@ -2618,9 +2618,9 @@ async def _relay_async_completion(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None,
     api_mode: str | None = None, create: Callable[[dict[str, Any]], Any] | None = None,
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # Async twin of the seam default above (#98466).
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
@@ -2651,9 +2651,9 @@ async def _relay_async_completion(
 def _relay_sync_stream(
     client: Any, kwargs: dict[str, Any], *, provider: str | None = None, api_mode: str | None = None
 ) -> Any:
-    from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
+    from agent.auxiliary_wire import prepare_aux_request, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_aux_request(client, kwargs, provider=provider, api_mode=api_mode)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
@@ -7596,12 +7596,12 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     is_capacity_error = reason not in (None, aux_errors.AUTH_ERROR)
     task_chain = _get_auxiliary_task_config(task).get("fallback_chain") if task else None
     has_task_fallback_chain = isinstance(task_chain, list) and bool(task_chain)
-    explicit_auth_with_task_chain = (
-        reason == aux_errors.AUTH_ERROR and not is_auto and has_task_fallback_chain
-    )
-    if reason is None or not (is_auto or is_capacity_error or explicit_auth_with_task_chain):
+    plan_limit = bool(failure.verdict.error_context.get("usage_window"))  # as the main turn: no model switch, no bench
+    task_chain_only = plan_limit or (reason == aux_errors.AUTH_ERROR and not is_auto and has_task_fallback_chain)
+    if reason is None or not (is_auto or is_capacity_error or task_chain_only) or (
+            plan_limit and not has_task_fallback_chain):  # a plan limit only takes the task's own fallback_chain
         return None
-    if reason == "payment error":
+    if reason == "payment error" and not plan_limit:
         # Mark the concrete backend (not the "auto" label) that sent the failed request unhealthy, so later aux
         # calls skip it instead of paying another doomed RTT: a rebuilt retry may have reached another backend.
         sender = _failure_sender(route, failure)
@@ -7634,7 +7634,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     fb_client, fb_model, fb_label = _try_configured_fallback_chain(
         task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
         failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
-    if fb_client is None and is_auto:
+    if fb_client is None and is_auto and not task_chain_only:
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
@@ -7642,7 +7642,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             fb_client, fb_model, fb_label = _try_payment_fallback(
                 resolved_provider, task, reason=reason, failed_base_url=route.base_info,
                 failure_scope=_chain_failure_scope, main_runtime=route.main_runtime)
-    elif fb_client is None and not explicit_auth_with_task_chain:
+    elif fb_client is None and not task_chain_only:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
@@ -7667,7 +7667,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
             return fb_resp
         fb_client, fb_model, fb_label = _next_fallback_after_quarantine(
             task, resolved_provider, is_auto, route, _chain_failed_model, _chain_failure_scope,
-            task_chain_only=explicit_auth_with_task_chain, skip_lanes=tried_lanes)
+            task_chain_only=task_chain_only, skip_lanes=tried_lanes)
     # All fallback layers exhausted: one user-visible warning (#26882), then the caller re-raises.
     logger.warning("Auxiliary %s%s: %s on %s and all fallbacks exhausted "
                    "(fallback_chain + main agent model). Raising the primary error.",

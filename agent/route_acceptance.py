@@ -128,9 +128,37 @@ def enforce(*, role: str, provider: str, model: str, base_url: str, credential: 
                       api_mode=api_mode)
     if message:
         if agent is not None:
-            from agent.fallback_notice import announce_fallback_switch
-            announce_fallback_switch(agent, f"⚠️ {message}")
+            _announce(agent, message)
         raise PaidRouteNotAccepted(message)
+
+
+def _announce(agent: Any, message: str) -> None:
+    """Show a refusal on the status rail and keep it for a driver whose rail is off (``hermes chat -Q``),
+    where the turn would otherwise end on the primary's own error alone."""
+    from agent.fallback_notice import announce_fallback_switch
+    announce_fallback_switch(agent, f"⚠️ {message}")
+    agent._paid_route_refusals = [*(getattr(agent, "_paid_route_refusals", None) or ()), message]
+
+
+def stamp_refusals(agent: Any, result: dict[str, Any]) -> None:
+    """Move the refusals this turn showed onto its result (``paid_route_refusals``), each once, in order.
+    The result is what crosses to a driver whose status rail is off, a gateway-hosted turn included."""
+    notes = list(dict.fromkeys(getattr(agent, "_paid_route_refusals", None) or ()))
+    agent._paid_route_refusals = []
+    if notes:
+        result["paid_route_refusals"] = notes
+
+
+def enforce_auxiliary(client: Any, *, provider: Optional[str], model: Optional[str], api_mode: Optional[str] = "") -> None:
+    """The check before an auxiliary request (compression, titles, vision, web extraction) is sent on
+    ``client``: every attempt, fallback rung and retry goes through it, so none bills an unaccepted payer."""
+    if not acceptance_required():
+        return
+    api_mode = str(api_mode or "")
+    query = None if api_mode == "anthropic_messages" else getattr(client, "default_query", None)
+    enforce(role="auxiliary", provider=str(provider or ""), model=str(model or ""), api_mode=api_mode,
+            base_url=client_url(str(getattr(client, "base_url", "") or ""), query),
+            credential=getattr(client, "api_key", None) or getattr(client, "auth_token", None))
 
 
 def rotation_refused(agent: Any, entry: Any) -> bool:
@@ -143,8 +171,7 @@ def rotation_refused(agent: Any, entry: Any) -> bool:
                       base_url=_pool_entry_base_url(entry) or _agent_url(agent),
                       credential=_pool_entry_api_key(entry), api_mode=str(agent.api_mode or ""))
     if message:
-        from agent.fallback_notice import announce_fallback_switch
-        announce_fallback_switch(agent, f"⚠️ {message}")
+        _announce(agent, message)
     return bool(message)
 
 

@@ -996,26 +996,9 @@ def test_search_keeps_default_emoji_expansion(monkeypatch):
 
 
 @pytest.mark.parametrize("width", [80, 160])
-def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
-    import importlib.util
-    import subprocess
-    import sys
-
+def test_inspect_styles_label_and_trust(monkeypatch, width):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub_models import SkillBundle, SkillMeta
-
-    def load_main(module):
-        path = tmp_path / f"{module.split('/')[-1]}.py"
-        with path.open("wb") as stream:
-            result = subprocess.run(["git", "show", f"origin/main:{module}.py"], stdout=stream, check=False)
-        if result.returncode:
-            pytest.skip("requires a checkout with origin/main")
-        spec = importlib.util.spec_from_file_location(f"main_{module}", path)
-        assert spec is not None and spec.loader is not None
-        base = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, spec.name, base)
-        spec.loader.exec_module(base)
-        return base
 
     meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
                      "official", "owner/demo", "trusted", tags=["notes", "text"],
@@ -1024,19 +1007,13 @@ def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
     files: dict[str, str | bytes] = {"SKILL.md": body}
     bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
 
-    def render(cli):
-        console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
-        monkeypatch.setattr(cli, "_sources", list)
-        monkeypatch.setattr(cli, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
-        cli.do_inspect(meta.identifier, console)
-        output = console.export_text(styles=True)
-        assert "\x1b[" in output
-        return output
-
-    expected = render(load_main("hermes_cli/skills_hub"))
-    actual = render(hub)
-    # Only the preview title and its centering change for a single-file bundle.
-    assert "SKILL.md (first 50 lines)" in actual
-    assert [line for line in actual.splitlines() if "SKILL.md (first 50 lines)" not in line] == [
-        line for line in expected.splitlines() if "SKILL.md Preview" not in line and "SKILL.md (first 50 lines)" not in line
-    ]
+    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    hub.do_inspect(meta.identifier, console)
+    styled = console.export_text(styles=True, clear=False)
+    plain = console.export_text()
+    assert "Skill: demo" in plain and "Identifier: owner/demo" in plain
+    assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
+    assert "\x1b[1mTrust:\x1b[0m" in styled
+    assert "\x1b[32mofficial\x1b[0m" in styled

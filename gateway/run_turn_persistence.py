@@ -149,11 +149,13 @@ class GatewayTurnPersistenceMixin:
                 _platform_name, source.chat_id or "unknown",
             )
 
-        if not automatic_notices_allowed(source) and (response == "(empty)" or agent_result.get("failed")):
+        _notices_allowed = automatic_notices_allowed(source)
+        if not _notices_allowed and (response == "(empty)" or agent_result.get("failed")
+                                     or _is_exhausted_empty_terminal(agent_result, response)):
             # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
             # peer would take it as a message to answer (#137027).
             response = ""
-        elif automatic_notices_allowed(source) and not _intentional_silence:
+        elif _notices_allowed and not _intentional_silence:
             response = _present_empty_turn(agent_result, response)
         agent_messages = agent_result.get("messages", [])
         logger.info(
@@ -1010,18 +1012,29 @@ class GatewayTurnPersistenceMixin:
         self._pop_post_delivery_callback(self._delivery_adapter_for(source), _quick_key, run_generation)
 
 
-def _present_empty_turn(agent_result, response: str) -> str:
-    """Chat notice for a turn that ended without a final answer; any other text passes through.
-
-    An exact ``empty_response_exhausted`` terminal (the ``(empty)`` sentinel, or exactly the canonical
-    explainer) says the model gave no *final* reply: earlier commentary may already be on screen. The
-    agent result is untouched because cron, memory and API status match on its canonical text.
+def _is_exhausted_empty_terminal(agent_result, response: str) -> bool:
+    """True when the turn exited ``empty_response_exhausted`` and ``response`` is only its runtime terminal:
+    the ``(empty)`` sentinel or the canonical explainer, judged by the cron scheduler's own matcher
+    (``is_turn_explainer_reply``). That matcher ignores outer whitespace and also accepts the generic
+    model label, since the producer falls back to it when the agent has no model name; both are still
+    runtime text, never model words. Any added text (a partial answer) is not a terminal.
     """
     from agent.turn_explainers import is_turn_explainer_reply
 
     model = str(agent_result.get("model") or "")
-    exhausted = agent_result.get("turn_exit_reason") == "empty_response_exhausted" and (
+    return agent_result.get("turn_exit_reason") == "empty_response_exhausted" and (
         response == "(empty)" or is_turn_explainer_reply(response, "empty_response_exhausted", model=model))
+
+
+def _present_empty_turn(agent_result, response: str) -> str:
+    """Chat notice for a turn that ended without a final answer; any other text passes through.
+
+    An exhausted terminal (``_is_exhausted_empty_terminal``) says the model gave no *final* reply:
+    earlier commentary may already be on screen. The agent result is untouched because cron, memory
+    and API status match on its canonical text.
+    """
+    exhausted = _is_exhausted_empty_terminal(agent_result, response)
+    model = str(agent_result.get("model") or "")
     if not exhausted and response != "(empty)":
         return response
     key = "gateway.errors.empty_response_final" if exhausted else "explainer.empty_response"

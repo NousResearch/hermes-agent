@@ -540,6 +540,7 @@ def query_gateway_control_checked(
     *,
     params: Optional[dict[str, Any]] = None,
     timeout: float = _DEFAULT_CLIENT_TIMEOUT,
+    require_absent_pipe: bool = False,
 ) -> tuple[Optional[dict[str, Any]], bool]:
     """Like :func:`query_gateway_control`, returning ``(result, reached)``.
 
@@ -548,14 +549,18 @@ def query_gateway_control_checked(
     ``cron-run-now`` know it is safe to ensure/start a gateway and retry. Once a connection is
     established, any send error, timeout, malformed reply, or ``ok: false`` response returns
     ``(None, True)`` so callers do not send a second copy of a request the gateway may already run.
-    Never raises."""
+    With ``require_absent_pipe``, a Windows access refusal is inconclusive, not proof that a
+    legacy gateway has no listener. Never raises."""
     payload: dict[str, Any] = {"verb": verb, "id": 1, "protocol": CONTROL_PROTOCOL_VERSION}
     if params:
         payload["params"] = params
     request = json.dumps(payload).encode("utf-8") + b"\n"
     query = _query_windows_pipe_with_status if _IS_WINDOWS else _query_unix_socket_with_status
     try:
-        raw, reached = query(Path(home), request, timeout)
+        if _IS_WINDOWS and require_absent_pipe:
+            raw, reached = _query_windows_pipe_with_status(Path(home), request, timeout, require_absent_pipe=True)
+        else:
+            raw, reached = query(Path(home), request, timeout)
     except (OSError, RuntimeError, ValueError):
         return None, True
     if not raw:
@@ -612,7 +617,8 @@ def _query_unix_socket(home: Path, request: bytes, timeout: float) -> Optional[b
     return _query_unix_socket_with_status(home, request, timeout)[0]
 
 
-def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
+def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float, *,
+                                    require_absent_pipe: bool = False) -> tuple[Optional[bytes], bool]:
     """The native overlapped client checks its deadline per I/O step, but SID verification and the
     connect/peer handshake are still synchronous calls into the pipe. Run the exchange on an
     abandoned-at-deadline worker so a peer that never answers costs ``timeout``, never forever —
@@ -625,8 +631,10 @@ def _query_windows_pipe_with_status(home: Path, request: bytes, timeout: float) 
     def _exchange() -> tuple[Optional[bytes], bool]:
         try:
             return _windows_pipe_exchange(home, request, timeout), True
-        except (FileNotFoundError, PermissionError):
+        except FileNotFoundError:
             return None, False
+        except PermissionError:
+            return None, require_absent_pipe
         except OSError:
             return None, True
 

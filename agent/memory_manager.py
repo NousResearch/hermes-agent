@@ -22,7 +22,8 @@ from agent.redact import redact_for_egress
 from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block, render_recall_evidence
+from agent.memory_context import (MAX_RECALL_SOURCE_ROWS, RecallEvidence, StreamingContextScrubber,
+                                  build_memory_context_block, recall_source_rows, render_recall_evidence)
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
@@ -35,13 +36,18 @@ from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
 
-def _provider_recall(provider: MemoryProvider, query: str, session_id: str) -> str:
+def _provider_recall(provider: MemoryProvider, query: str, session_id: str,
+                     typed_sink: Optional[dict[str, list[RecallEvidence]]] = None) -> str:
     """One provider's recall text: typed evidence rendered dated and sourced when the provider
-    offers it (``prefetch_evidence`` returns a list), else its legacy ``prefetch()`` string."""
+    offers it (``prefetch_evidence`` returns a list), else its legacy ``prefetch()`` string.
+    Typed items also land in ``typed_sink`` (by provider name) for the reply's sources footer."""
     typed = getattr(provider, "prefetch_evidence", None)  # duck-typed providers may lack the hook
     items = typed(query, session_id=session_id) if callable(typed) else None
     if not isinstance(items, list):
         return provider.prefetch(query, session_id=session_id)
+    items = [item for item in items if isinstance(item, RecallEvidence)]
+    if typed_sink is not None:
+        typed_sink[provider.name] = items
     return render_recall_evidence(items, default_source=provider.name)
 
 
@@ -249,6 +255,8 @@ class MemoryManager:
 
     def __init__(self, *, external_prefetch_timeout: Optional[float] = None) -> None:
         self._providers: list[MemoryProvider] = []
+        # Typed recall of the LAST prefetch_all, by provider name (the reply's sources footer).
+        self._last_typed_recall: dict[str, list[RecallEvidence]] = {}
         self._tool_to_provider: dict[str, MemoryProvider] = {}
         self._external_prefetch_spill_config: Optional[dict[str, Any]] = None
         self._has_external: bool = False
@@ -404,16 +412,54 @@ class MemoryManager:
         if not clean_query or not self._owner_allows("prefetch"):
             return ""
         clean_query = _redact_for_provider(clean_query)
+        typed: dict[str, list[RecallEvidence]] = {}
         parts = self._each_provider(
-            "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
+            "prefetch failed (non-fatal)",
+            lambda p: self._prefetch_provider(p, clean_query, session_id=session_id, typed_sink=typed),
         )
+        # A copy: a timed-out provider thread may still write into ``typed`` after this returns.
+        self._last_typed_recall = dict(typed)
         return "\n\n".join(p for p in parts if p and p.strip())
 
-    def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "") -> str:
+    def recall_sources(self) -> dict[str, Any]:
+        """What the last :meth:`prefetch_all` supplied, for the private footer under the reply:
+        ``{"items": [{provider, source, recorded_at, ref}], "opaque": [{provider, count}]}`` (``{}`` when
+        nothing). Items carry only an opaque ``ref`` the provider can reopen, never recalled text; a
+        provider with no typed refs (legacy ``prefetch``) is reported as a count only."""
+        typed = self._last_typed_recall
+        statuses = dict(self._each_provider(
+            "recall_status failed (non-fatal)", lambda p: (p.name, None if p.name in typed else p.recall_status())))
+        rows: list[dict[str, Any]] = []
+        opaque: list[dict[str, Any]] = []
+        for provider in self._providers:
+            if provider.name in typed:
+                found, unopenable = recall_source_rows(provider.name, typed[provider.name])
+                rows += found
+                if unopenable:
+                    opaque.append({"provider": provider.name, "count": unopenable})
+                continue
+            if (status := statuses.get(provider.name)) is not None:
+                opaque.append({"provider": status.provider_label, "count": max(int(status.count), 0)})
+        if len(rows) > MAX_RECALL_SOURCE_ROWS:
+            opaque.append({"provider": "", "count": len(rows) - MAX_RECALL_SOURCE_ROWS})
+            rows = rows[:MAX_RECALL_SOURCE_ROWS]
+        return {"items": rows, "opaque": opaque} if rows or opaque else {}
+
+    def open_recall_source(self, provider_name: str, ref: str) -> Optional[RecallEvidence]:
+        """Reopen one footer row through its provider, checked NOW (``None`` = gone, not allowed,
+        or the provider is not active in this profile's manager)."""
+        provider = self.get_provider(provider_name)
+        if provider is None or not ref or not self._owner_allows("open_recall_source"):
+            return None
+        opened = provider.open_recall_source(ref)
+        return opened if isinstance(opened, RecallEvidence) and opened.text.strip() else None
+
+    def _prefetch_provider(self, provider: MemoryProvider, query: str, *, session_id: str = "",
+                           typed_sink: Optional[dict[str, list[RecallEvidence]]] = None) -> str:
         """Run one provider's prefetch; external providers are bounded by a timeout. A stuck external
         call keeps running on its daemon thread; _PREFETCH_GATE decides whether later turns call again."""
         if provider.name == "builtin":
-            return _provider_recall(provider, query, session_id)
+            return _provider_recall(provider, query, session_id, typed_sink)
 
         result_box: dict[str, Any] = {}
 
@@ -421,7 +467,7 @@ class MemoryManager:
 
         def _run() -> None:
             try:
-                result_box["value"] = _provider_recall(provider, query, session_id) or ""
+                result_box["value"] = _provider_recall(provider, query, session_id, typed_sink) or ""
             except Exception as exc:  # pragma: no cover - re-raised by caller
                 result_box["error"] = exc
             finally:

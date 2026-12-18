@@ -154,6 +154,13 @@ class MemoryProvider(ABC):
         as superseded. Same speed and scoping rules as :meth:`prefetch`."""
         return None
 
+    def open_recall_source(self, ref: str) -> Optional[RecallEvidence]:
+        """Reopen one recalled record by the ``ref`` a :class:`RecallEvidence` carried, for the
+        private sources footer under a reply. Return ``None`` when the record is gone or the
+        current user may no longer read it: the host checks access here at open time, not at
+        recall time."""
+        return None
+
     def queue_prefetch(self, query: str, *, session_id: str = "") -> None:
         """Queue a background recall after each turn; prefetch() consumes it next turn."""
 

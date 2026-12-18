@@ -1144,9 +1144,14 @@ def _memory_turn_start_and_prefetch(
             previous_message=previous_message,
         )
     ext_prefetch_cache = ""
+    agent._turn_recall_sources = {}
     with suppress(Exception):
         if not is_trivial_prompt(_query):
             ext_prefetch_cache = agent._memory_manager.prefetch_all(_query, session_id=agent.session_id) or ""
+    if ext_prefetch_cache:
+        # What was supplied (not proof the reply used it): stamped on the reply row for its private footer.
+        with suppress(Exception):
+            agent._turn_recall_sources = agent._memory_manager.recall_sources()
     # Deterministic recall indicator via _emit_status so the model can't silently
     # drop injected memory.
     if ext_prefetch_cache:

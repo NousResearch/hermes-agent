@@ -132,6 +132,30 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
         message[DATA_USE] = list(metadata[DATA_USE])
 
 
+# What recall supplied to this reply (``MemoryManager.recall_sources``: provider, source label, date and an
+# opaque ref per item, plus counts for opaque providers), kept inside the assistant row's ``display_metadata``
+# for the private sources footer under the reply. Never sent to a model; stripped from session exports
+# (``strip_private_display_metadata``), and copy/share read only the reply text.
+RECALL_SOURCES = "recall_sources"
+# ``display_metadata`` keys that describe the owner's private context and never leave the viewer.
+PRIVATE_DISPLAY_METADATA_KEYS = frozenset({RECALL_SOURCES})
+
+
+def stamp_recall_sources(message: MutableMapping[str, Any], sources: Any) -> None:
+    """Record what recall supplied to assistant *message* (no-op for an empty receipt)."""
+    if isinstance(sources, Mapping) and (sources.get("items") or sources.get("opaque")):
+        _set_display_metadata_key(message, RECALL_SOURCES, dict(sources))
+
+
+def strip_private_display_metadata(row: Mapping[str, Any]) -> dict[str, Any]:
+    """*row* without the viewer-only ``display_metadata`` keys, for exports and public copies."""
+    metadata = row.get("display_metadata")
+    if not isinstance(metadata, Mapping) or not PRIVATE_DISPLAY_METADATA_KEYS & metadata.keys():
+        return dict(row)
+    kept = {k: v for k, v in metadata.items() if k not in PRIVATE_DISPLAY_METADATA_KEYS}
+    return {**row, "display_metadata": kept or None}
+
+
 # Reasoning tokens the provider billed for an assistant turn (``usage.*_tokens_details.reasoning_tokens``),
 # kept inside ``display_metadata`` so it rides every writer, branch and compaction copy without a column.
 # Encrypted reasoning (Codex/xAI ``encrypted_content``, Claude ``signature``) cannot be sized from its

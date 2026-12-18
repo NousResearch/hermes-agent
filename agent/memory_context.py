@@ -177,12 +177,15 @@ class RecallEvidence:
     ``recorded_at`` is when the observation was made (ISO date/datetime, ``datetime``, or
     ``None`` when unknown); ``source`` names where it came from (defaults to the provider);
     items sharing a ``topic`` describe the same fact, so the newest dated one supersedes the rest.
+    ``ref`` is an opaque handle the provider can reopen with ``open_recall_source`` (``None`` = the
+    item is counted under the reply but cannot be opened).
     """
 
     text: str
     recorded_at: str | datetime | None = None
     source: str = ""
     topic: str | None = None
+    ref: str | None = None
 
 
 def _evidence_date(value: str | datetime | None) -> date | None:
@@ -194,6 +197,26 @@ def _evidence_date(value: str | datetime | None) -> date | None:
         except ValueError:
             return None
     return None
+
+
+# Most source rows one reply keeps; the rest are still counted.
+MAX_RECALL_SOURCE_ROWS = 20
+
+
+def recall_source_rows(provider: str, items: list[RecallEvidence]) -> tuple[list[dict], int]:
+    """``(openable rows, unopenable count)`` for one provider's typed recall: a row holds only the
+    provider, its source label, the date and the opaque ``ref``; never recalled text or previews."""
+    rows, opaque = [], 0
+    for item in items:
+        if not item.text.strip():
+            continue
+        if not (isinstance(item.ref, str) and item.ref.strip()):
+            opaque += 1
+            continue
+        when = _evidence_date(item.recorded_at)
+        rows.append({"provider": provider, "source": item.source.strip() or provider,
+                     "recorded_at": when.isoformat() if when else None, "ref": item.ref.strip()})
+    return rows, opaque
 
 
 def render_recall_evidence(items: list[RecallEvidence], *, default_source: str) -> str:

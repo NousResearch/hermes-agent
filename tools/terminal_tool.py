@@ -39,8 +39,8 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 
 from agent.delegation_context import is_delegated_child_context
+from tools.context import cap_tool_wait
 from tools.registry import tool_error
-from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
@@ -295,8 +295,7 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     if task_id and bound_env_type(resolve_task_overrides(task_id)):
         # A task bound to another machine (``device``: the user's computer) keeps its own record: the
         # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
-        chain = machine_shell_chain(task_id)
-        return chain[0] if chain else task_id
+        return task_id
     session_key = get_current_session_key(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
@@ -418,9 +417,7 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
 
 def clear_task_env_overrides(task_id: str):
     """Drop a task's overrides, cwd record and container alias (rollout cleanup)."""
-    overrides = _task_env_overrides.pop(_qualify_task_key(task_id), {})
-    for key in overrides.get("ssh_child_cwds", ()):
-        clear_session_cwd(key)
+    _task_env_overrides.pop(_qualify_task_key(task_id), None)
     clear_session_cwd(task_id)
     with _container_alias_lock:
         _container_aliases.pop(task_id, None)
@@ -450,8 +447,6 @@ def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
     """*task_id* plus its aliased ancestors, root excluded: a delegated child reads and
     writes its own shell snapshot, seeded from the nearest ancestor's (the root's is the
     environment's own). Empty for a task with no alias (#84536)."""
-    if bound := machine_shell_chain(task_id):
-        return bound
     chain: list[str] = []
     key = task_id
     with _container_alias_lock:
@@ -1022,8 +1017,6 @@ def _get_env_config() -> dict[str, Any]:
         "ssh_user": _tenv("TERMINAL_SSH_USER", ""),
         "ssh_port": _parse_env_var("TERMINAL_SSH_PORT", "22"),
         "ssh_key": _tenv("TERMINAL_SSH_KEY", ""),
-        "ssh_sync_files": _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"),
-        "ssh_passthrough_env": _tenv_bool("TERMINAL_SSH_PASSTHROUGH_ENV", "true"),
         # Exported env carries across commands (cwd always does). SSH follows
         # terminal.persistent_shell; local has its own knob. Both default on.
         "ssh_persistent": _tenv_bool(
@@ -1544,11 +1537,8 @@ def _run_foreground(
     max_retries = 3
     env_type, eff, effective_timeout = plan.env_type, plan.effective_task_id, plan.effective_timeout
 
-    # Clean interrupt slate for an approved command, ONCE before the retry
-    # loop: drop a stale bit that landed during the approval-wait so it
-    # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
-    # a genuine interrupt during the backoff sleep must survive and abort
-    # the next attempt (rc 130).
+    # Clear a stale interrupt ONCE after approval. An interrupt during retry
+    # backoff must survive to abort the next attempt (rc 130).
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
@@ -1560,9 +1550,12 @@ def _run_foreground(
                 mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                 env=env,
             )
-            # bounded_capture: model-facing output keeps a head/tail window
-            # while streaming so a verbose command can't OOM the gateway;
-            # internal env.execute() consumers stay unbounded.
+            # Recheck after setup, approvals and each retry. Backends treat zero as the default.
+            if metered and plan.effective_timeout > 0:
+                effective_timeout = cap_tool_wait(plan.effective_timeout)
+                if effective_timeout == 0:
+                    return _error_json("Run budget nearly exhausted. Command not run.", exit_code=124)
+            # Keep a head/tail window while streaming so verbose output can't OOM the gateway.
             # Only the session's inherited cwd may fall back (the result tells the model); a
             # ``workdir`` the model named is refused, or a typo would run ``rm -f ./*`` a level up.
             result = env.execute(
@@ -1580,6 +1573,8 @@ def _run_foreground(
             # Retry on transient errors
             if retry_count < max_retries:
                 wait_time = 2 ** (retry_count + 1)
+                if metered and cap_tool_wait(wait_time + 1) <= wait_time:
+                    return _error_json("Insufficient run budget to retry the command.", exit_code=124)
                 logger.warning("Execution error, retrying in %ds (attempt %d/%d) - Command: %s - Error: %s: %s - Task: %s, Backend: %s",
                                wait_time, retry_count + 1, max_retries, _safe_command_preview(command), type(e).__name__, e, eff, env_type)
                 time.sleep(wait_time)
@@ -1600,6 +1595,7 @@ def _run_foreground(
     return finalize_foreground_result(
         command=command, result=result, env=env, env_type=env_type, effective_task_id=eff,
         task_id=task_id, session_id=session_id, session_key=cwd_key, workdir=workdir,
+        run_budget_limited=effective_timeout < plan.effective_timeout,
         command_cwd=command_cwd, approval_note=approval_note,
     )
 
@@ -1745,20 +1741,18 @@ def terminal_tool(
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
 
-            # The supervised-gateway identity probe ends in a kernel process query
-            # (psutil create_time) that has wedged for the better part of an hour on
-            # macOS; ``env.execute`` is already behind ``run_bounded_sync`` but this
-            # chain ran ahead of it, so the tool call never returned and the cron
-            # slot stayed occupied (#111922). Share the command's own deadline. A
-            # guard that never rendered a verdict fails CLOSED: these checks apply
-            # unconditionally (``force`` cannot bypass them), so the command is
-            # refused with a retryable error instead of running unguarded.
+            # A wedged process-identity probe once pinned a cron slot for an hour
+            # (#111922). Bound the guard too, and fail closed even under force.
             from agent.deadline import run_bounded_sync
             from tools.context import acting_for_tid
 
             # The guard chain runs on the deadline worker; keep it answerable to /stop
             # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
             guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
+            if not _host_local and not background and plan.promoted_from_foreground_timeout is None:
+                guard_timeout = cap_tool_wait(guard_timeout)
+                if guard_timeout <= 0:
+                    raise _Rejected(_error_json("Run budget nearly exhausted. Command not run.", exit_code=124))
             _acting_token = acting_for_tid.set(threading.current_thread().ident)
             try:
                 bounded_guard = run_bounded_sync(
@@ -1965,9 +1959,8 @@ def _terminal_deadline_floor(args: dict) -> float | None:
     deadline can be raised to clear it (see ToolEntry.deadline_floor).
 
     A background spawn and an over-cap foreground timeout (promoted to background by
-    ``_build_exec_plan``) both return at once, so neither declares a floor. A foreground
-    call blocks for ``timeout or TERMINAL_TIMEOUT`` — which the schema tells the model to
-    set high, promising "Returns INSTANTLY when command finishes".
+    ``_plan_execution``) both return at once. Only foreground calls block, up to
+    their requested or default timeout and the remaining run budget.
     """
     if args.get("background"):
         return None
@@ -1978,10 +1971,9 @@ def _terminal_deadline_floor(args: dict) -> float | None:
         requested = 0
     if requested > FOREGROUND_MAX_TIMEOUT:
         return None
-    if requested > 0:
-        return float(requested)
     try:
-        return float(_parse_env_var("TERMINAL_TIMEOUT", "180"))
+        timeout = requested if requested > 0 else int(_parse_env_var("TERMINAL_TIMEOUT", "180"))
+        return float(cap_tool_wait(timeout))
     except ValueError:
         return None
 

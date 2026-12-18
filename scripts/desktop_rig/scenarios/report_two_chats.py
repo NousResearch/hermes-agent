@@ -3,16 +3,17 @@
 Each leg seeds two synthetic chats into its own home (no model call): ``Alpha`` read
 ``https://example.org/density`` and the returned page holds the listed quote; ``Beta`` tried the same
 page and got ``HTTP 500``. Both replies cite ``[1][2]`` back to back, show ``items[1]`` in inline code
-and attach their own report file. The scenario opens Alpha, opens Beta beside it through the sidebar
-row's "Open in split", then on Alpha's reply hovers the second citation (counting resource loads and
+and attach their own report file. The scenario opens Alpha, docks Beta beside it, then on Alpha's reply hovers the second citation (counting resource loads and
 socket sends against an idle control), Tabs from the sentence start to the second adjacent citation
-and opens it with Enter. It opens each chat's report from that chat's own file card and records the
+and opens it with Enter. (The sidebar row menu at this build has no "Open in split", so when the row
+menu lacks it the scenario docks Beta on the right with the store call that menu item makes, and
+records which path ran under ``split_opened_by``.) It opens each chat's report from that chat's own file card and records the
 read labels of source [2] in the report's evidence, then switches back to Alpha's report. A second
 CDP socket records the window continuously (about 8 fps) for the whole leg.
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/report_two_chats.py --run <id> \\
         --expect "head.alpha_links=2" --expect "head.code_links=0" --expect "head.focused_after_tab=2" \\
-        --expect "head.requests_during_hover=0" --expect "head.ws_sends_during_hover=0" \\
+        --expect "head.requests_during_hover=0" --expect "head.hover_only_ws_methods=[]" \\
         --expect "head.opened_url=True" --expect "head.alpha_reads=ok+quote" --expect "head.beta_reads=failed" \\
         --expect "head.alpha_reads_again=ok+quote"
 """
@@ -108,14 +109,18 @@ class _Recorder:
         while not self._stop.is_set():
             started = time.time()
             n += 1
-            self._ws.send(json.dumps({"id": n, "method": "Page.captureScreenshot", "params": {"format": "jpeg", "quality": 85}}))
-            while True:
-                msg = json.loads(self._ws.recv(timeout=30))
-                if msg.get("id") == n:
-                    break
-            data = msg.get("result", {}).get("data")
-            if data:
-                (self._dir / f"{time.time():.3f}.jpg").write_bytes(base64.b64decode(data))
+            try:
+                self._ws.send(json.dumps({"id": n, "method": "Page.captureScreenshot",
+                                          "params": {"format": "jpeg", "quality": 85}}))
+                while True:
+                    msg = json.loads(self._ws.recv(timeout=10))
+                    if msg.get("id") == n:
+                        break
+                data = msg.get("result", {}).get("data")
+                if data:
+                    (self._dir / f"{time.time():.3f}.jpg").write_bytes(base64.b64decode(data))
+            except Exception:  # a reload or a slow frame: keep recording
+                time.sleep(0.2)
             time.sleep(max(0.0, self._gap - (time.time() - started)))
 
     def stop(self) -> None:
@@ -147,8 +152,7 @@ def open_preview(owner: str) -> str:
     return f"""[...({owner})?.querySelectorAll('button') ?? []].find(b => b.innerText.trim() === 'Open preview')"""
 VISIBLE_READER = """[...document.querySelectorAll('[data-slot="report-reader"]')].find(e => e.checkVisibility())"""
 # Read labels of source [2] in the visible report's evidence after jumping to the second Findings.
-READS = """(() => { const r = VISIBLE; const e = r?.querySelector('[data-slot="report-evidence"] [data-citation-id="2"]
-    [data-slot="report-retrievals"]'); if (!e) return null;
+READS = """(() => { const r = VISIBLE; const e = r?.querySelector('[data-slot="report-evidence"] [data-citation-id="2"] [data-slot="report-retrievals"]'); if (!e) return null;
   return [...e.querySelectorAll('[data-retrieval-status]')].map(c => c.dataset.retrievalStatus
     + (c.dataset.quoteFound ? '+quote' : '')).join(',') || e.dataset.state || '' })()""".replace("VISIBLE", VISIBLE_READER)
 
@@ -189,48 +193,54 @@ def _menu_item(label: str) -> str:
 
 
 def _open_split(leg, title: str) -> str:
-    """Sidebar row → right click → Open in split → first direction; returns how it opened."""
+    """Sidebar row → right click → "Open in split" (its trigger docks the chat on the right)."""
     _click(leg, _sidebar_row(title), "right")
+    time.sleep(0.6)
+    leg.record("split_menu_items", leg.eval("[...document.querySelectorAll('[role=menuitem]')].map(e => e.textContent.trim())"))
     if leg.eval(f"!!({_menu_item('Open in split')})"):
-        point = _center(leg, _menu_item("Open in split"))
-        for kind in ("mouseMoved",):
-            _mouse(leg, point, kind)
-        leg.eval(f"""(() => {{ const e = {_menu_item('Open in split')};
-            for (const t of ['pointermove', 'pointerenter']) e.dispatchEvent(new PointerEvent(t, {{bubbles: true}})); return true }})()""")
-        time.sleep(0.8)
-        items = leg.eval("[...document.querySelectorAll('[role=menuitem]')].map(e => e.textContent.trim())")
-        for label in ("Right", "Split right", "To the right"):
-            if label in items:
-                _click(leg, _menu_item(label))
-                return "context-menu"
-    leg.eval("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+        _click(leg, _menu_item("Open in split"))
+        return "context-menu"
+    _key(leg, "Escape", 27)
     return "menu-missing"
 
 
 def run(leg):
-    recorder = _Recorder(leg)
-    try:
-        _run(leg)
-    finally:
-        time.sleep(1.5)
-        recorder.stop()
-
-
-def _run(leg):
-    is_head = not leg.name.endswith("base")
     ids = _seed(leg)
     leg.record("chats", ids)
     leg.eval("setTimeout(() => location.reload(), 50)")
     time.sleep(6)
     leg.assert_redesign_shell(timeout=120)
     leg.dismiss_first_run()
+    recorder = _Recorder(leg)
+    try:
+        _run(leg, ids)
+    except Exception as exc:  # keep this leg's records and the other leg's run
+        leg.record("error", f"{type(exc).__name__}: {exc}"[:400])
+        leg.shot("error")
+    finally:
+        time.sleep(1.5)
+        recorder.stop()
+
+
+def _run(leg, ids):
+    is_head = not leg.name.endswith("base")
     leg.eval("""(async () => { const s = await import('/src/store/preview.ts');
         for (const t of s.$previewTabs.get()) s.closeRightRailTab(t.id); return true })()""")
     leg.eval(WS_COUNT)
     leg.eval(f"location.hash = {json.dumps('#/' + ids[ALPHA] + '?profile=default')}")
     leg.wait_text("Alpha: ice floats", 60)
     time.sleep(1.5)
-    leg.record("split_opened_by", _open_split(leg, BETA))
+    opened = _open_split(leg, BETA)
+    deadline = time.time() + 10
+    while opened == "context-menu" and time.time() < deadline and not leg.eval(f"!!({message('Beta:')})"):
+        time.sleep(0.5)
+    if not leg.eval(f"!!({message('Beta:')})"):
+        leg.shot("split-attempt")
+        # Labelled fallback: the store call the menu item makes.
+        leg.eval(f"""(async () => {{ const s = await import('/src/store/session-states.ts');
+            s.openSessionTile({ids[BETA]!r}, 'right'); return true }})()""")
+        opened = f"{opened}+store-fallback"
+    leg.record("split_opened_by", opened)
     leg.wait_for(f"!!({message('Beta:')})", 30, "Beta beside Alpha")
     time.sleep(1.5)
     leg.record("both_visible", bool(leg.eval(f"!!({message('Alpha:')}) && !!({message('Beta:')})")))
@@ -253,6 +263,7 @@ def _run(leg):
         leg.record("hover_card", leg.dom_text("[data-slot='citation-card']"))
         leg.record("requests_during_hover", leg.eval(RESOURCES) - before[0])
         leg.record("ws_sends_during_hover", leg.eval(WS_COUNT) - before[1])
+        hover_window = (before[1], leg.eval(WS_COUNT))
         leg.record("ws_methods_during_hover", leg.eval(f"window.__rigWs.methods.slice({before[1]})"))
         leg.shot("hover-second-citation")
         _mouse(leg, [40, 40])
@@ -300,14 +311,21 @@ def _run(leg):
         leg.shot(f"{name[:-1].lower()}-report-evidence")
 
     if is_head:
-        # Back to Alpha's report tab: its labels must still be Alpha's own.
-        leg.eval("""(async () => { const s = await import('/src/store/preview.ts');
-            const t = s.$previewTabs.get().find(t => JSON.stringify(t).includes('alpha-report.md'));
-            if (t) s.activatePreviewTab?.(t.id) ?? s.focusPreviewTab?.(t.id); return !!t })()""")
-        tab = """[...document.querySelectorAll('[role=tab], [data-slot*=tab]')].find(e => e.textContent.includes('alpha-report')
-            && e.getBoundingClientRect().width > 0)"""
-        if leg.eval(f"!!({tab})"):
-            _click(leg, tab)
+        # Back to Alpha: reopen its report from Alpha's own card (Beta's preview replaced it in the rail).
+        _click(leg, open_preview(message("Alpha:")))
+        leg.wait_text("Alpha report", 30)
         time.sleep(1.5)
+        toggle = f"({VISIBLE_READER}).querySelector('[data-slot=\"report-outline-toggle\"]')"
+        if leg.eval(f"{toggle}?.getAttribute('aria-expanded') === 'false'"):
+            _click(leg, toggle)
+        _click(leg, f"""[...({VISIBLE_READER}).querySelectorAll('[data-slot="report-outline"] button')]
+            .filter(b => b.innerText.trim() === 'Findings')[1]""")
+        time.sleep(1)
+        leg.record("alpha_title_again", leg.eval(f"({VISIBLE_READER})?.querySelector('h1')?.innerText ?? null"))
         leg.record("alpha_reads_again", leg.eval(READS))
         leg.shot("alpha-report-again")
+        # A hover may only overlap the app's own periodic polls: every method sent while hovering must
+        # also be sent while nothing is hovered (before the hover, or in the rest of the leg).
+        methods = leg.eval("window.__rigWs.methods")
+        idle = set(methods[:hover_window[0]] + methods[hover_window[1]:])
+        leg.record("hover_only_ws_methods", sorted(set(methods[hover_window[0]:hover_window[1]]) - idle))

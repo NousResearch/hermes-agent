@@ -429,9 +429,14 @@ hermes cron grants inbox-digest --revoke all # or --revoke <grant id>
 A grant is narrower than `command_allowlist` (which applies to every job and every
 chat):
 
-- It is the exact command text. The same command aimed at another file or host is a
-  different command: the run refuses it and lists it for review.
-- It belongs to one job in one profile, and to that version of the job. Editing the
+- It is the exact command text, aimed at the files it reached when you allowed it. The
+  same command aimed at another file or host is a different command, and so is the same
+  text once it reaches another file (a symlink pointed elsewhere, a path that appeared or
+  vanished; relative paths resolve against the job's `workdir`): the run refuses it and
+  lists it for review, marked "now reaches a different file". Allowing it again replaces
+  the old grant. Paths are checked on the Hermes host, not inside a container backend.
+- It belongs to one job in one profile, and to that version of the job. A copy of
+  `grants.json` in another profile grants that profile nothing. Editing the
   job (prompt, skills, model, script, schedule...) voids its grants; `grants` shows
   them as "no longer applies" until you rehearse and allow again.
 - It is read every time the gate checks a command, so a revoke holds before the next run.

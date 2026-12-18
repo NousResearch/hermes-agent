@@ -1,6 +1,6 @@
 name: mixar
 repo: https://github.com/Mixar-AI/hermes-mixar
-sha: 439d3485d4b0d19c50978ad915468bb20b575ff8
+sha: c2c8de234b8f0b35c92180487e132784d1cf54ef
 version: "0.3.0"
 title: Mixar
 maintainer: Mixar-AI

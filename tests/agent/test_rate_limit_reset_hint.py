@@ -119,6 +119,21 @@ def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expecte
         assert classify_api_error(exc).error_context["reset_at"] == pytest.approx(deadline, abs=2)
 
 
+def test_welcome_refusal_keeps_sibling_wait(monkeypatch):
+    import httpx
+    import openai
+    from agent.error_classifier import classify_api_error
+
+    monkeypatch.setattr("hermes_cli.anon_auth.is_anonymous_request", lambda *_: True)
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1"),
+                              json={"error": {"reason": "at_capacity", "message": "busy"}, "retry_after": 19})
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    ctx = classify_api_error(error, provider="nous").error_context
+    assert ctx["welcome_refusal"]["reason"] == "at_capacity"
+    assert ctx["reset_at"] == pytest.approx(time.time() + 19, abs=2)
+
+
 def test_429_does_not_borrow_wait_from_an_earlier_response():
     import httpx
     from agent.error_classifier import classify_api_error

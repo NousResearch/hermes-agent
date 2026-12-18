@@ -59,6 +59,7 @@ describe('public catalog data', () => {
   it('keeps each plugin tier, pinned install target, and published detail metadata together', () => {
     const rows = ['official', 'community', 'future-tier'].map(tier => ({
       name: `${tier}-plugin`,
+      title: `${tier} title`,
       tier,
       repo: `https://github.com/example/${tier}-plugins`,
       subdir: 'packages/weather',
@@ -83,6 +84,7 @@ describe('public catalog data', () => {
       const entry = entries.find(candidate => candidate.name === row.name)
       expect(entry).toMatchObject({
         name: row.name,
+        title: row.title,
         source: row.tier,
         repo: row.repo,
         sha: row.sha,

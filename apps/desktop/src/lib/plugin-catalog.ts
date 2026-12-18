@@ -48,6 +48,8 @@ export interface PluginCatalogEntry {
   summary?: string
   /** official / verified / community; badges the install dialog. */
   tier?: string
+  /** Human name from the catalog entry; the Install dialog heading. Absent = the catalog name. */
+  title?: string
 }
 
 export type PluginCatalogLookupError = 'invalid_name' | 'unavailable' | 'unknown'
@@ -71,7 +73,7 @@ function asEntry(raw: unknown): null | PluginCatalogEntry {
   const row = raw as Record<string, unknown>
 
   // A field that is not a string reads as absent.
-  const text = (field: 'description' | 'name' | 'repo' | 'sha' | 'subdir' | 'tier'): string | undefined => {
+  const text = (field: 'description' | 'name' | 'repo' | 'sha' | 'subdir' | 'tier' | 'title'): string | undefined => {
     const value = row[field]
 
     return typeof value === 'string' ? value : undefined
@@ -90,7 +92,8 @@ function asEntry(raw: unknown): null | PluginCatalogEntry {
     sha: text('sha') || undefined,
     subdir: text('subdir') || undefined,
     summary: firstSentence(text('description') ?? ''),
-    tier: text('tier') || undefined
+    tier: text('tier') || undefined,
+    title: text('title') || undefined
   }
 }
 

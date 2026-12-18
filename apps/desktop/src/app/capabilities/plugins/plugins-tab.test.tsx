@@ -410,6 +410,21 @@ describe('PluginsTab', () => {
     )
   })
 
+  it('carries a titled catalog entry\'s title to the install dialog request', async () => {
+    const entry = { ...weatherEntry, title: 'Weather Plugin' }
+    seedCatalog([entry])
+    renderPlugins({ profile: 'workbot' })
+
+    await selectCatalogEntry(entry.name)
+    fireEvent.click(screen.getByRole('button', { name: `Install ${entry.name}` }))
+
+    expect($pluginInstallRequest.get()).toMatchObject({
+      catalogName: entry.name,
+      profile: 'workbot',
+      title: 'Weather Plugin'
+    })
+  })
+
   it.each([false, true])('opens the scoped native install dialog from the selected entry (cards=%s)', async cards => {
     $catalogCardView.set(cards)
     seedCatalog([

@@ -437,6 +437,38 @@ class TestPersistence:
         # Should not be found via ACP SessionManager.
         assert manager.get_session("cli-session-123") is None
 
+    def test_restores_a_local_row_created_by_an_acp_client(self, manager):
+        """ACP editors persist as source='local' + created_source='acp'; session/load must
+        restore them (Paseo `agent import` reopens a past conversation this way)."""
+        row = SimpleNamespace(
+            source="local", created_source="acp", model="test-model", model_config={},
+            billing_provider=None, billing_base_url=None, ended_at=None, cwd="/work/app",
+        )
+        persistence = MagicMock()
+        persistence.sessions.get.return_value = row
+        persistence.messages.read_conversation.return_value = []
+        manager._get_persistence = MagicMock(return_value=persistence)
+
+        state = manager._restore("acp-client-session")
+
+        assert state is not None
+        assert state.session_id == "acp-client-session"
+        # The row's cwd column is authoritative when model_config lost it: Paseo compares it
+        # with the import cwd and the resumed conversation must start in the same directory.
+        assert state.cwd == "/work/app"
+
+    def test_does_not_restore_a_local_row_created_by_desktop(self, manager):
+        """A local session created by Desktop is not an ACP client's session: leave it alone."""
+        row = SimpleNamespace(
+            source="local", created_source="desktop", model="test-model", model_config={},
+            billing_provider=None, billing_base_url=None, ended_at=None,
+        )
+        persistence = MagicMock()
+        persistence.sessions.get.return_value = row
+        manager._get_persistence = MagicMock(return_value=persistence)
+
+        assert manager._restore("desktop-session") is None
+
     def test_end_all_sessions_stamps_ended_and_unlocks_prune(self, tmp_path):
         """#118216: the adapter's stdio shutdown is the ACP session end. Without the
         ended_at writer, source='acp' rows are invisible to prune/archive forever (the

@@ -290,7 +290,7 @@ class SessionManager:
         # Then persisted sessions not currently in memory.
         for sid, row in persisted_rows.items():
             message_count = int(row.get("message_count") or 0)
-            session_cwd = _parse_model_config(row.get("model_config")).get("cwd", ".")
+            session_cwd = row.get("cwd") or _parse_model_config(row.get("model_config")).get("cwd", ".")
             if sid in seen_ids or message_count <= 0 or not _matches(session_cwd):
                 continue
             results.append(_session_info(
@@ -545,7 +545,13 @@ class SessionManager:
         except Exception:
             logger.debug("Failed to query DB for ACP session %s", session_id, exc_info=True)
             return None
-        if row is None or row.source != "acp":
+        if row is None:
+            return None
+        # ACP editors (Paseo, Zed, Desktop over ACP) persist their rows as source='local' with
+        # created_source='acp'; only gateway-native ACP sessions carry source='acp'. Both were
+        # created by an ACP client, so both may be restored by session/load — Paseo `agent import`
+        # relies on exactly this to reopen a past conversation.
+        if row.source != "acp" and getattr(row, "created_source", None) != "acp":
             return None
 
         # A previous adapter process stamped the row ended at its stdio
@@ -558,7 +564,8 @@ class SessionManager:
                 logger.debug("Failed to reopen ACP session %s", session_id, exc_info=True)
 
         meta = dict(row.model_config)
-        cwd, model = meta.get("cwd", "."), row.model or None
+        cwd = meta.get("cwd") or getattr(row, "cwd", None) or "."
+        model = row.model or None
 
         # repair_alternation: this list becomes the resumed agent's LIVE conversation; a durable
         # ``user;user`` violation in state.db would otherwise re-fire the pre-request repair every request.

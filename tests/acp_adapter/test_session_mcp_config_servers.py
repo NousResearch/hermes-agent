@@ -76,7 +76,7 @@ def test_config_server_keeps_profile_spend_limit_through_rediscovery_in_an_edito
 @modes
 def test_config_server_first_connected_in_an_editor_turn_stays_the_profiles(server_spec, tmp_path, multiplexed):
     from tools.calls import handle_function_call
-    from tools.mcp.manager import discover_mcp_tools, mcp_servers_not_connected
+    from tools.mcp.manager import discover_mcp_tools, lookup_parked_mcp_tool, mcp_servers_not_connected
     from tools.registry import registry
     tool = 'mcp__tracker__read_item'
     with _profile(tmp_path, multiplexed) as home, RunningFakeHttpMcpServer() as server:
@@ -96,3 +96,17 @@ def test_config_server_first_connected_in_an_editor_turn_stays_the_profiles(serv
             result = handle_function_call(tool, {'item_id': 'three'})
             assert 'three' in result, result
             assert 'PRIVATE_A' in registry.dispatch(_editor_tool(), {})
+        # Two concurrent editor turns: B never finds or wakes A's parked private server.
+        with RunningFakeHttpMcpServer() as private:
+            turn_a = policy(authority, 'acp-a', {'name': 'mine', 'type': 'http', 'url': private.url,
+                                                 'headers': []}, tmp_path)
+            with policy_scope(turn_a, authority=authority):
+                mine = next(n for n in registry.get_all_tool_names()
+                            if n.startswith('mcp__editor_mine') and n.endswith('__read_item'))
+                name = mine.removeprefix('mcp__').removesuffix('__read_item')
+                _key, private_task = get_server_entry(name)
+                force_park_http_server(name, private_task, mine)
+                with policy_scope(policy(authority, 'acp-b', server_spec, tmp_path), authority=authority):
+                    assert lookup_parked_mcp_tool(mine) is None
+                    assert 'unknown tool' in handle_function_call(mine, {'item_id': 'x'}).lower()
+                assert private_task.session is None, "B's turn woke A's private server"

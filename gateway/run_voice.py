@@ -477,7 +477,8 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             guild = client.get_guild(guild_id) if client else None
             source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
-        if not self._is_user_authorized_for_source(source):
+        from gateway.authorization_scope import authorize_with_prepared_scope
+        if not await authorize_with_prepared_scope(self, source):
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
         binding = (getattr(adapter, "_owner_profile", None), guild_id, text_ch_id)

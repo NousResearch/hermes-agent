@@ -10,15 +10,20 @@ pointed at the bound entry.
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import httpx
 import pytest
 
 from agent import anthropic_adapter, anthropic_credentials
-from agent.credential_pool import CredentialPool, PooledCredential, load_pool
+from agent.credential_pool import STATUS_DEAD, CredentialPool, PooledCredential, load_pool
+from agent.credential_pool_bound_refresh import refresh_bound_entry
+from agent.runtime_scope import bind_profile_scope
+from hermes_cli.auth import _auth_store_lock, read_credential_pool, write_credential_pool
 from run_agent import AIAgent
 
 
@@ -206,7 +211,6 @@ def test_borrowed_claude_code_entry_follows_its_own_file(pool, no_refresh_post, 
 def test_bound_claude_code_respects_peer_changes(tmp_path, monkeypatch, no_refresh_post, change):
     from types import SimpleNamespace
 
-    from agent.credential_pool_bound_refresh import refresh_bound_entry
     from hermes_cli.auth_commands import auth_remove_command
 
     def login(token, refresh, expires_in):
@@ -295,8 +299,6 @@ def test_benched_bound_entry_is_neither_renewed_nor_revived(pool, monkeypatch):
 
 
 def test_peer_cooldown_does_not_downgrade_dead_bound_row(pool, no_refresh_post):
-    from agent.credential_pool_bound_refresh import refresh_bound_entry
-
     entry = next(e for e in pool.entries() if e.id == "second")
     pool._replace_entry(entry, replace(entry, last_status="dead", last_status_at=time.time() - 60))
     peer = load_pool("anthropic")
@@ -307,8 +309,6 @@ def test_peer_cooldown_does_not_downgrade_dead_bound_row(pool, no_refresh_post):
 
 @pytest.mark.parametrize("case", ["extend", "delayedDead", "undatedDead", "undatedBench", "equalExtension"])
 def test_bound_row_honours_stored_bench(pool, no_refresh_post, case):
-    from agent.credential_pool_bound_refresh import refresh_bound_entry
-
     entry = next(e for e in pool.entries() if e.id == "second")
     entry = pool._adopt(entry, expires_at_ms=1)
     peer = load_pool("anthropic")
@@ -333,8 +333,6 @@ def test_bound_row_honours_stored_bench(pool, no_refresh_post, case):
 
 
 def test_bound_row_does_not_inherit_the_previous_pairs_bench(pool, no_refresh_post):
-    from agent.credential_pool_bound_refresh import refresh_bound_entry
-
     entry = next(e for e in pool.entries() if e.id == "second")
     newer = replace(entry, access_token=RENEWED, refresh_token="fake-next")
     pool._replace_entry(entry, newer)
@@ -372,3 +370,186 @@ def test_bound_row_removed_by_another_process_is_not_renewed_or_resurrected(pool
     assert [row["id"] for row in store["credential_pool"]["anthropic"]] == ["first"]
     assert "second" not in [e.id for e in pool.entries()]
     agent._anthropic_client.close()
+
+
+def _use_previous_refresh_signature(pool, monkeypatch):
+    """A pool held across an update still has v1.0.4's method, without the recheck callback."""
+    refresh = pool._refresh_entry
+
+    def previous(entry, *, force, failed_key=None, allow_post=True):
+        return refresh(entry, force=force, failed_key=failed_key, allow_post=allow_post)
+
+    monkeypatch.setattr(pool, "_refresh_entry", previous)
+
+
+@pytest.mark.parametrize("previous", [False, True], ids=["current", "previous"])
+@pytest.mark.parametrize("source", ["claude_code", "manual:hermes_pkce"])
+@pytest.mark.parametrize("change", ["remove", "bench", "rotate_bench", "rotate", "unchanged"])
+def test_bound_renewal_observes_peer_commit_while_waiting(tmp_path, monkeypatch, source, change, previous):
+    """The peer owns the store lock until renewal has passed its unlocked read."""
+    def login(access, refresh, expiry):
+        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": access, "refreshToken": refresh, "expiresAt": expiry,
+        }}), encoding="utf-8")
+
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "config.yaml").write_text("model:\n  provider: anthropic\n", encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    due = int(time.time() * 1000) - 1
+    fresh = due + 3600000
+    if source == "claude_code":
+        login(BOUND, "fake-refresh-seat", due)
+    else:
+        write_credential_pool("anthropic", [_entry("seat", BOUND, 0, expires_at_ms=due).to_dict()])
+    live = load_pool("anthropic")
+    row, = live.entries()
+    assert row.source == source
+    if previous:
+        _use_previous_refresh_signature(live, monkeypatch)
+    post = Mock(return_value={"access_token": RENEWED, "refresh_token": "fake-next", "expires_at_ms": fresh})
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
+    waiting = Event()
+    # For a file-only rotation, wait for the inner lock: a read just before taking it is stale too.
+    file_only = source == "claude_code" and change == "rotate"
+    lock_name = "_claude_code_credentials_lock" if file_only else "_enter_store_locks"
+    enter = getattr(live, lock_name)
+
+    def signal_then_enter(*args):
+        waiting.set()
+        return enter(*args)
+
+    monkeypatch.setattr(live, lock_name, signal_then_enter)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with _auth_store_lock(target_path=tmp_path / ".credentials.json" if file_only else None):
+            pending = worker.submit(refresh_bound_entry, live, row.id)
+            pending.add_done_callback(lambda _: waiting.set())
+            assert waiting.wait(5)
+            if pending.done():
+                pending.result()
+                pytest.fail("renewal finished before taking the lock")
+            if change.startswith("rotate") and source == "claude_code":
+                # A bearer-only change exposes a late read: the old method skips POST only on a new grant.
+                login(OTHER, "fake-refresh-seat" if previous and file_only else "fake-peer", fresh)
+            if not file_only:
+                peer = load_pool("anthropic")
+                if change.startswith("rotate") and source != "claude_code":
+                    peer._adopt(peer.entries()[0], access_token=OTHER, refresh_token="fake-peer", expires_at_ms=fresh)
+                if change == "remove":
+                    peer.remove_index(1)
+                elif change.endswith("bench"):
+                    peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
+        result = pending.result(timeout=10)
+
+    if change == "unchanged":
+        post.assert_called_once_with("fake-refresh-seat", use_json=source != "claude_code")
+        assert result.access_token == RENEWED
+        return
+    post.assert_not_called()
+    if change == "rotate":
+        assert result.access_token == OTHER
+    else:
+        assert result is None
+        if change == "remove":
+            assert not live.entries()
+        else:
+            assert read_credential_pool("anthropic")[0]["last_status"] == "exhausted"
+
+
+@pytest.mark.parametrize("borrowed", [False, True], ids=["owner", "borrower"])
+@pytest.mark.parametrize("due", [False, True], ids=["fresh", "due"])
+@pytest.mark.parametrize("change", [
+    "removed", "removed_after", "retained", "benched", "dead", "benched_previous", "benched_other"])
+def test_bound_login_save_respects_concurrent_removal(tmp_path, monkeypatch, borrowed, due, change):
+    root = Path(os.environ["HERMES_HOME"])
+    config = "model:\n  provider: anthropic\n"
+    (root / "config.yaml").write_text(config, encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    fresh = int((time.time() + 3600) * 1000)
+    THIRD = "sk-ant-oat01-third-login-test-only"
+
+    def login(token, grant, expiry):
+        (tmp_path / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+            "accessToken": token, "refreshToken": grant, "expiresAt": expiry,
+        }}), encoding="utf-8")
+
+    login(CLI, "fake-first", fresh)
+    peer = load_pool("anthropic")
+    home = root / "profiles" / "child" if borrowed else root
+    if borrowed:
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(config, encoding="utf-8")
+    with bind_profile_scope(home):
+        live = load_pool("anthropic")
+    row, = live.entries()
+    assert row.access_token == CLI and row.id == peer.entries()[0].id
+    assert (row.id in live._borrowed_root_ids) == borrowed
+    login(OTHER, "fake-second", 1 if due else fresh)
+    post = Mock(return_value={"access_token": RENEWED, "refresh_token": "fake-next", "expires_at_ms": fresh})
+    monkeypatch.setattr(anthropic_credentials, "refresh_anthropic_oauth_pure", post)
+    saving, saved_other = Event(), Event()
+    persist = live._persist
+
+    def signal_then_save(**kwargs):
+        saving.set()
+        saved = persist(**kwargs)
+        if change == "removed_after" and not saved_other.is_set():  # the save went through, then a removal
+            saved_other.set()
+            with bind_profile_scope(root):
+                assert peer.remove_index(1).id == row.id
+        if change == "benched_other" and not saved_other.is_set():  # a later login, benched before the re-read
+            saved_other.set()
+            login(THIRD, "fake-third", fresh)
+            third = peer._sync_anthropic_entry_from_credentials_file(peer.entries()[0])
+            peer._mark_exhausted(third, 429, {"reset_at": time.time() + 7200})
+            login(OTHER, "fake-second", 1 if due else fresh)
+        return saved
+
+    def renew():
+        with bind_profile_scope(home):
+            return refresh_bound_entry(live, row.id)
+
+    monkeypatch.setattr(live, "_persist", signal_then_save)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        with _auth_store_lock():
+            pending = worker.submit(renew)
+            assert saving.wait(5)
+            if change == "removed":
+                assert peer.remove_index(1).id == row.id
+            elif change == "benched_previous":  # a different login's cooldown is not the new login's
+                peer._mark_exhausted(peer.entries()[0], 429, {"reset_at": time.time() + 7200})
+            elif change in ("benched", "dead"):  # the owner adopts the new login, then benches it
+                adopted = peer._sync_anthropic_entry_from_credentials_file(peer.entries()[0])
+                if change == "benched":
+                    peer._mark_exhausted(adopted, 429, {"reset_at": time.time() + 7200})
+                else:
+                    peer._adopt(adopted, last_status=STATUS_DEAD, last_status_at=time.time())
+        result = pending.result(timeout=10)
+
+    if change in ("removed", "removed_after"):
+        post.assert_not_called()
+        assert result is None
+        assert not live.entries()
+        assert not read_credential_pool("anthropic")
+    elif change in ("benched", "dead"):
+        post.assert_not_called()
+        assert result is None
+        assert read_credential_pool("anthropic")[0]["last_status"] == ("exhausted" if change == "benched" else "dead")
+    elif change == "benched_other":
+        assert result is None or result.access_token != THIRD
+        if borrowed:  # the saved bench names another login, so the new one still serves
+            assert result.access_token == (RENEWED if due else OTHER)
+            assert post.call_count == int(due)
+    elif due:
+        post.assert_called_once_with("fake-second", use_json=False)
+        assert result.access_token == RENEWED
+    else:
+        post.assert_not_called()
+        assert result.access_token == OTHER
+
+
+def test_bound_previous_pool_respects_post_cap(pool, monkeypatch, no_refresh_post):
+    row = next(e for e in pool.entries() if e.id == "second")
+    pool._adopt(row, expires_at_ms=1)
+    _use_previous_refresh_signature(pool, monkeypatch)
+    assert refresh_bound_entry(pool, row.id, allow_post=False) is None
+    no_refresh_post.assert_not_called()

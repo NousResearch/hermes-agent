@@ -15,7 +15,9 @@ from tests.waiting import async_wait_until
      ('picked', 'high')),
     ([('model', {'model': 'picked', 'reasoning': 'low'}), ('reasoning', {'effort': 'high'})], ('picked', 'high')),
     ([('reasoning', {'effort': 'high'}), ('model', {'model': 'picked', 'reasoning': 'low'})], ('picked', 'low')),
-], ids=['level-model-level', 'model-with-level-then-level', 'level-then-model-with-level'])
+    ([('model', {'model': 'gpt-6.3-astra'}), ('reasoning', {'effort': 'persistent'})],
+     ('gpt-6.3-astra', 'persistent')),
+], ids=['level-model-level', 'model-with-level-then-level', 'level-then-model-with-level', 'persistent-on-target'])
 async def test_levels_picked_during_a_running_turn_apply_to_the_next_turn_in_pick_order(
         tmp_path, monkeypatch, picks, expected):
     from gateway.session_contract import Submission
@@ -33,6 +35,13 @@ async def test_levels_picked_during_a_running_turn_apply_to_the_next_turn_in_pic
         return 'ok'
     store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
     state.update(authority=authority, ref=ref)
+    if expected[1] == 'persistent':
+        from hermes_cli import model_switch
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **kw: model_switch.ModelSwitchResult(
+            success=True, new_model=kw['raw_input'], target_provider='openai-api',
+            api_mode='codex_responses', base_url='https://api.openai.com/v1'))
+        authority.runner._resolve_session_agent_runtime = lambda **kw: (
+            _running_model(authority, ref), {'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1'})
     authority.runner._set_session_reasoning_override = lambda *a: None
     try:
         await authority.submit(owner.actor, Submission('running', ref, {'text': 'RUNNING'}, 'queue'))

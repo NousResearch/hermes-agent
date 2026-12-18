@@ -1,11 +1,13 @@
 """Request-bound provider routing around unchanged stock Skills handlers."""
 import asyncio
 import json
+import re
 import threading
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from agent.runtime_scope import bind_profile_scope
@@ -59,7 +61,7 @@ def _invoke(service, function, *args):
 
 
 async def _run(service, function, *args):
-    return await asyncio.to_thread(_invoke, service, function, *args)
+    return await run_in_threadpool(_invoke, service, function, *args)
 
 
 def _fields(body, required, optional=()):
@@ -101,6 +103,15 @@ def _search(service, params):
     results, counts, errors, timed_out, cursor = [], {}, [], [], None
     for entry in entries:
         try:
+            state = call(entry, 'availability', {})['state']
+            if state != 'ready':
+                if source == 'all':
+                    continue
+                if state == 'hidden':
+                    raise CatalogError('not_found', 'Catalog source is not available.')
+                if state == 'sign_in_required':
+                    raise CatalogError('sign_in_required', 'Sign in to search this catalog.')
+                raise CatalogError('provider_unavailable', 'Catalog source is unavailable.')
             page = call(entry, 'search', dict(query=params.get('q', ''), limit=limit,
                         cursor=params.get('cursor') if source != 'all' else None))
             results.extend(page['items'])
@@ -119,6 +130,16 @@ def _search_source(source):
     return source == 'all' or source.startswith('plugin.')
 
 
+def _provider_reference(value):
+    # Dotted names and repo paths are stock. Reserve the item separator or a
+    # source digest even on malformed references. Trim only for classification:
+    # stock require() strips whitespace, reviewed identities must stay exact.
+    if type(value) is not str:
+        return False
+    text = value.lstrip()
+    return text.startswith('plugin.') and (':' in text or re.match(r'plugin\.[0-9a-fA-F]{64}', text) is not None)
+
+
 async def delegate(request, stock):
     if not request.url.path.startswith('/api/skills/hub/'):
         return await stock(request)
@@ -132,19 +153,23 @@ async def delegate(request, stock):
     except (ValueError, UnicodeError):
         return await stock(request)
     identifier = body.get('identifier') if type(body) is dict else None
-    if route == 'uninstall' and type(body) is dict and type(body.get('name')) is str and body['name'].startswith('plugin.'):
+    if route == 'uninstall' and type(body) is dict and _provider_reference(body.get('name')):
         identifier = body['identifier'] = body['name']
-    provider = type(identifier) is str and identifier.startswith('plugin.')
+    provider = _provider_reference(identifier)
     extension = route in ('review', 'confirm')
     selected = body.get('profile') if type(body) is dict else None
     if provider or extension:
         _admit(raw, selected, query)
+        if provider and isinstance(identifier, str) and identifier != identifier.strip():
+            raise CatalogError('invalid_identifier', 'Invalid catalog identifier.')
+    elif selected is not None and type(selected) is not str:
+        return await stock(request)  # let the request model report the invalid profile
     service = await asyncio.to_thread(_lookup, selected or query.get('profile'))
     if provider or extension:
         return await _action(request, stock, service, body, identifier, route, selected)
     if query.get('source', '').startswith('plugin.'):
-        service.resolve(query['source'] + ':lookup')
-    if not service.entries():
+        await _run(service, service.resolve, query['source'] + ':lookup')
+    if not await _run(service, service.entries):
         return await stock(request)
     if route == 'search' and _search_source(query.get('source', 'all')):
         if query.get('source', '').startswith('plugin.'):
@@ -191,10 +216,10 @@ async def missing_extension(request: Request):
 
 
 async def _action(request, stock, service, body, identifier, route, selected):
-    if not service.entries():
+    if not await _run(service, service.entries):
         if route in ('review', 'confirm') and not (type(identifier) is str and identifier.startswith('plugin.')):
             return await stock(request)
-        service.resolve(identifier)
+        await _run(service, service.resolve, identifier)
     if request.method == 'POST':
         destructive_profile(selected or request.query_params.get('profile'), 'Skill catalog action')
     if route == 'preview':
@@ -206,7 +231,7 @@ async def _action(request, stock, service, body, identifier, route, selected):
     if route in ('confirm', 'install', 'update', 'uninstall'):
         action = body.get('action') if route == 'confirm' else route
         _fields(body, ('identifier',), ('profile', 'action', 'review_token', 'acknowledgements', 'name'))
-        service.resolve(identifier)
+        await _run(service, service.resolve, identifier)
         if 'review_token' not in body:
             raise CatalogError('review_required', 'Review this action before confirming.')
         return JSONResponse(await _run(service, service.confirm, identifier, action,

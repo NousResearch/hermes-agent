@@ -26,7 +26,7 @@ class CorrectionModel(BaseHTTPRequestHandler):
         text = next((m['content'] for m in reversed(messages) if m['role'] == 'user'), '')
         message = {'role': 'assistant', 'content': 'CONTROL_ACK'}
         finish = 'stop'
-        if text in {'BLOCK_STEER', 'BLOCK_REDIRECT'}:
+        if isinstance(text, str) and text in {'BLOCK_STEER', 'BLOCK_REDIRECT'}:
             self.server.blocked.set()
             self.server.release.wait(30)
             if text == 'BLOCK_STEER':

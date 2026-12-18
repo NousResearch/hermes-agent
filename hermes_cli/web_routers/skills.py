@@ -405,7 +405,7 @@ async def get_skills(profile: Optional[str] = None):
         with _config_profile_scope(profile):
             return extend_installed_rows(skills)
 
-    return await asyncio.to_thread(_run)
+    return await run_in_threadpool(_run)
 
 
 def _locked_index() -> tuple[set, dict]:

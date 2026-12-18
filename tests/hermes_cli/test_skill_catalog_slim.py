@@ -369,6 +369,84 @@ def test_provider_name_uninstall_alias_never_spawns_stock(client, catalog, monke
     assert result.json()['error']['code'] == 'review_required'
 
 
+@pytest.mark.parametrize(('route', 'field'), [('install', 'identifier'), ('uninstall', 'name')])
+def test_provider_body_profile_and_size_never_fall_through_to_stock(client, monkeypatch, route, field):
+    from hermes_cli import profiles
+    from hermes_cli.web_routers import skills
+    home = get_hermes_home()
+    other = home / 'profiles/other'
+    monkeypatch.setattr(profiles, '_get_profiles_root', lambda: home / 'profiles')
+    make_plugin(other, isolation='in_process')
+    spawned = []
+    monkeypatch.setattr(skills, 'spawn_profile_action', lambda profile, argv, *a, **kw: spawned.append((profile, argv)) or {})
+    url = '/api/skills/hub/' + route
+    headers = {'content-type': 'application/json'}
+
+    def send(value, size=0, suffix=''):
+        raw = json.dumps({field: value, 'profile': 'other'}).encode()
+        return client.post(url + suffix, content=raw.ljust(size), headers=headers)
+
+    cap = 256 * 1024
+    identifier = plan()['identifier']
+    assert send(identifier, cap).status_code == 409
+    assert send(identifier, cap + 1).status_code == 413
+    assert send(identifier, cap + 1, '?profile=current').status_code == 413
+    assert send(identifier, suffix='?profile=current').status_code == 400
+    # Stock strips outer whitespace before spawning. Even a malformed provider reference is reserved.
+    assert send('  ' + identifier, cap + 1).status_code == 413
+    assert send('  ' + identifier).status_code == 400
+    assert not spawned
+    assert send('  local', cap + 1).status_code == 200
+    assert spawned == [('other', ['skills', route, 'local', '--yes'])]
+
+
+@pytest.mark.parametrize('route', ['preview', 'scan'])
+def test_whitespace_provider_reference_never_reaches_stock_lookup(client, monkeypatch, route):
+    from hermes_cli.web_routers import skills
+    lookups = []
+    monkeypatch.setattr(skills, '_resolve_hub_skill', lambda *args: lookups.append(args) or (None, None, None))
+    response = client.get('/api/skills/hub/' + route, params={'identifier': '\t' + plan()['identifier']})
+    assert not lookups
+    assert response.status_code == 400
+
+
+def test_invalid_stock_profile_keeps_validation_response(client):
+    response = client.post('/api/skills/hub/install', json={'profile': ['other'], 'identifier': 'local'})
+    assert response.status_code == 422
+    assert response.json()['detail'][0]['loc'] == ['body', 'profile']
+
+
+@pytest.mark.parametrize('targeted', [False, True])
+@pytest.mark.parametrize('state', ['hidden', 'sign_in_required', 'unavailable', 'ready'])
+def test_search_only_sends_query_to_ready_provider(client, catalog, monkeypatch, targeted, state):
+    from hermes_cli.skill_catalog.registry import snapshot
+    entry, = snapshot()
+    queries = []
+
+    def availability(self, request):
+        return {'ok': True, 'data': {'state': state, 'message': ''}}
+
+    def search(self, request):
+        queries.append(request['query'])
+        return {'ok': True, 'data': {'items': [], 'next_cursor': None}}
+
+    monkeypatch.setattr(type(entry.provider), 'availability', availability)
+    monkeypatch.setattr(type(entry.provider), 'search', search)
+    params = {'source': entry.source_id if targeted else 'all', 'q': 'handoff'}
+    response = client.get('/api/skills/hub/search', params=params)
+    assert queries == (['handoff'] if state == 'ready' else [])
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (entry.source_id in result['source_counts']) == (state == 'ready')
+    if targeted and state != 'ready':
+        error, = result['provider_errors']
+        assert error['source'] == entry.source_id
+        assert error['code'] == {'hidden': 'not_found', 'unavailable': 'provider_unavailable',
+                                 'sign_in_required': 'sign_in_required'}[state]
+    elif state == 'hidden':
+        assert entry.source_id not in response.text
+
+
 def test_read_host_timeout_is_source_scoped(catalog, monkeypatch):
     from hermes_cli.skill_catalog.registry import snapshot
     from hermes_cli.skill_catalog.service import Service
@@ -454,6 +532,156 @@ def test_failing_provider_leaves_the_profile_usable(client, catalog):
     sources = client.get('/api/skills/hub/sources')
     assert sources.status_code == 200, sources.text
     assert 'secret-exception-do-not-leak' not in sources.text
+
+
+def test_catalog_consent_reads_stay_off_the_asgi_loop(client, catalog, monkeypatch):
+    import asyncio
+    from hermes_cli.skill_catalog import registry
+    reads = []
+    original = registry.load_config_readonly
+
+    def read():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            reads.append('worker')
+        else:
+            reads.append('loop')
+        return original()
+
+    monkeypatch.setattr(registry, 'load_config_readonly', read)
+    identifier = plan()['identifier']
+    assert client.get('/api/skills/hub/search', params={'source': identifier.split(':')[0], 'q': 'x'}).status_code == 200
+    assert client.post('/api/skills/hub/install', json={'identifier': identifier}).status_code == 409
+    assert reads and 'loop' not in reads
+
+
+def test_stalled_catalog_calls_leave_dashboard_and_stock_usable(client, monkeypatch):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    import httpx
+    from hermes_cli import plugins
+    from hermes_cli.skill_catalog.registry import snapshot
+    from hermes_cli.web_routers import skills
+
+    home = get_hermes_home()
+    make_plugin(home, isolation='in_process')
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    monkeypatch.setattr(skills, '_resolve_hub_skill', lambda *_: (None, None, None))
+    manager.discover_and_load()
+    release = threading.Event()
+    started = []
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        entered = asyncio.Queue()
+        entry, = snapshot()
+        original = entry.provider.installed
+
+        def stalled(request):
+            started.append(request['context']['request_id'])
+            loop.call_soon_threadsafe(entered.put_nowait, True)
+            if not release.wait(30):
+                raise TimeoutError
+            return original(request)
+
+        monkeypatch.setattr(entry.provider, 'installed', stalled)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app),
+                                     base_url='http://testserver', headers=client.headers) as http:
+            pending = []
+            try:
+                for path in ['/api/skills', '/api/skills/hub/sources'] * 2:
+                    pending.append(asyncio.create_task(http.get(path)))
+                    await asyncio.wait_for(entered.get(), 5)
+                    # Even with a single default worker, ordinary dashboard work can progress.
+                    assert await asyncio.wait_for(asyncio.to_thread(lambda: True), 5)
+                stock = await asyncio.wait_for(http.get('/api/skills/hub/preview?identifier=local'), 5)
+                assert stock.status_code == 404
+                listing = await asyncio.wait_for(http.get('/api/skills'), 5)
+                assert any(row['name'] == 'unrelated' for row in listing.json())
+                busy = await asyncio.wait_for(http.post('/api/skills/hub/review', json={
+                    'identifier': plan()['identifier'], 'action': 'install'}), 5)
+                assert busy.status_code == 429 and busy.json()['error']['code'] == 'busy'
+                assert len(started) == 4
+            finally:
+                release.set()
+                await asyncio.gather(*pending)
+            assert all(task.result().status_code == 200 for task in pending)
+            assert (await http.get('/api/skills')).status_code == 200
+            assert len(started) == 5
+
+    try:
+        assert create('unrelated')['success']
+        asyncio.run(exercise())
+    finally:
+        manager.unload()
+
+
+def test_hosted_catalog_capacity_survives_response_timeout(client, monkeypatch):
+    from hermes_cli import plugin_host, plugins
+    from hermes_cli.skill_catalog import registry, service
+    from tests.waiting import wait_until
+
+    home = get_hermes_home()
+    directory = make_plugin(home)
+    with (directory / '__init__.py').open('a') as plugin:
+        plugin.write('''
+from tests.waiting import async_wait_until
+class HeldCatalog(Catalog):
+    def installed(self, request):
+        return self._hold(request)
+    async def _hold(self, request):
+        home = get_hermes_home()
+        marker = home / ('active-' + request['context']['request_id'])
+        marker.touch()
+        try:
+            await async_wait_until((home / 'release').exists, timeout=30)
+            return super().installed(request)
+        finally:
+            marker.unlink()
+    def confirm(self, request):
+        (get_hermes_home() / 'dispatched').touch()
+        raise RuntimeError('lost after dispatch')
+def register(ctx):
+    ctx.register_skill_catalog(HeldCatalog())
+''')
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    manager.discover_and_load()
+    try:
+        entry, = registry.snapshot()
+        assert plugin_host.is_hosted_object(entry.provider)
+        assert create('unrelated')['success']
+        review = dict(identifier=plan()['identifier'], action='install')
+        approved = client.post('/api/skills/hub/review', json=review)
+        confirm = dict(review, review_token=approved.json()['review_token'], acknowledgements=[])
+        monkeypatch.setitem(service._BUDGETS, 'installed', 0.4)
+        for count in range(1, 5):
+            assert client.get('/api/skills').status_code == 200
+            wait_until(lambda: len(list(home.glob('active-*'))) == count)
+
+        start = time.monotonic()
+        listing = client.get('/api/skills')
+        assert any(row['name'] == 'unrelated' for row in listing.json())
+        assert len(list(home.glob('active-*'))) == 4
+        for route, body in [('review', review), ('confirm', confirm)]:
+            response = client.post('/api/skills/hub/' + route, json=body)
+            assert response.status_code == 429 and response.json()['error']['code'] == 'busy'
+        assert time.monotonic() - start < 5
+        assert not (home / 'dispatched').exists()
+
+        (home / 'release').touch()
+        wait_until(lambda: not list(home.glob('active-*')))
+        for _ in range(4):
+            response = client.post('/api/skills/hub/confirm', json=confirm)
+            assert response.status_code == 202 and response.json()['error']['code'] == 'outcome_unknown'
+        assert (home / 'dispatched').exists()
+        assert client.post('/api/skills/hub/review', json=review).status_code == 200
+    finally:
+        (home / 'release').touch()
+        manager.unload()
 
 
 def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):

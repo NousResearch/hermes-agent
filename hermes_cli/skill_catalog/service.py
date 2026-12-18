@@ -1,5 +1,6 @@
 """Request-owned catalog dispatch. No workers, projections or mutation authority."""
 import hashlib
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -8,9 +9,10 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.validation import CatalogError, _reference, validate_request, validate_result
 
-# Seconds one provider call may take, queueing included: a catalog page sends several routes at once and
-# their provider calls can run one after another. Reads ride the stock catalog responses, so a read
-# budget is also the longest a slow provider can delay them.
+# Cooperative seconds per call. A plugin that ignores the deadline can hold its request
+# thread indefinitely. Limit actual calls across profiles, not cancellable HTTP waiters,
+# and leave room in Starlette's pool for other routes. Never queue behind a stuck call.
+_calls = threading.BoundedSemaphore(4)
 _BUDGETS = dict(availability=10, installed=10, search=15, inspect=20, check=20, review=60, confirm=60)
 
 
@@ -27,6 +29,8 @@ def call(entry, method, payload, *, deadline=None):
         request['context'] = dict(profile_key=hashlib.sha256(entry.scope.encode()).hexdigest(),
             plugin_key=entry.plugin_key, request_id=uuid.uuid4().hex,
             deadline_ms=int((time.time() + end - time.monotonic()) * 1000))
+        if not _calls.acquire(blocking=False):
+            raise CatalogError('busy', 'Catalog providers are busy. Try again later.')
         try:
             result = getattr(entry.provider, method)(request)
         except TimeoutError:
@@ -36,6 +40,8 @@ def call(entry, method, payload, *, deadline=None):
             code = 'outcome_unknown' if method == 'confirm' else 'provider_error'
             raise CatalogError(code, 'Catalog operation outcome is unknown.' if method == 'confirm'
                                else 'Catalog provider failed.') from None
+        finally:
+            _calls.release()
         if time.monotonic() >= end or not authorized():
             if method == 'confirm':
                 raise CatalogError('outcome_unknown', 'Catalog operation outcome is unknown. Review again to resume.')

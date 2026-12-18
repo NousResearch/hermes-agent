@@ -6,7 +6,7 @@ description: "Expose a plugin catalog in Skills with provider-owned consent and 
 
 # Plugin-served skill catalogs
 
-:::caution Experimental
+:::caution[Experimental]
 `ctx.register_skill_catalog` and `SkillCatalogProvider` are experimental, including their wire fields. Registration can return `None`. Both in-process plugins and `plugins.isolation: host` are supported.
 :::
 
@@ -28,7 +28,9 @@ Each method receives one plain JSON request and returns `{"ok": true, "data": ..
 
 Core supplies `context.profile_key`, `plugin_key`, `request_id`, `deadline_ms`. Callers cannot select another home or supply authority. Sources are `plugin.<sha256(exact-plugin-key)>.<catalog-name>`, and identifiers append `:<item-id>`. Core stamps source/provider identity and community trust on discovery rows.
 
-Calls run synchronously in the request's ordinary off-loop thread, without catalog workers or queues. Budgets are 3s for availability/installed, 5s search, 15s inspect/check and 60s review/confirm. In-process providers must honor the deadline cooperatively. Host isolation bounds response waits, not arbitrary blocking transport writes or plugin execution. No hard cancellation is promised.
+Calls run synchronously in Starlette's request threads, outside the event loop and its default executor. At most four catalog calls run at once across all profiles in a process. Further calls fail with `busy` before dispatch. Aggregate routes keep stock results; an unavailable inventory contributes no actions. A stalled provider can hold an admitted request and its slot until it returns, even if the client disconnects.
+
+The per-call budgets are 10 seconds for `availability` and `installed`, 15 for `search`, 20 for `inspect` and `check`, and 60 for `review` and `confirm`. In-process providers must honor the deadline cooperatively. Host isolation bounds response waits, not arbitrary blocking transport writes or plugin execution. No hard cancellation is promised.
 
 ## Reviews and outcomes
 
@@ -41,7 +43,7 @@ Outcomes retain `operation_id,identifier,action,state,outcome,managed_state,mess
 ## HTTP composition
 
 - `/api/skills/hub/official` optionally adds `provider_sources`; `/sources` adds descriptors and installed identity mapping.
-- `/hub/search` accepts a provider `source` and opaque cursor. All-source search merges bounded first pages with public results, without a core pagination cache.
+- `/hub/search` accepts a provider `source` and opaque cursor. Only providers that report `ready` receive the query. All-source search skips non-ready providers and merges bounded first pages with public results, without a core pagination cache.
 - `/hub/preview`, `/hub/review` and `/hub/confirm` route provider identifiers directly. Existing install/update/uninstall aliases require reviewed confirmation.
 - `/hub/updates` adds update candidates and source-scoped `provider_errors`, including unsupported checks. Update all does not apply provider updates.
 - `/api/skills` joins provider records by installed path and exposes provider provenance, versions, revision and actions. Failed inventory does not make the entire local list unavailable.

@@ -2102,6 +2102,12 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _normalize_job_updates(job, updates)
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
+        # Pausing supersedes a run-now that has not yet been claimed. Restore its
+        # displaced schedule under the same jobs lock so a concurrent trigger or
+        # claim cannot leave stale manual intent to fire after a later resume.
+        if updates.get("state") == "paused" and updates.get("enabled") is False and extra_fire.queued(job):
+            updated["next_run_at"] = job.get(extra_fire.RESTORE_KEY)
+            extra_fire.clear(updated)
         _reject_terminal_activation(job, updated, job_id)
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
@@ -2783,6 +2789,17 @@ def claim_job_for_fire(
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
         # Claimed: the occurrence is now owned by a run (its ledger row + fire claim carry it).
         job.pop("pending_slot", None)
+        if not manual_fire and job.get("manual_run_at") is not None:
+            # Stale run-now residue: the claim decided by marker equality that this scheduled
+            # fire is NOT the queued manual fire, so the markers describe a fire that was
+            # consumed or lost — a crash between a claimed manual run and mark_job_run, or an
+            # edit/resume that re-armed the schedule while a run-now was queued. The scheduler's
+            # prompt injection replays manual_run_prompt onto any fire that finds it, so consume
+            # the residue in this save instead of injecting the stale prompt into this fire.
+            logger.info(
+                "Job '%s': scheduled claim consumed stale run-now markers (from manual fire %s)",
+                job.get("name", job_id), job.get("manual_run_at"))
+            extra_fire.clear(job)
         if slot := extra_fire.pending_slot(job, now, manual_fire):
             extra_fire.stamp_claim(job, slot)  # off-schedule: the pending occurrence stays
         elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:

@@ -4517,6 +4517,14 @@ export const esOverrides = {
       branchInFolder: (branch, folder) => `${branch}, activa en ${folder}`,
       sessionBranches: count => (count === 1 ? '1 rama' : `${count} ramas`),
       sessionBranchesTitle: 'Ramas en las que trabaja este chat',
+      prStackPosition: (position, total, more) => `Pila ${position}/${total}${more ? '+' : ''}`,
+      prStackTitle: 'Pila de pull requests',
+      prStackBase: branch => `Apunta a ${branch}`,
+      prStackThis: 'Esta rama',
+      prStackAmbiguous: branch => `Varios pull requests usan ${branch}; sin vincular`,
+      prStackChildren: 'También construidos sobre este',
+      prStackTruncated: 'La pila continúa más allá de lo mostrado',
+      prStackPartial: 'Parte de la pila no se pudo leer ahora; se muestra lo que se leyó',
       mainLane: 'Este chat',
       worktrees: 'Worktrees'
     }

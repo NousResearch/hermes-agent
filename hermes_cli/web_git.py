@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,7 +39,7 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
 _TRUNK_BRANCHES = ("main", "master")
 
 
-def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.CompletedProcess | None:
+def _run(argv: list[str], cwd: str, timeout: float, env: dict) -> subprocess.CompletedProcess | None:
     """Non-interactive subprocess (stdin nulled, prompts disabled): a credential prompt from
     ``fetch``/``push`` could never be answered from a REST request, so fail fast and surface
     the real auth error in the toast. None when the process could not run at all, including a
@@ -504,7 +505,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None 
 # ── ship flow (gh) ───────────────────────────────────────────────────────────
 
 
-def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
+def _gh(cwd: str, args: list[str], *, timeout: float = _GH_TIMEOUT) -> tuple[bool, str, str]:
     """``(ok, stdout, stderr)`` of ``gh`` in ``cwd``. Never raises on non-zero exit —
     the caller decides what a failure means, and the real reason rides in stderr."""
     if not shutil.which("gh"):
@@ -512,15 +513,15 @@ def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
     # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
     env = noninteractive_git_env()
     env["GH_PROMPT_DISABLED"] = "1"
-    proc = _run(["gh", *args], cwd, _GH_TIMEOUT, env)
+    proc = _run(["gh", *args], cwd, timeout, env)
     if proc is None:
         return False, "", ""
     return proc.returncode == 0, proc.stdout or "", proc.stderr or ""
 
 
-def _gh_json(cwd: str, args: list[str]):
+def _gh_json(cwd: str, args: list[str], *, timeout: float = _GH_TIMEOUT):
     """Parsed JSON stdout of a successful gh call, else None."""
-    ok, out, _stderr = _gh(cwd, args)
+    ok, out, _stderr = _gh(cwd, args, timeout=timeout)
     if not ok:
         return None
     try:
@@ -545,14 +546,18 @@ def review_ship_info(cwd: str) -> dict:
 # page. Aliases carry many branches per request; 50 stays inside GitHub's node budget.
 _PR_QUERY_BRANCH_CHUNK = 50
 _PR_QUERY_BRANCH_CAP = 300
-_PR_NODE_FIELDS = "number state isDraft isCrossRepository title url headRefName"
+_PR_NODE_FIELDS = ("number state isDraft isCrossRepository title url headRefName baseRefName "
+                   "headRepository { id } baseRepository { id defaultBranchRef { name } }")
 
 
 def _pr_query(owner: str, name: str, branches: list[str], numbers: list[int]) -> str:
     fields = [
         f"b{i}: pullRequests(headRefName: {json.dumps(branch)}, first: 5, "
         f"orderBy: {{field: CREATED_AT, direction: DESC}}) "
-        f"{{ nodes {{ {_PR_NODE_FIELDS} }} }}"
+        f"{{ nodes {{ {_PR_NODE_FIELDS} }} }}\n"
+        # Open PRs targeting this branch: the branch's PR is the bottom of a stack
+        # even when it targets the trunk itself.
+        f"c{i}: pullRequests(baseRefName: {json.dumps(branch)}, states: [OPEN], first: 1) {{ totalCount }}"
         for i, branch in enumerate(branches)
     ]
     # A PR recovered from a transcript is known by number; asking directly also
@@ -562,9 +567,20 @@ def _pr_query(owner: str, name: str, branches: list[str], numbers: list[int]) ->
             + "\n".join(fields) + "\n} }")
 
 
-def _pr_payload(pr: dict) -> dict:
-    return {"branch": str(pr.get("headRefName")), "draft": bool(pr.get("isDraft")),
-            "number": int(pr.get("number") or 0), "state": str(pr.get("state") or "").lower(),
+def _repo_id(repo: dict | None) -> str:
+    return str((repo or {}).get("id") or "")
+
+
+def _pr_payload(pr: dict, children: int = 0) -> dict:
+    base = str(pr.get("baseRefName") or "")
+    trunk = str(((pr.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+    # Children only count when this PR's head is the base repo's own branch; a fork
+    # PR's head branch is not the branch our PRs target, whatever it is named.
+    own_head = bool(_repo_id(pr.get("headRepository"))) and (
+        _repo_id(pr.get("headRepository")) == _repo_id(pr.get("baseRepository")))
+    return {"base": base, "branch": str(pr.get("headRefName")), "draft": bool(pr.get("isDraft")),
+            "number": int(pr.get("number") or 0), "stackHint": bool(base and trunk and base != trunk)
+            or (own_head and children > 0), "state": str(pr.get("state") or "").lower(),
             "title": str(pr.get("title") or ""), "url": str(pr.get("url") or "")}
 
 
@@ -603,10 +619,145 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
         data = _gh_json(cwd, ["api", "graphql", "-f", f"query={_pr_query(owner, name, branch_chunk, number_chunk)}"])
         repository = ((data or {}).get("data") or {}).get("repository") or {}
         for key, field in repository.items():
-            pr = _own_pr(key, field) if field else None
+            pr = _own_pr(key, field) if field and key[0] in "bn" else None
             if pr and pr.get("headRefName"):
-                prs.append(_pr_payload(pr))
+                children = (repository.get(f"c{key[1:]}") or {}).get("totalCount") if key[0] == "b" else 0
+                prs.append(_pr_payload(pr, int(children or 0)))
     return {"ghReady": True, "prs": prs}
+
+
+# One request per hop, asked only when someone opens a stack, so a long chain is cut
+# here and reported as such rather than walked to its end.
+_PR_STACK_HOPS = 8
+# The remote route has to answer inside the Desktop's 30 s request timeout: the whole walk
+# shares this budget, each gh call gets only what is left, and a walk that runs out says so.
+_PR_STACK_BUDGET_S = 20.0
+# A parent is looked for by head ref, which fork PRs share; read a wide page before judging.
+_PR_STACK_PARENT_PAGE = 25
+_PR_STACK_CHILD_PAGE = 10
+# A walk side's cut marker when a hop could not be read at all (gh failed, rate limit, budget):
+# truthy, so the stack is still cut there, and the answer is also flagged `partial` so the
+# Desktop neither caches it as complete nor lets it replace a complete answer.
+_PR_STACK_UNREAD = "unread"
+
+
+def _stack_request(cwd: str, owner: str, name: str, field: str, deadline: float) -> dict | None:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return None
+    query = (f"query {{ repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+             f"{{ id\nhit: {field} }} }}")
+    data = _gh_json(cwd, ["api", "graphql", "-f", f"query={query}"], timeout=max(1.0, left))
+    return ((data or {}).get("data") or {}).get("repository")
+
+
+def _stack_nodes(cwd: str, owner: str, name: str, field: str,
+                 deadline: float) -> tuple[str, list[dict], bool] | None:
+    """``(base repo id, nodes, more pages unread)`` of one hop; None when the request failed or
+    the walk's budget ran out."""
+    repo = _stack_request(cwd, owner, name,
+                          f"{field} {{ nodes {{ {_PR_NODE_FIELDS} }} pageInfo {{ hasNextPage }} }}", deadline)
+    hit = (repo or {}).get("hit")
+    if not hit:
+        return None
+    nodes = [n for n in (hit.get("nodes") or []) if n]
+    return _repo_id(repo), nodes, bool((hit.get("pageInfo") or {}).get("hasNextPage"))
+
+
+def _stack_entry(pr: dict) -> dict:
+    return {**_pr_payload(pr), "headRepo": _repo_id(pr.get("headRepository"))}
+
+
+def _stack_parents(cwd: str, owner: str, name: str, focus: dict, deadline: float) -> tuple[list[dict], list[dict], bool | str]:
+    """Walk toward the trunk. A PR's base names a branch of the BASE repo, so its parent is a PR
+    whose head is that repo's own branch: a fork PR whose branch merely shares the name (a
+    contributor's `taubench_eval` against ours) is never the parent. Several candidates stop the
+    walk and come back as an ambiguous edge instead of a guess; a hop that could not be read in
+    full stops it as truncated, since an unread candidate could be the parent or a rival."""
+    above: list[dict] = []
+    seen = {focus["number"]}
+    cur = focus
+    for _ in range(_PR_STACK_HOPS):
+        trunk = str(((cur.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+        if not cur.get("baseRefName") or cur["baseRefName"] == trunk:
+            return above, [], False
+        hop = _stack_nodes(cwd, owner, name, f"pullRequests(headRefName: {json.dumps(cur['baseRefName'])}, "
+                           f"first: {_PR_STACK_PARENT_PAGE}, orderBy: {{field: CREATED_AT, direction: DESC}})",
+                           deadline)
+        if hop is None:
+            return above, [], _PR_STACK_UNREAD
+        if hop[2]:
+            return above, [], True
+        repo_id, nodes, _more = hop
+        own = [n for n in nodes if repo_id and _repo_id(n.get("headRepository")) == repo_id]
+        pick = [n for n in own if n.get("state") == "OPEN"] or own
+        if len(pick) > 1:
+            return above, [_stack_entry(n) for n in pick], False
+        if not pick or pick[0].get("number") in seen:
+            return above, [], False
+        cur = pick[0]
+        seen.add(cur["number"])
+        above.insert(0, cur)
+    # Out of hops: cut only if the last PR read still targets something other than the trunk.
+    trunk = str(((cur.get("baseRepository") or {}).get("defaultBranchRef") or {}).get("name") or "")
+    return above, [], bool(cur.get("baseRefName")) and cur["baseRefName"] != trunk
+
+
+def _stack_children(cwd: str, owner: str, name: str, focus: dict, seen: set,
+                    deadline: float) -> tuple[list[dict], list[dict], bool | str]:
+    """Walk away from the trunk while the line is single; a branch point comes back as `children`.
+    Only a PR whose head is the base repo's own branch can have children: open PRs here that
+    target its branch name target OUR branch of that name, not the fork's. A page with more
+    behind it keeps what it read as children and marks the stack truncated."""
+    below: list[dict] = []
+    cur = focus
+    # One read past the hop limit: the last PR kept may have nothing built on it, and then the
+    # stack is complete, not cut.
+    for hop_index in range(_PR_STACK_HOPS + 1):
+        if not _repo_id(cur.get("headRepository")) or (
+                _repo_id(cur.get("headRepository")) != _repo_id(cur.get("baseRepository"))):
+            return below, [], False
+        hop = _stack_nodes(cwd, owner, name, f"pullRequests(baseRefName: {json.dumps(cur['headRefName'])}, "
+                           f"states: [OPEN], first: {_PR_STACK_CHILD_PAGE}, "
+                           "orderBy: {field: CREATED_AT, direction: ASC})", deadline)
+        if hop is None:
+            return below, [], _PR_STACK_UNREAD
+        nodes = [n for n in hop[1] if n.get("number") not in seen]
+        if hop_index == _PR_STACK_HOPS:
+            return below, [], bool(nodes) or hop[2]
+        if hop[2]:
+            return below, [_stack_entry(n) for n in nodes], True
+        if len(nodes) != 1:
+            return below, [_stack_entry(n) for n in nodes], False
+        cur = nodes[0]
+        seen.add(cur["number"])
+        below.append(cur)
+    return below, [], True
+
+
+def review_pr_stack(cwd: str, number: int) -> dict:
+    """The chain of PRs a PR depends on and that depend on it, read from each PR's base and head
+    repository IDs and refs (never from titles). Reads only; checkout untouched."""
+    not_ready = {"ghReady": False, "stack": None}
+    if not _is_dir(cwd) or not number or _git_argv0_unusable(["git"], cwd=cwd):
+        return not_ready
+    deadline = time.monotonic() + _PR_STACK_BUDGET_S
+    repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+    owner, _, name = repo_out.strip().partition("/")
+    if not repo_ok or not owner or not name:
+        return not_ready
+    focus = (_stack_request(cwd, owner, name, f"pullRequest(number: {int(number)}) {{ {_PR_NODE_FIELDS} }}",
+                            deadline) or {}).get("hit")
+    if not focus or not focus.get("headRefName"):
+        return {"ghReady": True, "stack": None}
+    above, ambiguous, cut_above = _stack_parents(cwd, owner, name, focus, deadline)
+    below, children, cut_below = _stack_children(cwd, owner, name, focus,
+                                                 {focus["number"], *(p["number"] for p in above)}, deadline)
+    chain = [_stack_entry(pr) for pr in (*above, focus, *below)]
+    return {"ghReady": True, "stack": {
+        "ambiguousParents": ambiguous, "chain": chain, "children": children, "focus": focus["number"],
+        "root": chain[0]["base"], "truncated": bool(cut_above or cut_below),
+        "partial": _PR_STACK_UNREAD in (cut_above, cut_below)}}
 
 
 def review_create_pr(cwd: str) -> dict:

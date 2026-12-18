@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, memo, useEffect } from 'react'
 
+import { PrStackChip } from '@/app/chat/pr-stack'
 import { PrTag } from '@/app/chat/pr-tag'
 import { StatusRow } from '@/components/chat/status-row'
 import {
@@ -83,6 +84,7 @@ function CodingRowIdentity({ branchLabel, onOpen, pr, repoPath }: CodingRowIdent
       {/* The chip borrows the leading glyph instead of carrying a second icon
           of its own (`showIcon={false}`). */}
       {pr && <PrTag pr={pr} showIcon={false} />}
+      {pr && repoPath && <PrStackChip pr={pr} repoPath={repoPath} />}
 
       {/* Branch name — the other half of the review-pane target. `contents` so
           the button lays out nothing of its own: the label stays the same flex

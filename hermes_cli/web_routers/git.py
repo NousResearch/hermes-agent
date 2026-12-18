@@ -31,6 +31,7 @@ from hermes_cli.web_models import (
     GitFileBody,
     GitPathBody,
     GitPrListBody,
+    GitPrStackBody,
     GitWorktreeAddBody,
     GitWorktreeRemoveBody,
 )
@@ -240,6 +241,11 @@ async def git_ship_info_route(path: str):
 @router.post("/api/git/review/pr-list")
 async def git_pr_list_route(body: GitPrListBody):
     return await _git_op(_web_git.review_pr_list, _git_path(body.path), body.branches, body.numbers)
+
+
+@router.post("/api/git/review/pr-stack")
+async def git_pr_stack_route(body: GitPrStackBody):
+    return await _git_op(_web_git.review_pr_stack, _git_path(body.path), body.number)
 
 
 @router.post("/api/git/review/stage")

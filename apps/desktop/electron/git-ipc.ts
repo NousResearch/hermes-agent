@@ -5,17 +5,24 @@
 // plugin installs.
 import { ipcMain } from 'electron'
 
+import type * as GitPrStack from './git-pr-stack'
 import type * as GitRepoScan from './git-repo-scan'
 import type * as GitReviewOps from './git-review-ops'
 import type * as GitWorktreeOps from './git-worktree-ops'
 
 let gitReviewOpsPromise: Promise<typeof GitReviewOps> | undefined
+let gitPrStackPromise: Promise<typeof GitPrStack> | undefined
 let gitWorktreeOpsPromise: Promise<typeof GitWorktreeOps> | undefined
 let gitRepoScanPromise: Promise<typeof GitRepoScan> | undefined
 
 const loadReviewOps = () =>
   (gitReviewOpsPromise ??= import('./git-review-ops').catch(err => {
     gitReviewOpsPromise = undefined
+    throw err
+  }))
+const loadPrStack = () =>
+  (gitPrStackPromise ??= import('./git-pr-stack').catch(err => {
+    gitPrStackPromise = undefined
     throw err
   }))
 const loadWorktreeOps = () =>
@@ -122,6 +129,9 @@ export function registerGitIpc(deps: GitIpcDeps) {
   )
   ipcMain.handle('hermes:git:review:prList', async (_event, repoPath, branches, numbers) =>
     (await loadReviewOps()).reviewPrList(repoPath, resolveGhBinary(), branches, numbers, resolveGitBinary())
+  )
+  ipcMain.handle('hermes:git:review:prStack', async (_event, repoPath, number) =>
+    (await loadPrStack()).reviewPrStack(repoPath, resolveGhBinary(), number, resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:createPr', async (_event, repoPath) =>
     (await loadReviewOps()).reviewCreatePr(repoPath, resolveGitBinary(), resolveGhBinary())

@@ -1,9 +1,10 @@
 import { atom } from 'nanostores'
 
-import type { HermesBranchPullRequest } from '@/global'
+import type { HermesBranchPullRequest, HermesPrStack } from '@/global'
 import { scanSessionPullRequests, type SessionInfo } from '@/hermes'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { $primaryGatewayGeneration } from '@/store/gateway-primary-route'
 
 /** How a row's PR reads at a glance — and what the sidebar filters on. A
  *  session with no branch, no PR, or an unreachable `gh` is `none`. */
@@ -134,6 +135,71 @@ export function pullRequestBucket(pr: HermesBranchPullRequest | undefined): Pull
   }
 
   return pr.draft ? 'draft' : 'open'
+}
+
+/** Each opened PR's stack, keyed by {@link prStackKey}. `null` = asked, and it is not in a stack. */
+export const $prStacks = atom<Record<string, HermesPrStack | null>>({})
+
+/** When each stack was last answered, and for which PR metadata (`base`, `state`): a retarget or
+ *  merge changes the signature and skips the TTL. Failed asks are never stamped, so the next
+ *  open or window focus retries them. */
+const stackFetched = new Map<string, { at: number; signature: string }>()
+const stackInFlight = new Set<string>()
+
+/** A stack belongs to the gateway that answered it: the same path and PR number on another
+ *  gateway is another repository, so the primary gateway's generation leads the key. */
+export const prStackKey = (repoRoot: string, number: number): string =>
+  `${$primaryGatewayGeneration.get()}\u0000${numberPrKey(repoRoot, number)}`
+
+/** Is there anything to navigate: another PR above, below or beside this one? */
+export const prStackHasLinks = (stack: HermesPrStack | null | undefined): stack is HermesPrStack =>
+  Boolean(stack && (stack.chain.length > 1 || stack.children.length > 0 || stack.ambiguousParents.length > 0))
+
+/** Walk the stack around one PR (a request per hop, only for PRs flagged `stackHint`). Reads
+ *  only: nothing is checked out. Same TTL as the badges unless `signature` (the PR's base and
+ *  state) changed; an answer that lands after a gateway switch is dropped. */
+export async function refreshPrStack(repoRoot: string, number: number, signature = ''): Promise<void> {
+  const generation = $primaryGatewayGeneration.get()
+  const key = prStackKey(repoRoot, number)
+  const review = desktopGit()?.review
+  const last = stackFetched.get(key)
+
+  if (!review?.prStack || stackInFlight.has(key)) {
+    return
+  }
+
+  if (last && last.signature === signature && Date.now() - last.at < PR_STALE_MS) {
+    return
+  }
+
+  stackInFlight.add(key)
+
+  try {
+    const result = await review.prStack(repoRoot, number)
+
+    if ($primaryGatewayGeneration.get() !== generation || !result.ghReady) {
+      return
+    }
+
+    // A walk that could not read every hop (rate limit, budget) is never stamped, so it is asked
+    // again, and never replaces a complete answer for the same PR metadata: a 2/10 must not
+    // shrink to a 2/8 because GitHub refused one read.
+    if (result.stack?.partial) {
+      if (last?.signature === signature && $prStacks.get()[key]) {
+        return
+      }
+    } else {
+      stackFetched.set(key, { at: Date.now(), signature })
+    }
+
+    const current = `${generation}\u0000`
+    const kept = Object.entries($prStacks.get()).filter(([k]) => k.startsWith(current))
+    $prStacks.set({ ...Object.fromEntries(kept), [key]: result.stack })
+  } catch {
+    // No such route on an older backend, or gh failed: left unstamped so it is asked again.
+  } finally {
+    stackInFlight.delete(key)
+  }
 }
 
 /** The store key a lookup answers: `#<number>` → {@link numberPrKey}, a branch → {@link branchPrKey}. */

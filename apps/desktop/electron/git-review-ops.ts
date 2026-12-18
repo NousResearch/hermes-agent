@@ -101,12 +101,12 @@ function ghEnv(ghBin) {
 
 // Run the `gh` CLI in a repo. Resolves { ok, stdout, stderr } so callers branch
 // on availability/auth without a throw. gh missing/unauthed → ok:false.
-function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function runGh(args, cwd, ghBin, timeoutMs = 30_000): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise(resolve => {
     execFile(
       ghBin || 'gh',
       args,
-      { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+      { cwd, env: ghEnv(ghBin), windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) =>
         resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(err?.stderr ?? stderr ?? '') })
     )
@@ -762,7 +762,9 @@ async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
 const PR_QUERY_BRANCH_CHUNK = 50
 const PR_QUERY_BRANCH_CAP = 300
 
-const PR_NODE_FIELDS = 'number state isDraft isCrossRepository title url headRefName'
+const PR_NODE_FIELDS =
+  'number state isDraft isCrossRepository title url headRefName baseRefName ' +
+  'headRepository { id } baseRepository { id defaultBranchRef { name } }'
 
 function prQueryFor(owner, name, branches, numbers) {
   const fields = [
@@ -770,7 +772,10 @@ function prQueryFor(owner, name, branches, numbers) {
       (branch, i) =>
         `b${i}: pullRequests(headRefName: ${JSON.stringify(branch)}, first: 5, ` +
         `orderBy: {field: CREATED_AT, direction: DESC}) ` +
-        `{ nodes { ${PR_NODE_FIELDS} } }`
+        `{ nodes { ${PR_NODE_FIELDS} } }\n` +
+        // Open PRs targeting this branch: the branch's PR is the bottom of a
+        // stack even when it targets the trunk itself.
+        `c${i}: pullRequests(baseRefName: ${JSON.stringify(branch)}, states: [OPEN], first: 1) { totalCount }`
     ),
     // A PR recovered from a transcript is known by number, and asking for it
     // directly also tells us its branch — so it lands in the same by-branch map
@@ -781,14 +786,70 @@ function prQueryFor(owner, name, branches, numbers) {
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) {\n${fields}\n} }`
 }
 
-const prPayload = pr => ({
-  branch: String(pr.headRefName),
-  draft: Boolean(pr.isDraft),
-  number: Number(pr.number) || 0,
-  state: String(pr.state || '').toLowerCase(),
-  title: String(pr.title || ''),
-  url: String(pr.url || '')
-})
+interface GhPrNode {
+  baseRefName?: string
+  baseRepository?: { defaultBranchRef?: { name?: string } | null; id?: string } | null
+  headRefName?: string
+  headRepository?: { id?: string } | null
+  isCrossRepository?: boolean
+  isDraft?: boolean
+  number?: number
+  state?: string
+  title?: string
+  url?: string
+}
+
+const repoId = (repo: { id?: string } | null | undefined) => String(repo?.id || '')
+const trunkOf = (pr: GhPrNode) => String(pr.baseRepository?.defaultBranchRef?.name || '')
+
+// Children only count when this PR's head is the base repo's own branch: a fork
+// PR's head branch is not the branch our PRs target, whatever it is named.
+const ownHead = (pr: GhPrNode) =>
+  Boolean(repoId(pr.headRepository)) && repoId(pr.headRepository) === repoId(pr.baseRepository)
+
+const prPayload = (pr: GhPrNode, children = 0) => {
+  const base = String(pr.baseRefName || '')
+  const trunk = trunkOf(pr)
+
+  return {
+    base,
+    branch: String(pr.headRefName),
+    draft: Boolean(pr.isDraft),
+    number: Number(pr.number) || 0,
+    // Worth a stack lookup: it targets something other than the trunk, or open PRs build on it.
+    stackHint: Boolean(base && trunk && base !== trunk) || (ownHead(pr) && children > 0),
+    state: String(pr.state || '').toLowerCase(),
+    title: String(pr.title || ''),
+    url: String(pr.url || '')
+  }
+}
+
+// The PRs one aliased query answered: `b<i>` by branch, `n<i>` by number, and
+// `c<i>` the open-children count beside each `b<i>`.
+function branchPrsFrom(repository: Record<string, { nodes?: GhPrNode[]; totalCount?: number } & GhPrNode>) {
+  const prs: Array<ReturnType<typeof prPayload>> = []
+
+  for (const key of Object.keys(repository)) {
+    if (key.startsWith('c')) {
+      continue
+    }
+
+    // Asked for by number, so it's ours by construction — a fork PR can't
+    // be recovered from our own transcript. Asked for by branch, it has to
+    // prove it: fork PRs share our branch namespace, and a contributor's
+    // `main` is how a session on trunk ends up badged with a stranger's PR.
+    const pr = key.startsWith('n')
+      ? repository[key]
+      : (repository[key]?.nodes ?? []).find(node => node && !node.isCrossRepository)
+
+    if (pr?.headRefName) {
+      const children = key.startsWith('b') ? Number(repository[`c${key.slice(1)}`]?.totalCount) || 0 : 0
+      prs.push(prPayload(pr, children))
+    }
+  }
+
+  return prs
+}
 
 // The PR for each of the given branches, keyed by branch. Asks GitHub about the
 // branches we actually have sessions on rather than listing the repo's newest
@@ -842,21 +903,7 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
     }
 
     try {
-      const repository = JSON.parse(res.stdout)?.data?.repository ?? {}
-
-      for (const key of Object.keys(repository)) {
-        // Asked for by number, so it's ours by construction — a fork PR can't
-        // be recovered from our own transcript. Asked for by branch, it has to
-        // prove it: fork PRs share our branch namespace, and a contributor's
-        // `main` is how a session on trunk ends up badged with a stranger's PR.
-        const pr = key.startsWith('n')
-          ? repository[key]
-          : (repository[key]?.nodes ?? []).find(node => node && !node.isCrossRepository)
-
-        if (pr?.headRefName) {
-          prs.push(prPayload(pr))
-        }
-      }
+      prs.push(...branchPrsFrom(JSON.parse(res.stdout)?.data?.repository ?? {}))
     } catch {
       // A malformed chunk drops its branches; the rest still resolve.
     }
@@ -999,10 +1046,16 @@ async function repoStatus(repoPath, gitBin) {
   return result
 }
 
+export type { GhPrNode }
+
 export {
   branchBase,
   fileDiffVsHead,
   gitFor,
+  ownHead,
+  PR_NODE_FIELDS,
+  prPayload,
+  repoId,
   repoStatus,
   resolveRenamePath,
   REVIEW_FILE_CAP,
@@ -1017,5 +1070,7 @@ export {
   reviewRevParse,
   reviewShipInfo,
   reviewStage,
-  reviewUnstage
+  reviewUnstage,
+  runGh,
+  trunkOf
 }

@@ -7,6 +7,7 @@ import path from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { reviewPrStack } from './git-pr-stack'
 import { repoProgramEnv } from './git-repo-programs'
 import {
   fileDiffVsHead,
@@ -1156,6 +1157,180 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
 })
 
+// A GitHub with one base repo and one fork, answering the GraphQL fields the stack walk asks for.
+function githubGh(prs: Array<{ base: string; head: string; number: number; repo?: string; state?: string }>): void {
+  const node = (pr: (typeof prs)[number]) => ({
+    baseRefName: pr.base,
+    baseRepository: { defaultBranchRef: { name: 'main' }, id: 'R_ours' },
+    headRefName: pr.head,
+    headRepository: { id: pr.repo ?? 'R_ours' },
+    isCrossRepository: (pr.repo ?? 'R_ours') !== 'R_ours',
+    isDraft: false,
+    number: pr.number,
+    state: pr.state ?? 'OPEN',
+    title: `PR ${pr.number}`,
+    url: `https://github.com/o/r/pull/${pr.number}`
+  })
+
+  // GitHub returns at most `first` nodes and says whether more are left.
+  const page = (query: string, nodes: unknown[]) => {
+    const first = Number(/first: (\d+)/.exec(query)?.[1])
+
+    return { nodes: nodes.slice(0, first), pageInfo: { hasNextPage: nodes.length > first } }
+  }
+
+  const answer = (query: string) => {
+    const byNumber = /pullRequest\(number: (\d+)\)/.exec(query)
+    const byHead = /pullRequests\(headRefName: "([^"]+)"/.exec(query)
+    const byBase = /pullRequests\(baseRefName: "([^"]+)"/.exec(query)
+
+    if (byNumber) {
+      const hit = prs.find(pr => pr.number === Number(byNumber[1]))
+
+      return hit ? node(hit) : null
+    }
+
+    if (byHead) {
+      return page(query, prs.filter(pr => pr.head === byHead[1]).map(node))
+    }
+
+    return page(query, prs.filter(pr => pr.base === byBase?.[1] && (pr.state ?? 'OPEN') === 'OPEN').map(node))
+  }
+
+  ;(
+    mockExecFile as unknown as {
+      mockImplementation: (
+        impl: (file: string, args: string[], options: object, callback: ExecFileCallback) => void
+      ) => unknown
+    }
+  ).mockImplementation((_bin: string, args: string[], _opts: object, callback: ExecFileCallback) => {
+    if (args[0] === 'repo') {
+      callback(null, 'o/r\n', '')
+
+      return
+    }
+
+    const query = args[args.length - 1].replace(/^query=/, '')
+    callback(null, JSON.stringify({ data: { repository: { hit: answer(query), id: 'R_ours' } } }), '')
+  })
+}
+
+test('reviewPrStack links the middle of three PRs by repository and ref; same-named fork branches never link', async () => {
+  const dir = makeRepo()
+
+  githubGh([
+    { base: 'main', head: 'feat/a', number: 1 },
+    { base: 'feat/a', head: 'feat/b', number: 2 },
+    { base: 'feat/b', head: 'feat/c', number: 3 },
+    { base: 'main', head: 'feat/a', number: 9, repo: 'R_fork' },
+    { base: 'feat/b', head: 'feat/c', number: 8, repo: 'R_fork', state: 'CLOSED' }
+  ])
+
+  const { stack } = await reviewPrStack(dir, 'gh', 2, 'git')
+
+  assert.deepEqual(
+    stack?.chain.map(entry => entry.number),
+    [1, 2, 3]
+  )
+  assert.equal(stack?.root, 'main')
+  assert.deepEqual(stack?.ambiguousParents, [])
+
+  githubGh([
+    { base: 'main', head: 'shared', number: 1 },
+    { base: 'release', head: 'shared', number: 4 },
+    { base: 'shared', head: 'feat/b', number: 2 }
+  ])
+
+  const ambiguous = (await reviewPrStack(dir, 'gh', 2, 'git')).stack
+
+  assert.deepEqual(
+    ambiguous?.chain.map(entry => entry.number),
+    [2]
+  )
+  assert.deepEqual(ambiguous?.ambiguousParents.map(entry => entry.number).sort(), [1, 4])
+})
+
+test('reviewPrStack marks a stack truncated when a hop has unread pages instead of dropping PRs', async () => {
+  const dir = makeRepo()
+
+  githubGh([
+    { base: 'main', head: 'feat/a', number: 1 },
+    ...Array.from({ length: 11 }, (_, i) => ({ base: 'feat/a', head: `feat/c${i}`, number: 20 + i }))
+  ])
+
+  const { stack } = await reviewPrStack(dir, 'gh', 1, 'git')
+
+  assert.equal(stack?.children.length, 10)
+  assert.equal(stack?.truncated, true)
+
+  githubGh([
+    ...Array.from({ length: 40 }, (_, i) => ({ base: 'main', head: 'shared', number: 40 + i, repo: 'R_fork' })),
+    { base: 'main', head: 'shared', number: 1 },
+    { base: 'shared', head: 'feat/b', number: 2 }
+  ])
+
+  const up = (await reviewPrStack(dir, 'gh', 2, 'git')).stack
+
+  assert.deepEqual(
+    up?.chain.map(entry => entry.number),
+    [2]
+  )
+  assert.equal(up?.truncated, true)
+})
+
+test('reviewPrStack cuts at the hop limit only when the stack goes on, and flags a failed read as partial', async () => {
+  const dir = makeRepo()
+  // #1 targets main; each next PR targets the one before it.
+  const line = (length: number) =>
+    Array.from({ length }, (_, i) => ({ base: i === 0 ? 'main' : `b${i}`, head: `b${i + 1}`, number: i + 1 }))
+
+  // Exactly the hop limit (8) of parents and of children: whole, not cut.
+  githubGh(line(9))
+  const top = (await reviewPrStack(dir, 'gh', 9, 'git')).stack
+  const bottom = (await reviewPrStack(dir, 'gh', 1, 'git')).stack
+  assert.equal(top?.chain.length, 9)
+  assert.equal(bottom?.chain.length, 9)
+  assert.equal(top?.truncated, false)
+  assert.equal(bottom?.truncated, false)
+  assert.equal(bottom?.partial, false)
+
+  // Shorter: whole. One past the limit on either side: cut, though every read succeeded.
+  githubGh(line(6))
+  assert.equal((await reviewPrStack(dir, 'gh', 1, 'git')).stack?.truncated, false)
+  githubGh(line(10))
+  assert.equal((await reviewPrStack(dir, 'gh', 10, 'git')).stack?.truncated, true)
+  const over = (await reviewPrStack(dir, 'gh', 1, 'git')).stack
+  assert.equal(over?.truncated, true)
+  assert.equal(over?.partial, false)
+
+  // GitHub refuses one read mid-walk (secondary rate limit): what was read, marked partial.
+  const answered = (
+    mockExecFile as unknown as { getMockImplementation: () => (...a: unknown[]) => void }
+  ).getMockImplementation()
+  ;(
+    mockExecFile as unknown as {
+      mockImplementation: (
+        impl: (file: string, args: string[], options: object, cb: ExecFileCallback) => void
+      ) => unknown
+    }
+  ).mockImplementation((file: string, args: string[], options: object, callback: ExecFileCallback) => {
+    if (args[args.length - 1].includes('baseRefName: "b8"')) {
+      callback(Object.assign(new Error('HTTP 403: secondary rate limit'), { code: 1 }), '', 'HTTP 403')
+
+      return
+    }
+
+    answered(file, args, options, callback)
+  })
+  const partial = (await reviewPrStack(dir, 'gh', 2, 'git')).stack
+  assert.deepEqual(
+    partial?.chain.map(entry => entry.number),
+    [1, 2, 3, 4, 5, 6, 7, 8]
+  )
+  assert.equal(partial?.truncated, true)
+  assert.equal(partial?.partial, true)
+})
+
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
   const dir = makeRepo()
 
@@ -1170,6 +1345,7 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.deepEqual(await reviewCommitContext(dir, null), { diff: '', recent: '' })
   assert.deepEqual(await reviewShipInfo(dir, 'gh', null), { ghReady: false, pr: null })
   assert.deepEqual(await reviewPrList(dir, 'gh', ['main'], [], null), { ghReady: false, prs: [] })
+  assert.deepEqual(await reviewPrStack(dir, 'gh', 2, null), { ghReady: false, stack: null })
 
   await assert.rejects(reviewStage(dir, 'tracked.txt', null), /git is not available/)
   await assert.rejects(reviewUnstage(dir, 'tracked.txt', null), /git is not available/)

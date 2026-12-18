@@ -3,6 +3,7 @@ import type {
   HermesGitBaseBranch,
   HermesGitBranch,
   HermesGitWorktree,
+  HermesPrStackResult,
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
@@ -226,6 +227,8 @@ function remoteGitVia(api: GitApi): GitBridge {
 
       prList: (repoPath, branches, numbers) =>
         gitPost<HermesRepoPullRequests>('review/pr-list', { branches, numbers: numbers ?? [], path: repoPath }),
+
+      prStack: (repoPath, number) => gitPost<HermesPrStackResult>('review/pr-stack', { number, path: repoPath }),
 
       createPr: repoPath => gitPost('review/create-pr', { path: repoPath })
     },

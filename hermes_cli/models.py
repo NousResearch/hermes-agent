@@ -1188,13 +1188,12 @@ def normalize_provider(provider: Optional[str]) -> str:
 
 
 def provider_label(provider: Optional[str]) -> str:
-    """Return a human-friendly label for a provider id or alias."""
+    """Human-friendly label for a provider id or alias; a configured endpoint reads as its own ``name:``."""
     original = (provider or "openrouter").strip()
-    normalized = original.lower()
-    if normalized == "auto":
+    if (normalized := original.lower()) == "auto":
         return "Auto"
-    normalized = normalize_provider(normalized)
-    return _PROVIDER_LABELS.get(normalized, original or "OpenRouter")
+    from hermes_cli.runtime_provider_custom import configured_provider_name
+    return configured_provider_name(normalized) or _PROVIDER_LABELS.get(normalize_provider(normalized), original or "OpenRouter")
 
 
 def _is_openai_fast_model(model_id: Optional[str]) -> bool:

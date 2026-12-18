@@ -91,6 +91,7 @@ class _Activation:
             _Redaction(ctx),
             lambda: Path(ctx.state.data_dir),
             _media_dir,
+            ctx.has_provider,
         )
 
     def session(self, session_id: str) -> "SessionService":

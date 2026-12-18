@@ -577,6 +577,28 @@ class TestStreamingApiCall:
             call._book_owned_receipts()
         record.assert_not_called()
 
+    @pytest.mark.parametrize("platform", ["cron", "cli"])  # inline and worker request paths
+    @pytest.mark.parametrize("fault", [TimeoutError, KeyboardInterrupt])
+    def test_late_monitor_fault_keeps_completed_response(self, agent, platform, fault):
+        """A watchdog dying after the answer completed must not trigger a resend; SIGINT still wins."""
+        from agent.chat_completion_helpers import _StreamingCall
+        agent.platform = platform
+        agent.client.chat.completions.create.side_effect = lambda **kw: iter(
+            [_make_chunk(content="Hi"), _make_chunk(finish_reason="stop")])
+
+        def late_fault(self):
+            self._call_done.wait(5)
+            raise fault("monitor died late")
+
+        with patch.object(_StreamingCall, "_poll_until_done", late_fault):
+            if fault is KeyboardInterrupt:
+                with pytest.raises(KeyboardInterrupt):
+                    agent._interruptible_streaming_api_call({"messages": []})
+            else:
+                response = agent._interruptible_streaming_api_call({"messages": []})
+                assert response.choices[0].message.content == "Hi"
+        assert agent.client.chat.completions.create.call_count == 1
+
     def test_choiceless_usage_only_chunk_still_skipped(self, agent):
         """Usage-only final chunks (choices empty, no error fields) keep flowing."""
         usage = SimpleNamespace(prompt_tokens=1, completion_tokens=2, total_tokens=3)

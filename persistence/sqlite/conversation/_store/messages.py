@@ -37,7 +37,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
     _DISPLAY_ACTIVE_CLAUSE, _DISPLAY_INDEX_MISSING_SQL, _DISPLAY_META_ROW_SQL, _INSERT_MESSAGE_SQL, _INVALID,
     _LIVE_IDENTITY_SQL, _MESSAGE_SCHEMA_KEYS, _MESSAGE_WRITE_COLUMNS, _RESET_COUNTERS_SQL, _SET_CODEX_REASONING_SQL,
     _SET_COUNTERS_SQL, _SET_DISPLAY_META_SQL, _SHADOWED_CHECKPOINT_ROWS_SQL, _TIMESTAMP_EPS, _TURN_LEASE_ROW_SQL,
-    _coerce_timestamp, _lineage_rows_sql, _max_active_timestamp, _parse_tool_calls, _scrub_surrogates, _stale_holder,
+    _coerce_timestamp, _lineage_rows_sql, _max_active_timestamp, _min_timestamp, _parse_tool_calls, _scrub_surrogates, _stale_holder,
     _stamp_compaction_summary_timestamps, _tool_calls_count, _tool_calls_len, logger,
 )
 from persistence.sqlite.conversation._store.rules import (
@@ -833,7 +833,7 @@ def _archive_named_rows(
     # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
     # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
     _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
-    _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts)
+    _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
         holder, conn, session_id, compacted_messages, originals=originals)
     if clone_ids:
@@ -979,7 +979,7 @@ def _archive_and_compact_on_conn(
     # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
     # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
     _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
-    _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts)
+    _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
         holder, conn, session_id, compacted_messages, originals=originals)
     if clone_ids:

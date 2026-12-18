@@ -133,6 +133,15 @@ def _max_active_timestamp(conn, session_id: str, exclude_ids: Optional[list[int]
     return coerce_epoch(None if row is None else row[0], field="message timestamp")
 
 
+def _min_timestamp(conn, ids: list[int]) -> Optional[float]:
+    """MIN(timestamp) of the rows *ids* (the rows cloned after a compacted set)."""
+    if not ids:
+        return None
+    row = conn.execute(
+        "SELECT MIN(timestamp) FROM messages WHERE id IN (" + ",".join("?" for _ in ids) + ")", list(ids)).fetchone()
+    return coerce_epoch(None if row is None else row[0], field="message timestamp")
+
+
 def _unstamped_summary(msg: Any) -> bool:
     """True when *msg* is a compaction summary the insert would stamp at write time."""
     return (
@@ -164,6 +173,7 @@ def _summary_timestamp(
 
 def _stamp_compaction_summary_timestamps(
     messages: list[dict[str, Any]], last_summarised_ts: Optional[float] = None,
+    cloned_after_ts: Optional[float] = None,
 ) -> None:
     """Stamp untimestamped ``_compressed_summary`` rows from the window they sit in.
 
@@ -171,7 +181,8 @@ def _stamp_compaction_summary_timestamps(
     ``now`` put it last by timestamp while first by id (#156992). Restated in-flight
     turns are not summaries: they stay unstamped so insert uses compaction-time
     ``now_ts`` (#121064). A summary merged onto a tail clone already carries a
-    timestamp and is left alone.
+    timestamp and is left alone. *cloned_after_ts* is the earliest row cloned after
+    *messages* (concurrent tail, unheld gap): every summary sorts before it too.
     """
     if not messages:
         return
@@ -198,6 +209,8 @@ def _stamp_compaction_summary_timestamps(
         while run_end < n_messages and _unstamped_summary(messages[run_end]):
             run_end += 1
         following_ts = following[run_end - 1]
+        if cloned_after_ts is not None:
+            following_ts = cloned_after_ts if following_ts is None else min(following_ts, cloned_after_ts)
         count = run_end - i
         for k, idx in enumerate(range(i, run_end)):
             stamped = _summary_timestamp(following_ts, last_summarised_ts, offset=count - k,

@@ -836,8 +836,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """One watcher pass for a queued platform: gate, attempt, and record the outcome."""
         from gateway.run import _dispose_unused_adapter, _platform_has_bot_credential
         info = self._failed_platforms.get(platform)
-        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume.
-        if info is None or info.get("paused"):
+        # None: removed concurrently since the caller's snapshot. Paused needs /platforms resume. A boot
+        # install still running owns its slot until it returns it (a second install would race it).
+        if info is None or info.get("paused") or info.get("deferred_install"):
             return
         self._flag_reconnect_needs_attention(platform, info, now)
         if now < info["next_retry"]:
@@ -1911,7 +1912,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         liveness watchdog killed the gateway (exit 75)."""
         from gateway.platform_registry import platform_registry
         # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
-        deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
+        verdicts = getattr(self, "_deferred_deps_verdicts", None) or {}
+        if platform in verdicts:  # a deferred install's verdict, for this one build (never re-run)
+            deps_ok = verdicts.pop(platform)
+        else:
+            deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
         with platform_registry.deps_resolved_off_loop(deps_ok):
             return self._create_adapter(platform, config)
 

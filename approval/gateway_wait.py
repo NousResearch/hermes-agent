@@ -250,6 +250,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 # Coalesced followers block on this event: wake them with the leader's outcome rather than
                 # leaving them waiting their own full timeout on a prompt that no longer exists.
                 entry.expired = state == "timeout"
+                if entry.expired:
+                    from approval.expired_rules import record_expired
+                    record_expired(session_key, entry.data)
                 if state == "notify_failed":
                     entry.cancelled = "the approval prompt could not be delivered"
                 entry.event.set()

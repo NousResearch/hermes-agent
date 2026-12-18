@@ -179,6 +179,14 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         {pages > 1 ? <Text color={t.color.warn}>{pager(start + 1, end, rawLines.length)}</Text> : null}
       </Box>
 
+      {req.why ? (
+        <Box paddingLeft={1}>
+          <Text color={t.color.muted} wrap="wrap">
+            {req.why}
+          </Text>
+        </Box>
+      ) : null}
+
       <Text />
 
       {opts.map((o, i) => (

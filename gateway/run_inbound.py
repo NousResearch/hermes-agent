@@ -1523,14 +1523,10 @@ class GatewayInboundMixin(
             logger.debug("Failed to restore one-turn model override", exc_info=True)
 
     def _prefix_inbound_sender_context(self, event: MessageEvent, source: SessionSource, message_text: str) -> str:
-        """Attribute the sender in shared multi-user sessions and prepend history-backfill channel context."""
-        message_text = label_shared_sender(
+        """Attribute the sender in shared multi-user sessions (the trigger message only, never the backfill)."""
+        return label_shared_sender(
             source, message_text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
-        # After the sender-prefix so the prefix applies only to the trigger message, not the backfill.
-        if getattr(event, "channel_context", None):
-            message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
-        return message_text
 
     @staticmethod
     def _classify_inbound_media(
@@ -1823,8 +1819,10 @@ class GatewayInboundMixin(
         audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
-        message_text = self._prepend_inbound_document_notes(event, message_text)
-        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        message_text = f"{self._prepend_inbound_document_notes(event, message_text)}{attached}"
+        if getattr(event, "channel_context", None):  # after the notes above, so they follow the marker
+            message_text = f"{event.channel_context}\n\n[New message]\n{message_text}"
+        return self._prepend_inbound_reply_context(event, source, message_text)
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

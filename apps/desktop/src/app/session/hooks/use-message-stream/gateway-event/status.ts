@@ -317,9 +317,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       .replace(/^[^\p{L}\p{N}]+/u, '')
 
     // A user-asked /refine also says how it ended (Settings › Memory Layers › Review this chat).
-    if (sessionId && !event.replayed) {
-      recordRefineOutcome(sessionId, (payload as { refine?: unknown } | undefined)?.refine)
-    }
+    recordRefineOutcome(sessionId, payload, event.replayed)
 
     if (text && sessionId) {
       // Keyed by the frame, not the clock: a second copy of this event keeps its one row.

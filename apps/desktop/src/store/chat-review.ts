@@ -32,10 +32,12 @@ export function markChatReviewNotStarted(sessionId: string, note: string): void 
 
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
 
-/** Record a `review.summary` frame's `refine` outcome for its chat. Frames without one (the
- *  automatic post-turn review) leave the chat's review untouched. */
-export function recordRefineOutcome(sessionId: string, refine: unknown): void {
-  if (!refine || typeof refine !== 'object') {
+/** Record a live `review.summary` frame's `refine` outcome for its chat. Frames without one (the
+ *  automatic post-turn review) and replays leave the chat's review untouched. */
+export function recordRefineOutcome(sessionId: null | string | undefined, payload: unknown, replayed?: boolean): void {
+  const refine = payload && typeof payload === 'object' ? (payload as { refine?: unknown }).refine : undefined
+
+  if (!sessionId || replayed || !refine || typeof refine !== 'object') {
     return
   }
 

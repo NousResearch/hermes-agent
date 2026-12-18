@@ -106,11 +106,12 @@ def _plain_text(path: str, name: str) -> tuple[str, bool]:
 
 def document_text(path: str, filename: str, media_type: str = "") -> tuple[str, bool]:
     """``(text, inlined)`` for one cached document: the text to hand the agent (empty when there is nothing
-    to add) and whether it carries a ``[Content of ...]`` block. The sender's MIME type decides when the file
-    name has no telling extension. Never raises."""
+    to add) and whether it carries a ``[Content of ...]`` block. The sender's MIME type decides only when the
+    file name has no extension or ends in ``.bin`` (what the adapter names a nameless attachment); otherwise the
+    extension decides. Never raises."""
     name = _safe_name(filename)
     extension = os.path.splitext(filename)[1].lower()
-    mime = media_type.split(";")[0].strip().lower()
+    mime = media_type.split(";")[0].strip().lower() if extension in ("", ".bin") else ""
     is_zip = extension == ".zip" or mime in _ZIP_MIME_TYPES
     if not is_zip and extension not in TEXT_INJECT_EXTENSIONS and not mime.startswith("text/"):
         return "", False

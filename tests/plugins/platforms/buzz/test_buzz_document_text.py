@@ -198,6 +198,7 @@ async def test_handle_event_keeps_file_content_untouched_and_marks_it_inlined(tm
     await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
 
     assert f"[Content of scripts.zip/deploy.sh]:\n{body}" in events[0].text
+    assert events[0].text.index("[Content of scripts.zip/deploy.sh]") < events[0].text.index("look")
     adapter._run_cli.assert_not_called()
     assert events[0].media_text_inlined == [True]
 
@@ -319,6 +320,7 @@ async def test_imeta_without_filename_opens_the_archive_by_mime_type(tmp_path, m
     adapter._user_names[SENDER_PUBKEY] = "Sender"
     adapter.set_authorization_check(lambda *_args: True)
     adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
+    adapter._run_cli = AsyncMock(return_value=(1, "", ""))
     dispatched = []
 
     async def capture(**kwargs):
@@ -337,3 +339,12 @@ async def test_imeta_without_filename_opens_the_archive_by_mime_type(tmp_path, m
 
     assert "echo from-mime" in dispatched[0]["document_text"]
     assert dispatched[0]["media_text_inlined"] == [True]
+
+
+def test_mime_type_does_not_override_a_usable_file_extension(tmp_path):
+    archive = _zip(tmp_path, "doc.odt", [("content.xml", b"<x/>")])
+    script = tmp_path / "run.ps1"
+    script.write_text("Write-Host hola", encoding="utf-8")
+
+    assert dt.document_text(archive, "doc.odt", "application/zip") == ("", False)
+    assert dt.document_text(str(script), "run.ps1", "application/zip") == ("[Content of run.ps1]:\nWrite-Host hola", True)

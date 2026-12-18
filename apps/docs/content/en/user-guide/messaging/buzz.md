@@ -156,6 +156,7 @@ up to 100 KB of text per document. Archives are read in memory, never extracted,
 stored or deflate are listed by name only. The "not shown as text" note lists at most 20 names; entries
 beyond the first 50 are counted in the note, not read. A file attached to a slash command (`/cmd args`)
 is not inlined: the command stays as written and the agent is told to read the cached file.
+An attachment sent without a file name is recognised by its MIME type (`text/*`, `application/zip`).
 
 ## Run the gateway
 

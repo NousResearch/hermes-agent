@@ -18,7 +18,7 @@ from agent.turn_failure_copy import (
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, empty_terminal_withheld, is_exhausted_empty_terminal
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -149,9 +149,10 @@ class GatewayTurnPersistenceMixin:
                 _platform_name, source.chat_id or "unknown",
             )
 
-        _notices_allowed = automatic_notices_allowed(source)
-        if not _notices_allowed and (response == "(empty)" or agent_result.get("failed")
-                                     or _is_exhausted_empty_terminal(agent_result, response)):
+        # The reply's author is the chain's terminal sender (``_silence_source``), not the opener.
+        _notices_allowed = automatic_notices_allowed(_silence_source)
+        if empty_terminal_withheld(_silence_source, agent_result, response) or (
+                not _notices_allowed and agent_result.get("failed")):
             # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
             # peer would take it as a message to answer (#137027).
             response = ""
@@ -185,7 +186,7 @@ class GatewayTurnPersistenceMixin:
             response = strip_trailing_silence_marker(response)
             # A bot peer gets the model's own words only: the runtime's retry hints and "not
             # processed" lines are new inbound messages for its turn loop (#137027).
-            if automatic_notices_allowed(source):
+            if _notices_allowed:
                 response = _normalize_empty_agent_response(agent_result, response, history_len=len(history))
             response = _sanitize_gateway_final_response(source.platform, response)
 
@@ -1012,28 +1013,14 @@ class GatewayTurnPersistenceMixin:
         self._pop_post_delivery_callback(self._delivery_adapter_for(source), _quick_key, run_generation)
 
 
-def _is_exhausted_empty_terminal(agent_result, response: str) -> bool:
-    """True when the turn exited ``empty_response_exhausted`` and ``response`` is only its runtime terminal:
-    the ``(empty)`` sentinel or the canonical explainer, judged by the cron scheduler's own matcher
-    (``is_turn_explainer_reply``). That matcher ignores outer whitespace and also accepts the generic
-    model label, since the producer falls back to it when the agent has no model name; both are still
-    runtime text, never model words. Any added text (a partial answer) is not a terminal.
-    """
-    from agent.turn_explainers import is_turn_explainer_reply
-
-    model = str(agent_result.get("model") or "")
-    return agent_result.get("turn_exit_reason") == "empty_response_exhausted" and (
-        response == "(empty)" or is_turn_explainer_reply(response, "empty_response_exhausted", model=model))
-
-
 def _present_empty_turn(agent_result, response: str) -> str:
     """Chat notice for a turn that ended without a final answer; any other text passes through.
 
-    An exhausted terminal (``_is_exhausted_empty_terminal``) says the model gave no *final* reply:
+    An exhausted terminal (``is_exhausted_empty_terminal``) says the model gave no *final* reply:
     earlier commentary may already be on screen. The agent result is untouched because cron, memory
     and API status match on its canonical text.
     """
-    exhausted = _is_exhausted_empty_terminal(agent_result, response)
+    exhausted = is_exhausted_empty_terminal(agent_result, response)
     model = str(agent_result.get("model") or "")
     if not exhausted and response != "(empty)":
         return response

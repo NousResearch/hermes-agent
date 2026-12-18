@@ -465,6 +465,10 @@ class StreamDeliveryMixin:
                 setattr(self, name, obj)
         return token, fresh
 
+    def _claim_stream_writer_admitted(self, admit) -> int:
+        """``_claim_stream_writer`` gated by the attempt's own ``admit`` (the declared contract callers probe for)."""
+        return StreamDeliveryMixin._claim_stream_writer(self, admit)
+
     def _claim_stream_writer(self, admit=None) -> int:
         """Claim exclusive ownership of the delta sink for this stream attempt; returns its writer token.
 

@@ -10,7 +10,6 @@ import os
 from typing import Any
 
 from agent.credits_tracker import is_nous_route
-from agent.stream_single_writer import accepts_parameter
 from utils import is_truthy_value
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
@@ -30,14 +29,14 @@ def _pct(fraction) -> str:
 def capture_model_switch_admitted(agent: Any, response: Any, admission) -> None:
     """Record the model-switch header only for an admitted attempt (a stopped turn's late header must
     not retarget the next turn). An override predating ``admission``: check, then capture."""
-    capture = agent._capture_nous_model_switch
-    if accepts_parameter(capture, "admission"):
-        capture(response, admission=admission)
+    capture = getattr(agent, "_capture_nous_model_switch_admitted", None)
+    if callable(capture):
+        capture(response, admission)
         return
     with admission as admitted:
         pass
     if admitted:
-        capture(response)
+        agent._capture_nous_model_switch(response)
 
 
 def _adopt_credits_state(agent, state) -> None:
@@ -66,6 +65,10 @@ class RateLimitCreditsMixin:
     def get_rate_limit_state(self):
         """Return the last captured RateLimitState, or None."""
         return self._rate_limit_state
+
+    def _capture_nous_model_switch_admitted(self, http_response: Any, admission) -> None:
+        """``_capture_nous_model_switch`` publishing only while ``admission`` (a context yielding bool) admits."""
+        RateLimitCreditsMixin._capture_nous_model_switch(self, http_response, admission=admission)
 
     def _capture_nous_model_switch(self, http_response: Any, *, admission=None) -> None:
         """Record the Nous gateway's ``x-nous-model-switch`` header (a named account asked for the

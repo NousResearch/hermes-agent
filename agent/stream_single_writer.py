@@ -10,7 +10,6 @@ never the sole writer, so when it is unavailable or raises the degradation is "n
 from __future__ import annotations
 
 import contextlib
-import inspect
 import logging
 from typing import Any
 
@@ -30,26 +29,16 @@ def claim_stream_writer(agent: Any, admit: Any = None) -> int:
     if admit is None:
         return _fence_call(agent, "_claim_stream_writer", int, 0, "claim failed; proceeding unfenced")
     gate = _fail_closed(admit)
-    claim = getattr(agent, "_claim_stream_writer", None)
-    if callable(claim) and accepts_parameter(claim, "admit", positional=True):
-        return _fence_call(agent, "_claim_stream_writer", int, 0, "claim failed; proceeding unfenced", gate)
-    # A claimer predating ``admit`` (or no fence at all): check first, then the old call (not atomic).
+    # Declared contract: the agent's ``_claim_stream_writer_admitted`` checks ``admit`` atomically with the bump.
+    if callable(getattr(agent, ADMITTED_CLAIM, None)):
+        return _fence_call(agent, ADMITTED_CLAIM, int, 0, "claim failed; proceeding unfenced", gate)
+    # A legacy claimer (or no fence at all): check first, then the old zero-argument call (not atomic).
     if not gate():
         return REFUSED_WRITER_TOKEN
     return _fence_call(agent, "_claim_stream_writer", int, 0, "claim failed; proceeding unfenced")
 
 
-def accepts_parameter(fn: Any, name: str, *, positional: bool = False) -> bool:
-    """True when ``fn`` takes ``name`` as its first extra argument (``positional``: named or ``*args``
-    forwarder) or as a keyword (named or ``**kwargs``); False for a signature predating it."""
-    try:
-        params = list(inspect.signature(fn).parameters.values())
-    except (TypeError, ValueError):
-        return False
-    if positional:
-        first = next((p for p in params if p.kind is not p.KEYWORD_ONLY and p.kind is not p.VAR_KEYWORD), None)
-        return first is not None and (first.kind is first.VAR_POSITIONAL or first.name == name)
-    return any((p.name == name and p.kind is not p.POSITIONAL_ONLY) or p.kind is p.VAR_KEYWORD for p in params)
+ADMITTED_CLAIM = "_claim_stream_writer_admitted"
 
 
 def _fail_closed(admit: Any):

@@ -344,6 +344,7 @@ class AuthorityConnection:
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
         handlers['media.attach_bytes'] = partial(attach_bytes, self, media=True)
+        handlers['media.stage'] = partial(attach_bytes, self, media=True, by_path=True)
         from gateway.session_complete_path import complete_path
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune

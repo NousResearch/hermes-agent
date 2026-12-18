@@ -1,12 +1,19 @@
 import type { AttachedMediaResult } from '@hermes/shared'
 
 import { pathLabel } from '@/lib/chat-runtime'
+import { gatewayRefusalDetail, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 
 import type { SubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
-import { friendlyRemoteAttachError, type GatewayRequest, readFileDataUrlForAttach, withSessionNotFoundResume } from './utils'
+import {
+  friendlyRemoteAttachError,
+  type GatewayRequest,
+  isLocalFilePathReadFallbackError,
+  readFileDataUrlForAttach,
+  withSessionNotFoundResume
+} from './utils'
 
 /** The bytes of a clip read on this machine, for a gateway that cannot read its path. */
 export interface MediaBytes {
@@ -95,7 +102,17 @@ export async function uploadComposerMedia(
   }
 
   if (serverOwnsComposerQueue(opts.storedSessionId ?? sessionId)) {
-    // A server-owned queue admits clips as immutable prompt `attachments`, like images.
+    // A server-owned queue admits clips as immutable prompt `attachments`, like images. A gateway
+    // that reads this path itself copies it into its staging (`media.stage`, no byte cap); the
+    // HTTP upload (64 MiB, bytes through the renderer) is for one that cannot.
+    if (!opts.uploadBytes && path) {
+      const staged = await stageServerOwnedMediaByPath(attachment, { ...opts, label, path, requestGateway, sessionId })
+
+      if (staged) {
+        return staged
+      }
+    }
+
     return await uploadServerOwnedImage(attachment, opts.destination, path, label, sessionId, true)
   }
 
@@ -113,4 +130,59 @@ export async function uploadComposerMedia(
   }
 
   return result
+}
+
+/**
+ * Stage a clip the local gateway can read by its host path: it lands in the owner's image staging,
+ * the one directory prompt `attachments` admission accepts. Null when the gateway cannot read the
+ * path (macOS TCC on ~/Desktop) or predates `media.stage`: the caller uploads the bytes instead.
+ */
+async function stageServerOwnedMediaByPath(
+  attachment: ComposerAttachment,
+  opts: {
+    label: string
+    onRecovered?: (sessionId: string) => void
+    onSessionRecovered?: (sessionId: string) => void
+    path: string
+    requestGateway: GatewayRequest
+    sessionId: string
+    storedSessionId?: null | string
+  }
+): Promise<ComposerAttachment | null> {
+  const { label, path, requestGateway, sessionId } = opts
+
+  try {
+    const { result, sessionId: usedSessionId } = await withSessionNotFoundResume(
+      sessionId,
+      opts.storedSessionId,
+      liveSessionId => requestGateway<AttachedMediaResult>('media.stage', { path, session_id: liveSessionId }),
+      { onRecovered: opts.onRecovered, requestGateway }
+    )
+
+    if (!result?.attached || !result.path || !result.mime) {
+      throw new Error(result?.message || `Could not attach ${label}`)
+    }
+
+    if (usedSessionId !== sessionId) {
+      opts.onSessionRecovered?.(usedSessionId)
+    }
+
+    return {
+      ...attachment,
+      attachedSessionId: usedSessionId,
+      mime: result.mime,
+      path: result.path,
+      uploadState: undefined
+    }
+  } catch (err) {
+    if (isMissingRpcMethod(err) || isLocalFilePathReadFallbackError(err)) {
+      return null
+    }
+
+    // A bare refusal code ("invalid_params") hides the reason, e.g. a clip over
+    // gateway.max_inbound_media_bytes: show the gateway's detail when it gives one.
+    const detail = gatewayRefusalDetail(err)
+
+    throw detail ? new Error(`Could not attach ${label}: ${detail}`) : err
+  }
 }

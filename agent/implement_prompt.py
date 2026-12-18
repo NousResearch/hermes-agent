@@ -147,7 +147,7 @@ def implement_command(args: str = "", cwd: str | None = None,
     if not (cwd and os.path.isdir(cwd)):
         from hermes_cli.init_command import _resolve_session_cwd
         cwd = _resolve_session_cwd(session_key)
-    verb, _, rest = (args or "").strip().partition(" ")
+    verb, _, rest = (args or "").strip().replace("\n", " ").partition(" ")
     if verb.lower() not in _REVIEW_VERBS:
         try:
             prompt, label = build_implement_prompt(args, cwd)

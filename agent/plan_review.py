@@ -61,7 +61,7 @@ def ledger_path(plan: Path) -> Path:
 def load_ledger(plan: Path) -> dict | None:
     """The review ledger for ``plan``, or None when the plan was never put under review."""
     try:
-        data = json.loads(ledger_path(plan).read_text(encoding="utf-8"))
+        data = json.loads(ledger_path(plan).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None

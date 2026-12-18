@@ -236,7 +236,7 @@ def _stop_session_daemons(cache_key: str, session_info: dict[str, Any], daemons:
         live = cache_key in _bs()._active_sessions or _daemon_name_shared(cache_key, session_info)
         claimed = [] if live else _bu_cli().forget_driven_daemons(daemons)
     if claimed:
-        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_driven_daemons(claimed))
+        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_released_daemons(claimed))
     return bool(claimed)
 
 

@@ -708,6 +708,33 @@ def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
         return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
 
 
+# Daemon identity -> the lock a teardown's stop and a call's registration of that daemon share.
+_daemon_locks: dict[tuple[str, ...], threading.Lock] = {}
+
+
+def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
+    with _driven_daemons_lock:
+        return _daemon_locks.setdefault(daemon, threading.Lock())
+
+
+def register_driven_daemon(daemon: tuple[str, ...]) -> None:
+    """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
+    starts a fresh one)."""
+    with _daemon_lock(daemon), _driven_daemons_lock:
+        _driven_daemons[daemon] = hermes_home_key()
+
+
+def stop_released_daemons(daemons) -> None:
+    """``--reload``-stop daemons a teardown already untracked (``forget_driven_daemons``), except any a new call
+    registered again since: that check and the stop hold the daemon's lock, which registration takes too."""
+    for daemon in daemons:
+        with _daemon_lock(daemon):
+            with _driven_daemons_lock:
+                reused = daemon in _driven_daemons
+            if not reused:
+                _reload_daemons([daemon])
+
+
 def stop_driven_daemons(daemons) -> None:
     """Forget and ``--reload``-stop these driven harness daemons."""
     forget_driven_daemons(daemons)
@@ -958,9 +985,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
-        with _driven_daemons_lock:
-            daemon = daemon_identity(env)
-            _driven_daemons[daemon] = hermes_home_key()
+        register_driven_daemon(daemon_identity(env))
         targets_log = _create_targets_log()
         if targets_log:
             env[CREATED_TARGETS_ENV] = targets_log

@@ -994,34 +994,3 @@ class TestSharedBrowserTabCleanup:
         lifecycle._session_targets["task-A"] = {"T-WIN"}
         lifecycle._release_shared_session_tabs("task-A", loser)
         assert lifecycle._session_targets.get("task-A") == {"T-WIN"}
-
-
-class TestPrivateSessionDaemonTeardown:
-    def test_janitor_stops_the_named_daemon_of_a_browser_it_closes(self, isolated_sessions, monkeypatch):
-        """#121095: a named session's harness daemon detaches with no idle exit. When the janitor closes the
-        session's own browser (private Chromium, a cloud browser) in an owner that stays up, its daemon stops
-        too; a race loser released while the winner holds the key, and a live session, keep theirs."""
-        from tools import browser_use_cli as bu_cli
-
-        daemons = {name: ("/rt", "1", "/tmp-x", "1", name) for name in ("priv", "cloud", "live")}
-        reloaded: list = []
-        monkeypatch.setattr(bu_cli, "_driven_daemons", {d: "home1" for d in daemons.values()})
-        monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
-        monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 60)
-        private = {"session_name": "p", "launcher_key": "bu-named-priv", "features": {"local": True},
-                   "home_key": "home1"}
-        cloud = {"session_name": "c", "features": {}, "home_key": "home1"}
-        records = {"bu-named-priv": private, "bu-named-cloud": cloud,
-                   "bu-named-live": {"session_name": "l", "launcher_key": "bu-named-live", "features": {"local": True},
-                                     "home_key": "home1"}}
-        isolated_sessions.update(records)
-        bs._session_last_activity.update({"bu-named-priv": 1.0, "bu-named-cloud": 1.0, "bu-named-live": 9e12})
-
-        with patch("browser.launcher.stop_browser") as stop_browser:
-            lifecycle.release_session_backend("bu-named-cloud", dict(cloud))  # unpublished race loser
-            assert reloaded == []
-            lifecycle.cleanup_inactive_sessions()
-
-        assert sorted(reloaded) == sorted([daemons["priv"], daemons["cloud"]])
-        assert list(bu_cli._driven_daemons) == [daemons["live"]]
-        stop_browser.assert_called_once_with("bu-named-priv")

@@ -254,9 +254,9 @@ def test_repeat_guard_does_not_claim_changed_files_are_unchanged(tmp_path, monke
     task = f"moving-{tool}"
     results = []
     for i in range(1, 5):
-        path.write_text("hit" * i, encoding="utf-8")
+        path.write_text("hit" * i if tool == "search" else "hithithit\n" + "x" * i, encoding="utf-8")
         raw = (search_tool("hit", path=str(path), task_id=task) if tool == "search"
-               else file_tool.read_file_tool(str(path), task_id=task))
+               else file_tool.read_file_tool(str(path), limit=1, task_id=task))
         results.append(_j(raw))
     assert "hithithit" in json.dumps(results[2])
     assert "not changed" not in results[2]["_warning"].lower()

@@ -161,13 +161,25 @@ class _Activation:
 
         return run
 
-    def cli_handler(self, command: "CliCommand") -> Callable[..., str | None]:
-        from hermes_sdk import CliContext
+    def cli_handler(self, command: "CliCommand") -> Callable[..., tuple[str, int] | None]:
+        from hermes_sdk import CliContext, CliResult
+        from hermes_sdk.commands import CliScalar, CliValue
 
-        def invoke(values: Mapping[str, str | bool | None]) -> str | None:
-            return command.callback(
-                CliContext(self.ctx.plugin_id, self.services), values
-            )
+        def invoke(
+            values: Mapping[str, "CliScalar | list[CliScalar] | None"],
+        ) -> tuple[str, int] | None:
+            frozen: dict[str, CliValue] = {
+                key: tuple(value) if isinstance(value, list) else value
+                for key, value in values.items()
+            }
+            result = command.callback(CliContext(self.ctx.plugin_id, self.services), frozen)
+            if result is None:
+                return None
+            if isinstance(result, str):
+                return result, 0
+            if isinstance(result, CliResult):
+                return result.text, result.status
+            raise TypeError("CLI commands must return str, CliResult or None")
 
         return invoke
 
@@ -207,7 +219,19 @@ class _Activation:
             elif isinstance(item, Rpc):
                 self.ctx.register_rpc(item.name, self.rpc_handler(item))
             elif isinstance(item, CliCommand):
-                fields = [(arg.name, arg.help, arg.flag) for arg in item.arguments]
+                fields = [
+                    {
+                        "name": arg.name,
+                        "help": arg.help,
+                        "flag": arg.flag,
+                        "kind": arg.kind.__name__,
+                        "choices": arg.choices,
+                        "default": arg.default,
+                        "optional": arg.optional,
+                        "repeat": arg.repeat,
+                    }
+                    for arg in item.arguments
+                ]
                 self.ctx.register_cli_action(
                     item.name, item.description, fields, self.cli_handler(item)
                 )

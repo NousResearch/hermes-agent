@@ -63,8 +63,8 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
 def quarantine_bundle(bundle: SkillBundle) -> Path:
     """Write a skill bundle to the quarantine directory for scanning."""
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
-    ensure_hub_dirs()
     skill_name = _validate_skill_name(bundle.name)
+    ensure_hub_dirs()
     # Validate every path before touching disk so a bad member aborts cleanly.
     validated_files = [(_validate_bundle_rel_path(rel_path), content) for rel_path, content in bundle.files.items()]
     quarantine_dir = _quarantine_dir()

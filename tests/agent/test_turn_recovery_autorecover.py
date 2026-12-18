@@ -91,7 +91,7 @@ def _settle(agent, err, retry=None, *, retry_count=3):
             patch("agent.turn_api_error.max_retries_exhausted_result", lambda *a, **k: {"failed": True}), \
             patch("agent.turn_api_error.nonretryable_client_error_result", lambda *a, **k: {"failed": True, "nonretryable": True}):
         return settle_unrecovered_error(
-            agent, api_error=err, classified=classified, _retry=retry, status_code=err.status_code,
+            agent, api_error=err, classified=classified, _retry=retry, status_code=getattr(err, "status_code", None),
             error_msg=str(err).lower(), is_context_length_error=False, is_rate_limited=False,
             _is_zai_coding_overload=False, _provider=agent.provider, _base="http://x", _model="m",
             messages=[], api_messages=[], api_kwargs=None, active_system_prompt=None,
@@ -446,3 +446,143 @@ def test_a_partial_length_answer_ends_a_spent_outage_so_the_continuation_still_r
         assert json.loads(persistence.state_meta.get(route.key))["closed_reason"] == "recovered"
     finally:
         persistence.close()
+
+
+def _connect_error(port):
+    """The real wire shape of a dead network: the SDK's APIConnectionError over httpx.ConnectError."""
+    import httpx
+    import openai
+    request = httpx.Request("POST", f"http://127.0.0.1:{port}/v1/chat/completions")
+    err = openai.APIConnectionError(request=request)
+    err.__cause__ = httpx.ConnectError("[Errno 111] Connection refused")
+    return err
+
+
+def _closed_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypatch):
+    """Retries AND every ladder cycle are spent (5 min into an outage); the route's first hop refuses
+    TCP. The turn must park — no cycle spent — and resume the same call once the hop answers again,
+    instead of ending in "Your request was not processed". Stop during a probe stuck in DNS wins at
+    once, with no "Waiting for network" notice after it."""
+    import socket
+    import threading
+    import time
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    port = _closed_port()
+    listener = []
+
+    class _Polling(_Agent):
+        @property
+        def sleep_outcome(self):  # each poll of the wait; the network comes back during the 2nd
+            if len(listener) == 0 and len(self.waits) and self._polls == 1:
+                srv = socket.socket()
+                srv.bind(("127.0.0.1", port))
+                srv.listen()
+                listener.append(srv)
+            self._polls += 1
+            assert self._polls < 50, "wait never noticed the network came back"
+
+    agent = _Polling()
+    agent._polls = 0
+    agent.base_url = f"http://127.0.0.1:{port}/v1"
+    spent = TurnRetryState(primary_recovery_attempted=True, auto_recovery_cycles_used=5)
+    try:
+        verdict, retry = _settle(agent, _connect_error(port), retry=spent)
+    finally:
+        for srv in listener:
+            srv.close()
+    assert (verdict.action, verdict.retry_count, retry.auto_recovery_cycles_used) == ("continue", 0, 5)
+    assert agent._polls == 2 and retry.offline_waited_s >= 0
+    waiting = [s for s in agent.statuses if "Waiting for network" in s]
+    assert len(waiting) == 1 and f"127.0.0.1:{port}" in waiting[0] and "press Esc to stop" in waiting[0]
+    assert any("Network back" in s for s in agent.statuses)
+
+    resolving, dns_down = threading.Event(), threading.Event()  # resolver hangs until released (DNS outage)
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _hung_resolver(*a, **k):
+        resolving.set()
+        dns_down.wait(10)
+        return real_getaddrinfo(*a, **k)
+
+    class _Stopped(_Agent):
+        def _settle_turn_end_steer(self):  # the person's Stop, settled by the real interrupt exit
+            self._interrupt_requested = False
+            return TurnEndSettlement(None, True)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _hung_resolver)
+    stopped = _Stopped()
+    stopped.base_url = "https://dns-down.invalid/v1"
+    threading.Thread(target=lambda: resolving.wait(10) and setattr(stopped, "_interrupt_requested", True),
+                     daemon=True).start()
+    began = time.monotonic()
+    try:
+        verdict, _ = _settle(stopped, _connect_error(443), retry=TurnRetryState(
+            primary_recovery_attempted=True, auto_recovery_cycles_used=5))
+    finally:
+        dns_down.set()
+    # Stop lands while the probe is stuck in DNS: the turn ends well inside the 10 s resolver hold,
+    # and never announces a wait the user already cancelled.
+    assert time.monotonic() - began < 5.0 and verdict.result["interrupted"] is True
+    assert not any("Waiting for network" in s for s in stopped.statuses)
+
+
+def test_provider_side_errors_and_a_reachable_host_keep_the_ladder(monkeypatch):
+    """Only "can't reach the first hop" waits: an HTTP status, or a hop that accepts TCP, ends the
+    turn exactly as before once the ladder is spent; a 0 cap turns the wait off."""
+    import socket
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    spent = lambda: TurnRetryState(primary_recovery_attempted=True, auto_recovery_cycles_used=5)
+    dead = _Agent()
+    dead.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
+    verdict, _ = _settle(dead, _Err(503, "Service temporarily unavailable"), retry=spent())
+    assert verdict.result == {"failed": True} and not any("network" in s.lower() for s in dead.statuses)
+
+    with socket.socket() as srv:
+        srv.bind(("127.0.0.1", 0))
+        srv.listen()
+        up = _Agent()
+        up.base_url = f"http://127.0.0.1:{srv.getsockname()[1]}/v1"
+        verdict, _ = _settle(up, _connect_error(srv.getsockname()[1]), retry=spent())
+    assert verdict.result == {"failed": True} and not any("network" in s.lower() for s in up.statuses)
+
+    from agent.turn_recovery_autorecover import offline_wait_seconds
+    from hermes_constants import get_hermes_home
+    for minutes, seconds in [(2, 120.0), (0, 0.0)]:  # the real config loader, last one stays: wait off
+        (get_hermes_home() / "config.yaml").write_text(f"agent:\n  offline_wait_minutes: {minutes}\n")
+        assert offline_wait_seconds() == seconds
+    off = _Agent()
+    off.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
+    verdict, _ = _settle(off, _connect_error(1), retry=spent())
+    assert verdict.result == {"failed": True}
+
+
+def test_the_network_wait_spends_none_of_the_outage_budget_and_a_stop_in_it_ends_the_outage(boot, monkeypatch):
+    """A 503 opens the chat's durable outage; the network then drops. The wait for the first hop charges no
+    attempt of that budget, and the person's Stop during it closes the outage like a Stop in the ladder wait."""
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    agent = boot()
+    agent.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
+    retry = TurnRetryState(primary_recovery_attempted=True)
+    verdict, _ = _settle(agent, _Err(503, "down"), retry=retry)
+    assert verdict.action == "continue" and _record(agent)["remaining_attempts"] == 4
+
+    class _StopMidWait:
+        def __get__(self, owner, cls):  # the first poll of the wait: the person presses Stop
+            owner.interrupt(user_stop=True)
+
+    monkeypatch.setattr(type(agent), "sleep_outcome", _StopMidWait(), raising=False)
+    verdict, _ = _settle(agent, _connect_error(1), retry=retry)
+    assert verdict.action == "return" and verdict.result["interrupted"] is True
+    assert sum("Waiting for network" in s for s in agent.statuses) == 1
+    assert retry.auto_recovery_cycles_used == 1
+    assert (_record(agent)["closed_reason"], _record(agent)["remaining_attempts"]) == ("stopped", 4)

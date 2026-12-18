@@ -26,7 +26,7 @@ from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
 from tools.connectors.mcp_launch import launch_target
 from tools.connectors.mcp_oauth import fence_server_mutation, server_mutation_guard
-from tools.connectors.targets import McpTarget, StatusFilter
+from tools.connectors.targets import McpTarget, StatusFilter, status_query_matches
 from tools.terminal_tool import _get_approval_callback
 
 logger = logging.getLogger(__name__)
@@ -255,7 +255,7 @@ def build_mcp_status_rows(names: Sequence[str], flt: StatusFilter) -> list[dict[
         state, next_action = _normalize_mcp_state(row)
         if flt.state and state != flt.state:
             continue
-        if flt.query and flt.query not in name.lower() and flt.query not in str(row.get("transport", "")).lower():
+        if flt.query and not status_query_matches(flt.query, name, str(row.get("transport", ""))):
             continue
         tools = row.get("tools")
         tool_count = len(tools) if isinstance(tools, list) else (tools if isinstance(tools, int) and not isinstance(tools, bool) else int(row.get("tool_count") or 0))

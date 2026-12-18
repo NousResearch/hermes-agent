@@ -63,6 +63,29 @@ def test_collects_interrupted_build_without_retiring_recent_generations(tmp_path
         release()
 
 
+def test_write_after_final_scan_keeps_generation_marked_for_next_collection(tmp_path, monkeypatch):
+    """A late child write between the emptiness scan and the marker unlink must not orphan the tree."""
+    from hermes_cli import runtime_state
+
+    state = tmp_path / "install"
+    interrupted = state / "environments" / "interrupted"
+    _killed_mid_build(interrupted)
+    monkeypatch.setattr(runtime_state, "install_state_dir", lambda _: state)
+    monkeypatch.setattr("pm.environments.selected_venv", lambda _: state / "environments" / "selected" / "venv")
+    real_unlink = Path.unlink
+
+    def late_write_then_unlink(self, *args, **kwargs):
+        if self.parent == interrupted:
+            (interrupted / "venv").mkdir(exist_ok=True)
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", late_write_then_unlink)
+    assert collect_generations(tmp_path) == []
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    assert collect_generations(tmp_path) == [interrupted]
+    assert not interrupted.exists()
+
+
 @pytest.mark.parametrize("killed", [True, False])
 def test_venv_apply_marks_its_generation_incomplete_until_it_finishes(tmp_path, monkeypatch, killed):
     """Drive the real build entry point: the marker is there mid-build and gone once it finishes."""

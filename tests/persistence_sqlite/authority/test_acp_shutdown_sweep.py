@@ -8,15 +8,14 @@ local sessions that is seconds of parses inline on the gateway's event loop insi
 watchdog's budget.
 
 The candidate ids now come from the indexed ``sessions`` table, and each candidate's own policy
-still decides. The first case fails with the source change reverted (every receipt is read); the
-second pins the peer-refresh relabel.
+still decides. The case fails with the source change reverted (every receipt is read), and its
+peer-refreshed row (``source='local'``, ``created_source='acp'``) must still be read and ended.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-import pytest
 
 from persistence.core.identity import SessionId
 from persistence.sqlite.authority import _local
@@ -72,17 +71,3 @@ def test_the_sweep_reads_only_the_acp_receipts(store, monkeypatch):
 
     assert set(read) == {str(sid) for sid in candidates}, read
     assert ended == 3, ended
-
-
-def test_the_candidate_ids_include_a_peer_refreshed_acp_row(store):
-    candidates = _acp_store(store)
-    assert set(store.bindings.acp_session_ids()) == set(candidates)
-    assert len(store.bindings.local_session_ids()) == 23
-
-
-def test_an_acp_row_that_lost_the_label_is_not_a_candidate(store):
-    """The candidate set is a lookup index: a row not marked ACP is not swept, and its receipt is never read."""
-    labels = {"acp0": ("acp", "acp"), "acp1": ("local", "cli"), "refreshed": ("local", "acp"),
-              **{f"cli{n}": ("local", "cli") for n in range(20)}}
-    _acp_store(store, labels)
-    assert set(store.bindings.acp_session_ids()) == {SessionId("acp0"), SessionId("refreshed")}

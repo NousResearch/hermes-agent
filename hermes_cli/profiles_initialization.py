@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -143,27 +144,13 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     return cfg or {}
 
 
-def _split_plugin_aliases(config_path: Path, cfg: dict) -> None:
-    """The writer merges into existing nodes, so detach aliases on disk as well as in memory."""
-    from copy import deepcopy
-    from hermes_cli.config import atomic_config_replace
-
+def _split_plugin_aliases(cfg: dict) -> None:
+    """Apply each plugin's choices independently, even for shared YAML defaults."""
     entries = _lookup(cfg, ("plugins", "entries"))
-    if not isinstance(entries, dict):
-        return
-    seen = set()
-    detached = {}
-    for key, entry in list(entries.items()):
-        if not isinstance(entry, dict):
-            continue
-        # Legacy gates may also live one mapping below the plugin entry.
-        nodes = {id(entry), *(id(v) for v in entry.values() if isinstance(v, (dict, list)))}
-        if seen.intersection(nodes):
-            detached[key] = deepcopy(entries.pop(key))
-        seen.update(nodes)
-    if detached:
-        atomic_config_replace(config_path, cfg)
-        entries.update(detached)
+    if isinstance(entries, dict):
+        for key, entry in entries.items():
+            if isinstance(entry, dict):
+                entries[key] = deepcopy(entry)
 
 
 def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
@@ -179,7 +166,7 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
         try:
-            _split_plugin_aliases(config_path, cfg)
+            _split_plugin_aliases(cfg)
             for path in paths:
                 _put(cfg, path, _lookup(recipient, path))
             atomic_config_replace(config_path, cfg)

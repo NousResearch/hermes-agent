@@ -430,6 +430,22 @@ def test_update_keeps_plugin_choices_separate(profile_env, tmp_path, definitions
     assert entries == {key: dict(value, enabled=True) for key, value in mine.items()}
 
 
+def test_shared_plugin_mapping_preserves_comments(profile_env, tmp_path):
+    src = _dist_source(tmp_path, [])
+    local = install_distribution(str(src)).target_dir / "config.yaml"
+    local.write_text(
+        "plugins:\n  entries:\n    demo:\n      llm:\n        allow_model_override: true\n", encoding="utf-8")
+    (src / "config.yaml").write_text(
+        "plugins:\n  entries:\n    demo:\n      llm: &defaults\n        model: local\n"
+        "    other:\n      enabled: true # keep this explanation\n      llm: *defaults\n", encoding="utf-8")
+    update_distribution("shared", force_config=True)
+    text = local.read_text(encoding="utf-8")
+    assert "enabled: true # keep this explanation" in text
+    entries = yaml.safe_load(text)["plugins"]["entries"]
+    assert entries["demo"]["llm"] == {"model": "local", "allow_model_override": True}
+    assert entries["other"]["llm"] == {"model": "local"}
+
+
 def test_distribution_rejects_ambiguous_config_name(profile_env, tmp_path):
     src = _dist_source(tmp_path, ["hooks_auto_accept"])
     (src / "config.yaml").rename(src / "CONFIG.YAML")

@@ -70,7 +70,12 @@ class ResponseStore:
                 db_path = str(Path(self._db_path).resolve())
                 self._tighten_file_permissions(Path(db_path))
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        except Exception:
+        except Exception as exc:  # health: allow BLE001 -- preserve fallback without logging profile paths
+            logger.warning(
+                "Could not prepare or open response_store.db (%s). Using memory only: "
+                "prior responses are unavailable and new ones will not survive a restart.",
+                type(exc).__name__,
+            )
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._db_path = None
         if self._db_path is not None:

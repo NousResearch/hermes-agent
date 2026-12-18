@@ -133,3 +133,14 @@ def test_memory_fallback_with_delete_journal(tmp_path, monkeypatch):
     (tmp_path / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
     (tmp_path / "responses.db-shm").symlink_to(tmp_path / "unused")
     _assert_memory_store(tmp_path / "responses.db", monkeypatch)
+
+def test_only_disk_fallback_warns_about_temporary_history(tmp_path, caplog):
+    ResponseStore(db_path=":memory:").close()
+    ResponseStore(db_path=str(tmp_path / "healthy.db")).close()
+    assert "memory only" not in caplog.text
+
+    caplog.clear()
+    ResponseStore(db_path=str(tmp_path)).close()  # A directory cannot be opened as a database.
+    assert "memory only" in caplog.text
+    assert "restart" in caplog.text
+    assert str(tmp_path) not in caplog.text

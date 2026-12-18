@@ -25,9 +25,13 @@ class _Invocation:
 
 @dataclass(frozen=True, slots=True)
 class ToolCall(_Invocation):
-    """The chat that invoked a tool. Outside a chat the session ID is empty."""
+    """The calling chat and its optional task. A task can change within one chat.
+
+    Outside a chat the session ID is empty. Without a task, `task_id` is `None`.
+    """
 
     session_id: str
+    task_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

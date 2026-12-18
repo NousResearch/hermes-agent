@@ -39,7 +39,10 @@ See [`SessionService`](./plugin.md#session-service).
 
 ## LlmService [#llm-service]
 
-Complete a chat using the active profile's host-managed model.
+Complete a chat with the active profile's host-managed model.
+
+`task` selects an auxiliary task registered by this plugin. The host enforces
+routing policy. `purpose` labels the call for usage reporting.
 
 `from hermes_sdk import LlmService`
 
@@ -50,7 +53,7 @@ class LlmService(Protocol): ...
 ### LlmService.complete [#llm-service-complete]
 
 ```python
-LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None) -> str
+LlmService.complete(messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None, task: str | None = None, purpose: str | None = None, temperature: float | None = None, timeout: float | None = None) -> str
 ```
 
 ## Plugin [#plugin]
@@ -271,8 +274,8 @@ name to preserve user selections. The display icon and environment names describ
 the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
 
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
-Plugin.tool(*, available: Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
+Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
 ```
 
 See [`Services`](./plugin.md#services).
@@ -464,7 +467,9 @@ SetupContext.on_cleanup(callback: Callable[[], None]) -> None
 
 ## ToolCall [#tool-call]
 
-The chat that invoked a tool. Outside a chat the session ID is empty.
+The calling chat and its optional task. A task can change within one chat.
+
+Outside a chat the session ID is empty. Without a task, `task_id` is `None`.
 
 `from hermes_sdk import ToolCall`
 
@@ -472,6 +477,7 @@ The chat that invoked a tool. Outside a chat the session ID is empty.
 @dataclass(frozen=True, slots=True)
 class ToolCall:
     session_id: str
+    task_id: str | None = None
 ```
 
 ### ToolCall.services [#tool-call-services]

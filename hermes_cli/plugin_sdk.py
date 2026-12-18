@@ -54,10 +54,22 @@ class _Llm:
         self._ctx = ctx
 
     def complete(
-        self, messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
     ) -> str:
         return self._ctx.llm.complete(
-            [dict(m) for m in messages], max_tokens=max_tokens
+            [dict(m) for m in messages],
+            max_tokens=max_tokens,
+            task=task,
+            purpose=purpose,
+            temperature=temperature,
+            timeout=timeout,
         ).text
 
 
@@ -95,7 +107,9 @@ class _Activation:
         from hermes_sdk.plugin import ArgumentError
         from tools.registry import tool_error
 
-        def handle(args: dict[str, object], session_id: str = "") -> str:
+        def handle(
+            args: dict[str, object], session_id: str = "", task_id: str | None = None
+        ) -> str:
             try:
                 values = tool.parse(args)
             except ArgumentError as refusal:
@@ -106,6 +120,7 @@ class _Activation:
                 )
             call = ToolCall(
                 session_id or "",
+                task_id=task_id,
                 _services=self.services,
                 _session=self.session(session_id or ""),
             )

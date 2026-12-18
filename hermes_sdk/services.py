@@ -22,10 +22,21 @@ class SecretsService(Protocol):
 
 
 class LlmService(Protocol):
-    """Complete a chat using the active profile's host-managed model."""
+    """Complete a chat with the active profile's host-managed model.
+
+    `task` selects an auxiliary task registered by this plugin. The host enforces
+    routing policy. `purpose` labels the call for usage reporting.
+    """
 
     def complete(
-        self, messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None
+        self,
+        messages: Sequence[Mapping[str, object]],
+        *,
+        max_tokens: int | None = None,
+        task: str | None = None,
+        purpose: str | None = None,
+        temperature: float | None = None,
+        timeout: float | None = None,
     ) -> str: ...
 
 

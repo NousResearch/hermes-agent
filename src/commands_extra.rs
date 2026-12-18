@@ -810,10 +810,16 @@ pub(crate) async fn run_skills_hub(
                 Ok(())
             }
         }
-        SkillsHubCommand::Install { name, source } => {
+        SkillsHubCommand::Install {
+            name,
+            source,
+            force,
+        } => {
             let environment = Environment::load(cli)?;
             environment.home.ensure_layout()?;
-            let client = SkillsHubClient::new().with_require_https_downloads(require_https);
+            let client = SkillsHubClient::new()
+                .with_require_https_downloads(require_https)
+                .with_force_replace(*force);
             let entries = client
                 .search(name, source.map(SkillHubSourceArgument::as_ecosystem))
                 .await?;

@@ -303,9 +303,11 @@ impl CodeExecutionKernel {
     ///
     /// The kernel and every tool sharing it gate snippet execution on this
     /// exact search list, so the advertised languages, tool validation, and
-    /// kernel validation can never disagree. Snippet processes still run
-    /// with the rebuilt child environment from
-    /// [`hermes_terminal::build_clean_env`].
+    /// kernel validation can never disagree. Spawned snippet processes also
+    /// run with `PATH` set to this search list (dropping empty and relative
+    /// entries, which the gate never resolves on) on top of the rebuilt
+    /// child environment from [`hermes_terminal::build_clean_env`], so the
+    /// spawned interpreter resolves on the same list that passed the gate.
     #[must_use]
     pub fn with_interpreter_path(mut self, path: Option<OsString>) -> Self {
         self.interpreter_path = path;
@@ -386,6 +388,7 @@ impl CodeExecutionKernel {
             &file_name,
             &session_dir,
             &request.env,
+            self.interpreter_path.as_deref(),
             !stdin_bytes.is_empty(),
         );
 
@@ -642,11 +645,18 @@ impl Drop for ScratchGuard {
 /// Build the interpreter [`Command`] with a cleaned environment, piped I/O, and
 /// (on Unix) its own process group so timeouts and cancellations can terminate
 /// grandchildren.
+///
+/// When `interpreter_path` is set via
+/// [`CodeExecutionKernel::with_interpreter_path`], the child `PATH` is
+/// overridden with that gated search list so the spawned interpreter and its
+/// subprocesses resolve on exactly the list that passed the availability
+/// gate, never on the ambient `PATH`.
 fn build_interpreter_command(
     language: CodeLanguage,
     file_name: &str,
     session_dir: &Path,
     extra_env: &BTreeMap<String, String>,
+    interpreter_path: Option<&OsStr>,
     has_stdin: bool,
 ) -> Command {
     let mut command = Command::new(language.interpreter());
@@ -654,7 +664,15 @@ fn build_interpreter_command(
         .arg(file_name)
         .current_dir(session_dir)
         .env_clear()
-        .envs(build_clean_env(&kernel_env(extra_env)))
+        .envs(build_clean_env(&kernel_env(extra_env)));
+    if let Some(path) = interpreter_path {
+        if let Some(gated) = gated_child_path(path) {
+            command.env("PATH", gated);
+        } else {
+            command.env_remove("PATH");
+        }
+    }
+    command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(if has_stdin {
@@ -666,6 +684,27 @@ fn build_interpreter_command(
     #[cfg(unix)]
     command.process_group(0);
     command
+}
+
+/// The `PATH` value handed to a spawned snippet when
+/// [`CodeExecutionKernel::with_interpreter_path`] injected a search list.
+///
+/// Only non-empty absolute entries survive — the same entries the
+/// availability gate consults — so the child never resolves against
+/// `.`-style entries that would point at the session cwd. Rejoining fails
+/// only for NUL-containing entries, which the gate skips anyway; `PATH` is
+/// removed from the child environment (fail-closed) in that case.
+fn gated_child_path(path_value: &OsStr) -> Option<OsString> {
+    let absolute: Vec<PathBuf> = std::env::split_paths(path_value)
+        .filter(|dir| !dir.as_os_str().is_empty() && dir.is_absolute())
+        .collect();
+    if absolute
+        .iter()
+        .any(|dir| dir.as_os_str().as_encoded_bytes().contains(&0))
+    {
+        return None;
+    }
+    std::env::join_paths(absolute).ok()
 }
 
 /// Signals the child's dedicated process group (until reaped) and aborts any
@@ -1034,7 +1073,11 @@ mod tests {
 
     impl Drop for CwdRestore {
         fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.0);
+            if let Err(err) = std::env::set_current_dir(&self.0)
+                && !std::thread::panicking()
+            {
+                panic!("failed to restore cwd: {err}");
+            }
         }
     }
 
@@ -1144,6 +1187,30 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn gated_child_path_drops_empty_and_relative_entries() {
+        // Only non-empty absolute entries survive, mirroring what the
+        // availability gate consults.
+        let mixed = std::env::join_paths(["/abs/bin", "", ".", "rel/bin"]).unwrap();
+        assert_eq!(
+            gated_child_path(mixed.as_os_str()),
+            Some(OsString::from("/abs/bin"))
+        );
+        // A list with no absolute entry joins to an empty PATH; the gate
+        // would already have failed closed on such a list.
+        let relative = std::env::join_paths([".", "rel"]).unwrap();
+        assert_eq!(
+            gated_child_path(relative.as_os_str()),
+            Some(OsString::new())
+        );
+        // A NUL byte inside an absolute entry cannot become a child PATH.
+        let nul = PathBuf::from(<OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(
+            b"/abs\0bin",
+        ));
+        assert_eq!(gated_child_path(nul.as_os_str()), None);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn kernel_gates_on_the_injected_interpreter_path_not_the_ambient_one() {
         if !CodeLanguage::Sh.is_available() {
@@ -1178,9 +1245,9 @@ mod tests {
         let kernel = kernel(&directory).with_interpreter_path(Some(path_value));
 
         // The interpreter gate consults the injected path, so an `sh` that
-        // resolves only there must not be rejected as unavailable; past the
-        // gate, spawn resolution uses the rebuilt child environment, so the
-        // run may still fail with an Io error on hosts without ambient `sh`.
+        // resolves only there must not be rejected as unavailable; the
+        // spawned child also runs with the injected list as its `PATH`, so
+        // the stub in `bin` is the `sh` that runs.
         if let Err(HermesError::Validation(message)) =
             kernel.execute(request(CodeLanguage::Sh, "echo ok")).await
         {

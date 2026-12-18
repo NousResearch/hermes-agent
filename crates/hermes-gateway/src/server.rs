@@ -1566,12 +1566,14 @@ pub fn build_router_with_home(state: Arc<GatewayState>, hermes_home: Option<Path
 /// `session.create` parameter validation.
 ///
 /// Strict mode rejects unexpected params, non-object params, invalid or
-/// conflicting `session_id`/`sessionId`, and invalid `model`/`cols`/`gui`/
-/// `source` values with JSON-RPC `-32602` instead of silently regenerating
-/// the session or ignoring them. The `cols` and `gui` aliases are accepted in
-/// both modes: `gui: true` maps the session source to `"gui"` unless an
-/// explicit `source` is provided, and an explicit `source` is preserved
-/// instead of being forced to `"ws"`.
+/// conflicting `session_id`/`sessionId`, and invalid `cols`/`gui`/`source`
+/// values with JSON-RPC `-32602` instead of silently regenerating the
+/// session or ignoring them. `model` is not part of that strict-only
+/// contract: a non-null, non-string, oversized, or control-character `model` is
+/// rejected with `-32602` in both modes. The `cols` and `gui` aliases are
+/// accepted in both modes: `gui: true` maps the session source to `"gui"`
+/// unless an explicit `source` is provided, and an explicit `source` is
+/// preserved instead of being forced to `"ws"`.
 #[allow(clippy::needless_pass_by_value)]
 pub fn build_router_strict_session_create(
     state: Arc<GatewayState>,
@@ -3465,6 +3467,27 @@ fn validate_source_name(source: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Upper bound for an echoed unknown `session.create` parameter name.
+const MAX_UNKNOWN_PARAM_KEY_CHARS: usize = 64;
+
+/// Sanitize an unknown `session.create` parameter name for a `-32602` echo.
+///
+/// Control characters are stripped and the name is truncated to at most
+/// [`MAX_UNKNOWN_PARAM_KEY_CHARS`] Unicode scalar values (with a trailing
+/// `...` marker when truncated), so the error message stays bounded and
+/// control-character free while still naming ordinary keys verbatim.
+fn sanitize_unknown_param_key(key: &str) -> String {
+    let mut name = String::new();
+    for (kept, ch) in key.chars().filter(|ch| !ch.is_control()).enumerate() {
+        if kept == MAX_UNKNOWN_PARAM_KEY_CHARS {
+            name.push_str("...");
+            break;
+        }
+        name.push(ch);
+    }
+    name
+}
+
 /// Validated `session.create` parameters resolved from a WebSocket RPC request.
 struct SessionCreateRequest {
     session_id: Option<SessionId>,
@@ -3489,7 +3512,13 @@ fn parse_session_create_params(
             .keys()
             .find(|key| !SESSION_CREATE_PARAM_KEYS.contains(&key.as_str()))
     {
-        return Err((-32602, format!("unknown session.create parameter '{key}'")));
+        return Err((
+            -32602,
+            format!(
+                "unknown session.create parameter '{}'",
+                sanitize_unknown_param_key(key)
+            ),
+        ));
     }
     let session_id = parse_session_create_session_id(params, strict_session_create)?;
     parse_session_create_cols(params, strict_session_create)?;
@@ -7374,6 +7403,54 @@ mod hs16_35_tests {
         )
         .await;
         assert_eq!(response["result"]["id"], json!("strict-known"));
+    }
+
+    #[tokio::test]
+    async fn session_create_strict_unknown_param_echo_is_sanitized_and_capped() {
+        let runtime = strict_session_create_runtime();
+        // A long unknown key is echoed truncated to 64 scalars plus `...`.
+        let long_key = "k".repeat(80);
+        let mut params = serde_json::Map::new();
+        params.insert(long_key, json!(1));
+        let response = ws_session_create(&runtime, &Value::Object(params)).await;
+        assert_eq!(response["error"]["code"], json!(-32602));
+        let message = response["error"]["message"].as_str().unwrap();
+        assert_eq!(
+            message,
+            format!("unknown session.create parameter '{}...'", "k".repeat(64))
+        );
+
+        // Control characters never reach the echoed key name.
+        let dirty_key = "bad\u{1}\u{7f}key";
+        let mut params = serde_json::Map::new();
+        params.insert(dirty_key.to_owned(), json!(1));
+        let response = ws_session_create(&runtime, &Value::Object(params)).await;
+        assert_eq!(response["error"]["code"], json!(-32602));
+        let message = response["error"]["message"].as_str().unwrap();
+        assert_eq!(message, "unknown session.create parameter 'badkey'");
+        assert!(!message.contains('\u{1}'), "{message}");
+    }
+
+    #[tokio::test]
+    async fn session_create_model_validation_applies_in_both_modes() {
+        for runtime in [
+            lenient_session_create_runtime(),
+            strict_session_create_runtime(),
+        ] {
+            // A non-string, non-null model is rejected with -32602 in both modes.
+            for bad_model in [json!(123), json!(true), json!(["hermes"])] {
+                let response = ws_session_create(&runtime, &json!({"model": bad_model})).await;
+                assert_eq!(response["error"]["code"], json!(-32602), "{bad_model}");
+                assert!(response.get("result").is_none(), "{bad_model}");
+            }
+            // Null keeps the absent meaning and falls back to the default model.
+            let response = ws_session_create(
+                &runtime,
+                &json!({"model": null, "session_id": "model-null"}),
+            )
+            .await;
+            assert_eq!(response["result"]["id"], json!("model-null"));
+        }
     }
 
     #[tokio::test]

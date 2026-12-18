@@ -11,7 +11,7 @@ mod cli_tests {
     use serde_json::Value;
     use tempfile::{TempDir, tempdir};
 
-    use crate::{Cli, Command, CronCommand, commands};
+    use crate::{Cli, Command, CronCommand, SkillsCommand, SkillsHubCommand, commands};
 
     async fn invoke_result(home: &TempDir, args: &[&str]) -> hermes_core::HermesResult<String> {
         let path = home.path().to_str().unwrap();
@@ -271,6 +271,25 @@ mod cli_tests {
         }
         let cli = Cli::try_parse_from(["hermes", "-p", "hello"]).unwrap();
         assert_eq!(cli.prompt.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn parses_skills_hub_install_force() {
+        let cli = Cli::try_parse_from([
+            "hermes",
+            "skills",
+            "hub",
+            "install",
+            "test-skill",
+            "--force",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Skills(SkillsCommand::Hub(
+                SkillsHubCommand::Install { force: true, .. }
+            )))
+        ));
     }
 
     #[test]

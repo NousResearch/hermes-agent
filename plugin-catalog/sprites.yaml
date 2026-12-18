@@ -1,0 +1,20 @@
+name: sprites
+title: Sprites
+repo: https://github.com/sprites-ai/hermes-plugin
+sha: 3e8f7007bfc7e54062b1ff083f67c49e63b6e8e2
+version: "1.0.0"
+description: "Sprites, the AI ads agent: analyze, optimize and launch Google, Meta, Microsoft, LinkedIn, TikTok and Reddit ads, research competitors' ads, write weekly reports and make video ads with Sprites Director, through the hosted Sprites Ads MCP (Streamable HTTP at https://mcp.sprites.ai/mcp). Agent Plugins v1 package (plugin.json + mcp.json + eight skills), configuration only. Sign-in is Hermes' own OAuth 2.1 through one hermes mcp add command: no Node.js, npx or API keys. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.sprites.ai. Sprites can create and edit real ad campaigns that spend the user's ad budget; each change is proposed first and only runs after the user approves it, and the package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Sprites
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/sprites-ai/hermes-plugin#readme
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add sprites --url https://mcp.sprites.ai/mcp --auth oauth (opens the Sprites sign-in in your browser), then /reload-mcp."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

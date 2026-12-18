@@ -871,8 +871,10 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       event.preventDefault()
 
       if (enterAction === 'newline') {
-        event.currentTarget.ownerDocument.execCommand('insertLineBreak')
-        flushEditorToDraft(event.currentTarget)
+        const editor = event.currentTarget
+
+        withUndoPoint(() => editor.ownerDocument.execCommand('insertLineBreak'))
+        flushEditorToDraft(editor)
       } else {
         submitEdit(event.currentTarget)
       }

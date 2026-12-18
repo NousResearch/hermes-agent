@@ -1114,8 +1114,9 @@ export function ChatBar({
   // What an Enter chord does once the send key resolved it (enter-key-mode.ts).
   const runEnterIntent = (intent: ComposerEnterIntent, editor: HTMLDivElement) => {
     if (intent === 'newline') {
-      // The edit a native Shift+Enter makes, so the caret lands on the new line.
-      editor.ownerDocument.execCommand('insertLineBreak')
+      // The edit a native Shift+Enter makes, so the caret lands on the new line. execCommand fires no
+      // beforeinput, so the undo point is banked here.
+      withUndoPoint(() => editor.ownerDocument.execCommand('insertLineBreak'))
       flushEditorToDraft(editor)
     } else if (intent === 'queue') {
       queueFromKeyboard()

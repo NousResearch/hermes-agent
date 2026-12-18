@@ -1,6 +1,6 @@
 """The resume read carries the ancestor display prefix from its own lineage read: equal to the separate
 ``ancestor_display_prefix`` read for a compression lineage, a /branch fork, a plain and a missing session,
-and the lineage is fetched and decoded once."""
+and the lineage is fetched once. A separate decode keeps the prefix independent of display history."""
 import pytest
 
 from persistence.sqlite.conversation._store import messages as M

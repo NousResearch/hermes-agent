@@ -355,3 +355,21 @@ def print_label(ctx: ToolCall, text: str) -> dict:
         for owner in profiles:
             with scope(owner):
                 plugins.get_plugin_manager().unload("labels")
+
+
+def test_provider_profile_import_does_not_trigger_agent_metadata_cycle() -> None:
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "from hermes_sdk import Plugin\n"
+        "from hermes_sdk.providers import ProviderProfile\n"
+        "assert 'agent.model_metadata' not in sys.modules\n"
+        "assert 'agent.memory_provider' not in sys.modules\n"
+        "p = Plugin()\n"
+        "p.provider(ProviderProfile(name='lazy_cycle_probe'))\n"
+        "assert 'agent.model_metadata' not in sys.modules\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr

@@ -588,6 +588,9 @@ class AuthorityConnection:
     async def create(self, ref, params):
         from gateway.session_local_title import validate_title
         title = validate_title(params.pop('title')) if 'title' in params else None
+        # The client's terminal width (typed by the contract) is ignored as session.resume ignores it: it is
+        # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
+        params.pop('cols', None)
         if title is None:
             return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per

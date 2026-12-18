@@ -117,17 +117,19 @@ def _names(entry: Mapping[str, Any]) -> set[str]:
     return {str(entry.get(k) or "").casefold() for k in ("device_id", "hostname")} - {""}
 
 
-def device_presence(name: str) -> dict[str, Any]:
+def device_presence(name: str, profile: str = "default") -> dict[str, Any]:
     """Whether the computer called *name* (its device id or host name) is connected to this process
-    with Execution on this computer not turned Off: ``{"online", "last_seen"}`` (``last_seen`` is the
-    epoch of its latest declaration, ``None`` when it never connected to this process)."""
+    with Execution on this computer not turned Off (for the whole computer or for *profile*'s agent):
+    ``{"online", "last_seen"}`` (``last_seen`` is the epoch of its latest declaration, ``None`` when it
+    never connected to this process)."""
     wanted = str(name or "").strip().casefold()
     with _lock:
         transports = list(_declarers)
         seen = [e for e in _last_declared.values() if wanted in _names(e)]
     online = any(
         isinstance(d := getattr(t, "user_device", None), Mapping) and wanted in _names(d)
-        and d.get("mode") != "off" and not getattr(t, "closed", False)
+        and d.get("mode") != "off" and profile not in (d.get("off_profiles") or ())
+        and not getattr(t, "closed", False)
         for t in transports)
     return {"online": bool(wanted) and online,
             "last_seen": max((e["declared_at"] for e in seen), default=None)}

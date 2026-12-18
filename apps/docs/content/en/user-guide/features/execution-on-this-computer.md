@@ -95,6 +95,10 @@ process tree on a timeout or when the agent's turn is interrupted.
   (the web dashboard, a second window) never receives them and cannot answer them.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
   clear "not connected" error; nothing falls back to running on the agent's machine.
+- A scheduled job can declare that it needs this computer (`hermes cron device <job> <computer>`).
+  While the app is closed or the setting is Off, that job is held before it fires and reported, never
+  run on the agent's machine instead; jobs that need no computer keep running. See
+  [Jobs that need your computer](./cron.md#jobs-that-need-your-computer).
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as
   for the agent's own machine.
 

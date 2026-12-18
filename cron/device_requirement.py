@@ -33,11 +33,14 @@ def _iso(epoch: Optional[float]) -> Optional[str]:
 
 def _presence(name: str) -> dict[str, Any]:
     try:
+        from gateway.session_controls import _profile_label
         from gateway.user_device_bridge import device_presence
+        from hermes_constants import get_hermes_home
     except Exception:  # no bridge in this process: nothing can reach the computer from here
         logger.debug("device bridge unavailable; treating '%s' as offline", name, exc_info=True)
         return {"online": False, "last_seen": None}
-    return device_presence(name)
+    # The firing profile's agent: a computer with Execution on this computer Off for it counts as away.
+    return device_presence(name, _profile_label(str(get_hermes_home())))
 
 
 def offline_reason(job: dict) -> Optional[str]:

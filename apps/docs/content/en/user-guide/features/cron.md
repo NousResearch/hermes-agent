@@ -228,6 +228,36 @@ When `workdir` is set:
 Each agent run binds its `workdir` to that run's unique task identity. Workdir jobs therefore use the normal parallel pool without mutating process-global terminal state or leaking paths between concurrent runs. Set `cron.max_parallel_jobs` if you want to limit total cron concurrency.
 :::
 
+## Jobs that need your computer
+
+Most jobs only need the Hermes server they are scheduled on, and keep running while your laptop is
+closed. A job that only makes sense with your own computer (it reads a folder there, or you plan to
+run it while you are at that desk) can say so:
+
+```bash
+hermes cron device <job> studio-mac   # the device id or host name your Desktop app reports
+hermes cron device <job>              # show where it runs and the last check
+hermes cron device <job> --clear      # back to running on the server
+```
+
+Before every run, Hermes checks that the Desktop app on that computer is connected to it, with
+[Execution on this computer](./execution-on-this-computer.md) not turned Off. When it is not (the app
+is closed, the laptop is asleep, or the setting is Off), the run is held: it is recorded as
+`blocked_config` with the reason, you are alerted once, no model is called, and it is **never run on
+the server or another machine instead**. It fires again at its next scheduled time. Jobs that need no
+computer are not affected and keep running.
+
+`hermes cron list` shows the requirement and how fresh the last check is:
+
+```text
+    Runs on:   needs computer 'studio-mac' via the Desktop app: OFFLINE at last check 2026-12-17T18:00:02+00:00 (last connected 2026-12-17T17:41:10+00:00); runs are held, never moved
+```
+
+The check is made by the process that fires the job; a scheduler running without the gateway (for
+example `hermes cron tick` on its own) cannot see any computer, so such jobs are held there too.
+A held job does not yet run commands on that computer itself: scheduled runs have no Desktop chat to
+ask for approval, so the requirement only decides whether the job may fire.
+
 ## Per-job timezone
 
 By default a job's cron expression is read in your agent's timezone (`timezone:` in `config.yaml`). A job can pin its own zone instead, so one agent can serve several markets:

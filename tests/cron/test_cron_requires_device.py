@@ -57,6 +57,11 @@ def test_offline_computer_holds_dependent_job_while_server_job_runs(tmp_path):
         assert ran == ["needs-mac", "server-only"]  # connected: both run
         assert jobs["needs-mac"]["device_check"]["online"] is True
 
+        user_device_bridge.declare(conn, {**conn.device, "off_profiles": ["default"]})
+        ran, _launched, jobs = _tick(tmp_path, ["needs-mac"])
+        assert ran == [] and jobs["needs-mac"]["device_check"]["online"] is False  # Off for this agent
+
+        user_device_bridge.declare(conn, conn.device)
         conn.closed = True  # Desktop disconnects; the gateway stays up
         ran, launched, jobs = _tick(tmp_path, ["needs-mac", "server-only"])
 

@@ -46,6 +46,7 @@ def _offline_model_inventory(monkeypatch):
 @pytest.fixture
 def daemon(tmp_path, model_peer, request):
     """An ordinary isolated ``gateway.run`` process: ``(home, descriptor, env, root)``."""
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
     from tests.gateway.test_normal_runtime_boot import control
 
     home = tmp_path / "state"
@@ -55,6 +56,7 @@ def daemon(tmp_path, model_peer, request):
     root = Path(__file__).resolve().parents[2]
     model_url = f"http://127.0.0.1:{model_peer.server_port}/v1"
     config = {
+        "_config_version": DEFAULT_CONFIG["_config_version"],
         "gateway": {"multiplex_profiles": False},
         "approvals": {"mode": "manual", "timeout": 60},
         "model": {"provider": "custom", "default": "local-wire-stub", "base_url": model_url},

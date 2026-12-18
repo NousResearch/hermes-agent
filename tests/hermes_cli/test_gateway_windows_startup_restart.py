@@ -2,54 +2,43 @@
 
 The Scheduled Task fallback writes a Startup-folder ``.vbs`` that chained the home's launcher once and
 returned. Nothing then restarted a gateway that exited 75 (loop-liveness watchdog, lost host lock), so
-it stayed down until the next logon. The chainer now waits and relaunches 75, rate-limited, and leaves
-a 75 alone while an update owns the install (the update relaunches the gateway after its swap).
+it stayed down until the next logon. The chainer now relaunches 75 under a rolling cap every logon
+shares, gives up when ``hermes gateway stop`` ran, and stays off an install a live update owns.
+
+Both tests drive the production ``_install_startup_entry`` under a temp APPDATA and run the entry it
+wrote with the real wscript.exe, so on origin/main they exercise the old entry.
 """
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
-from hermes_cli import gateway_windows
+from hermes_cli import gateway_windows, update_lock
 
 
-@pytest.mark.platforms("any")
-@pytest.mark.parametrize("profile", [None, "work"])
-def test_update_marker_is_the_one_the_updater_writes(tmp_path, monkeypatch, profile):
-    """The chainer watches ``update_lock.update_marker_path`` of its home: the root home's, also
-    for a profile home."""
-    from hermes_cli import update_lock
-    from hermes_cli.gateway_windows_startup import update_marker_for
-
-    root = tmp_path / "hermes"
-    root.mkdir()
-    (root / "config.yaml").write_text("{}", encoding="utf-8")
-    home = root / "profiles" / profile if profile else root
-    home.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-
-    marker = update_marker_for(home / "gateway-service" / "Hermes_Gateway.vbs")
-
-    assert marker == str(update_lock.update_marker_path()) == str(root / ".hermes-update-in-progress")
+def _fast(monkeypatch, delay_ms: int) -> None:
+    try:
+        from hermes_cli import gateway_windows_startup as startup
+    except ImportError:  # origin/main renders its one-shot entry: no pause to shorten
+        return
+    monkeypatch.setattr(startup, "RESTART_DELAY_MS", delay_ms, raising=False)
+    monkeypatch.setattr(startup, "UPDATE_POLL_MS", 200, raising=False)
 
 
-def _install_entry(tmp_path, monkeypatch, target_body: str) -> tuple[Path, Path]:
-    """The production ``_install_startup_entry`` under a temp APPDATA, chaining a stub target."""
+def _install_entry(tmp_path, monkeypatch, exits_75: int, before_exit: str = "") -> tuple[Path, Path]:
+    """The production entry for a temp home, chaining a stub launcher that logs each run and quits
+    75 for its first ``exits_75`` runs, 0 after (running ``before_exit`` VBS first)."""
     monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
     home = tmp_path / "hermes"
-    service_dir = home / "gateway-service"
-    service_dir.mkdir(parents=True)
-    script_path = service_dir / "Hermes_Gateway.cmd"
-    script_path.with_suffix(".vbs").write_text(target_body, encoding="utf-16", newline="")
-    return gateway_windows._install_startup_entry(script_path), home
-
-
-def _stub(runs: Path, exits_75: int) -> str:
-    """A launcher stand-in: logs each run, quits 75 for the first ``exits_75`` runs and 0 after."""
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    script_path = gateway_windows.get_task_script_path()
+    runs = tmp_path / "runs.log"
     q = gateway_windows._quote_vbs_string
-    return "\r\n".join([
+    stub = "\r\n".join([
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         "n = 0",
         f"If fso.FileExists({q(str(runs))}) Then",
@@ -63,47 +52,90 @@ def _stub(runs: Path, exits_75: int) -> str:
         f"Set f = fso.OpenTextFile({q(str(runs))}, 8, True)",
         'f.WriteLine "run"',
         "f.Close",
+        before_exit,
         f"If n < {exits_75} Then WScript.Quit 75 Else WScript.Quit 0",
     ]) + "\r\n"
+    script_path.with_suffix(".vbs").write_text(stub, encoding="utf-16", newline="")
+    return gateway_windows._install_startup_entry(script_path), runs
 
 
 def _runs(log: Path) -> list[str]:
     return log.read_text(encoding="ascii").split() if log.exists() else []
 
 
-def _run_chainer(entry: Path) -> subprocess.CompletedProcess:
+def _chainer(entry: Path) -> subprocess.Popen:
     wscript = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"
-    return subprocess.run([str(wscript), "//B", "//Nologo", str(entry)], timeout=90, check=False,
-                          stdin=subprocess.DEVNULL, capture_output=True)
+    return subprocess.Popen([str(wscript), "//B", "//Nologo", str(entry)], stdin=subprocess.DEVNULL)
+
+
+def _until(predicate, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.1)
+
+
+def _marker_body(ct_offset: float) -> str:
+    """A claim naming this test process as the updater, the way update_lock writes one."""
+    ct = update_lock.process_create_time() + ct_offset
+    return f"{os.getpid()}\n{int(time.time())}\nct:{ct:.3f}\n"
 
 
 @pytest.mark.platforms("windows")
-@pytest.mark.parametrize("exits_75, runs_expected, code", [
-    (1, 2, 0),    # one restart request: relaunched once, then a clean exit ends it
-    (99, 6, 75),  # failing every start: the first run plus 5 relaunches, then it gives up
+@pytest.mark.parametrize("exits_75, logons, runs_expected, codes", [
+    (1, 1, 2, [0]),          # one restart request: relaunched once, then a clean exit ends it
+    (99, 2, 7, [75, 75]),    # failing every start: 1 + 5 relaunches; the next logon's 75 finds the
+                             # rolling hour spent, so it gets its own launch and no relaunch
 ])
-def test_startup_entry_relaunches_a_gateway_that_exits_75(tmp_path, monkeypatch, exits_75, runs_expected, code):
-    """Real wscript.exe running the installed Startup entry: exit 75 is run again, at most 5 times."""
-    from hermes_cli import gateway_windows_startup
+def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
+        tmp_path, monkeypatch, exits_75, logons, runs_expected, codes):
+    _fast(monkeypatch, 200)
+    entry, runs = _install_entry(tmp_path, monkeypatch, exits_75)
 
-    monkeypatch.setattr(gateway_windows_startup, "RESTART_DELAY_MS", 200, raising=False)
-    runs = tmp_path / "runs.log"
-    entry, _home = _install_entry(tmp_path, monkeypatch, _stub(runs, exits_75))
+    done = [_chainer(entry).wait(timeout=90) for _ in range(logons)]
 
-    done = _run_chainer(entry)
-
-    assert _runs(runs) == ["run"] * runs_expected, "exit 75 was not relaunched as bounded"
-    assert done.returncode == code
+    assert _runs(runs) == ["run"] * runs_expected
+    assert done == codes
 
 
 @pytest.mark.platforms("windows")
-def test_startup_entry_leaves_a_75_alone_while_an_update_owns_the_install(tmp_path, monkeypatch):
-    """``pause-for-update`` drains to 75 too; relaunching then would race the update's swap."""
-    runs = tmp_path / "runs.log"
-    entry, home = _install_entry(tmp_path, monkeypatch, _stub(runs, 1))
-    (home / ".hermes-update-in-progress").write_text("{}", encoding="utf-8")
+@pytest.mark.parametrize("case", ["update-at-logon", "stale-update-at-logon", "update-during-run",
+                                  "stop-during-pause"])
+def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
+    """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
+    75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
+    home, judged by its rule: a claim whose creation time does not match is a dead updater's."""
+    _fast(monkeypatch, 8_000 if case == "stop-during-pause" else 200)
+    live, stale = _marker_body(0.0), _marker_body(-100.0)
+    assert update_lock.judge_marker(live.encode())[0] != "dead"  # this process: a running updater
+    assert update_lock.judge_marker(stale.encode())[0] == "dead"  # pid reused since the claim
+    source = tmp_path / "marker.src"
+    source.write_text(live, encoding="ascii", newline="")
+    q = gateway_windows._quote_vbs_string
+    root_marker = tmp_path / "hermes" / ".hermes-update-in-progress"
+    entry, runs = _install_entry(
+        tmp_path, monkeypatch, exits_75=0 if case == "update-at-logon" else 1,
+        before_exit=(f'CreateObject("Scripting.FileSystemObject").CopyFile {q(str(source))}, {q(str(root_marker))}'
+                     if case == "update-during-run" else ""))
+    marker = update_lock.update_marker_path()
+    assert marker == root_marker  # the entry watches the marker the updater writes for this home
 
-    done = _run_chainer(entry)
+    if case in ("update-at-logon", "stale-update-at-logon"):
+        marker.write_text(live if case == "update-at-logon" else stale, encoding="ascii", newline="")
+    chainer = _chainer(entry)
+    if case == "update-at-logon":
+        time.sleep(3)  # health: allow HX013 -- the entry must stay off for this long: nothing signals "not launched"
+        assert _runs(runs) == [], "launched into a live update"
+        marker.unlink()  # the update finished: the logon's launch follows
+        expected, code = ["run"], 0
+    elif case == "stale-update-at-logon":
+        expected, code = ["run", "run"], 0  # a dead updater's claim holds nothing off
+    elif case == "update-during-run":
+        expected, code = ["run"], 75  # the update relaunches it after the swap
+    else:
+        _until(lambda: _runs(runs))
+        gateway_windows.stop()  # the production stop, while the entry waits to relaunch
+        expected, code = ["run"], 75
 
-    assert _runs(runs) == ["run"]
-    assert done.returncode == 75
+    assert chainer.wait(timeout=90) == code
+    assert _runs(runs) == expected

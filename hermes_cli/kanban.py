@@ -24,6 +24,7 @@ from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
 from hermes_cli.swarm_board import outcome as swarm_outcome
 from hermes_cli.swarm_board import posts as swarm_posts
+from hermes_cli.swarm_board import replay as swarm_replay
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
     _ATTACHMENT_FIELDS, _RUNS_RUN_FIELDS, _SHOW_RUN_FIELDS, _bulk_apply, _err,
@@ -545,6 +546,19 @@ def _cmd_swarm_wait(args: argparse.Namespace) -> int:
     }
     print(messages[state])
     return 1 if state == "refused" else 0
+
+
+def _cmd_swarm_replay(args: argparse.Namespace) -> int:
+    try:
+        with kbc.connect_closing() as conn:
+            view = swarm_replay.replay(conn, args.root_id, until=args.until)
+    except ValueError as exc:
+        return _err(f"kanban swarm-replay: {exc}", 2)
+    if getattr(args, "json", False):
+        _print_json(view.as_dict())
+    else:
+        print(swarm_replay.render(view))
+    return 0
 
 
 def _print_swarm_created(args: argparse.Namespace, created) -> int:
@@ -1508,7 +1522,7 @@ _HANDLERS = {
     "notify-list": _cmd_notify_list, "notify-unsubscribe": _cmd_notify_unsubscribe,
     "context": _cmd_context, "specify": _cmd_specify, "decompose": _cmd_decompose,
     "gc": _cmd_gc, "swarm-post": _cmd_swarm_post, "swarm-inbox": _cmd_swarm_inbox,
-    "swarm-wait": _cmd_swarm_wait,
+    "swarm-wait": _cmd_swarm_wait, "swarm-replay": _cmd_swarm_replay,
 }
 
 

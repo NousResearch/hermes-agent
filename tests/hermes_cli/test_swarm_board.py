@@ -9,7 +9,7 @@ from hermes_cli import kanban as kc
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli.kanban_swarm import SwarmWorkerSpec, create_swarm, latest_blackboard
-from hermes_cli.swarm_board import posts
+from hermes_cli.swarm_board import posts, replay
 
 
 @pytest.fixture
@@ -85,6 +85,43 @@ def test_group_post_replay_wakes_each_waiting_member_once_and_nobody_else(conn):
     assert posts.inbox(conn, root, ui) == []
     with pytest.raises(ValueError, match="unknown swarm group"):
         posts.post_message(conn, root, author="lead", to=["@nobody"], text="x")
+
+
+
+def test_replay_to_a_chosen_post_hides_later_posts_dedupes_deliveries_and_stays_on_its_board(tmp_path, conn):
+    created = _swarm(conn, [SwarmWorkerSpec(profile=p, title=p.upper(), body="") for p in "abcd"])
+    root = created.root_id
+    a, b, c, d = created.worker_ids
+    posts.post_message(conn, root, author="a", to=[b, c], text="schema is v2", kind="question", post_id="q1")
+    answer = posts.post_message(conn, root, author="b", to=[a], text="v2 confirmed", kind="answer", post_id="a1")
+    posts.post_message(conn, root, author="c", to=["@workers"], text="tokens moved", post_id="n1")
+    posts.post_message(conn, root, author="b", to=[a], text="correction: v3", kind="answer", post_id="fix")
+    # A second delivery of the same post (same id) lands as its own comment.
+    dup = json.dumps({"seq": 2, "post_id": "a1", "kind": "answer", "text": "v2 confirmed",
+                      "recipients": [a], "to": [a]})
+    kb.add_comment(conn, root, author="b", body=posts.POST_PREFIX + dup)
+    # A post addressed only to another board's card is not part of this swarm.
+    alien = json.dumps({"seq": 9, "post_id": "x", "kind": "note", "text": "elsewhere",
+                        "recipients": ["t_other"], "to": ["t_other"]})
+    kb.add_comment(conn, root, author="z", body=posts.POST_PREFIX + alien)
+
+    view = replay.replay(conn, root, until="n1")
+    assert [p.post_id for p in view.posts] == ["q1", "a1", "n1"]
+    assert "correction: v3" not in replay.render(view)
+    assert view.posts[1].comment_id == answer.post.comment_id
+    assert (view.duplicates_ignored, view.foreign_ignored) == (1, 1)
+    edges = {(s, r): n for s, r, n in view.edges}
+    assert edges[("b", a)] == 1 and edges[("a", b)] == 1 and edges[("c", d)] == 1
+    assert "z" not in {s for s, _r, _n in view.edges}
+    assert (root, a) not in view.blockers and (a, created.verifier_id) in view.blockers
+    assert replay.replay(conn, root, until="#4").posts[-1].text == "correction: v3"
+
+    other = kbc.connect(tmp_path / "other.db")
+    try:
+        with pytest.raises(ValueError, match="not a card on this board"):
+            replay.replay(other, root)
+    finally:
+        other.close()
 
 
 def _plan_file(tmp_path, **overrides):

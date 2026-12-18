@@ -20,7 +20,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import asdict, dataclass
+import dataclasses
+from dataclasses import asdict, dataclass, field
 from typing import Any, Optional, Sequence
 
 from hermes_cli import kanban_db as kb
@@ -41,6 +42,9 @@ class SwarmPost:
     text: str
     recipients: tuple[str, ...]
     to: tuple[str, ...]
+    # Root-card comment that stores the post (its source link); not part of
+    # the stored payload or of post identity.
+    comment_id: Optional[int] = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -119,8 +123,9 @@ def list_posts(conn: sqlite3.Connection, root_id: str) -> list[SwarmPost]:
             kind=str(data.get("kind") or "note"), text=str(data.get("text") or ""),
             recipients=tuple(str(r) for r in data.get("recipients") or ()),
             to=tuple(str(t) for t in data.get("to") or ()),
+            comment_id=comment.id,
         ))
-    return sorted(posts, key=lambda p: p.seq)
+    return sorted(posts, key=lambda p: (p.seq, p.comment_id or 0))
 
 
 def _default_post_id(author: str, recipients: Sequence[str], kind: str, text: str) -> str:
@@ -193,9 +198,10 @@ def post_message(
             seq=(posts[-1].seq + 1) if posts else 1, post_id=pid, author=author, kind=kind,
             text=text, recipients=recipients, to=tuple(t.strip() for t in to if t.strip()),
         )
-        payload = {k: v for k, v in post.as_dict().items() if k != "author"}
-        kb.add_comment(conn, root_id, author=author,
-                       body=POST_PREFIX + json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        payload = {k: v for k, v in post.as_dict().items() if k not in ("author", "comment_id")}
+        comment_id = kb.add_comment(conn, root_id, author=author,
+                                    body=POST_PREFIX + json.dumps(payload, ensure_ascii=False, sort_keys=True))
+        post = dataclasses.replace(post, comment_id=comment_id)
     return PostResult(post, False, _wake(conn, root_id, recipients, author))
 
 

@@ -619,6 +619,71 @@ def test_stalled_catalog_calls_leave_dashboard_and_stock_usable(client, monkeypa
         manager.unload()
 
 
+def test_hosted_catalog_capacity_survives_response_timeout(client, monkeypatch):
+    from hermes_cli import plugin_host, plugins
+    from hermes_cli.skill_catalog import registry, service
+    from tests.waiting import wait_until
+
+    home = get_hermes_home()
+    directory = make_plugin(home)
+    with (directory / '__init__.py').open('a') as plugin:
+        plugin.write('''
+from tests.waiting import async_wait_until
+class HeldCatalog(Catalog):
+    def installed(self, request):
+        return self._hold(request)
+    async def _hold(self, request):
+        home = get_hermes_home()
+        marker = home / ('active-' + request['context']['request_id'])
+        marker.touch()
+        try:
+            await async_wait_until((home / 'release').exists, timeout=30)
+            return super().installed(request)
+        finally:
+            marker.unlink()
+    def confirm(self, request):
+        (get_hermes_home() / 'dispatched').touch()
+        raise RuntimeError('lost after dispatch')
+def register(ctx):
+    ctx.register_skill_catalog(HeldCatalog())
+''')
+    manager = PluginManager(scope_key=str(home))
+    monkeypatch.setattr(plugins, 'get_plugin_manager', lambda: manager)
+    manager.discover_and_load()
+    try:
+        entry, = registry.snapshot()
+        assert plugin_host.is_hosted_object(entry.provider)
+        assert create('unrelated')['success']
+        review = dict(identifier=plan()['identifier'], action='install')
+        approved = client.post('/api/skills/hub/review', json=review)
+        confirm = dict(review, review_token=approved.json()['review_token'], acknowledgements=[])
+        monkeypatch.setitem(service._BUDGETS, 'installed', 0.4)
+        for count in range(1, 5):
+            assert client.get('/api/skills').status_code == 200
+            wait_until(lambda: len(list(home.glob('active-*'))) == count)
+
+        start = time.monotonic()
+        listing = client.get('/api/skills')
+        assert any(row['name'] == 'unrelated' for row in listing.json())
+        assert len(list(home.glob('active-*'))) == 4
+        for route, body in [('review', review), ('confirm', confirm)]:
+            response = client.post('/api/skills/hub/' + route, json=body)
+            assert response.status_code == 429 and response.json()['error']['code'] == 'busy'
+        assert time.monotonic() - start < 5
+        assert not (home / 'dispatched').exists()
+
+        (home / 'release').touch()
+        wait_until(lambda: not list(home.glob('active-*')))
+        for _ in range(4):
+            response = client.post('/api/skills/hub/confirm', json=confirm)
+            assert response.status_code == 202 and response.json()['error']['code'] == 'outcome_unknown'
+        assert (home / 'dispatched').exists()
+        assert client.post('/api/skills/hub/review', json=review).status_code == 200
+    finally:
+        (home / 'release').touch()
+        manager.unload()
+
+
 def test_read_timeout_is_a_timeout_not_a_review_prompt(catalog, monkeypatch):
     from hermes_cli.skill_catalog import service as svc
     from hermes_cli.skill_catalog.registry import snapshot

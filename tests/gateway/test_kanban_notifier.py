@@ -796,3 +796,116 @@ def test_review_requested_does_not_wake_a_notify_only_subscription(
     assert adapter.handled == [], (
         "notify-only subscriptions must not be woken by a review handoff"
     )
+
+
+# ---------------------------------------------------------------------------
+# Never-silent wake gate (t_6caebbef). The 2026-11-29 local wake policy
+# (t_3b083c90) removed completed/blocked from the wake surface while a
+# delivery_mode='wake' sub has no passive ping — every such claimed batch
+# vanished with no wake, no ping and no log (kcard-created cards black-holed
+# their completions for two days). Upstream restored completed/blocked to the
+# global _WAKE_KINDS; these tests pin (a) the restored completed wake, (b) the
+# never-silent INFO for batches that still fail the gate, (c) tolerance of the
+# per-sub wake_kinds opt-in metadata the CLI/tool/kcard tooling writes for
+# cross-regime safety (inert-but-harmless under the global gate).
+# ---------------------------------------------------------------------------
+
+
+def _wake_only_task(*, delivery_metadata=None, then=None):
+    """Create a card and subscribe a telegram-dm origin with
+    delivery_mode='wake' (the kcard shape that black-holed), then run
+    ``then(conn, tid)`` to emit the events the first tick will claim."""
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn,
+            title="board chatter",
+            assignee="worker",
+            session_id="agent:main:telegram:dm:chat-1",
+        )
+        kbn.add_notify_sub(
+            conn,
+            task_id=tid,
+            platform="telegram",
+            chat_id="chat-1",
+            chat_type="dm",
+            delivery_mode="wake",
+            delivery_metadata=delivery_metadata,
+        )
+        if then is not None:
+            then(conn, tid)
+        return tid
+    finally:
+        conn.close()
+
+
+def test_wake_only_sub_wakes_on_completed(tmp_path, monkeypatch):
+    """Acceptance baseline: a wake-only sub gets the completed wake — the
+    black-hole class stays closed under the global _WAKE_KINDS surface."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "wake-only-completed.db"))
+    kb.init_db()
+    tid = _wake_only_task(then=lambda conn, tid: kb.complete_task(conn, tid, summary="built it"))
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.sent == [], "wake-only subs send no passive pings"
+    assert tid in _wake_text(adapter), (
+        "completed must wake a wake-only origin — completed is a global wake kind"
+    )
+
+
+def test_wake_only_sub_logs_gate_dropped_batch(tmp_path, monkeypatch, caplog):
+    """Never-silent rule (t_6caebbef): a wake-only sub whose whole claimed
+    batch fails the wake gate used to vanish with zero logs. Exactly ONE INFO
+    line must name the task and the dropped kinds so future black holes are
+    measurable from gateway.log alone."""
+    import logging
+
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "wake-only-drop.db"))
+    kb.init_db()
+
+    def _bookkeeping(conn, tid):
+        # A legacy 'status' event (dashboard drag / _set_status_direct) is
+        # claimed (cursor advances) and formattable but OUTSIDE _WAKE_KINDS —
+        # the whole batch fails the gate.
+        kb._append_event(conn, tid, "status", {"status": "in_review", "reason": "drag"})
+
+    tid = _wake_only_task(then=_bookkeeping)
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    with caplog.at_level(logging.INFO):
+        asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.sent == [], "wake-only subs send no passive pings"
+    assert adapter.handled == [], "a bookkeeping-only batch must not wake the origin"
+    drops = [r for r in caplog.records if "wake gate dropped" in r.getMessage()]
+    assert len(drops) == 1, f"expected exactly one INFO drop line, got {[r.getMessage() for r in drops]}"
+    msg = drops[0].getMessage()
+    assert tid in msg
+    assert "status" in msg, "the dropped kinds must be named"
+    assert "--delivery-mode" in msg, "the escape hatch must be named"
+
+
+def test_wake_kinds_opt_in_metadata_is_inert_but_harmless(tmp_path, monkeypatch):
+    """The CLI/tool/kcard tooling persists delivery_metadata.wake_kinds for
+    cross-regime safety. Under this build's global _WAKE_KINDS the field is
+    inert — unparseable or unknown values must never break delivery nor
+    suppress the completed wake (fail-safe to the global surface)."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "wake-kinds-inert.db"))
+    kb.init_db()
+    tid = _wake_only_task(
+        delivery_metadata={"wake_kinds": '{not valid json, "completedd'},
+        then=lambda conn, tid: kb.complete_task(conn, tid, summary="built it"),
+    )
+
+    adapter = RecordingAdapter()
+    runner = _make_runner(adapter)
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert adapter.sent == []
+    assert tid in _wake_text(adapter), (
+        "unparseable wake_kinds opt-in metadata must not suppress the global completed wake"
+    )

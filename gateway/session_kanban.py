@@ -211,6 +211,11 @@ def bind_worker_context(frame):
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
     _watch_submitter(Path(context['db']), context['run_id'])
+    # Fresh lifecycle hard-stop latches per attempt (t_1f90d09f F2): the terminal-tool latch
+    # and the stale-run refusal streak are per-interpreter state, and a bound interpreter is
+    # one attempt — start clean regardless of any prior in-process state.
+    from agent.kanban_stop import reset_worker_stop_state
+    reset_worker_stop_state()
     os.environ.update(env)
     os.chdir(context['workspace'])
 
@@ -222,18 +227,26 @@ def _watch_submitter(db, run_id):
     """The dispatcher's spawned worker is this attempt's handle: killing it (an operator, a
     timeout, an OOM kill) must end the attempt, as it did when the worker ran the agent itself.
     Exiting hard leaves no ``worker_result``, so the dead-worker sweep books this run's crash.
-    The run row is re-read each tick: the dispatcher records the pid only after its spawn returns."""
+    The run row is re-read each tick: the dispatcher records the pid only after its spawn returns.
+    The first non-null pid is remembered (F1, t_1f90d09f): ``reap_terminal_workers`` NULLs
+    ``worker_pid`` after killing the submitter, and the bare ``row[0]`` truthiness test below is
+    permanently false from then on — the bound interpreter of a reaped run lived on as a zombie
+    (78 minutes of paid inference past its reap on the card that proved this). Evidence cleared
+    after having been seen is death evidence, same as a dead pid."""
     import os
     from hermes_cli.kanban_db_dispatch import _worker_alive
 
     def watch():
         with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            seen = None
             while not _TURNS_DONE.wait(1.0):
                 try:
                     row = conn.execute('SELECT worker_pid, worker_started_at FROM task_runs WHERE id=?', (run_id,)).fetchone()
                 except sqlite3.Error:
                     continue
-                if row and row[0] and row[0] != os.getpid() and not _worker_alive(row[0], row[1]):
+                if row and row[0] and row[0] != os.getpid():
+                    seen = (row[0], row[1])
+                if seen and not _worker_alive(*seen):
                     os._exit(1)
     threading.Thread(target=watch, name='kanban-submitter-watch', daemon=True).start()
 

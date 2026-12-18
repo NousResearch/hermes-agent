@@ -785,3 +785,197 @@ def describe_distribution(profile_name: str) -> dict[str, Any]:
     """Return a structured view of a profile's distribution metadata ({} if not a distribution)."""
     manifest = read_manifest(_existing_profile(profile_name)[1])
     return {} if manifest is None else manifest.to_dict()
+
+
+# Publishing (author side). The adapter is plain git: any remote an installer can
+# ``hermes profile install``. The receipt lives under the profile's own ``local/`` dir,
+# which is user-owned, so it is never published nor overwritten by an install.
+
+PUBLICATION_RECEIPT_REL = ("local", "publication.json")
+_NEVER_PUBLISHED = frozenset({".git", "__pycache__", DIST_SWAP_DIR})
+_PUBLISH_GIT_ID = ("-c", "user.name=Hermes profile publish", "-c", "user.email=hermes-publish@localhost")
+
+
+@dataclass
+class PublishPreview:
+    """What publishing would change at the remote, before anything is pushed."""
+    remote: str
+    branch: str
+    old_version: str  # "" for a first publication
+    new_version: str
+    files: list[tuple[str, str]]  # ("new" | "changed" | "removed", path)
+    skills: list[str]  # skill files the payload includes, re-listed on every publish
+    jobs: list[tuple[str, str]]  # (task name, schedule): recipients get them paused
+
+
+def read_publication_receipt(profile_dir: Path) -> dict[str, Any]:
+    import json
+    path = profile_dir.joinpath(*PUBLICATION_RECEIPT_REL)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _write_publication_receipt(profile_dir: Path, receipt: dict[str, Any]) -> None:
+    from utils import atomic_json_write
+    path = profile_dir.joinpath(*PUBLICATION_RECEIPT_REL)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json_write(path, receipt)
+
+
+def _git(cwd: Path, *argv: str, url: str = "") -> subprocess.CompletedProcess:
+    from hermes_cli.git_credentials import run_git_with_credential_fallback
+    try:
+        return run_git_with_credential_fallback(
+            ["git", *_PUBLISH_GIT_ID, *argv], url, env=noninteractive_git_env(), cwd=str(cwd),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise DistributionError("git is required to publish a profile distribution") from exc
+
+
+def _remote_head(workdir: Path, remote: str, branch: str) -> str:
+    """The commit *branch* points at on *remote*, "" when the branch is absent."""
+    result = _git(workdir, "ls-remote", remote, f"refs/heads/{branch}", url=remote)
+    if result.returncode != 0:
+        raise SourceUnavailableError(f"git ls-remote failed: {(result.stderr or '').strip()}")
+    return result.stdout.split()[0] if result.stdout.strip() else ""
+
+
+def _own_skill_dirs(profile_dir: Path) -> set[Path]:
+    """The author's own skill directories: not synced from Hermes' bundled set nor installed
+    from the Skills Hub (the recipient's Hermes provides those)."""
+    import json
+    skills = profile_dir / "skills"
+    names: set[str] = set()
+    with contextlib.suppress(OSError):
+        names |= {line.split(":", 1)[0].strip() for line in
+                  (skills / ".bundled_manifest").read_text(encoding="utf-8").splitlines() if line.strip()}
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        names |= set(json.loads((skills / ".hub" / "lock.json").read_text(encoding="utf-8"))["installed"])
+    return {md.parent for md in skills.rglob("SKILL.md") if md.parent.name not in names}
+
+
+def _publish_files(profile_dir: Path, manifest: DistributionManifest):
+    """Yield ``(src_file, rel_parts)`` an installer would accept. Without an explicit
+    ``distribution_owned`` list the author publishes only ``DEFAULT_DIST_OWNED``: a lived-in
+    profile also holds plugins, caches and locks that are not part of the agent."""
+    owned = DistributionManifest.from_dict(manifest.to_dict())
+    owned.distribution_owned = owned.distribution_owned or list(DEFAULT_DIST_OWNED)
+    own_skills = _own_skill_dirs(profile_dir)
+    for src, rel in _owned_entries(profile_dir, owned):
+        if rel == (MANIFEST_FILENAME,):
+            continue
+        candidates = [(src, rel)] if not src.is_dir() else [
+            (p, (*rel, *p.relative_to(src).parts)) for p in sorted(src.rglob("*"))]
+        for path, parts in candidates:
+            if parts[-1].endswith(".lock") or any(
+                    _is_installer_owned_path(parts[:i]) or parts[i - 1] in _NEVER_PUBLISHED
+                    for i in range(1, len(parts) + 1)):
+                continue
+            if parts[0] == "skills" and not own_skills.intersection(path.parents):
+                continue
+            if path.is_symlink():
+                raise DistributionError(f"Profile distributions cannot contain symlinks: {'/'.join(parts)}")
+            if path.is_file():
+                yield path, parts
+
+
+def _build_publication_tree(profile_dir: Path, manifest: DistributionManifest, tree: Path) -> None:
+    for child in tree.iterdir():
+        if child.name != ".git":
+            _remove_existing(child)
+    for src, parts in _publish_files(profile_dir, manifest):
+        dest = tree.joinpath(*parts)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+    shipped = DistributionManifest.from_dict(manifest.to_dict())
+    shipped.source = shipped.installed_at = ""  # install-time fields, never authored
+    write_manifest(tree, shipped)
+
+
+def stage_publication(profile_name: str, workdir: Path, remote: str = "", branch: str = "") -> tuple[PublishPreview, Path]:
+    """Build the publication in *workdir* on top of the currently published commit and
+    describe what pushing it would change. Nothing is pushed and no receipt is written."""
+    canon, profile_dir = _existing_profile(profile_name)
+    manifest = read_manifest(profile_dir)
+    if manifest is None:
+        raise DistributionError(
+            f"Profile '{canon}' has no {MANIFEST_FILENAME}. Add one (name, version, description) "
+            "before publishing it as a distribution.")
+    receipt = read_publication_receipt(profile_dir)
+    remote = remote or receipt.get("remote", "")
+    branch = branch or receipt.get("branch") or "main"
+    if not remote:
+        raise DistributionError("No remote recorded for this profile yet. Pass --to <git remote URL>.")
+    tree = workdir / "publication"
+    tree.mkdir()
+    if _git(tree, "init", "-q").returncode != 0:
+        raise DistributionError("git init failed")
+    old_version = ""
+    if _remote_head(tree, remote, branch):
+        fetched = _git(tree, "fetch", "-q", "--depth", "1", remote, f"refs/heads/{branch}", url=remote)
+        if fetched.returncode != 0:
+            raise SourceUnavailableError(f"git fetch failed: {(fetched.stderr or '').strip()}")
+        _git(tree, "checkout", "-q", "FETCH_HEAD")
+        published = read_manifest(tree)
+        old_version = published.version if published else "?"
+    _build_publication_tree(profile_dir, manifest, tree)
+    _git(tree, "add", "-A")
+    status = _git(tree, "status", "--porcelain", "--no-renames").stdout.splitlines()
+    kinds = {"A": "new", "?": "new", "M": "changed", "D": "removed"}
+    files = sorted((kinds.get(line[0], "changed"), line[3:].strip('"')) for line in status if line.strip())
+    skills = sorted(str(p.relative_to(tree)) for p in (tree / "skills").rglob("*") if p.is_file()) \
+        if (tree / "skills").is_dir() else []
+    jobs = []
+    for job in _read_job_store(tree.joinpath(*_CRON_STORE_REL)):
+        sched = job.get("schedule")
+        when = job.get("schedule_display") or (sched.get("display") if isinstance(sched, dict) else sched)
+        jobs.append((str(job.get("name") or job["id"]), str(when or "?")))
+    preview = PublishPreview(remote=remote, branch=branch, old_version=old_version,
+                             new_version=manifest.version, files=files, skills=skills, jobs=jobs)
+    return preview, tree
+
+
+def apply_publication(profile_name: str, preview: PublishPreview, tree: Path) -> dict[str, Any]:
+    """Commit and push the staged tree, read the remote back, then record the receipt."""
+    canon, profile_dir = _existing_profile(profile_name)
+    msg = f"Publish {canon} {preview.new_version}"
+    commit = _git(tree, "commit", "-q", "--allow-empty", "-m", msg)
+    if commit.returncode != 0:
+        raise DistributionError(f"git commit failed: {(commit.stderr or '').strip()}")
+    head = _git(tree, "rev-parse", "HEAD").stdout.strip()
+    pushed = _git(tree, "push", "-q", preview.remote, f"HEAD:refs/heads/{preview.branch}", url=preview.remote)
+    if pushed.returncode != 0:
+        raise SourceUnavailableError(f"git push failed: {(pushed.stderr or '').strip()}")
+    if _remote_head(tree, preview.remote, preview.branch) != head:
+        raise DistributionError("The remote did not report the pushed commit; no receipt was recorded.")
+    receipt = {"status": "published", "remote": preview.remote, "branch": preview.branch, "commit": head,
+               "version": preview.new_version, "published_at": datetime.now(UTC).isoformat(timespec="seconds")}
+    _write_publication_receipt(profile_dir, receipt)
+    return receipt
+
+
+def withdraw_publication(profile_name: str) -> dict[str, Any]:
+    """Delete the published branch at the remote and confirm the link no longer resolves.
+
+    Raises with the provider's own error when the remote refuses; the receipt then still
+    says published. Copies people already installed are independent and are never touched."""
+    canon, profile_dir = _existing_profile(profile_name)
+    receipt = read_publication_receipt(profile_dir)
+    if receipt.get("status") != "published":
+        raise DistributionError(f"Profile '{canon}' has no active publication to withdraw.")
+    remote, branch = receipt["remote"], receipt["branch"]
+    with tempfile.TemporaryDirectory(prefix="hermes_dist_withdraw_") as tmp:
+        work = Path(tmp)
+        _git(work, "init", "-q")
+        deleted = _git(work, "push", "-q", remote, "--delete", f"refs/heads/{branch}", url=remote)
+        if deleted.returncode != 0:
+            raise SourceUnavailableError(f"git push --delete failed: {(deleted.stderr or '').strip()}")
+        if _remote_head(work, remote, branch):
+            raise DistributionError(f"{remote} still serves {branch} after the delete was accepted.")
+    receipt = {**receipt, "status": "withdrawn", "withdrawn_at": datetime.now(UTC).isoformat(timespec="seconds")}
+    _write_publication_receipt(profile_dir, receipt)
+    return receipt

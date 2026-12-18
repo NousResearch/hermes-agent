@@ -606,6 +606,70 @@ def _profile_update(args):
         _die(f"Error: {e}")
 
 
+_INDEPENDENT_COPIES = ("  Copies people already installed are independent: they change only when "
+                       "their owner runs `hermes profile update`.")
+
+
+def _render_publish_preview(canon, preview) -> None:
+    print(f"\nPublish '{canon}' to {preview.remote} (branch {preview.branch})")
+    print(f"  Version {preview.old_version or '(first publication)'} → {preview.new_version}")
+    if preview.files:
+        print("  Changes at the remote (pushed only if you continue):")
+        for status, path in preview.files:
+            print(f"    {status:<8} {path}")
+    else:
+        print("  No content changes since the last publication.")
+    if preview.skills:
+        print("  Skill text included:")
+        for path in preview.skills:
+            print(f"    {path}")
+    for name, when in preview.jobs:
+        print(f"  Scheduled task '{name}' ({when}) is included; recipients get it paused.")
+    print("  Keys, .env, memories and sessions are never published.")
+    print(_INDEPENDENT_COPIES)
+
+
+def _profile_publish(args):
+    import tempfile
+    from hermes_cli.profile_distribution import DistributionError, apply_publication, stage_publication
+    from hermes_cli.profiles import normalize_profile_name
+    try:
+        canon = normalize_profile_name(args.profile_name)
+        with tempfile.TemporaryDirectory(prefix="hermes_dist_publish_") as tmp:
+            preview, tree = stage_publication(canon, Path(tmp), args.remote, args.branch)
+            _render_publish_preview(canon, preview)
+            if not args.yes and not _confirm("\nPublish? [y/N] "):
+                print("Publish cancelled. Nothing was pushed.")
+                return
+            receipt = apply_publication(canon, preview, tree)
+        print(f"\n✓ Published '{canon}' v{receipt['version']} at {receipt['commit'][:12]}")
+        print(f"  Install with:  hermes profile install {receipt['remote']}")
+    except (DistributionError, ValueError) as e:
+        _die(f"Error: {e}\n  Nothing was recorded as published.")
+
+
+def _profile_withdraw(args):
+    from hermes_cli.profile_distribution import (
+        DistributionError, read_publication_receipt, withdraw_publication,
+    )
+    from hermes_cli.profiles import get_profile_dir, normalize_profile_name
+    try:
+        canon = normalize_profile_name(args.profile_name)
+        receipt = read_publication_receipt(get_profile_dir(canon))
+        if receipt.get("status") == "published":
+            print(f"\nWithdraw '{canon}' v{receipt.get('version')} from {receipt['remote']} "
+                  f"(deletes branch {receipt['branch']} there).")
+            print("  Copies people already installed are independent: withdrawing does not remove them.")
+            if not args.yes and not _confirm("\nWithdraw? [y/N] "):
+                print("Withdraw cancelled.")
+                return
+        withdraw_publication(canon)
+        print(f"\n✓ Withdrawn: {receipt['remote']} no longer serves branch {receipt['branch']}.")
+        print("  Existing installed copies keep working; new installs from that link now fail.")
+    except (DistributionError, ValueError) as e:
+        _die(f"Error: {e}\n  The publication is still recorded as live; existing copies are unaffected.")
+
+
 _INFO_FIELDS = (
     ("description", "Description:  "),
     ("author", "Author:       "),
@@ -662,6 +726,8 @@ PROFILE_ACTIONS = {
     'install': _profile_install,
     'update': _profile_update,
     'info': _profile_info,
+    'publish': _profile_publish,
+    'withdraw': _profile_withdraw,
 }
 
 

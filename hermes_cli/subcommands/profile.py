@@ -173,4 +173,23 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
         "info", help="Show a profile's distribution manifest (version, requirements, source)")
     profile_info.add_argument("profile_name", help="Profile to inspect")
 
+    profile_publish = profile_subparsers.add_parser(
+        "publish", help="Publish or update a distribution at a git remote (shows the changes first)",
+        description="Push the profile's distribution-owned files to a git branch others can "
+            "`hermes profile install`. Shows what changes at the remote before pushing and keeps "
+            "a local receipt. Copies people already installed change only if they run "
+            "`hermes profile update`.")
+    profile_publish.add_argument("profile_name", help="Profile to publish")
+    profile_publish.add_argument("--to", dest="remote", default="", metavar="REMOTE",
+                                 help="Git remote URL (defaults to the last publication)")
+    profile_publish.add_argument("--branch", default="", help="Branch to publish (default: main)")
+    profile_publish.add_argument("-y", "--yes", action="store_true", help="Skip confirmation")
+
+    profile_withdraw = profile_subparsers.add_parser(
+        "withdraw", help="Withdraw a published distribution (deletes its branch at the remote)",
+        description="Delete the published branch so the link stops working, and confirm it is "
+            "gone. Copies people already installed are independent and keep working.")
+    profile_withdraw.add_argument("profile_name", help="Profile whose publication to withdraw")
+    profile_withdraw.add_argument("-y", "--yes", action="store_true", help="Skip confirmation")
+
     profile_parser.set_defaults(func=cmd_profile)

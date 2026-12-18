@@ -87,18 +87,62 @@ def test_repair_that_repaired_nothing_stays_owed(monkeypatch, tmp_path):
         maint.repair_windows_home_acl()
 
 
-def test_repair_defers_at_its_budget_instead_of_holding_the_next_launch(monkeypatch, tmp_path, capsys):
-    """#143124: the step sits in front of every later launch while it is owed, so a repair that
-    cannot finish in its window ends the step (no raise) instead of re-running at every launch."""
+
+def _budget_after(monkeypatch, granted, grants: int) -> None:
+    """The repair's budget runs out once *grants* grants were written (a stand-in clock)."""
+    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
+        monotonic=lambda: 0.0 if len(granted) < grants else float("inf")))
+
+
+def test_deferred_repair_grants_essentials_first_and_skips_only_its_update(monkeypatch, tmp_path, capsys):
+    """#143124 review: the walk's order is the file system's, so a budget could expire in a cache
+    with ``sessions`` / ``gateway-locks`` unusable; and a sibling step's failure re-ran the tail,
+    paying the budget again for the same update. A closed stderr must not abort the repair."""
+    from hermes_cli import venv_sync
+
     home = tmp_path / "home"
-    home.mkdir()
-    for i in range(4):
-        (home / f"f{i}.bin").write_bytes(b"x")
-    _fake_elevated(monkeypatch, tmp_path)
-    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(monotonic=lambda: float("inf")))  # budget spent
+    for name in ("zzz-cache/a", "sessions/2026", "gateway-locks", "logs"):
+        (home / name).mkdir(parents=True)
+    for i in range(50):
+        (home / "zzz-cache" / "a" / f"f{i}").write_bytes(b"x")
+    (home / "gateway-locks" / "old.lock").write_text("{}")
+    (home / "sessions" / "sessions.json").write_text("{}")
+    granted, _runs = _fake_elevated(monkeypatch, tmp_path)
+    essentials = {str(home / p) for p in ("", "zzz-cache", "sessions", "gateway-locks", "logs", "sessions/2026",
+                                          "sessions/sessions.json", "gateway-locks/old.lock")}
+    _budget_after(monkeypatch, granted, len(essentials))
+    pending = tmp_path / "state" / "source-completion-pending"
+    pending.parent.mkdir()
+    pending.write_text("x")
+    monkeypatch.setattr(venv_sync, "completion_pending_path", lambda _root: pending)
 
-    maint.repair_windows_home_acl(budget_s=60)  # returns: deferred, never raises
+    maint.repair_windows_home_acl(budget_s=60)  # deferred: returns, never raises
 
+    assert {p.rstrip(os.sep) for p in granted} == {p.rstrip(os.sep) for p in essentials}
     err = capsys.readouterr().err
     assert "stopped at its" in err and "/T" not in err  # never advise a junction-following icacls /T
 
+    class Closed:
+        def write(self, _text):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    monkeypatch.setattr("sys.stderr", Closed())
+    maint.repair_windows_home_acl(budget_s=60)  # a tail retry of the same update: skipped
+    assert len(granted) == len(essentials)
+    os.utime(pending, ns=(1, 1))  # the next update re-arms the marker
+    maint.repair_windows_home_acl(budget_s=0)  # runs again (unbounded here), despite the closed stderr
+    assert len(granted) > len(essentials)
+
+
+def test_deferral_that_left_an_essential_unusable_fails_the_step(monkeypatch, tmp_path, capsys):
+    """Running out of budget before what Hermes needs to start is usable is a failure, not success."""
+    (tmp_path / "home" / "sessions").mkdir(parents=True)
+    granted, _runs = _fake_elevated(monkeypatch, tmp_path)
+    _budget_after(monkeypatch, granted, 0)
+
+    with pytest.raises(RuntimeError, match="cannot use"):
+        maint.repair_windows_home_acl(budget_s=60)
+    assert "Hermes needs to start" in capsys.readouterr().err

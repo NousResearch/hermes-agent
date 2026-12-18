@@ -7,10 +7,19 @@ The repair is a whole-home grant, and on a large home it is minutes to half an h
 the tail is owed — so a repair that never finishes used to hold the gateway hostage. It therefore
 runs under a wall-clock budget: what it grants stands (the ACE is idempotent), and a repair that
 cannot finish stops and says so instead of keeping the machine unable to start.
+
+The budget is spent on what Hermes needs to start first (:data:`ESSENTIAL_DIRS`, the home and its
+top-level entries), then on the rest. A deferral whose essentials the filtered token still cannot use
+is a loud failure, not a success. A deferral is recorded against the update it belongs to, so a
+sibling step's failure re-running the tail at the next launch does not pay the budget again for the
+same update; the next ``hermes update`` resumes it.
 """
+import contextlib
 import logging
+import os
 import sys
 import time
+from pathlib import Path
 
 logger = logging.getLogger("hermes_cli.update_cmd")
 
@@ -20,6 +29,29 @@ REPAIR_BUDGET_SECONDS = 10 * 60
 
 #: Mirrors ``hermes_dir_acl._TREE_GRANT_PROGRESS_EVERY`` for the start line only.
 _PROGRESS_EVERY = 10_000
+
+#: Home dirs whose direct entries a non-elevated Hermes opens to start (logs, session index, the
+#: token locks, the service launchers, cron jobs, memory), granted before the bulk walk.
+ESSENTIAL_DIRS = ("logs", "sessions", "gateway-locks", "gateway-service", "cron", "memories")
+
+
+def _say(message: str) -> None:
+    """Progress is best effort: a closed or broken stderr must never abort the repair."""
+    with contextlib.suppress(OSError, ValueError):
+        print(message, file=sys.stderr, flush=True)
+
+
+def _deferral_record() -> tuple[Path, str] | None:
+    """``(record path, update generation)``: the generation is the armed completion marker's write
+    time (a new update re-arms it; a tail retry does not). None without a pending update."""
+    try:
+        from hermes_cli._startup_fast import project_root_str
+        from hermes_cli.venv_sync import completion_pending_path
+
+        pending = completion_pending_path(Path(project_root_str()))
+        return pending.with_name("windows-acl-repair-deferred"), str(pending.stat().st_mtime_ns)
+    except (ImportError, OSError):
+        return None
 
 
 def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | None = None) -> None:
@@ -36,9 +68,9 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
 
     *elevated* is the host fact (default: probed; False on every host but an elevated Windows one).
     *budget_s* bounds the whole repair (default :data:`REPAIR_BUDGET_SECONDS`; ``0`` or less runs it
-    unbounded). A budget that runs out is not a failure: the grants already written stay, the step
-    says it stopped, and the tail completes so the next launch is not made to repeat the same
-    half-hour.
+    unbounded). A budget that runs out after the essentials are usable is not a failure: the grants
+    already written stay, the step says it stopped, and the tail completes so the next launch is
+    not made to repeat the same half-hour. One that leaves an essential unusable fails the step.
     """
     from hermes_dir_acl import AclGrantDeferred, grant_tree_user_access, process_is_elevated
     if not (process_is_elevated() if elevated is None else elevated):
@@ -48,6 +80,13 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     from hermes_cli.update_stage import publish_stage
     from hermes_constants import get_hermes_home
 
+    record = _deferral_record()
+    if record is not None:
+        with contextlib.suppress(OSError):
+            if record[0].read_text(encoding="ascii").strip() == record[1]:
+                _say("  ⏭ Windows ACL repair already used its budget for this update; the next "
+                     "`hermes update` resumes it")
+                return
     publish_stage("Restoring your access to the Hermes folder")  # else the UI shows the last build stage
 
     home = get_hermes_home()
@@ -57,25 +96,19 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     if deadline is not None:
         # The count is only known after the walk, so the start line promises a window, not a size:
         # the point is that silence is now explained and bounded.
-        print(f"  ⏳ Windows ACL repair: restoring your user access under {home} "
-              f"(up to {window}, progress every {_PROGRESS_EVERY:,} entries; "
-              f"`hermes update` re-runs it)", file=sys.stderr, flush=True)
+        _say(f"  ⏳ Windows ACL repair: restoring your user access under {home} "
+             f"(up to {window}, progress every {_PROGRESS_EVERY:,} entries; `hermes update` re-runs it)")
 
     def progress(granted: int, skipped: list, failed: list) -> None:
-        print(f"     {granted:,} granted, {len(skipped):,} links skipped, {len(failed):,} failed ...",
-              file=sys.stderr, flush=True)
+        _say(f"     {granted:,} granted, {len(skipped):,} links skipped, {len(failed):,} failed ...")
 
     try:
         # The home itself is the operator's choice and may be a link: pin its real directory and walk
         # below it (links beneath are still never followed).
         granted, skipped, failed = grant_tree_user_access(
-            home, pin_root=True, elevated=True, deadline=deadline, progress=progress)
+            home, pin_root=True, elevated=True, deadline=deadline, progress=progress, first=ESSENTIAL_DIRS)
     except AclGrantDeferred as deferred:
-        # No `icacls /T` advice here: /T follows junctions, the reason this walk exists. A path the
-        # repair did not reach and an unelevated Hermes cannot use is named, with its fix, when hit.
-        print(f"  ⚠ Windows ACL repair stopped at its {window} budget after "
-              f"{deferred.granted:,} entries; the rest keeps its current ACLs.",
-              file=sys.stderr, flush=True)
+        _deferred(Path(os.path.realpath(home)), deferred, window, record)
         return
     if failed and not granted:
         path, reason = failed[0]
@@ -85,8 +118,33 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         # silent success that leaves stranded state stranded.
         why = f"{skipped[0]} is a junction, symlink or hard link" if skipped else "nothing was walkable"
         raise RuntimeError(f"could not restore user access to {home}: nothing was repaired ({why})")
-    print(f"  ✅ Windows ACL repair: {granted:,} entries under {home}", file=sys.stderr, flush=True)
+    if record is not None:
+        with contextlib.suppress(OSError):
+            record[0].unlink()
+    _say(f"  ✅ Windows ACL repair: {granted:,} entries under {home}")
     if failed:
         # Like icacls /C: keep going, report the first few; the step stays owed only when nothing took.
         logger.warning("Restoring user access under %s failed for %d entr%s, e.g. %s: %s", home, len(failed),
                        "y" if len(failed) == 1 else "ies", failed[0][0], failed[0][1])
+
+
+def _deferred(home: Path, deferred, window: str, record: tuple[Path, str] | None) -> None:
+    """The budget ran out. With the essentials usable by the filtered token, the rest waits for the
+    next update (recorded for this one); otherwise the step fails loudly and stays owed."""
+    from hermes_dir_acl import filtered_token_unusable, unusable_dir_remedy, working_set
+
+    essentials = [p for p, _ in working_set(home, ESSENTIAL_DIRS)]
+    unusable = filtered_token_unusable(essentials)
+    left = list(dict.fromkeys([*deferred.essentials, *(unusable or [])]))
+    if left:
+        shown = ", ".join(str(p) for p in left[:5]) + (" ..." if len(left) > 5 else "")
+        _say(f"  ✗ Windows ACL repair stopped at its {window} budget before {len(left):,} entr"
+             f"{'y' if len(left) == 1 else 'ies'} Hermes needs to start: {shown}")
+        raise RuntimeError(f"a non-elevated Hermes still cannot use {left[0]}; {unusable_dir_remedy(left[0])}")
+    # No `icacls /T` advice here: /T follows junctions, the reason this walk exists. A path the
+    # repair did not reach and an unelevated Hermes cannot use is named, with its fix, when hit.
+    _say(f"  ⚠ Windows ACL repair stopped at its {window} budget after {deferred.granted:,} entries; "
+         f"what Hermes needs to start is usable, the rest keeps its current ACLs until the next update.")
+    if record is not None:
+        with contextlib.suppress(OSError):
+            record[0].write_text(record[1], encoding="ascii")

@@ -1634,6 +1634,11 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         decision_model.append_log(record)
         if decision_model_notify.note_result(result is not None, session_key):
             decision_model_notify.deliver_down(session_key)
+        # Calibration: with the per-command notice on, every scored command that is about to run
+        # without a prompt is shown with its id, so a person can answer a pass nobody was asked about.
+        if (pending is None and result is not None and not held and config.get("calibration_notice") is True
+                and not (verdict.changes_behaviour and verdict.disposition == "passed_by_model" and findings)):
+            decision_model_notify.deliver_calibration(session_key, record, config)
         if held:
             prompted = verdict.disposition == "prompted_by_model"
             return None, (verdict.reason if prompted else ""), prompted

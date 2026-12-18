@@ -655,6 +655,9 @@ gateway:
     notice_rule: "top rule {rule} \"{policy}\""
     notice_no_rule: "no rule scored"
     notice_pass_hint: "`gate wrong {verdict_id}` sends this class to the human prompt; `gate ok {verdict_id}` keeps it passed."
+    notice_calibration_head: "Decision model scored a command that ran without a prompt (score {score}, {rule}):"
+    notice_rule_at: "policy rule \"{policy}\" at {score}"
+    notice_calibration_hint: "Was this right? `gate ok {verdict_id}` | wrong: `gate wrong {verdict_id}`"
     notice_down: "the decision model has not answered for the last 5 commands; approvals are back to the normal prompt"
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"

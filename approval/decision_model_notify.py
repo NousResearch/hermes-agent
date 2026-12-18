@@ -60,6 +60,41 @@ def notice_model_pass(command: str, score: float | None, rule_name: str = "",
     return "\n".join((head, f"`{_excerpt(command)}`", hint))
 
 
+def notice_calibration(record: dict, config: dict) -> str:
+    """A scored command that ran without a prompt, for the calibration period.
+
+    Carries the record's id so ``gate ok`` / ``gate wrong`` can answer a pass nobody was asked
+    about; the top rule is named by its policy text, not by an index.
+    """
+    from approval import decision_model
+
+    try:
+        shown_score = f"{float(record.get('gate')):.2f}"
+    except (TypeError, ValueError):
+        shown_score = "unscored"
+    rule_name, policy_line = decision_model.top_rule(record if isinstance(record, dict) else {}, config)
+    if rule_name:
+        try:
+            rule_score = f"{float((record.get('rules') or {}).get(rule_name, 0.0)):.2f}"
+        except (TypeError, ValueError):
+            rule_score = "0.00"
+        rule = t("gateway.gate.notice_rule_at", policy=policy_line, score=rule_score)
+    else:
+        rule = t("gateway.gate.notice_no_rule")
+    head = t("gateway.gate.notice_calibration_head", score=shown_score, rule=rule)
+    hint = t("gateway.gate.notice_calibration_hint", verdict_id=str(record.get("id") or "?"))
+    return "\n".join((head, f"`{_excerpt(str(record.get('command') or ''))}`", hint))
+
+
+def deliver_calibration(session_key: str, record: dict, config: dict) -> bool:
+    """:func:`notice_calibration` handed to :func:`deliver`; True when a transport took it."""
+    try:
+        return deliver(session_key, notice_calibration(record, config))
+    except Exception as exc:
+        logger.debug("decision gate: calibration notice failed (%s: %s)", type(exc).__name__, exc)
+        return False
+
+
 def notice_model_down(session_key: str = "") -> str:
     """The chat is told the model stopped answering, once per outage (and every 50 calls after).
 

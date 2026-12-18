@@ -441,10 +441,10 @@ def test_a_crash_between_the_session_write_and_its_receipt_publishes_nothing(bac
 
 
 def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) -> None:
-    """S1 regression: agent/prepared_compaction.py writes this key on every turn
-    close (SAVED_SUMMARY_KEY via patch_session_model_config, and clears it with a
-    ``None`` patch when consumed). An unregistered key made the owner refuse the
-    durable patch with invalid_params, so the worker died on every close and the
+    """S1 regression: agent/prepared_compaction.py writes this key on close when a completed
+    summary is available (SAVED_SUMMARY_KEY via patch_session_model_config), and clears it with a
+    ``None`` patch when consumed. An unregistered key made the owner refuse the
+    durable patch with invalid_params, so the worker died at that close and the
     hosted driver deferred forever. The key must stay registered in the vocabulary
     and survive the write/read/clear round trip through the worker sidecar verb.
     """

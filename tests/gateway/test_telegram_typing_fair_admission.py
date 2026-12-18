@@ -53,6 +53,71 @@ def setup(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_older_success_preserves_newer_retry_after(setup):
+    obj, bot, clock = setup
+    release = asyncio.Event()
+
+    async def action(**kw):
+        bot.actions.append(kw['message_thread_id'])
+        if len(bot.actions) == 1:
+            bot.entered.set()
+            await release.wait()
+        else:
+            error = RuntimeError('retry later')
+            error.retry_after = 50
+            raise error
+
+    bot.send_chat_action = action
+    first = asyncio.create_task(obj.send_typing('-100123', {'thread_id': '11'}))
+    try:
+        await asyncio.wait_for(bot.entered.wait(), 2)
+        for topic in ('22', '33'):
+            await obj.send_typing('-100123', {'thread_id': topic})
+        clock.now += 1
+        await obj.send_typing('-100123', {'thread_id': '22'})
+    finally:
+        release.set()
+        await first
+    clock.now += 5
+    await obj.send_typing('-100123', {'thread_id': '22'})
+    assert bot.actions == [11, 22]
+
+
+@pytest.mark.asyncio
+async def test_retry_after_prevents_untargeted_dm_retry(setup):
+    obj, bot, clock = setup
+
+    async def throttled(**kw):
+        bot.actions.append(kw.get('message_thread_id'))
+        error = RuntimeError('retry later')
+        error.retry_after = 50
+        raise error
+
+    bot.send_chat_action = throttled
+    await obj.send_typing('123', {'thread_id': '11', 'telegram_dm_topic_reply_fallback': True})
+    clock.now += 5
+    await obj.send_typing('123', {'thread_id': '22'})
+    assert bot.actions == [11]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('as_delta', [False, True])
+async def test_explicit_retry_after_survives_five_minutes(setup, as_delta):
+    from datetime import timedelta
+
+    obj, bot, clock = setup
+    error = RuntimeError('retry later')
+    error.retry_after = timedelta(seconds=600) if as_delta else 600
+    obj._record_typing_cooldown('-100123', error)
+    clock.now += 301
+    await obj.send_typing('-100123', {'thread_id': '11'})
+    await obj.send_typing('-100456', {'thread_id': '22'})
+    clock.now += 299
+    await obj.send_typing('-100123', {'thread_id': '11'})
+    assert bot.actions == [(401, 22), (700, 11)]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('topics', [('11', '22'), ('11', '22', '33'), ('11', '22', '33', '44')])
 async def test_stable_topic_order_cannot_starve_sibling_work(setup, topics):
     obj, bot, clock = setup

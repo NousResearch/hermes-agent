@@ -6,6 +6,7 @@ courtesy, not an indefinite veto; admission is not a successful refresh or clien
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 
 from gateway.platforms.helpers import typing_pause_key
@@ -23,12 +24,16 @@ def record_typing_cooldown(adapter: Any, chat_id: str, exc: Exception) -> None:
     if not hasattr(adapter, "_telegram_typing_cooldown_until"):
         adapter._telegram_typing_cooldown_until = {}
     retry_after = getattr(exc, "retry_after", None)
+    if isinstance(retry_after, timedelta):
+        retry_after = retry_after.total_seconds()
     try:
-        delay = float(retry_after) if retry_after is not None else adapter._telegram_typing_cooldown_seconds
+        delay = float(retry_after) if retry_after is not None else min(adapter._telegram_typing_cooldown_seconds, 300.0)
     except (TypeError, ValueError):
-        delay = adapter._telegram_typing_cooldown_seconds
-    adapter._telegram_typing_cooldown_until[str(chat_id)] = (
-        asyncio.get_running_loop().time() + max(1.0, min(delay, 300.0)))
+        delay = min(adapter._telegram_typing_cooldown_seconds, 300.0)
+    # In-flight actions can finish out of order. Only expiry can lift a cooldown.
+    deadlines = adapter._telegram_typing_cooldown_until
+    deadline = asyncio.get_running_loop().time() + max(1.0, delay)
+    deadlines[str(chat_id)] = max(deadlines.get(str(chat_id), 0), deadline)
 
 
 def _typing_in_cooldown(adapter: Any, chat_id: Any) -> bool:

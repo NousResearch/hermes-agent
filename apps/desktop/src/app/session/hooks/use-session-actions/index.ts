@@ -1358,8 +1358,11 @@ export function useSessionActions({
           try {
             const replay = pendingSessionReplay(cachedRuntimeId)
 
-            // Even a failed replay can be followed by a successful activation
-            // on the replacement socket. The REST read below rechecks replay.
+            // Only ordering matters here. A lost socket (false) still goes on
+            // to session.activate so its existing branches own the outcome:
+            // degraded warm cache on a transport error, cold resume when the
+            // runtime is gone, or a normal rebind on a redialed socket (whose
+            // history publication is re-gated after the REST read below).
             if (replay) {
               await replay
 
@@ -1756,9 +1759,9 @@ export function useSessionActions({
               return
             }
           } catch (error) {
-            // A respawned profile backend mints fresh ids. Only "session not
-            // found" warrants discarding the mapping and resuming cold. Keep
-            // the cached turn on transport failures while it owns the view.
+            // A respawned profile backend can reject an old runtime id with
+            // a 404. Resume cold in that case. A timeout alone gives us no
+            // reason to discard the cached turn.
             if (!ownsWarmRuntime()) {
               return
             }

@@ -5,6 +5,8 @@ import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
 import type { SessionResumeResult } from '@/types/hermes'
 
+import type { GatewayRequest } from '../use-prompt-actions/utils'
+
 export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
   // use-resume-reattach's quiet retry of a chat that already shows its history.
@@ -38,32 +40,19 @@ export function resumeRetryDelayMs(attempt: number): number {
   return Math.min(RESUME_RETRY_MAX_MS, RESUME_RETRY_BASE_MS * 2 ** attempt)
 }
 
-// A reply deadline leaves the socket open. Without another open event a
-// mounted chat can keep its partial answer indefinitely. Retry the attachment
-// once so the normal post-activation history read also covers the missed tail.
-export async function activateForResume(
-  runtimeId: string,
-  request: <T>(method: string, params: Record<string, unknown>) => Promise<T>,
-  canRetry: () => boolean
-): Promise<SessionResumeResult> {
-  const activate = () => request<SessionResumeResult>('session.activate', {
-    session_id: runtimeId,
-    cols: 96,
-    omit_messages: true
-  })
+// A timeout can leave the socket open, so another reconnect may never
+// trigger the history refresh that follows a successful attachment.
+export async function activateForResume(runtimeId: string, request: GatewayRequest, canRetry: () => boolean) {
+  const params = { session_id: runtimeId, cols: 96, omit_messages: true }
+  const activate = () => request<SessionResumeResult>('session.activate', params)
 
   try {
     return await activate()
   } catch (error) {
-    if (gatewayFailureKind(error) !== 'no_reply' || !canRetry()) {
-      throw error
-    }
+    if (gatewayFailureKind(error) !== 'no_reply' || !canRetry()) { throw error }
 
     await new Promise(resolve => setTimeout(resolve, resumeRetryDelayMs(0)))
-
-    if (!canRetry()) {
-      throw error
-    }
+    if (!canRetry()) { throw error }
 
     return activate()
   }

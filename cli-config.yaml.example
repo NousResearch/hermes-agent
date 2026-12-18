@@ -1737,7 +1737,7 @@ platform_toolsets:
 #       max_file_bytes: 52428800
 #       safety_ratio: 0.85
 #   gemini:
-#     model: "gemini-3.8-flash-tts"   # 2.5/3.1 preview TTS models retire 2026-12-18
+#     model: "gemini-3.8-flash-tts"   # 2.5/3.1 preview TTS models retire 2027-01-30
 #     voice: "Kore"
 #     audio_tags: false
 #     persona_prompt_file: ""  # e.g. ~/.hermes/tts/radio-host.md

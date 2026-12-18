@@ -1691,14 +1691,14 @@ def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
 
 
 def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
-    """Per-job toolset allowlist. An explicitly-set EMPTY list means 'nothing allowed' and must
-    persist as [] — normalizing it to None would read back as 'no restriction' (#82010). Absent
-    or None stays None (the unrestricted default); a non-list raises before anything is stored."""
+    """Per-job toolset allowlist. An explicitly-set EMPTY list means 'nothing allowed' and must persist as []
+    (None would read back as 'no restriction', #82010). Absent or None stays None; a non-list or an unknown name raises."""
     if value is None:
         return None
     if not isinstance(value, list):
         raise ValueError("enabled_toolsets must be a list of toolset names (or [] for none).")
-    return [str(j).strip() for j in value if str(j).strip()]
+    from cron.toolset_names import check_toolset_names  # unknown names would run the job with no tools
+    return check_toolset_names([str(j).strip() for j in value if str(j).strip()])
 
 
 def _normalize_reasoning_effort(value: Any) -> Optional[str]:

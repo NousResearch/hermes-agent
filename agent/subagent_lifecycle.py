@@ -292,7 +292,9 @@ class SubagentLifecycleService:
         from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides
         from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
         # Routing precedence: request.provider > delegation config > parent.
-        routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
+        routing_cfg = {"provider": request.provider} if request.provider is not None else _load_config()
+        if request.model:
+            routing_cfg = {**routing_cfg, "model": request.model}
         try:
             creds = _resolve_delegation_credentials(routing_cfg, parent)
         except ValueError as exc:

@@ -53,7 +53,7 @@ from tools.delegate_tool_tasks import (
 )
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
-    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools,
+    DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
 )
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
@@ -252,10 +252,9 @@ def _build_child_agent(
     # A route's toolset cap is the whole tool list its author wrote: it promotes to orchestrator only when it names
     # the delegation toolset itself. A continued child's saved toolsets (the only other explicit list) carry
     # delegation exactly when it was an orchestrator, so the same rule keeps a capped leaf a leaf on continue.
-    tool_list = toolsets or route_toolsets
-    capped_out = bool(tool_list) and "delegation" not in tool_list
-    effective_role = ("orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn and not capped_out
-                      else "leaf")
+    # route_cap_error judges a cap with the same rule (agent/subagents/toolsets.py::child_role).
+    effective_role = child_role(toolsets or route_toolsets, orchestrator_enabled=_get_orchestrator_enabled(),
+                                child_depth=child_depth, max_spawn=max_spawn)
 
     # One subagent_id shared by the progress callback, spawn_requested event and
     # the live registry; parent_id is set when THIS parent is itself a subagent.

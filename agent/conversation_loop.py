@@ -915,7 +915,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # fresh-per-turn gateway agents fall back to the single-breakpoint layout
         # (reconstruct_static_prefix gates on _use_prompt_caching, fails open to legacy).
         from agent.system_prompt import note_reused_context_programs, reconstruct_static_prefix, restore_plugin_prompt_sections
-        note_reused_context_programs(agent)
+        note_reused_context_programs(agent, stored_prompt, conversation_history)
         restore_plugin_prompt_sections(agent, stored_prompt)
         reconstruct_static_prefix(agent, system_message=system_message)
         return

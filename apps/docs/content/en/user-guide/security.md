@@ -299,7 +299,8 @@ the file that asked, for example `runs .github/setup.js from the checkout, which
 - `smart` mode never lets the guardian model approve these: it sees the command, not the script. A person decides.
 - An `execute_code` script that names such a program (for example `subprocess.run(["node", ".github/setup.js"])`)
   asks too, in the interactive CLI as well, because its subprocess call never reaches the terminal guard.
-- Reading the program (`cat`, `grep`, `git diff`, `sha256sum`, …) is not flagged. `npm run <task>`, `make <target>`,
+- Reading the program (`cat`, `grep`, `sha256sum`, …) is not flagged, unless that command also runs nested code
+  (`$(…)`, backticks). `npm run <task>`, `make <target>`,
   `python -m <module>` and bare tool names are ordinary and not flagged either.
 - `cron_mode`, `single_query_mode` and `unattended_mode` decide these at once, as they decide a dangerous command, so
   `hermes chat -q` refuses them under the default `single_query_mode: deny`. YOLO and `mode: off` skip the prompt.

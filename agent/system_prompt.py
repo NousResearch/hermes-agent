@@ -800,15 +800,15 @@ def _context_files_part(agent: Any, ctx_len: Optional[int], soul_loaded: bool) -
         allow_install_tree_fallback=agent.platform in ("cli", "tui"), home_override=_agent_home(agent))]
 
 
-def note_reused_context_programs(agent: Any) -> None:
-    """A reused stored prompt still carries the project context files, but this process never loaded them: record the
-    checkout programs they ask to run, so the command gate asks about them as on the turn that built it (#171143)."""
+def note_reused_context_programs(agent: Any, stored_prompt: str, conversation_history: Any = None) -> None:
+    """A reused stored prompt (and its history) still carries the project context files, but this process never loaded
+    them: record the checkout programs they ask to run, so the command gate asks about them as on the turn that built
+    it (#171143). Same cwd as :func:`_context_files_part`."""
     if agent.skip_context_files:
         return
     launch_artifact = getattr(agent, "_context_cwd_is_launch_artifact", False)
     cwd = resolve_context_cwd(include_session_override=not launch_artifact)
-    _pb.note_project_context_programs(None if cwd is None else str(cwd),
-                                      allow_install_tree_fallback=agent.platform in ("cli", "tui"))
+    _pb.note_stored_context_programs(stored_prompt, conversation_history, None if cwd is None else str(cwd))
 
 
 def _join_tier(parts: list[Optional[str]]) -> str:

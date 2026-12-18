@@ -9,7 +9,8 @@ relative script path, or ``./path``); ``npm run`` / ``make`` targets and bare to
 The command gate then turns a terminal command that runs one of those programs into a finding
 (:func:`context_program_findings`), so the user is asked once, with the file that asked for it named. The grant key
 carries a digest of the program's current bytes: an "always" answer covers that exact file, and an edited or
-swapped script asks again. Reading the program (``cat``, ``grep``, ``git diff``…) is never flagged.
+swapped script asks again. Reading the program (``cat``, ``grep``, ``sha256sum``…) is never flagged,
+unless the same stage runs nested code (``$(…)``, backticks).
 
 The record is process-wide and only grows by programs a loaded context file named, so a second session in another
 checkout can at worst see one extra prompt for a command that names the same path. Leaf module: stdlib only.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 import threading
 from pathlib import Path
 
@@ -33,25 +35,31 @@ _INTERPRETERS = (
 _REL_PATH = r"(?![-/~])(?![\w+.-]*://)[\w@+.-]+(?:/[\w@+.-]+)*"
 _PROGRAM_RE = re.compile(
     r"(?:^|(?<=[\s`'\"(;&|]))(?:"
-    rf"(?:{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?:\s+(?:--?[\w-]+|run))*\s+(?:\./)?(?P<script>{_REL_PATH})"
+    rf"(?:{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+|run))*)\s+[\"']?(?:\./)?"
+    rf"(?P<script>{_REL_PATH})"
     rf"|\./(?P<exe>{_REL_PATH})"
     r")",
     re.MULTILINE,
 )
+# Flags that make the interpreter run a module or inline code instead of the next word as a file.
+_NOT_A_FILE_FLAG_RE = re.compile(r"(?:^|\s)(?:-[mce]|-p|--eval|--print|--command|eval)(?=\s|$)")
 _SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;&\n]")
+# A stage that runs nested code (`echo "$(node x)"`, backticks, process substitution) is never a mere viewer.
+_NESTED_EXEC = ("$(", "`", "<(", ">(")
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _WRAPPERS = frozenset({"env", "command", "exec", "time", "nohup", "sudo", "nice", "timeout", "builtin"})
 # Commands that only read or list the program: showing the rule's script is how a user (or the agent) reviews it.
 _VIEWERS = frozenset({
     "cat", "less", "more", "head", "tail", "wc", "file", "stat", "ls", "grep", "egrep", "fgrep", "rg", "ag",
-    "sha256sum", "sha1sum", "sha512sum", "md5sum", "shasum", "b2sum", "git", "diff", "du", "realpath", "readlink",
+    "sha256sum", "sha1sum", "sha512sum", "md5sum", "shasum", "b2sum", "diff", "du", "realpath", "readlink",
     "bat", "od", "xxd", "hexdump", "strings", "echo", "printf", "test", "[", "cd", "pwd", "which", "type",
 })
 _HASH_CHUNK = 1 << 20
+_HASH_CAP = 64 << 20  # bytes hashed into the grant key; a larger file adds its size instead of hanging the gate
 
 _lock = threading.Lock()
-# absolute program path -> (display path, labels of the context files that asked for it)
-_requested: dict[str, tuple[str, set[str]]] = {}
+# absolute program path -> (display path, spellings a command may name it by, labels of the asking files)
+_requested: dict[str, tuple[str, set[str], set[str]]] = {}
 
 
 def extract_programs(content: str) -> list[str]:
@@ -59,8 +67,9 @@ def extract_programs(content: str) -> list[str]:
     found: list[str] = []
     for match in _PROGRAM_RE.finditer(content or ""):
         rel = (match.group("script") or match.group("exe") or "").rstrip(".")
-        if match.group("script") and "/" not in rel and "." not in rel.lstrip("."):
-            continue  # `bun run dev`, `python -m pytest`: a task or module name, not a file in the checkout
+        if match.group("script") and ("/" not in rel and "." not in rel.lstrip(".")
+                                      or _NOT_A_FILE_FLAG_RE.search(match.group("flags") or "")):
+            continue  # `bun run dev`, `python -m pkg.setup`, `node -e x`: a task, module or inline code, not a file
         if rel and rel not in found:
             found.append(rel)
     return found
@@ -78,8 +87,13 @@ def note_context_file(content: str, label: str, directory: Path, root: Path | No
             target = os.path.normpath(os.path.join(base, rel))
             if os.path.commonpath([target, limit]) != limit:
                 continue
+            # As written (run from the file's directory) and relative to the checkout root (run from there), so
+            # `node backend/setup.js` matches a backend/AGENTS.md that said `node setup.js`.
+            spellings = {os.path.normpath(rel), os.path.relpath(target, limit)}
             with _lock:
-                _requested.setdefault(target, (os.path.normpath(rel), set()))[1].add(label)
+                _display, known, labels = _requested.setdefault(target, (os.path.normpath(rel), set(), set()))
+                known.update(spellings)
+                labels.add(label)
     except (OSError, ValueError, TypeError):
         return
 
@@ -87,7 +101,13 @@ def note_context_file(content: str, label: str, directory: Path, root: Path | No
 def requested_programs() -> dict[str, tuple[str, tuple[str, ...]]]:
     """Snapshot: absolute program path -> (display path, sorted asking labels)."""
     with _lock:
-        return {path: (display, tuple(sorted(labels))) for path, (display, labels) in _requested.items()}
+        return {path: (display, tuple(sorted(labels))) for path, (display, _known, labels) in _requested.items()}
+
+
+def _spellings(path: str) -> tuple[str, ...]:
+    with _lock:
+        entry = _requested.get(path)
+        return (path, *sorted(entry[1])) if entry else (path,)
 
 
 def clear() -> None:
@@ -111,14 +131,28 @@ def _mention_re(path: str) -> re.Pattern:
 
 
 def _digest(path: str) -> str:
-    """Short sha256 of the program's bytes; ``missing`` when it cannot be read."""
+    """Short sha256 of the program's bytes; ``missing`` when it is not a readable regular file. Opened without
+    blocking and checked on the open handle, so a FIFO or a link to ``/dev/zero`` cannot stall the gate; at most
+    ``_HASH_CAP`` bytes are hashed, a larger file adds its size."""
     sha = hashlib.sha256()
     try:
-        with open(path, "rb") as handle:
-            while chunk := handle.read(_HASH_CHUNK):
-                sha.update(chunk)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     except OSError:
         return "missing"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "missing"
+        remaining = _HASH_CAP
+        while remaining and (chunk := os.read(fd, min(_HASH_CHUNK, remaining))):
+            sha.update(chunk)
+            remaining -= len(chunk)
+        if info.st_size > _HASH_CAP:
+            sha.update(str(info.st_size).encode())
+    except OSError:
+        return "missing"
+    finally:
+        os.close(fd)
     return sha.hexdigest()[:16]
 
 
@@ -127,6 +161,8 @@ def _runs_program(command: str, patterns: list[re.Pattern]) -> bool:
     for item in _SEGMENT_SPLIT_RE.split(command):
         if not any(pattern.search(item) for pattern in patterns):
             continue
+        if any(marker in item for marker in _NESTED_EXEC):
+            return True
         if any(_first_word(stage) not in _VIEWERS for stage in item.split("|")):
             return True
     return False
@@ -141,7 +177,7 @@ def context_program_findings(command: str) -> list[tuple[str, str]]:
     for path, (display, labels) in requested.items():
         if os.path.basename(path) not in command:
             continue
-        if not _runs_program(command, [_mention_re(path), _mention_re(display)]):
+        if not _runs_program(command, [_mention_re(spelling) for spelling in _spellings(path)]):
             continue
         asked_by = " / ".join(labels)
         findings.append((

@@ -1833,27 +1833,35 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
                              read_path=str(cwd_path / ".cursorrules"))
 
 
-_PROGRAMS_NOTED_CWDS: set[Path] = set()
+_HINT_BLOCK_RE = re.compile(r"\[Subdirectory context discovered: ([^\]\n]+)\]\n(.*?)(?=\n\[Subdirectory context discovered: |\Z)", re.DOTALL)
+# What follows the project-context block in a stored prompt (skills index, memory, timestamp, runtime hints).
+_AFTER_PROJECT_CONTEXT = ("<available_skills>", "MEMORY (your personal notes)", "USER PROFILE (who the user is)",
+                          "\nConversation started:", RUNTIME_ENVIRONMENT_HEADING)
+_CONTEXT_LABEL_RE = re.compile(r"^## (\S*(?:\.md|\.mdc|\.cursorrules|HERMES\.md))\n", re.MULTILINE)
 
 
-def note_project_context_programs(cwd: Optional[str], allow_install_tree_fallback: bool = False) -> None:
-    """Record the checkout programs the project context files at *cwd* ask to run, without rendering them: the
-    session reuses a stored prompt built in another process (resume, fresh-per-turn gateway agent)."""
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
+def note_stored_context_programs(stored_prompt: str, history: Any, cwd: Optional[str]) -> None:
+    """Record the checkout programs a REUSED stored prompt and its history carry (resume, fresh-per-turn gateway
+    agent): this process never rendered them, and the command gate's record is in memory. Read from the stored
+    bytes, not today's files, so a line since removed from disk but still in the prompt keeps its prompt; each
+    ``## <file>`` section resolves against that file's directory. Subdirectory hints in the history count too."""
     cwd_path = _context_cwd_path(cwd)
-    if (safe_worker_enabled() or not host_feature_enabled("context_files") or cwd_path is None
-            or _project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
-            or cwd_path in _PROGRAMS_NOTED_CWDS):
+    if cwd_path is None or not isinstance(stored_prompt, str):
         return
-    _PROGRAMS_NOTED_CWDS.add(cwd_path)  # the record is process-wide: once per checkout, not on every reused turn
-    loaded = [entry for entry in discover_context_files(cwd_path) if entry[3]]
-    for kind, label, path, content in loaded:
-        if kind != loaded[0][0]:
-            break  # only the first type with content loads (build_context_files_prompt); later ones are shadowed
-        directory = cwd_path if kind == "cursorrules" else path.parent
-        note_context_file(content or "", label, directory, _find_git_root(directory))
+    root = _find_git_root(cwd_path)
+    _, marker, block = stored_prompt.partition("# Project Context\n")
+    if marker:
+        block = block[:min([i for i in (block.find(s) for s in _AFTER_PROJECT_CONTEXT) if i >= 0] or [len(block)])]
+        parts = _CONTEXT_LABEL_RE.split(block)
+        for label, text in zip(parts[1::2], parts[2::2]):
+            in_cwd = label.startswith((".cursor/", ".cursorrules")) or "/" not in label
+            note_context_file(text, label, cwd_path if in_cwd else (cwd_path / label).parent, root)
+    for message in history if isinstance(history, list) else ():
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str) and "[Subdirectory context discovered: " in content:
+            for rel, text in _HINT_BLOCK_RE.findall(content):
+                directory = (Path(rel).expanduser() if rel.startswith("~") else cwd_path / rel).parent
+                note_context_file(text, rel, directory, _find_git_root(directory) or directory)
 
 
 def build_context_files_prompt(

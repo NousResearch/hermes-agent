@@ -410,10 +410,12 @@ class _KanbanDispatcher:
                 logger.debug("kanban auto-decompose [%s]: %s left triage before decompose (%s)",
                              slug, tid, outcome.reason)
                 return 0
-            # A block-loop park resumes straight to work on unblock (#122271);
-            # every other refusal was in triage before, so unblock re-triages it.
-            resume_status = "ready" if getattr(outcome, "code", "") == "block_loop" else "triage"
-            _park_decompose_refusal(slug, tid, outcome.reason, resume_status=resume_status)
+            # Both permanent bars (``block_loop`` and ``already_decomposed``)
+            # stay true after an unblock: a loop park resumes to work (#122271)
+            # and a card that already carries a ``decomposed`` graph can be
+            # worked as a single task, never re-decomposed. Sending either back
+            # to ``triage`` would only be parked here again on the next tick.
+            _park_decompose_refusal(slug, tid, outcome.reason, resume_status="ready")
             return 0
         return _record_decompose_failure(slug, tid, outcome.reason)
 

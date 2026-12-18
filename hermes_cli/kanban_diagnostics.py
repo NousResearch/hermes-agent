@@ -702,11 +702,19 @@ def _rule_decompose_refused(task, events, runs, now, cfg) -> list[Diagnostic]:
             title = ("Triage card was already decomposed"
                      if refusal_code == "already_decomposed"
                      else "Triage card parked by the block-loop breaker")
-            detail = (
-                f"{refusal_reason}. The auto-decomposer refuses this card before the "
-                f"auxiliary LLM call, so it costs nothing while it sits here, but "
-                f"nothing will decompose it: requeue a loop park or move it out of triage."
-            )
+            if refusal_code == "block_loop":
+                detail = (
+                    f"{refusal_reason}. The auto-decomposer refuses this card before the "
+                    f"auxiliary LLM call, so it costs nothing while it sits here. "
+                    f"Unblocking the card requeues it for work without decomposition."
+                )
+            else:
+                detail = (
+                    f"{refusal_reason}. The auto-decomposer refuses this card before the "
+                    f"auxiliary LLM call, so it costs nothing while it sits here; the next "
+                    f"tick parks it blocked (needs_input), where unblocking requeues the "
+                    f"card for work without re-decomposing it."
+                )
         elif attempts.exhausted:
             code = "attempts_exhausted"
             reason = attempts.last_reason
@@ -722,10 +730,16 @@ def _rule_decompose_refused(task, events, runs, now, cfg) -> list[Diagnostic]:
             code = "parked"
             reason = str(payload.get("reason") or "")
             title = "Auto-decompose parked this card (blocked / needs_input)"
+            if payload.get("resume_status") == "triage":
+                next_step = "Clear the cause, then unblock the card to retry decomposition."
+            else:
+                next_step = (
+                    "Unblock the card to requeue it for work; it will not be "
+                    "re-decomposed automatically."
+                )
             detail = (
                 f"Auto-decompose parked the card out of triage instead of leaving it in "
-                f"the decomposer queue: {reason}. Clear the cause, then unblock the card "
-                f"to requeue it."
+                f"the decomposer queue: {reason}. {next_step}"
             )
     if not code:
         return []

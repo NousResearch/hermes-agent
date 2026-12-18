@@ -139,6 +139,40 @@ def test_already_decomposed_triage_card_costs_zero_aux_calls_and_parks(tick_env)
     assert (task.status, task.block_kind) == ("blocked", "needs_input")
 
 
+def test_already_decomposed_park_unblocks_to_ready_and_next_tick_leaves_it_alone(tick_env):
+    """The operator exit is real: park -> blocked/needs_input -> unblock -> ready,
+    and the next tick neither re-parks the card nor calls the aux LLM."""
+    tid = _triage("fanned out")
+    with kbc.connect() as conn:
+        kids = graph.decompose_triage_task(
+            conn, tid, root_assignee="orchestrator",
+            children=[{"title": "child", "body": "spec", "assignee": "worker", "parents": []}],
+            author="seed",
+        )
+        assert kids
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status = 'triage' WHERE id = ?", (tid,))
+
+    mock = MagicMock(return_value=_aux_reply('{"fanout": false}'))
+    with patch("agent.auxiliary_client.call_llm", mock):
+        _run_tick()
+        with kbc.connect() as conn:
+            task = kb.get_task(conn, tid)
+            assert (task.status, task.block_kind) == ("blocked", "needs_input")
+            blocked = [e for e in kb.list_events(conn, tid) if e.kind == "blocked"]
+            assert (blocked[-1].payload or {}).get("resume_status") == "ready"
+            # Operator exit: unblock requeues the card for work, not back to
+            # triage; parent-gating still holds — the root waits on its children.
+            assert kb.unblock_task(conn, tid) is True
+            assert kb.get_task(conn, tid).status == "todo"
+        # The following tick must not return it to triage or re-park it.
+        _run_tick()
+
+    assert mock.call_count == 0
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).status == "todo"
+
+
 def test_block_loop_park_costs_zero_aux_calls_and_unblocks_to_ready(tick_env):
     tid = _triage("looping card")
     with kbc.connect() as conn:

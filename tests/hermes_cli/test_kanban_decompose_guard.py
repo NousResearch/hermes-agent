@@ -281,6 +281,26 @@ def test_diagnostic_flags_triage_card_already_decomposed():
     assert len(diags) == 1
     assert diags[0].data["reason_code"] == "already_decomposed"
     assert diags[0].severity == "warning"
+    # A card still in triage cannot be unblocked; the hint must not promise it.
+    assert not any("unblock" in a.payload.get("command", "") for a in diags[0].actions)
+    assert "parks it blocked" in diags[0].detail
+
+
+def test_diagnostic_parked_already_decomposed_points_to_work_requeue():
+    task = {"id": "t_6", "title": "x", "status": "blocked"}
+    events = [
+        _ev("decomposed", 20, child_ids=[]),
+        _ev("blocked", 30, kind="needs_input", source_status="triage", resume_status="ready",
+            reason="task already has a committed decomposition (decomposed event); "
+                   "refusing to call the decomposer again"),
+    ]
+    diags = _decompose_diags(task, events)
+    assert len(diags) == 1
+    assert diags[0].data["reason_code"] == "parked"
+    assert any(a.kind == "cli_hint" and "unblock" in a.payload.get("command", "")
+               for a in diags[0].actions)
+    assert "will not be re-decomposed" in diags[0].detail
+    assert "retry decomposition" not in diags[0].detail
 
 
 def test_diagnostic_flags_block_loop_parked_triage_card():

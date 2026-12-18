@@ -4070,6 +4070,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     discardReload: string
     sendSelection: string
     selectionSent: string
+    selectionStaged: string
     selectionDenied: string
     revealSelection: string
     selectionStale: string

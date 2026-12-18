@@ -3638,6 +3638,7 @@ export const jaOverrides = {
     discardReload: '破棄して再読み込み',
     sendSelection: '選択範囲を送信',
     selectionSent: '選択範囲を送信しました',
+    selectionStaged: '選択範囲を入力欄に追加しました：まだ送信されていません',
     selectionDenied: 'このファイルは除外されています：テキストは送信されませんでした',
     revealSelection: '送信した選択範囲を表示',
     selectionStale: '送信した選択範囲は古くなっています：送信後にテキストが変更されました',

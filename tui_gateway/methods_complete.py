@@ -227,6 +227,24 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
     return items
 
 
+@method("complete.attach_check")
+@_catch(5021)
+def _(rid, params: dict) -> dict:
+    """The same deny rules an ``@file:`` reference meets, for text the client read itself (an editor
+    selection), checked before the client stages it."""
+    from pathlib import Path
+
+    from agent.context_references import _ensure_reference_path_allowed
+    raw = str(params.get("path", "") or "").strip()
+    if not raw:
+        return _ok(rid, {"allowed": False, "reason": "path required"})  # ty: ignore[unresolved-reference]  # bound by bind_module
+    try:
+        _ensure_reference_path_allowed(Path(raw).expanduser().resolve())
+    except ValueError as exc:
+        return _ok(rid, {"allowed": False, "reason": str(exc)})  # ty: ignore[unresolved-reference]
+    return _ok(rid, {"allowed": True})  # ty: ignore[unresolved-reference]
+
+
 @method("complete.path")
 @_catch(5021)
 def _(rid, params: dict) -> dict:

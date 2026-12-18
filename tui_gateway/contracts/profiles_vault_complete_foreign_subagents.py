@@ -49,6 +49,23 @@ method("complete.path", params=CompletePathParams, result=CompletionItemsResult,
        doc="Path / @-reference completions for the composer (files, folders, profiles, plugin providers).")
 
 
+class AttachCheckParams(Params):
+    """``path``: an absolute file the client wants to attach as text it read itself (an editor
+    selection); ``profile`` routes the check to that profile's gateway."""
+
+    path: str
+    profile: str | None = None
+
+
+class AttachCheckResult(Result):
+    allowed: bool
+    reason: str | None = None
+
+
+method("complete.attach_check", params=AttachCheckParams, result=AttachCheckResult,
+       doc="Whether the @-reference deny rules allow attaching this file's text (credential files are refused).")
+
+
 class CompleteSlashParams(Params):
     """``session_id`` binds skill completions to that session's profile and workspace (project skills);
     ``profile`` scopes a session-less request (a new-chat draft)."""

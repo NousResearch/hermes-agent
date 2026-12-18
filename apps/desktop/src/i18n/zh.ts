@@ -4575,6 +4575,7 @@ export const zhOverrides = {
     discardReload: '放弃并重新加载',
     sendSelection: '发送选区',
     selectionSent: '已发送选区',
+    selectionStaged: '选区已放入输入框：尚未发送',
     selectionDenied: '此文件已被排除：其文本未发送',
     revealSelection: '显示已发送的选区',
     selectionStale: '已发送的选区已过期：发送后该处文本已更改',

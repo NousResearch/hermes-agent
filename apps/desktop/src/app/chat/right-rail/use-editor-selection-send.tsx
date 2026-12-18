@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
 import { requestComposerInsert } from '@/app/chat/composer/focus'
@@ -5,11 +6,19 @@ import type { CodeEditorApi } from '@/components/chat/code-editor'
 import { useI18n } from '@/i18n'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { cn } from '@/lib/utils'
+import { requestGatewayForActiveRoute } from '@/store/active-route-request'
+import { activeGatewayProfileKey } from '@/store/gateway'
 import { $currentCwd } from '@/store/session'
 
-import { lastSentSelection, recordSentSelection, selectionComposerText, selectionDenied, selectionStale } from './editor-selection'
+import {
+  $sentSelections,
+  lastSentSelection,
+  recordStagedSelection,
+  selectionComposerText,
+  selectionStale
+} from './editor-selection'
 
-export type SelectionNoticeKind = null | 'denied' | 'sent' | 'stale'
+export type SelectionNoticeKind = null | 'denied' | 'sent' | 'staged' | 'stale'
 
 interface Options {
   baselineRef: RefObject<string>
@@ -26,6 +35,9 @@ export function useEditorSelectionSend({ baselineRef, draftRef, editing, filePat
   const editorApiRef = useRef<CodeEditorApi | null>(null)
   const bufferVersionRef = useRef(0)
 
+  // Staged (in the composer) vs sent (submitted): the record flips when a prompt carrying it is sent.
+  const delivery = useStore($sentSelections).findLast(item => item.path === filePath)?.delivery
+
   const send = () => {
     const range = editorApiRef.current?.getSelection()
 
@@ -33,23 +45,21 @@ export function useEditorSelectionSend({ baselineRef, draftRef, editing, filePat
       return false
     }
 
-    if (selectionDenied(filePath)) {
-      setNotice('denied')
+    const unsaved = draftRef.current !== baselineRef.current
+    const version = bufferVersionRef.current
+    // The gateway's own @-reference deny rules decide; nothing is staged until it allows the file.
+    void allowedToAttach(filePath).then(allowed => {
+      if (!allowed) {
+        setNotice('denied')
 
-      return true
-    }
+        return
+      }
 
-    const sent = {
-      ...range,
-      path: filePath,
-      unsaved: draftRef.current !== baselineRef.current,
-      version: bufferVersionRef.current,
-      workspace: $currentCwd.get() || ''
-    }
-
-    recordSentSelection(sent)
-    requestComposerInsert(selectionComposerText(sent), { mode: 'block', target: 'active' })
-    setNotice('sent')
+      const sent = { ...range, path: filePath, unsaved, version, workspace: $currentCwd.get() || '' }
+      recordStagedSelection(sent)
+      requestComposerInsert(selectionComposerText(sent), { mode: 'block', target: 'active' })
+      setNotice('staged')
+    })
 
     return true
   }
@@ -82,7 +92,7 @@ export function useEditorSelectionSend({ baselineRef, draftRef, editing, filePat
     }
 
     editorApiRef.current?.selectRange(sent.fromOffset, sent.toOffset)
-    setNotice(selectionStale(sent, draftRef.current) ? 'stale' : 'sent')
+    setNotice(selectionStale(sent, draftRef.current) ? 'stale' : sent.delivery)
   }
 
   // Every buffer change bumps the version a later send records.
@@ -91,10 +101,25 @@ export function useEditorSelectionSend({ baselineRef, draftRef, editing, filePat
     onChange(value)
   }
 
-  return { editorApiRef, notice, reveal, send, track }
+  const shown = notice === 'staged' && delivery === 'sent' ? 'sent' : notice
+
+  return { editorApiRef, notice: shown, reveal, send, track }
 }
 
 export type EditorSelectionSend = ReturnType<typeof useEditorSelectionSend>
+
+async function allowedToAttach(path: string): Promise<boolean> {
+  try {
+    const result = await requestGatewayForActiveRoute<{ allowed?: boolean }>(activeGatewayProfileKey(), 'complete.attach_check', {
+      path
+    })
+
+    return result?.allowed === true
+  } catch {
+    // An older gateway without the check, or no gateway: refuse rather than stage unchecked text.
+    return false
+  }
+}
 
 export function SelectionNotice({ notice }: { notice: SelectionNoticeKind }) {
   const { t } = useI18n()
@@ -104,7 +129,13 @@ export function SelectionNotice({ notice }: { notice: SelectionNoticeKind }) {
   }
 
   const text =
-    notice === 'denied' ? t.preview.selectionDenied : notice === 'stale' ? t.preview.selectionStale : t.preview.selectionSent
+    notice === 'denied'
+      ? t.preview.selectionDenied
+      : notice === 'stale'
+        ? t.preview.selectionStale
+        : notice === 'staged'
+          ? t.preview.selectionStaged
+          : t.preview.selectionSent
 
   return (
     <span

@@ -97,6 +97,7 @@ export const zhHantArtifacts = {
     discardReload: '放棄並重新載入',
     sendSelection: '傳送選取範圍',
     selectionSent: '已傳送選取範圍',
+    selectionStaged: '選取範圍已放入輸入框：尚未傳送',
     selectionDenied: '此檔案已排除：其文字未傳送',
     revealSelection: '顯示已傳送的選取範圍',
     selectionStale: '已傳送的選取範圍已過期：傳送後該處文字已變更',

@@ -2766,6 +2766,7 @@
     "preview.saveScopeChanged",
     "preview.selectionDenied",
     "preview.selectionSent",
+    "preview.selectionStaged",
     "preview.selectionStale",
     "preview.sendSelection",
     "preview.source",

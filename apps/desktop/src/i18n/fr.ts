@@ -5183,6 +5183,7 @@ export const frOverrides = {
     discardReload: 'Abandonner et recharger',
     sendSelection: 'Envoyer la sélection',
     selectionSent: 'Sélection envoyée',
+    selectionStaged: 'Sélection placée dans le champ de saisie : pas encore envoyée',
     selectionDenied: 'Ce fichier est exclu : son texte n\'a pas été envoyé',
     revealSelection: 'Afficher la sélection envoyée',
     selectionStale: 'Sélection envoyée obsolète : le texte a changé depuis l\'envoi',

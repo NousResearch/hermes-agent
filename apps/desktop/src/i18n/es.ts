@@ -5158,6 +5158,7 @@ export const esOverrides = {
     discardReload: 'Descartar y recargar',
     sendSelection: 'Enviar selección',
     selectionSent: 'Selección enviada',
+    selectionStaged: 'Selección preparada en el editor de mensajes: aún no enviada',
     selectionDenied: 'Este archivo está excluido: su texto no se envió',
     revealSelection: 'Mostrar selección enviada',
     selectionStale: 'La selección enviada está desactualizada: el texto cambió desde que la enviaste',

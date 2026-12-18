@@ -95,6 +95,7 @@ export const arArtifacts = {
     discardReload: 'تجاهل وإعادة التحميل',
     sendSelection: 'إرسال التحديد',
     selectionSent: 'تم إرسال التحديد',
+    selectionStaged: 'تمت إضافة التحديد إلى حقل الكتابة: لم يُرسل بعد',
     selectionDenied: 'هذا الملف مستبعد: لم يتم إرسال نصه',
     revealSelection: 'عرض التحديد المرسل',
     selectionStale: 'التحديد المرسل قديم: تغيّر النص منذ إرساله',

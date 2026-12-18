@@ -3839,6 +3839,7 @@ export const ruOverrides = {
     discardReload: 'Сбросить и перезагрузить',
     sendSelection: 'Отправить выделение',
     selectionSent: 'Выделение отправлено',
+    selectionStaged: 'Выделение добавлено в поле ввода: ещё не отправлено',
     selectionDenied: 'Этот файл исключён: его текст не отправлен',
     revealSelection: 'Показать отправленное выделение',
     selectionStale: 'Отправленное выделение устарело: текст изменился после отправки',

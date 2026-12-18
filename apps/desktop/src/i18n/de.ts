@@ -5175,6 +5175,7 @@ export const deOverrides = {
     discardReload: 'Verwerfen & neu laden',
     sendSelection: 'Auswahl senden',
     selectionSent: 'Auswahl gesendet',
+    selectionStaged: 'Auswahl im Eingabefeld bereit: noch nicht gesendet',
     selectionDenied: 'Diese Datei ist ausgeschlossen: Ihr Text wurde nicht gesendet',
     revealSelection: 'Gesendete Auswahl zeigen',
     selectionStale: 'Gesendete Auswahl ist veraltet: Der Text dort hat sich seit dem Senden geändert',

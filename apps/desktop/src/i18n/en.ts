@@ -4699,6 +4699,7 @@ export const en: Translations = {
     discardReload: 'Discard & reload',
     sendSelection: 'Send selection',
     selectionSent: 'Selection sent',
+    selectionStaged: 'Selection staged in the composer: not sent yet',
     selectionDenied: 'This file is excluded: its text was not sent',
     revealSelection: 'Show sent selection',
     selectionStale: 'Sent selection is out of date: the text there has changed since you sent it',

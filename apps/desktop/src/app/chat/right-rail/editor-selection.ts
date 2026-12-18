@@ -6,9 +6,8 @@ export interface SelectionPoint {
   line: number
 }
 
-/** An editor selection captured at the moment the user sent it. Client-side provenance: the
- *  Desktop editor knows the buffer version and whether the text is saved; ACP has no field for
- *  either, so this rides only on Hermes's own editor. */
+/** An editor selection captured when the user sent it. Client-side provenance: the Desktop editor
+ *  knows the buffer version and whether the text is saved; ACP has no field for either. */
 export interface SentSelection {
   /** Absolute path of the edited file. */
   path: string
@@ -26,44 +25,22 @@ export interface SentSelection {
   workspace: string
 }
 
-// Credential files the gateway refuses as @-references (agent/context_references.py
-// _ensure_reference_path_allowed, hermes_cli/web_routers/files.py _is_sensitive_filename).
-// The unsaved text never touches the gateway's resolver, so the editor refuses them before send.
-const DENIED_BASENAMES = new Set([
-  '.envrc',
-  '.netrc',
-  '.npmrc',
-  '.pypirc',
-  '.git-credentials',
-  'auth.json',
-  'auth.lock',
-  'credentials',
-  'vault.key',
-  '.anthropic_oauth.json',
-  'google_token.json',
-  'google_client_secret.json'
-])
+export type SelectionDelivery = 'sent' | 'staged'
 
-const DENIED_DIR_RUNS = [['.ssh'], ['.aws'], ['.gnupg'], ['.kube'], ['.docker'], ['.config', 'gh'], ['mcp-tokens']]
+// Port of agent/context_references.py::_REFERENCE_START + inert_references: the `@` of anything the
+// gateway would expand (`@file:`, `@diff`, a plugin `@kind:`) becomes fullwidth `＠`, so the
+// selected text and its provenance reach the model as words and nothing is read from disk.
+const REFERENCE_START = /(?<![\p{L}\p{N}_/])@(?:(?:diff|staged)(?![\p{L}\p{N}_-])|[A-Za-z][\p{L}\p{N}_-]*:(?=\S|$))/gu
 
-/** True when the file must never be attached from the editor (credential stores, `.env*`). */
-export function selectionDenied(path: string): boolean {
-  const parts = path.split(/[\\/]+/).filter(Boolean).map(part => part.toLowerCase())
-  const base = parts.at(-1) ?? ''
-
-  if (base === '.env' || base.startsWith('.env.') || DENIED_BASENAMES.has(base)) {
-    return true
-  }
-
-  return DENIED_DIR_RUNS.some(run =>
-    parts.slice(0, -1).some((_, index) => run.every((segment, offset) => parts[index + offset] === segment))
-  )
+export function inertReferences(text: string): string {
+  return text.replace(REFERENCE_START, match => `\uff20${match.slice(1)}`)
 }
 
-function relativeTo(path: string, workspace: string): string {
-  const root = workspace.replace(/[\\/]+$/, '')
+function fileUri(path: string): string {
+  const posix = path.replace(/\\/g, '/')
+  const encoded = encodeURI(posix).replace(/#/g, '%23').replace(/\?/g, '%3F')
 
-  return root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path
+  return `file://${posix.startsWith('/') ? '' : '/'}${encoded}`
 }
 
 function fence(text: string): string {
@@ -76,22 +53,28 @@ function fence(text: string): string {
   return ticks
 }
 
-/** The composer text for a sent selection: a `@line:` ref (the gateway inlines the SAVED lines,
- *  with its own deny check) followed by the exact buffer text with its provenance. */
-export function selectionComposerText(selection: SentSelection): string {
-  const rel = relativeTo(selection.path, selection.workspace)
+/** The provenance line: URI, exact range, buffer version and workspace. Inert, never resolved. */
+export function selectionProvenance(selection: SentSelection): string {
   const { from, to } = selection
-  const lines = to.line > from.line ? `${from.line}-${to.line}` : `${from.line}`
-  const provenance = [
-    `selection ${rel}`,
-    `${from.line}:${from.col}-${to.line}:${to.col}`,
-    `buffer v${selection.version}`,
-    selection.unsaved ? 'unsaved edits' : 'saved',
-    `workspace ${selection.workspace || '(none)'}`
-  ].join(' · ')
-  const ticks = fence(selection.text)
 
-  return `@line:${rel}:${lines}\n${provenance}\n${ticks}\n${selection.text}\n${ticks}\n`
+  return inertReferences(
+    [
+      `uri: ${fileUri(selection.path)}`,
+      `range: ${from.line}:${from.col}-${to.line}:${to.col}`,
+      `buffer: v${selection.version}, ${selection.unsaved ? 'unsaved edits' : 'saved'}`,
+      `workspace: ${selection.workspace || '(none)'}`
+    ].join(' · ')
+  )
+}
+
+/** The composer text for a sent selection: a heading, the inert provenance line and ONLY the
+ *  selected buffer text. Nothing the gateway expands, so no saved line outside the selection
+ *  (or stale disk text) is added. */
+export function selectionComposerText(selection: SentSelection): string {
+  const body = inertReferences(selection.text)
+  const ticks = fence(body)
+
+  return `Editor selection (from the open buffer, not read from disk)\n${selectionProvenance(selection)}\n${ticks}\n${body}\n${ticks}\n`
 }
 
 /** A sent selection is stale once the buffer no longer holds the same text at the same offsets. */
@@ -99,13 +82,33 @@ export function selectionStale(selection: SentSelection, buffer: string): boolea
   return buffer.slice(selection.fromOffset, selection.toOffset) !== selection.text
 }
 
-/** Selections sent from the editor, newest last, keyed by path for the reveal action. */
-export const $sentSelections = atom<readonly SentSelection[]>([])
-
-export function recordSentSelection(selection: SentSelection) {
-  $sentSelections.set([...$sentSelections.get().filter(item => item.path !== selection.path), selection])
+export interface RecordedSelection extends SentSelection {
+  delivery: SelectionDelivery
+  provenance: string
 }
 
-export function lastSentSelection(path: string): SentSelection | undefined {
+/** Selections staged from the editor, one per file, newest last. */
+export const $sentSelections = atom<readonly RecordedSelection[]>([])
+
+export function recordStagedSelection(selection: SentSelection) {
+  const entry: RecordedSelection = { ...selection, delivery: 'staged', provenance: selectionProvenance(selection) }
+  $sentSelections.set([...$sentSelections.get().filter(item => item.path !== selection.path), entry])
+}
+
+/** Called with each submitted prompt's text: a staged selection whose provenance it carries is sent. */
+export function markSelectionsSent(text: unknown) {
+  if (typeof text !== 'string' || !text) {
+    return
+  }
+
+  const carried = (item: RecordedSelection) => item.delivery === 'staged' && text.includes(item.provenance)
+  const current = $sentSelections.get()
+
+  if (current.some(carried)) {
+    $sentSelections.set(current.map(item => (carried(item) ? { ...item, delivery: 'sent' } : item)))
+  }
+}
+
+export function lastSentSelection(path: string): RecordedSelection | undefined {
   return $sentSelections.get().findLast(item => item.path === path)
 }

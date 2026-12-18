@@ -439,6 +439,24 @@
       }
     },
     {
+      "name": "complete.attach_check",
+      "summary": "Whether the @-reference deny rules allow attaching this file's text (credential files are refused).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttachCheckParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachCheckResult"
+        }
+      }
+    },
+    {
       "name": "complete.path",
       "summary": "Path / @-reference completions for the composer (files, folders, profiles, plugin providers).",
       "params": [
@@ -5938,6 +5956,59 @@
         ],
         "title": "ArgumentMode",
         "type": "string"
+      },
+      "AttachCheckParams": {
+        "additionalProperties": false,
+        "description": "``path``: an absolute file the client wants to attach as text it read itself (an editor\nselection); ``profile`` routes the check to that profile's gateway.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "AttachCheckParams",
+        "type": "object"
+      },
+      "AttachCheckResult": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "AttachCheckResult",
+        "type": "object"
       },
       "AttachedImageResult": {
         "additionalProperties": false,

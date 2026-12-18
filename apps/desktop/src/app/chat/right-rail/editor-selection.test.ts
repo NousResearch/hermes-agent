@@ -1,15 +1,23 @@
 import { describe, expect, it } from 'vitest'
 
-import { selectionComposerText, selectionDenied, selectionStale, type SentSelection } from './editor-selection'
+import {
+  $sentSelections,
+  lastSentSelection,
+  markSelectionsSent,
+  recordStagedSelection,
+  selectionComposerText,
+  selectionStale,
+  type SentSelection
+} from './editor-selection'
 
-const buffer = 'première ligne\n  naïve = "日本語 ✓"\n  émoji = "🙂"\nfin\n'
+const buffer = 'NEIGHBOR_ABOVE\n  naïve = "日本語 ✓" @file:secret.txt\n  émoji = "🙂"\nNEIGHBOR_BELOW\n'
 const start = buffer.indexOf('naïve')
 const end = buffer.indexOf('🙂') + '🙂'.length
 
 const sent: SentSelection = {
   from: { col: 3, line: 2 },
   fromOffset: start,
-  path: '/work/proj/src/ünï.py',
+  path: '/work/proj/src/ünï #1.py',
   text: buffer.slice(start, end),
   to: { col: 14, line: 3 },
   toOffset: end,
@@ -19,12 +27,14 @@ const sent: SentSelection = {
 }
 
 describe('editor selection send', () => {
-  it('carries the exact unsaved Unicode text with its range, buffer version and workspace', () => {
+  it('carries only the selected Unicode buffer text with inert provenance', () => {
     const text = selectionComposerText(sent)
 
-    expect(text.split('\n')[0]).toBe('@line:src/ünï.py:2-3')
-    expect(text).toContain('2:3-3:14 · buffer v7 · unsaved edits · workspace /work/proj')
-    expect(text).toContain(`\`\`\`\nnaïve = "日本語 ✓"\n  émoji = "🙂\n\`\`\``)
+    expect(text).toContain(
+      'uri: file:///work/proj/src/%C3%BCn%C3%AF%20%231.py · range: 2:3-3:14 · buffer: v7, unsaved edits · workspace: /work/proj'
+    )
+    expect(text).toContain('naïve = "日本語 ✓" ＠file:secret.txt\n  émoji = "🙂\n```')
+    expect(text).not.toMatch(/NEIGHBOR|@file:|@line:/)
   })
 
   it('is stale after an edit moves or changes the selected text, fresh otherwise', () => {
@@ -33,13 +43,12 @@ describe('editor selection send', () => {
     expect(selectionStale(sent, `# header\n${buffer}`)).toBe(true)
   })
 
-  it('refuses credential files and keeps ordinary sources', () => {
-    for (const path of ['/w/.env', '/w/.env.local', '/home/u/.ssh/id_ed25519', '/home/u/.config/gh/hosts.yml', '/h/auth.json']) {
-      expect(selectionDenied(path)).toBe(true)
-    }
-
-    for (const path of ['/w/src/env.py', '/w/.environment.md', '/w/docs/ssh.md']) {
-      expect(selectionDenied(path)).toBe(false)
-    }
+  it('stays staged until a submitted prompt carries it', () => {
+    $sentSelections.set([])
+    recordStagedSelection(sent)
+    markSelectionsSent('something else')
+    expect(lastSentSelection(sent.path)?.delivery).toBe('staged')
+    markSelectionsSent(`look at this\n${selectionComposerText(sent)}`)
+    expect(lastSentSelection(sent.path)?.delivery).toBe('sent')
   })
 })

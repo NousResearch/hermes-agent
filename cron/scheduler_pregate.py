@@ -80,6 +80,14 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     return None, monitor_context, prerun_script
 
 
+_GATE_FIELDS = ("script", "monitor_script", "monitor_url", "interpreter", "workdir", "no_agent")
+
+
+def _gate_inputs(job: dict) -> dict:
+    """The job fields the forwarded output was computed from."""
+    return {field: job.get(field) for field in _GATE_FIELDS}
+
+
 def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
     from cron.monitor import job_has_monitor
     from cron.scheduler_authority import journal_path
@@ -113,7 +121,7 @@ def pregate_and_submit(job: dict, *, extra_prompt: Optional[str], cancel_event, 
     early, monitor_context, prerun_script = run_pre_agent_gates(job, job_id, job_name, extra_prompt, cancel_event)
     if early is not None:
         return early
-    prepared = {"monitor_context": monitor_context,
+    prepared = {"monitor_context": monitor_context, "gate_inputs": _gate_inputs(job),
                 "prerun_script": None if prerun_script is None else list(prerun_script)}
     return authority.run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
                                        execution_id=execution_id, prepared=prepared)
@@ -133,7 +141,11 @@ def owner_prepared(owner_execution: Optional[tuple], job: dict, extra_prompt: Op
     if not isinstance(record, dict) or record.get("params") != {
             "job_id": job["id"], "request_id": execution_id, "extra_prompt": extra_prompt}:
         return None
-    return _valid_prepared(record.get("prepared"))
+    prepared = record.get("prepared")
+    # A job edited between the firer's gates and admission froze other sources: run them again.
+    if not isinstance(prepared, dict) or prepared.get("gate_inputs") != _gate_inputs(job):
+        return None
+    return _valid_prepared(prepared)
 
 
 def _valid_prepared(prepared: Any) -> Optional[dict]:

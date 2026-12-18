@@ -45,6 +45,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
       aria-label="Window controls"
       className="pointer-events-auto fixed right-0 top-0 z-(--z-window-controls) flex h-[2.125rem] w-[8.625rem] items-stretch overflow-hidden bg-transparent text-[10px] select-none [-webkit-app-region:no-drag]"
       data-window-controls=""
+      dir="ltr"
       role="group"
     >
       <button

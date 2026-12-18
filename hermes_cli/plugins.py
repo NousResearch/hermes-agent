@@ -124,6 +124,12 @@ VALID_HOOKS: set[str] = {
     # api_request_id, retry_count, platform, model, provider, base_url_host, api_mode, message_count,
     # tool_count, last_message_role. hermes_cli/middleware.py::gate_model_call.
     "pre_model_call_policy",
+    # pre_model_switch_policy: before /model (CLI, TUI, gateway text and picker, ACP, dashboard) or an
+    # automatic fallback changes a session's model. Return None to allow or {"action": "block",
+    # "message"} to refuse; nothing is switched or saved. Fails closed on a raise/timeout. Kwargs:
+    # source, from_provider, from_model, to_provider, to_model, to_base_url_host, is_global, reason.
+    # hermes_cli/middleware.py::model_switch_veto.
+    "pre_model_switch_policy",
     # Streaming observers (agent.plugin_stream_hooks), off the token path; payloads are immutable
     # normalized text/lifecycle and cannot transform the stream.
     "on_stream_start", "on_stream_delta", "on_stream_end", "on_interim_message",
@@ -237,6 +243,7 @@ VALID_HOOKS: set[str] = {
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
 SHELL_UNSUPPORTED_HOOKS: set[str] = {
     "transform_api_error_classification", "pre_background_review", "pre_model_call_policy",
+    "pre_model_switch_policy",
 }
 
 _env_enabled = env_var_enabled  # imported by plugins/memory

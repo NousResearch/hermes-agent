@@ -105,7 +105,7 @@ async def prepare_model(authority, live, payload, prepared):
         current_provider=current.provider, current_model=current.model, current_base_url=current.base_url,
         current_api_key=current.api_key, explicit_provider=payload.get('provider', ''),
         is_global=False, user_providers=resolution.get('providers'),
-        custom_providers=get_compatible_custom_providers(resolution))
+        custom_providers=get_compatible_custom_providers(resolution), source="session")
     if 'reasoning' in payload:
         # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
         refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,

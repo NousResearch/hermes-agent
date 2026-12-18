@@ -60,7 +60,10 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool or the model request).
-_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_model_call_policy"}
+_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_model_call_policy", "pre_model_switch_policy"}
+# What a fail-closed timeout blocks, for its block message (default: tools).
+_HOOK_TIMEOUT_BLOCKED_NOUN: dict[str, str] = {
+    "pre_model_call_policy": "model requests", "pre_model_switch_policy": "model switches"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
@@ -343,13 +346,15 @@ class PluginDispatchMixin:
     def _pre_tool_call_timeout_block_message(self, hook_name: str, cb: Callable) -> str:
         """Fail-closed timeout/skip block message, naming the offending plugin when tracked."""
         owner = self._tracked_hook_owner(hook_name, cb)
+        noun = _HOOK_TIMEOUT_BLOCKED_NOUN.get(hook_name, "tools")
         if owner is not None:
             return (
                 f"{hook_name} plugin '{owner}' timed out or is still running "
-                f"(disable or fix plugin '{owner}' if tools remain blocked)"
+                f"(disable or fix plugin '{owner}' if {noun} remain blocked)"
             )
         if hook_name != "pre_tool_call":
-            return f"{hook_name} plugin callback timed out or is still running"
+            return (f"{hook_name} plugin callback timed out or is still running (disable or fix it, "
+                    f"or raise plugins.hook_callback_timeout, if {noun} remain blocked)")
         return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
 
     def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],

@@ -144,7 +144,7 @@ def validated_main_model_selection(
         current_base_url=base_url if is_bare_custom else str(model_cfg.get("base_url") or ""),
         current_api_key=api_key if is_bare_custom else "",
         user_providers=user_providers,
-        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg))
+        custom_providers=[] if explicit_endpoint else get_compatible_custom_providers(cfg), source="dashboard")
     if not result.success:
         raise ModelAssignmentRejected(result.error_message or "model switch rejected")
     if is_bare_custom and base_url.strip():

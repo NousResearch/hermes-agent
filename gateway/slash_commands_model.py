@@ -169,7 +169,7 @@ class GatewayModelCommandsMixin:
             current_model=ctx.current_model, current_base_url=ctx.current_base_url,
             current_api_key=ctx.current_api_key, is_global=ctx.persist_global,
             explicit_provider=explicit_provider, user_providers=ctx.user_provs,
-            custom_providers=ctx.custom_provs,
+            custom_providers=ctx.custom_provs, source="gateway",
         )
         if not result.success:
             return None, t("gateway.model.error_prefix", error=result.error_message)

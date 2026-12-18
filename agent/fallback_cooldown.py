@@ -177,3 +177,19 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+def fallback_switch_vetoed(agent, fb: dict, provider: str, model: str) -> bool:
+    """``pre_model_switch_policy`` for one fallback candidate, asked before the agent is rebound.
+    A refusal skips just this entry (the walk tries the next one) and is shown and logged, so a
+    turn that ends with no usable fallback says which policy refused which route."""
+    from hermes_cli.middleware import model_switch_veto
+    refusal = model_switch_veto(
+        source="fallback", from_provider=str(getattr(agent, "provider", "") or ""),
+        from_model=str(getattr(agent, "model", "") or ""), to_provider=provider, to_model=model,
+        to_base_url=str(fb.get("base_url") or ""))
+    if refusal:
+        vprint = getattr(agent, "_vprint", None)
+        if callable(vprint):
+            vprint(f"{getattr(agent, 'log_prefix', '')}⛔ Fallback skipped: {refusal}", force=True)
+    return bool(refusal)

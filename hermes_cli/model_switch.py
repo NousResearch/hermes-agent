@@ -1794,11 +1794,10 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
 def switch_model(
     raw_input: str, current_provider: str, current_model: str, current_base_url: str = "",
     current_api_key: str = "", is_global: bool = False, explicit_provider: str = "",
-    user_providers: dict | None = None, custom_providers: list | None = None) -> ModelSwitchResult:
-    """Core model-switching pipeline shared between CLI and gateway.
-
-    Route (PATH A with ``--provider``, else PATH B) -> credentials -> validation -> result; each
-    step returns a failure :class:`ModelSwitchResult` to stop the chain, or ``None`` to continue.
+    user_providers: dict | None = None, custom_providers: list | None = None, source: str = "") -> ModelSwitchResult:
+    """Core model-switching pipeline shared between CLI and gateway. Route (PATH A with ``--provider``,
+    else PATH B) -> ``pre_model_switch_policy`` (``source`` names the entry point) -> credentials ->
+    validation -> result; each step returns a failure result to stop the chain, or ``None``.
     ``user_providers`` / ``custom_providers`` are the config.yaml ``providers:`` dict and
     ``custom_providers:`` list."""
     st = _Switch(
@@ -1807,7 +1806,8 @@ def switch_model(
         explicit_provider=explicit_provider, user_providers=user_providers, custom_providers=custom_providers,
         new_model=raw_input.strip(), target_provider=current_provider)
     route = _route_explicit_provider if explicit_provider else _route_from_model_input
-    for step in (route, _resolve_switch_credentials, _validate_switch):
+    from hermes_cli.middleware import model_switch_policy_step
+    for step in (route, model_switch_policy_step(source), _resolve_switch_credentials, _validate_switch):
         fail = step(st)
         if fail is not None:
             return fail

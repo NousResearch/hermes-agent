@@ -123,7 +123,7 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
         current_model=model or '', current_base_url=runtime_kwargs.get('base_url') or '',
         current_api_key=runtime_kwargs.get('api_key') or '', is_global=False,
         explicit_provider=override.get('provider', ''), user_providers=(config or {}).get('providers'),
-        custom_providers=get_compatible_custom_providers(config or {}))
+        custom_providers=get_compatible_custom_providers(config or {}), source="once")
     if not result.success:
         raise RuntimeError(result.error_message or f"model {override['model']!r} could not be resolved")
     runtime = dict(runtime_kwargs)

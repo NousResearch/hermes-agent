@@ -845,14 +845,14 @@ class PromptCacheWarmer:
         (``aux_task="cache_warm"``), so observers that meter auxiliary spend see every refresh.
         The observers read the request; the bytes sent are unchanged."""
         from agent.auxiliary_hooks import run_with_aux_hooks
-        from hermes_cli.middleware import ModelCallBlocked, ModelCallDenied, gate_model_call
+        from hermes_cli.middleware import ModelCallBlocked, gate_model_call
 
         try:
             gate_model_call(kwargs, call_kind="auxiliary", aux_task="cache_warm", provider=str(run.billing["provider"] or ""),
                             model=str(run.model or ""), base_url=str(getattr(client, "base_url", "") or ""),
                             api_mode=run.api_mode)
         except ModelCallBlocked as blocked:  # an ordinary failed warm for the worker's handlers
-            raise ModelCallDenied(blocked.message) from None
+            raise blocked.as_caller_error() from None
         return run_with_aux_hooks(
             call, aux_task="cache_warm", metadata={"api_request_id": f"cache-warm-{uuid.uuid4().hex}"},
             client=client, kwargs=kwargs, provider=str(run.billing["provider"] or ""), model=str(run.model or ""),

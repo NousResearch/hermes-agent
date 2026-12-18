@@ -7,6 +7,8 @@ wrapping the actual execution callback. Agent-loop call sites and plugins share 
 from __future__ import annotations
 
 import logging
+import threading
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List
@@ -144,13 +146,24 @@ class ModelCallBlocked(BaseException):
     ``Exception``, and a policy denial must never be retried on another route. The turn loop ends
     the turn with it; public auxiliary entry points re-raise it as :class:`ModelCallDenied`."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, unavailable: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        # True when the policy could not decide (raised, timed out, invalid answer) and the
+        # configured on_unavailable is "block": an outage, never a recorded denial.
+        self.unavailable = unavailable
+
+    def as_caller_error(self) -> ModelCallDenied:
+        """The ``Exception`` an auxiliary caller sees for this block."""
+        return (ModelCallPolicyUnavailable if self.unavailable else ModelCallDenied)(self.message)
 
 
 class ModelCallDenied(RuntimeError):
     """What an auxiliary caller (``call_llm``) sees when a policy blocked its request."""
+
+
+class ModelCallPolicyUnavailable(ModelCallDenied):
+    """The request was held because the policy could not be evaluated (not an explicit denial)."""
 
 
 def _model_call_policy_payload(request: Any, **context: Any) -> dict[str, Any]:
@@ -183,12 +196,100 @@ def _model_call_policy_payload(request: Any, **context: Any) -> dict[str, Any]:
     return payload
 
 
+_MODEL_CALL_POLICY_MODES = ("enforce", "shadow")
+_MODEL_CALL_POLICY_ON_UNAVAILABLE = ("block", "allow")
+_MODEL_CALL_POLICY_RECENT_MAX = 200
+_model_call_policy_lock = threading.Lock()
+_model_call_policy_counts: Counter = Counter()
+_model_call_policy_recent: deque = deque(maxlen=_MODEL_CALL_POLICY_RECENT_MAX)
+
+
+def _model_call_policy_settings() -> tuple[str, str]:
+    """``plugins.model_call_policy`` ``(mode, on_unavailable)`` for the active profile. Anything
+    missing or unrecognised keeps the fail-closed default ``("enforce", "block")``."""
+    from hermes_cli.config import load_config_readonly
+
+    try:
+        cfg = ((load_config_readonly() or {}).get("plugins") or {}).get("model_call_policy") or {}
+    except Exception:
+        logger.warning("plugins.model_call_policy unreadable; enforcing and blocking on outage", exc_info=True)
+        return "enforce", "block"
+    cfg = cfg if isinstance(cfg, dict) else {}
+    mode = str(cfg.get("mode") or "enforce").strip().lower()
+    on_unavailable = str(cfg.get("on_unavailable") or "block").strip().lower()
+    if mode not in _MODEL_CALL_POLICY_MODES:
+        logger.warning("plugins.model_call_policy.mode %r is not enforce|shadow; using enforce", mode)
+        mode = "enforce"
+    if on_unavailable not in _MODEL_CALL_POLICY_ON_UNAVAILABLE:
+        logger.warning("plugins.model_call_policy.on_unavailable %r is not block|allow; using block", on_unavailable)
+        on_unavailable = "block"
+    return mode, on_unavailable
+
+
+def _classify_policy_results(results: list[Any]) -> tuple[str, str, str]:
+    """``(outcome, reason, message)``: ``denied`` on any explicit block (it wins over an outage
+    from another callback), ``unavailable`` on a dispatcher-synthesized block (timeout / raise) or
+    an answer that is neither None, ``{"action": "allow"}`` nor a block, else ``allowed``."""
+    outage: tuple[str, str, str] | None = None
+    for result in results:
+        if isinstance(result, dict) and result.get("action") == "block" and not result.get("unavailable"):
+            message = result.get("message")
+            message = message.strip()[:500] if isinstance(message, str) else ""
+            return "denied", "rule", message or _DEFAULT_MODEL_CALL_BLOCK_MESSAGE
+        if outage is None and isinstance(result, dict) and result.get("action") == "block":
+            outage = ("unavailable", str(result.get("unavailable")), str(result.get("message") or ""))
+        elif outage is None and not (isinstance(result, dict) and result.get("action") == "allow"):
+            outage = ("unavailable", "invalid", f"{MODEL_CALL_POLICY_HOOK} returned an invalid answer")
+    return outage or ("allowed", "", "")
+
+
+def _record_model_call_policy_outcome(outcome: str, action: str, reason: str, mode: str, context: dict) -> None:
+    """Count and log one non-allowed decision by request id (allowed ones are only counted)."""
+    record = {
+        "outcome": outcome, "action": action, "reason": reason, "mode": mode,
+        "api_request_id": str(context.get("api_request_id") or ""), "session_id": str(context.get("session_id") or ""),
+        "call_kind": str(context.get("call_kind") or "conversation"),
+    }
+    with _model_call_policy_lock:
+        _model_call_policy_counts[f"{outcome}:{action}"] += 1
+        if outcome != "allowed":
+            _model_call_policy_recent.append(record)
+    if outcome != "allowed":
+        logger.warning(
+            "%s outcome=%s action=%s reason=%s mode=%s api_request_id=%s session_id=%s call_kind=%s",
+            MODEL_CALL_POLICY_HOOK, outcome, action, reason, mode, record["api_request_id"],
+            record["session_id"], record["call_kind"])
+
+
+def model_call_policy_outcomes() -> dict[str, int]:
+    """Process counters keyed ``<outcome>:<action>`` (``denied``/``unavailable``/``allowed`` x
+    ``blocked``/``skipped``/``sent``); ``skipped`` = would have blocked, but shadow mode or
+    ``on_unavailable: allow`` let the request through."""
+    with _model_call_policy_lock:
+        return dict(_model_call_policy_counts)
+
+
+def recent_model_call_policy_outcomes() -> list[dict[str, str]]:
+    """The last denied/unavailable decisions (oldest first), one row per request id."""
+    with _model_call_policy_lock:
+        return list(_model_call_policy_recent)
+
+
+def reset_model_call_policy_outcomes() -> None:
+    with _model_call_policy_lock:
+        _model_call_policy_counts.clear()
+        _model_call_policy_recent.clear()
+
+
 def gate_model_call(request: Any, **context: Any) -> None:
     """Ask ``pre_model_call_policy`` plugins about ONE provider attempt; raise
-    :class:`ModelCallBlocked` on the first ``{"action": "block", "message": ...}``.
+    :class:`ModelCallBlocked` on an explicit ``{"action": "block", "message": ...}``.
 
-    No registered callback = no work and no behaviour change. A callback that raises or times out
-    blocks (the dispatcher's fail-closed set); so does a dispatcher failure."""
+    No registered callback = no work and no behaviour change. A callback that raises, times out or
+    answers something invalid is an OUTAGE, recorded apart from a denial: it blocks by default
+    (``unavailable=True`` on the exception) and is let through only under an explicit
+    ``plugins.model_call_policy.on_unavailable: allow``. ``mode: shadow`` records every decision and
+    never blocks. Neither setting touches ``pre_tool_call``."""
     from hermes_cli import lifecycle
 
     try:
@@ -197,16 +298,22 @@ def gate_model_call(request: Any, **context: Any) -> None:
     except Exception:
         logger.warning("Unable to inspect %s; sending the request", MODEL_CALL_POLICY_HOOK, exc_info=True)
         return
+    payload = _model_call_policy_payload(request, **context)
     try:
-        results = lifecycle.invoke_hook(MODEL_CALL_POLICY_HOOK, **_model_call_policy_payload(request, **context))
+        results = lifecycle.invoke_hook(MODEL_CALL_POLICY_HOOK, **payload)
+        outcome, reason, message = _classify_policy_results(results)
     except Exception as exc:
-        logger.warning("%s dispatch failed; blocking the request", MODEL_CALL_POLICY_HOOK, exc_info=True)
-        raise ModelCallBlocked(f"{MODEL_CALL_POLICY_HOOK} could not be evaluated: {type(exc).__name__}") from None
-    for result in results:
-        if isinstance(result, dict) and result.get("action") == "block":
-            message = result.get("message")
-            message = message.strip()[:500] if isinstance(message, str) else ""
-            raise ModelCallBlocked(message or _DEFAULT_MODEL_CALL_BLOCK_MESSAGE)
+        logger.warning("%s dispatch failed", MODEL_CALL_POLICY_HOOK, exc_info=True)
+        outcome, reason = "unavailable", "dispatch"
+        message = f"{MODEL_CALL_POLICY_HOOK} could not be evaluated: {type(exc).__name__}"
+    if outcome == "allowed":
+        _record_model_call_policy_outcome(outcome, "sent", reason, "", payload)
+        return
+    mode, on_unavailable = _model_call_policy_settings()
+    enforce = mode == "enforce" and (outcome == "denied" or on_unavailable == "block")
+    _record_model_call_policy_outcome(outcome, "blocked" if enforce else "skipped", reason, mode, payload)
+    if enforce:
+        raise ModelCallBlocked(message, unavailable=outcome == "unavailable")
 
 
 def run_llm_execution_middleware(

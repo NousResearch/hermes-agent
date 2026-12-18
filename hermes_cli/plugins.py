@@ -119,7 +119,8 @@ VALID_HOOKS: set[str] = {
     # pre_model_call_policy: once per physical provider attempt (turn, subagent, compression and every
     # auxiliary request) right before it is sent. Return None to allow or {"action": "block", "message"}
     # to stop it: the turn ends with the message, an auxiliary call raises ModelCallDenied, no retry or
-    # fallback runs. Fails closed on a raise/timeout. Kwargs (no message content): call_kind
+    # fallback runs. A raise/timeout/invalid answer is an outage (blocks unless plugins.model_call_policy
+    # says otherwise; recorded apart from a denial). Kwargs (no message content): call_kind
     # ("conversation"|"auxiliary"), aux_task, session_id, parent_session_id, task_id, turn_id,
     # api_request_id, retry_count, platform, model, provider, base_url_host, api_mode, message_count,
     # tool_count, last_message_role. hermes_cli/middleware.py::gate_model_call.

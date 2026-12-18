@@ -132,7 +132,7 @@ from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
 from tools.connectors.data_use import bind_session_data_use, session_data_use
 from hermes_cli.config import get_hermes_home
-from hermes_cli.middleware import ModelCallBlocked, ModelCallDenied
+from hermes_cli.middleware import ModelCallBlocked
 from agent.auxiliary_hooks import gate_aux_attempt
 from agent.auxiliary_stream_watchdog import release_semaphore_after_stream
 from hermes_cli.auth import has_usable_secret
@@ -2483,7 +2483,7 @@ def _relay_aux_call_scope(args: tuple, kwargs: dict):
         yield
     except ModelCallBlocked as blocked:  # a policy block skipped every recovery rung; callers see an Exception
         _fail_relay_auxiliary_call(blocked)
-        raise ModelCallDenied(blocked.message) from None
+        raise blocked.as_caller_error() from None
     except BaseException as exc:
         _fail_relay_auxiliary_call(exc)
         raise

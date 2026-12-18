@@ -808,9 +808,20 @@ def register(ctx):
     ctx.register_hook("pre_model_call_policy", policy)
 ```
 
-- **Allow:** return `None` (or anything that is not a block).
+- **Allow:** return `None` or `{"action": "allow"}`. Any other answer is treated as the policy being unavailable (below), never as a denial.
 - **Block:** return `{"action": "block", "message": "..."}`. The request is not sent and **no retry, credential rotation or fallback model runs**. In a turn, the message becomes the reply, the turn fails with `turn_exit_reason: "blocked_by_plugin_pre_model_call_policy"`, and `api_request_error` closes the attempt's `pre_api_request`. An auxiliary request raises `ModelCallDenied` to its caller (a compression summary then fails like any summary error; a plugin side question returns `None`).
-- **Fails closed:** a callback that raises, or runs past `plugins.hook_callback_timeout`, blocks the request.
+- **Fails closed:** a callback that raises, runs past `plugins.hook_callback_timeout`, or returns an invalid answer makes the policy **unavailable**, and by default that blocks the request too. It is recorded apart from a denial: the turn fails with `turn_exit_reason: "pre_model_call_policy_unavailable"` and an auxiliary caller gets `ModelCallPolicyUnavailable` (a subclass of `ModelCallDenied`). An explicit block from one callback wins over an outage in another.
+- **Rollout modes (opt-in, per profile):**
+
+  ```yaml
+  plugins:
+    model_call_policy:
+      mode: enforce          # enforce (default) | shadow: evaluate and record, never block
+      on_unavailable: block  # block (default) | allow: send the request when the policy cannot decide
+  ```
+
+  `shadow` lets you watch a new policy against real traffic before it can stop anything. `on_unavailable: allow` keeps explicit denials enforced but lets requests through during a policy outage. Unrecognised values fall back to the defaults. These settings apply to `pre_model_call_policy` only: `pre_tool_call` always fails closed.
+- **Audit:** every denied or unavailable decision logs one `WARNING` line from `hermes_cli.middleware` with `outcome` (`denied` / `unavailable`), `action` (`blocked`, or `skipped` when shadow mode or `on_unavailable: allow` let it through), `reason` (`rule`, `timeout`, `error`, `invalid`, `dispatch`), `mode`, `api_request_id`, `session_id` and `call_kind`.
 - **Payload:** metadata only: `call_kind` (`"conversation"` or `"auxiliary"`), `aux_task` (`"compression"`, `"title_generation"`, `"cache_warm"`, ...), the session/turn/request ids, `retry_count`, the route (`model`, `provider`, `base_url_host`, `api_mode`) and the request's shape (`message_count`, `tool_count`, `last_message_role`). No message text, credentials or full URL, and no handle on the request, so a policy cannot change what is sent (or the cached prompt prefix). A policy that needs to inspect content must get it some other way, with the user's consent.
 - **Scope:** hooks come from the plugins enabled in the active profile, and evaluation is local, in-process. With no callback registered nothing runs.
 - **Not covered:** native Responses-API `/compress` on Codex routes, and the opt-in Codex app-server runtime (its whole turn runs in a subprocess).

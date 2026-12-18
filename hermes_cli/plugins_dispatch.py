@@ -61,6 +61,10 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
 
 # Policy hooks: timeout / still-running must fail closed (block the tool or the model request).
 _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "pre_model_call_policy"}
+# Fail-closed hooks whose synthesized block also says the policy was UNAVAILABLE ("timeout" /
+# "error"), so the caller can tell an outage from an explicit denial (middleware.gate_model_call).
+# pre_tool_call's directive stays exactly {"action", "message"}: its fail-closed contract is fixed.
+_HOOK_OUTAGE_TAGGED_HOOKS: set[str] = {"pre_model_call_policy"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
@@ -108,6 +112,15 @@ def _hook_callback_name(cb: Callable) -> str:
     return unwrapped if isinstance(unwrapped, str) and unwrapped else repr(cb)
 
 
+def _fail_closed_directive(hook_name: str, message: str, outage: str) -> dict[str, str]:
+    """Block directive a fail-closed hook gets when its callback made no decision (``outage`` is
+    ``"timeout"`` or ``"error"``); tagged ``unavailable`` only for ``_HOOK_OUTAGE_TAGGED_HOOKS``."""
+    directive = {"action": "block", "message": message}
+    if hook_name in _HOOK_OUTAGE_TAGGED_HOOKS:
+        directive["unavailable"] = outage
+    return directive
+
+
 def _policy_error_block_directive(
     hook_name: str, cb: Callable, exc: BaseException, owner: Optional[str] = None
 ) -> dict[str, str]:
@@ -116,13 +129,10 @@ def _policy_error_block_directive(
     must not grow the tool result) so the operator can tell a crashing guard from a slow one."""
     callback_name = _hook_callback_name(cb)
     plugin_part = f" (plugin '{owner}')" if owner else ""
-    return {
-        "action": "block",
-        "message": (
-            f"{hook_name} plugin callback {callback_name}{plugin_part} "
-            f"raised {type(exc).__name__}: {str(exc)[:200]}"
-        ),
-    }
+    return _fail_closed_directive(hook_name, (
+        f"{hook_name} plugin callback {callback_name}{plugin_part} "
+        f"raised {type(exc).__name__}: {str(exc)[:200]}"
+    ), "error")
 
 # System-prompt sections are tightly bounded: they become high-trust prompt bytes charged every turn.
 SYSTEM_PROMPT_SECTION_POSITIONS = frozenset({"after_memory"})
@@ -369,10 +379,8 @@ class PluginDispatchMixin:
                         if failed is not None:
                             failed.append(cb)
                         if fail_closed:  # policy hook: fail closed with a block directive
-                            results.append({
-                                "action": "block",
-                                "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
-                            })
+                            results.append(_fail_closed_directive(
+                                hook_name, self._pre_tool_call_timeout_block_message(hook_name, cb), "timeout"))
                         continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
@@ -718,10 +726,8 @@ class PluginDispatchMixin:
                     "Hook '%s' callback %s (plugin '%s') timed out after %.0fs",
                     hook_name, callback_name, self._hook_owner_label(hook_name, cb), timeout)
                 if fail_closed:  # policy hook: fail closed with a block directive
-                    results.append({
-                        "action": "block",
-                        "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
-                    })
+                    results.append(_fail_closed_directive(
+                        hook_name, self._pre_tool_call_timeout_block_message(hook_name, cb), "timeout"))
             except (Exception, SystemExit) as exc:
                 # Same isolation + failure contract as the sync path (#111922 warn-once, #109624
                 # a raising policy guard fails closed).

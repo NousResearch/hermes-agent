@@ -29,6 +29,7 @@ approval:
     notify_failed: "Die goedkeuringsversoek kon nie afgelewer word nie — die {noun} is nie uitgevoer nie."
     cancelled: "Die goedkeuringsprompt is teruggetrek of het jou nooit bereik nie — die {noun} is nie uitgevoer nie."
     blocked: "Hierdie {noun} word nie in 'n onbewaakte sessie toegelaat nie — dit is nie uitgevoer nie."
+    preapproved: "Hierdie klets voer net vooraf goedgekeurde aksies uit — die {noun} is oorgeslaan."
     default: "Hierdie {noun} is nie uitgevoer nie."
   noun:
     command: "opdrag"

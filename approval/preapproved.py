@@ -55,9 +55,13 @@ def refuse(session_key: str, *, kind: str, target: str) -> str | None:
         items = _skipped.setdefault(session_key, [])
         items.append({"kind": kind, "target": (target or "")[:200], "at": time.time()})
         del items[:-_SKIPPED_MAX]
-    return (f"BLOCKED: this chat runs only preapproved actions, so this {kind} ({target[:200]}) was skipped "
-            "without asking. The user has NOT approved it. Do NOT retry it or reach the same outcome another "
-            "way; continue with what is allowed and list this as skipped in your reply.")
+    return refusal_text(kind, target)
+
+
+def refusal_text(kind: str, target: str) -> str:
+    return (f"BLOCKED: this chat runs only preapproved actions, so this {kind} ({(target or '')[:200]}) was "
+            "skipped without asking. The user has NOT approved it. Do NOT retry it or reach the same outcome "
+            "another way; continue with what is allowed and list this as skipped in your reply.")
 
 
 def format_skipped(items: list[dict]) -> str:

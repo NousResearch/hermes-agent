@@ -15,6 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Generator, Mapping, Optional
 
+from approval import preapproved
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -231,6 +232,8 @@ def _ask_for_call(
                 booked.append(charge)
         return None
     logger.info("MCP trust gate: user %s '%s' on %s server '%s'", "cancelled" if answer == "cancel" else "denied", tool_name, "untrusted" if gated else "spend-limited", server_name)
+    if preapproved.is_active(get_current_session_key()):
+        return tool_error(preapproved.refusal_text("connector request", f"MCP tool '{tool_name}' on server '{server_name}'"))
     if over and charge is not None:
         return tool_error(charge.refusal(spent))
     return tool_error(

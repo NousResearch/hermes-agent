@@ -29,6 +29,7 @@ approval:
     notify_failed: "Onay isteği iletilemedi — {noun} çalıştırılmadı."
     cancelled: "Onay istemi geri çekildi veya size hiç ulaşmadı — {noun} çalıştırılmadı."
     blocked: "Bu {noun} gözetimsiz bir oturumda izinli değil — çalıştırılmadı."
+    preapproved: "Bu sohbet yalnızca önceden onaylanmış işlemleri çalıştırır — {noun} atlandı."
     default: "Bu {noun} çalıştırılmadı."
   noun:
     command: "komut"

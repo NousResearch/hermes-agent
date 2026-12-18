@@ -652,7 +652,7 @@ def _approved() -> dict:
 # ``approval.summary.<outcome>`` (``approval.summary.default`` for unknown outcomes). ``message`` is
 # addressed to the model ("Do NOT retry ..."); surfaces render ``user_summary`` first and fold the
 # model text away, so a Reject click does not read like an error the user caused.
-_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked"})
+_USER_SUMMARY_OUTCOMES = frozenset({"denied", "timeout", "notify_failed", "cancelled", "blocked", "preapproved"})
 # ``_GateSpec.noun`` values (identifiers) -> ``approval.noun.<noun>`` for the human sentence.
 _USER_SUMMARY_NOUNS = frozenset({"command", "code", "action"})
 
@@ -1098,8 +1098,8 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     # A chat in preapproved-only mode never asks: anything not already granted is skipped and listed.
     target = ask["command"] if spec.noun == "command" else description
     if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun, target=target):
-        return _denied(refusal, pattern_key=pattern_key, description=description, outcome="blocked",
-                       noun=spec.noun, preapproved_only=True)
+        return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
+                       noun=spec.noun)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 

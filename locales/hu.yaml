@@ -29,6 +29,7 @@ approval:
     notify_failed: "A jóváhagyási kérést nem sikerült kézbesíteni — a {noun} nem futott le."
     cancelled: "A jóváhagyási kérést visszavonták, vagy el sem jutott hozzád — a {noun} nem futott le."
     blocked: "Felügyelet nélküli munkamenetben ez a {noun} nem engedélyezett — nem futott le."
+    preapproved: "Ez a csevegés csak előre jóváhagyott műveleteket futtat — a(z) {noun} kimaradt."
     default: "Ez a {noun} nem futott le."
   noun:
     command: "parancs"

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HermesGateway } from '@/api/client'
 import { createSessionRpcDispatcher } from '@/app/contrib/session-rpc-dispatcher'
 import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-actions/submission-destination'
-import { group } from '@/components/pane-shell/tree/model'
+import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
 
@@ -490,6 +490,49 @@ describe('a reply counts as on screen only while the main chat is the tab in fro
       [['rt-1'], false],
       [['rt-1'], true]
     ])
+  })
+
+  it('split view, dragging a tile back onto the tab group, and promoting it to primary all keep can_alert true', async () => {
+    const { gateway, socket } = await openGateway()
+    $gateway.set(gateway)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const splitTree = split('row', [
+      group(['workspace'], { active: 'workspace', id: 'left' }),
+      group(['session-tile:stored-2'], { active: 'session-tile:stored-2', id: 'right' })
+    ])
+    $activeTreeGroup.set('left')
+    $layoutTree.set(splitTree)
+    showChat('stored-1', 'rt-1')
+    $sessionTiles.set([{ runtimeId: 'rt-2', storedSessionId: 'stored-2' } as never])
+    $sessionStates.set({
+      ...$sessionStates.get(),
+      'rt-2': createClientSessionState('stored-2')
+    })
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-1'] }))
+
+    // Focus the secondary chat in the right split.
+    $activeTreeGroup.set('right')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    // Drag the secondary chat back onto the primary tab group (covering workspace).
+    $layoutTree.set(group(['workspace', 'session-tile:stored-2'], { active: 'session-tile:stored-2', id: 'main' }))
+    $activeTreeGroup.set('main')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    // Close the old primary tab so stored-2 / rt-2 is promoted to workspace.
+    $sessionTiles.set([])
+    $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'main' }))
+    showChat('stored-2', 'rt-2')
+    await settle()
+    expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: ['rt-2'] }))
+
+    expect(reports(socket).every(report => report.can_alert === true)).toBe(true)
   })
 
   it('a covered main chat still counts when this app would notify for it', async () => {

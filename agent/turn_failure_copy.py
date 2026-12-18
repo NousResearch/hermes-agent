@@ -19,7 +19,6 @@ from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
-from session_rules import turns as _turns
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
@@ -59,7 +58,6 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
 # (``agent/conversation_loop.py::run_conversation``) and the gateway's own writer
 # (``gateway/run_turn.py::_hmwa_close_failed_turn``) say the same thing.
 
-OPEN_TURN_TAIL_ROLES = _turns.OPEN_TURN_TAIL_ROLES
 FAILED_TURN_NOTICE = (
     "Your request was not processed. Send it again if you still want me to carry it out."
 )

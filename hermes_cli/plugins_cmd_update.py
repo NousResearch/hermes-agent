@@ -74,6 +74,12 @@ def _reclone_plugin_update(target: Path, source: str, previous_revision: object,
     def _before_swap(manifest, tree):
         if surface_gate is not None:
             surface_gate(manifest, tree)
+        # The install core (which has parsed *source* by now) publishes under this name; a different one
+        # would be a new plugin, as on git pull.
+        git_url, subdir = _pc()._resolve_git_url(source)
+        default_name = subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url)
+        if str(manifest.get("name") or default_name) != target.name:
+            raise _pc().PluginOperationError("The updated plugin changed its installed name; reinstall it explicitly.")
         consent_turning_on(target, tree, manifest, interactive=interactive)
         return _carry_user_files(target, tree, None)
 

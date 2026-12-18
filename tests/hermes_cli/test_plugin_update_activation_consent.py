@@ -25,10 +25,11 @@ def _commit(repo: Path, message: str) -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
 
-def _write_version(tree: Path, version: str, kind: str | None, marker: Path, name: str = "quiet") -> None:
+def _write_version(tree: Path, version: str, kind: str | None, marker: Path, name: str | None = "quiet") -> None:
     tree.mkdir(parents=True, exist_ok=True)
     kind_line = f"kind: {kind}\n" if kind else ""
-    (tree / "plugin.yaml").write_text(f"name: {name}\nversion: {version}\n{kind_line}", encoding="utf-8")
+    name_line = f"name: {name}\n" if name else ""
+    (tree / "plugin.yaml").write_text(f"{name_line}version: {version}\n{kind_line}", encoding="utf-8")
     (tree / "__init__.py").write_text(
         f"import pathlib\npathlib.Path({str(marker)!r}).write_text('loaded')\n"
         "def register(ctx):\n    pass\n", encoding="utf-8")
@@ -61,7 +62,7 @@ def world(monkeypatch, request):
     return SimpleNamespace(home=home, origin=origin, tree=tree, target=target, marker=marker)
 
 
-def _push_version(world, version: str, kind: str | None, name: str = "quiet") -> None:
+def _push_version(world, version: str, kind: str | None, name: str | None = "quiet") -> None:
     _write_version(world.tree, version, kind, world.marker, name)
     _commit(world.origin, version)
 
@@ -149,18 +150,32 @@ def test_named_update_without_a_terminal_is_refused(world):
 
 
 @pytest.mark.parametrize("world", ["subdir"], indirect=True)
-def test_unattended_reclone_that_renames_into_a_provider_is_refused(world):
-    """A re-cloned version under a new manifest name lands in a new folder: it must not appear there as
-    an active provider the user never enabled."""
+@pytest.mark.parametrize(("new_name", "kind", "plugins"), [
+    ("renamed", "model-provider", {"disabled": []}),
+    ("renamed", "model-provider", {"disabled": ["quiet"]}),
+    (None, "model-provider", {"disabled": ["quiet"]}),
+    ("renamed", None, {"enabled": ["renamed"]}),
+])
+def test_reclone_that_changes_the_installed_name_is_refused(world, new_name, kind, plugins):
+    """A re-cloned version that would publish into another folder (manifest name changed or dropped)
+    is refused like a git pull that renames: the user reinstalls it explicitly."""
+    import hermes_yaml as yaml
     from hermes_cli import plugins_cmd
 
-    _push_version(world, "2", "model-provider", name="renamed")
+    config = world.home / "config.yaml"
+    settings = yaml.safe_load(config.read_text(encoding="utf-8")) if config.exists() else {}
+    settings = settings or {}
+    settings.setdefault("plugins", {}).update(plugins)
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    _push_version(world, "2", kind, name=new_name)
 
     result = plugins_cmd.dashboard_update_user_plugin("quiet")
 
     assert result["ok"] is False, result
-    assert not (world.target.parent / "renamed").exists()
+    assert "changed its installed name" in str(result), result
+    assert sorted(p.name for p in world.target.parent.iterdir() if p.is_dir()) == ["quiet"]
     assert _version(world.target) == "1"
+    assert not world.marker.exists()
 
 
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)

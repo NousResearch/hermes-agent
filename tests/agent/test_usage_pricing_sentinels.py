@@ -39,3 +39,10 @@ def test_mixed_and_zero_rates(monkeypatch, pricing, expected):
 def test_sentinel_request_fee_and_non_finite_rates_are_unknown(monkeypatch, pricing):
     result = _cost(monkeypatch, pricing)
     assert (result.status, result.amount_usd) == ("unknown", None)
+
+
+@pytest.mark.parametrize("pricing", ["unavailable", ["0.000001"], 1])
+def test_non_mapping_pricing_is_unknown_not_a_crash(monkeypatch, pricing):
+    # A catalog entry whose ``pricing`` is not an object is cached verbatim; it means no usable price.
+    result = _cost(monkeypatch, pricing)
+    assert (result.status, result.amount_usd) == ("unknown", None)

@@ -2,6 +2,8 @@ import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiStat
 import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { requestComposerQuote } from '@/app/chat/composer/focus'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
@@ -295,6 +297,7 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   touch
 }) => {
   const copy = useI18n().t.assistant.thread
+  const { target: composerTarget } = useComposerScope()
 
   if (touch && !showStop && !showRestore) {
     return null
@@ -311,6 +314,30 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
       data-slot="aui_user-bubble-tail"
     >
       {!touch && <MessageHoverTime className={cn(!showStop && !showRestore && 'pr-0.5')} />}
+      {!touch && fullText.trim() && (
+        <Tip label={copy.reply}>
+          <button
+            aria-label={copy.reply}
+            className={cn('pointer-events-auto size-6', USER_ACTION_ICON_BUTTON_CLASS)}
+            data-slot="aui_user-reply"
+            onClick={event => {
+              event.preventDefault()
+              event.stopPropagation()
+
+              if (requestComposerQuote(fullText, composerTarget)) {
+                triggerHaptic('selection')
+              }
+            }}
+            onPointerDown={event => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            type="button"
+          >
+            <Codicon name="reply" size="0.875rem" />
+          </button>
+        </Tip>
+      )}
       {showStop ? (
         <button
           aria-label={copy.stop}

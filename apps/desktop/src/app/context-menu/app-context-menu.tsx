@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerQuote } from '@/app/chat/composer/focus'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -472,14 +473,31 @@ function domSections(
       />
     ])
   } else if (target.selectionText) {
-    sections.push([
-      <Item
-        icon="copy"
-        key="selection-copy"
-        label={t.common.copy}
-        onSelect={() => void writeClipboardText(target.selectionText)}
-      />
-    ])
+    const { replyTarget, selectionText } = target
+
+    sections.push(
+      [
+        replyTarget ? (
+          <Item
+            icon="reply"
+            key="selection-reply"
+            label={t.assistant.thread.reply}
+            onSelect={() => {
+              // Same trap-timing rule as the edit verbs: quote (and focus the
+              // composer) only after the menu's focus trap has unmounted.
+              closeContextMenu()
+              requestAnimationFrame(() => requestComposerQuote(selectionText, replyTarget))
+            }}
+          />
+        ) : null,
+        <Item
+          icon="copy"
+          key="selection-copy"
+          label={t.common.copy}
+          onSelect={() => void writeClipboardText(selectionText)}
+        />
+      ].filter(Boolean)
+    )
   }
 
   return sections

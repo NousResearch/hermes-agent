@@ -209,7 +209,8 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       rememberInitialDraft()
       const base = mode === 'inline' ? draftRef.current.trimEnd() : draftRef.current
       const sep = mode === 'inline' ? (base ? ' ' : '') : base && !base.endsWith('\n') ? '\n\n' : ''
-      const next = `${base}${sep}${value}`
+      // A quote ends on a blank line so the reply typed next starts outside it.
+      const next = `${base}${sep}${value}${mode === 'quote' ? '\n\n' : ''}`
 
       draftRef.current = next
       aui.composer().setText(next)

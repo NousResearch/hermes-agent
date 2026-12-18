@@ -418,6 +418,39 @@ class TestEventFilter:
             assert resp.status == 202
 
 
+    @pytest.mark.asyncio
+    async def test_an_unsigned_event_header_does_not_replace_the_signed_event_type(self):
+        """Generic V2 signs the timestamp and body only. A header naming another event is whatever a
+        replayer of that signed request adds to it, so the body's own ``event_type`` decides."""
+        adapter = _make_adapter(routes={"ci": {
+            "secret": "secret", "signature": "generic", "events": ["deploy"], "prompt": "{event_type}"}})
+        adapter.handle_message = AsyncMock()
+        body = json.dumps({"event_type": "comment"}).encode()
+        timestamp = str(int(time.time()))
+        signed = {"Content-Type": "application/json", "X-Webhook-Timestamp": timestamp,
+                  "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)}
+
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            for header in ("X-GitHub-Event", "X-GitLab-Event"):
+                resp = await cli.post("/webhooks/ci", data=body, headers={**signed, header: "deploy"})
+                assert (resp.status, await resp.json()) == (200, {"status": "ignored", "event": "comment"})
+
+    @pytest.mark.asyncio
+    async def test_a_signed_body_with_no_event_type_still_takes_it_from_the_header(self):
+        """A forwarder that re-signs GitHub deliveries keeps working: their body names no event."""
+        adapter = _make_adapter(routes={"ci": {
+            "secret": "secret", "signature": "generic", "events": ["push"], "prompt": "{action}"}})
+        adapter.handle_message = AsyncMock()
+        body = json.dumps({"action": "opened"}).encode()
+        timestamp = str(int(time.time()))
+
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/ci", data=body, headers={
+                "Content-Type": "application/json", "X-Webhook-Timestamp": timestamp, "X-GitHub-Event": "push",
+                "X-Webhook-Signature-V2": _generic_v2_signature(body, "secret", timestamp)})
+            assert resp.status == 202
+
+
 # ===================================================================
 # Payload filters
 # ===================================================================

@@ -122,7 +122,11 @@ class ResponseStore:
         """Force owner-only permissions on the DB and SQLite sidecars."""
         # Conversation history lives here: owner-only perms once at init, before
         # SQLite can recover a journal or copy the main file mode to new sidecars.
-        secure_db_files(path, create_main=True, best_effort_log=logger)
+        try:
+            secure_db_files(path, create_main=True, best_effort_log=logger)
+        except OSError:
+            # Creation can fail before the helper reaches existing sidecars.
+            secure_db_files(path, best_effort_log=logger)
         journal = path.with_name(path.name + "-journal")
         try:
             if stat.S_ISREG(journal.lstat().st_mode):

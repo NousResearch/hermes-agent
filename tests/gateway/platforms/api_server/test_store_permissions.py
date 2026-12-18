@@ -68,12 +68,13 @@ def _assert_memory_store(target, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("suffix", ["-wal", "-journal", "-shm"])
-def test_nonregular_sidecar_uses_memory(tmp_path, monkeypatch, suffix):
+@pytest.mark.parametrize("suffix,mode", [
+    ("-wal", 0o644), ("-journal", 0o600), ("-journal", 0o644), ("-shm", 0o644),
+])
+def test_nonregular_sidecar_uses_memory(tmp_path, monkeypatch, suffix, mode):
     sidecar = tmp_path / f"responses.db{suffix}"
     marker = tmp_path / "marker"
     marker.touch()
-    mode = 0o600 if suffix == "-journal" else 0o644
     marker.chmod(mode)
     if suffix == "-shm":
         sidecar.mkdir(mode=0o700)
@@ -106,3 +107,22 @@ def test_unconfirmed_main_still_prepares_journal(tmp_path, monkeypatch, layout):
 
     _assert_memory_store(target, monkeypatch)
     assert stat.S_IMODE(journal.stat().st_mode) == 0o600
+
+
+@pytest.mark.platforms("posix")
+def test_failed_creation_still_prepares_sidecars(tmp_path, monkeypatch):
+    target = tmp_path / "responses.db"
+    files = [Path(f"{target}{suffix}") for suffix in ("-wal", "-shm", "-journal")]
+    for path in files:
+        path.touch()
+        path.chmod(0o644)
+    original_open = os.open
+
+    def deny_creation(path, flags, *args, **kwargs):
+        if path == target.resolve() and flags & os.O_CREAT:
+            raise PermissionError
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", deny_creation)
+    _assert_memory_store(target, monkeypatch)
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)

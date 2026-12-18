@@ -87,14 +87,15 @@ def _blocked_toolsets_for_role(role: str) -> list[str]:
     )
 
 def _resolve_child_toolsets(
-    parent_agent, toolsets: Optional[list[str]], effective_role: str
+    parent_agent, toolsets: Optional[list[str]], effective_role: str, exact: bool = False
 ) -> tuple[list[str], list[str]]:
     """``(enabled_toolsets, disabled_toolsets)`` for a child. Children never gain tools the parent lacks: explicit
     ``toolsets`` are intersected with the parent's (composite-expanded) set, else the parent's enabled set is
     inherited. Blocked tools are stripped twice — whole blocked toolsets here, and exact one-tool deny toolsets via
     ``disabled_toolsets`` so blocked names inside mixed bundles (hermes-cli) are subtracted AFTER composite
     expansion and survive registry refreshes. Orchestrators get ``delegation`` re-added unconditionally
-    (role-granted, not inherited)."""
+    (role-granted, not inherited). ``exact`` (a plugin's ``allowed_toolsets``) skips the parent-MCP append, so
+    the child gets only the listed toolsets; an MCP toolset it needs is named in the list."""
     # enabled_toolsets=None means "all tools", so derive from loaded tool names.
     parent_enabled = getattr(parent_agent, "enabled_toolsets", None)
     if parent_enabled is not None:
@@ -110,7 +111,7 @@ def _resolve_child_toolsets(
     if toolsets:
         expanded_parent = _expand_parent_toolsets(parent_toolsets)
         child_toolsets = [t for t in toolsets if t in expanded_parent]
-        if _get_inherit_mcp_toolsets():
+        if not exact and _get_inherit_mcp_toolsets():
             # Append any parent MCP toolsets missing from the narrowed child.
             child_toolsets += [
                 name for name in sorted(parent_toolsets) if _is_mcp_toolset_name(name) and name not in child_toolsets

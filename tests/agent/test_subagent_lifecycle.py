@@ -377,6 +377,15 @@ def test_explicit_toolsets_resolve_against_the_parent_before_any_child_is_built(
     launch(disabled_file, "terminal")
     build.assert_called_once()
 
+    # The plugin's list is exact: the parent's MCP (network) toolset is not appended, as it still is for
+    # delegate_task under the default inherit_mcp_toolsets; naming it keeps it.
+    assert build.call_args.kwargs["exact_toolsets"] is True
+    from agent.subagents.toolsets import _resolve_child_toolsets
+    net = SimpleNamespace(enabled_toolsets=["file", "terminal", "mcp-netfetch"])
+    assert _resolve_child_toolsets(net, ["file"], "leaf", exact=True)[0] == ["file"]
+    assert _resolve_child_toolsets(net, ["file"], "leaf")[0] == ["file", "mcp-netfetch"]
+    assert _resolve_child_toolsets(net, ["file", "mcp-netfetch"], "leaf", exact=True)[0] == ["file", "mcp-netfetch"]
+
 
 def test_provider_is_plugin_facing_only():
     """``provider`` lives on the plugin request; no model-facing delegate_task field can carry a route."""

@@ -83,9 +83,12 @@ built, so a refused request makes no model call:
   session disables or lacks every tool in them) is refused. Without this the
   child would run on the parent's MCP toolsets alone.
 
-The parent's MCP toolsets are still added to a narrowed child unless
-`delegation.inherit_mcp_toolsets` is `false`; set it to `false` when a
-subagent must get exactly the toolsets you list.
+`allowed_toolsets` is exact: the child gets only the toolsets you list. The
+parent's MCP toolsets are not added (unlike a narrowed `delegate_task` child
+under the default `delegation.inherit_mcp_toolsets: true`), so a read-only
+retry with `("file",)` gets no MCP network tools. Name an MCP toolset
+(`mcp-<server>`) in the list when the child needs it; it is still checked
+against the parent, so a listed toolset never widens access.
 
 ## Routing
 

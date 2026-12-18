@@ -624,10 +624,12 @@ def _iter_legacy_flat_md(search_root: Path, filename: str):
     (``_is_package_owned_markdown``) and rejected anyway. Otherwise this is CPython's
     ``rglob`` walk for a literal name: per directory an ``lexists`` probe (the filesystem's
     own case rule, so case-insensitive on Windows/macOS; directories and dangling links
-    match), a LIFO stack in scandir order, directory symlinks never entered. Glob
-    metacharacters fall back to ``rglob`` itself. Read fresh on every call.
+    match), a LIFO stack in scandir order, directory symlinks never entered. Anything but a
+    plain single-component name (glob metacharacters, ``/`` or ``\\`` separators, drive
+    colons, NUL, dot components) falls back to ``rglob`` itself, so its matches, order,
+    duplicates and errors stay exactly rglob's. Read fresh on every call.
     """
-    if any(ch in filename for ch in "*?["):
+    if not filename or filename.startswith(".") or any(ch in filename for ch in "*?[/\\:\0"):
         yield from search_root.rglob(filename)
         return
     root = str(search_root)

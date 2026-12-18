@@ -441,12 +441,10 @@ def _missing_slots(db, session_id: str) -> int:
 
 
 def _drain_display_index_heals() -> None:
-    import time
     from hermes_cli.web_routers import sessions
-    deadline = time.monotonic() + 30
-    while sessions._DISPLAY_INDEX_HEALS and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert not sessions._DISPLAY_INDEX_HEALS  # nothing retained once the backfill ran
+    from tests.waiting import wait_until
+    # nothing retained once the backfill ran
+    wait_until(lambda: not sessions._DISPLAY_INDEX_HEALS, timeout=30, what="display index repairs finished")
 
 
 def test_damaged_display_index_heals_after_first_read_then_pages_indexed(cursor_client, monkeypatch):
@@ -489,14 +487,16 @@ def test_damaged_display_index_read_never_borrows_or_fails_on_its_backfill(curso
         _drain_display_index_heals()
         assert held.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
 
-    lock = home / "gateway.lock"
-    lock.chmod(0)
-    try:
+    # An unreadable lock file, raised where the reservation opens it (chmod 000 would not stop root).
+    from gateway import runtime_ownership
+
+    def unreadable_lock(path):
+        raise PermissionError(f"cannot open {path}")
+    with monkeypatch.context() as patched:
+        patched.setattr(runtime_ownership, "_open_lock", unreadable_lock)
         unreadable = client.get(url)
         _drain_display_index_heals()
-    finally:
-        lock.chmod(0o600)
-    assert unreadable.status_code == 200
+    assert unreadable.status_code == 200 and _missing_slots(db, "cursor-sess") == 2
     assert [m["content"] for m in unreadable.json()["messages"]] == [f"row-{i}" for i in range(20, 30)]
 
     # No thread: the real submit() queues the work, then its worker fails to start. That queued work

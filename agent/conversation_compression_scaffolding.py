@@ -116,7 +116,7 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
     content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
     if (
         isinstance(content, str) and isinstance(prefix, str) and content.startswith(prefix)
-        and _TODO_HEADER_LINE.search(prefix) and not _TODO_FOOTER_LINE.search(prefix)
+        and _TODO_HEADER_LINE.search(strip_leading_message_timestamps(prefix)[0]) and not _TODO_FOOTER_LINE.search(prefix)
     ):
         return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):])
     return _strip_stale_todo_snapshot(content)

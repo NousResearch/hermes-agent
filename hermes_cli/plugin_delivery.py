@@ -16,6 +16,7 @@ logger = logging.getLogger("hermes_cli.plugins")
 class SdkCallback:
     callback: Callable
     hook: "Hook"
+    hold_stream: bool = False
 
     def __call__(self, **kwargs: Any) -> Any:
         # Project before the host wire turns live provider and gateway objects into opaque values.
@@ -35,15 +36,22 @@ class Delivery:
     """One emission. All-native lists retain their existing first-result and merge rules."""
 
     def __init__(
-        self, name: str, callbacks: Iterable[Callable], payload: dict[str, Any]
-    ):
+        self,
+        name: str,
+        callbacks: Iterable[Callable],
+        payload: dict[str, Any],
+        *,
+        held: bool = False,
+    ) -> None:
         self.name = name
         self.callbacks = tuple(callbacks)
         self.payload = payload
         self.results: list[Any] = []
-        typed = any(isinstance(cb, SdkCallback) for cb in self.callbacks)
-        self.field = _TRANSFORM_FIELDS.get(name) if typed else None
-        self.policy = name == "pre_tool_call" and typed
+        typed = tuple(cb for cb in self.callbacks if isinstance(cb, SdkCallback))
+        # A non-holding subscriber must not change a native holder's first-winner rule.
+        chain = any(cb.hold_stream for cb in typed) if held else bool(typed)
+        self.field = _TRANSFORM_FIELDS.get(name) if chain else None
+        self.policy = name == "pre_tool_call" and bool(typed)
         self.validated = False
         self.legacy_approval = False
         if self.policy:

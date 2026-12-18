@@ -221,7 +221,9 @@ def _repair_command(name: str, route: dict) -> str:
     return " ".join(parts)
 
 
-def _subscribe_input_error(name: str, deliver: str) -> str | None:
+def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
+    if args is not None and (batch_error := _route_batch(args)[1]):
+        return batch_error
     if not re.match(r'^[a-z0-9][a-z0-9_-]*$', name):
         return f"Error: Invalid name '{name}'. Use lowercase alphanumeric with hyphens/underscores."
     if not _is_known_delivery_target(deliver):
@@ -232,7 +234,7 @@ def _subscribe_input_error(name: str, deliver: str) -> str | None:
 
 def _cmd_subscribe(args):
     name = args.name.strip().lower().replace(" ", "-")
-    if error := _subscribe_input_error(name, args.deliver or "log"):
+    if error := _subscribe_input_error(name, args.deliver or "log", args):
         print(error)
         return 1
 
@@ -305,16 +307,7 @@ def _cmd_subscribe(args):
             print(f"Error: no cron job matches '{cron_job}'. List jobs with: hermes cron list")
             return 1
         route["cron_job"] = job["id"]
-    batch_window, batch_max = getattr(args, "batch_window", None), getattr(args, "batch_max", None)
-    if batch_window is not None or batch_max is not None:
-        if not cron_job:
-            print("Error: --batch-window/--batch-max queue events for one cron job run; they need --cron-job.")
-            return 1
-        if (batch_window is not None and batch_window <= 0) or (batch_max is not None and not 1 <= batch_max <= 200):
-            print("Error: --batch-window must be positive and --batch-max between 1 and 200.")
-            return 1
-        route["batch"] = {k: v for k, v in (("window_seconds", batch_window), ("max_events", batch_max))
-                          if v is not None}
+    route.update(_route_batch(args)[0])  # validated with the other inputs above
     script = (getattr(args, "script", "") or "").strip()
     if script:
         route["script"] = script
@@ -362,6 +355,19 @@ def _resolve_route_cron_job(profile: str, reference: str):
         return resolve_job_ref(reference)
     with use_cron_store(get_profile_dir(profile)):
         return resolve_job_ref(reference)
+
+
+def _route_batch(args) -> tuple[dict, str | None]:
+    """The ``batch`` key from --batch-window/--batch-max, or an error line."""
+    window, max_events = getattr(args, "batch_window", None), getattr(args, "batch_max", None)
+    if window is None and max_events is None:
+        return {}, None
+    if not (getattr(args, "cron_job", "") or "").strip():
+        return {}, "Error: --batch-window/--batch-max queue events for one cron job run; they need --cron-job."
+    if (window is not None and window <= 0) or (max_events is not None and not 1 <= max_events <= 200):
+        return {}, "Error: --batch-window must be positive and --batch-max between 1 and 200."
+    return {"batch": {k: v for k, v in (("window_seconds", window), ("max_events", max_events))
+                      if v is not None}}, None
 
 
 def _cmd_list(args):
@@ -462,7 +468,7 @@ def _cmd_batch(args, action: str):
         req = urllib.request.Request(_route_url(name, route) + "/batch", data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=10) as resp:
             state = json.loads(resp.read().decode())
-    except Exception as e:
+    except (OSError, ValueError) as e:  # URLError/HTTPError/timeouts are OSError; a bad body is ValueError
         print(f"  Error: {e}")
         print("  Is the gateway running? (hermes gateway run)")
         return 1

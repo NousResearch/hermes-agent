@@ -84,11 +84,10 @@ async def test_flush_racing_the_timer_starts_one_run_and_later_arrivals_wait():
         async with cli:
             await _post(cli, "d-1", 1)
             await _post(cli, "d-2", 2)
-            await asyncio.sleep(0.25)
             await cli.post("/webhooks/tickets/batch", json={"action": "flush"})
-            await asyncio.sleep(0.4)  # the quiet window would have ended here
+            await asyncio.sleep(0.4)  # health: allow HX013 -- the window timer firing after the flush is the race
             _, late = await _post(cli, "d-3", 3)
-            await asyncio.sleep(0.6)  # past the late event's own window, first run still busy
+            await asyncio.sleep(0.6)  # health: allow HX013 -- late event's window ends while the first run is busy
             runs_while_busy = len(fired)
             pending_while_busy = adapter._batcher.status(("", "triage"))["pending"]
             release.set()

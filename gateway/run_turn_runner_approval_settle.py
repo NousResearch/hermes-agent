@@ -80,6 +80,30 @@ async def _post_timeout_notice(
         logger.debug("Approval timeout notice failed", exc_info=True)
 
 
+async def post_chat_notice(ctx, text: str) -> None:
+    """Post *text* to the chat of *ctx* as one plain message, or drop it.
+
+    The same path as the timeout notice: the adapter that answers the chat now, that chat's thread
+    metadata, and the profile's notification switch. Best-effort by design — a notice is never worth
+    blocking the agent thread or the gate for.
+    """
+    from gateway.run import _interim_metadata
+
+    from gateway.bot_peer_notices import automatic_notices_allowed
+
+    body = str(text or "").strip()
+    adapter, chat_id = ctx._status_adapter, ctx._status_chat_id
+    if not body or adapter is None or chat_id is None:
+        return
+    if not automatic_notices_allowed(getattr(ctx, "source", None)):
+        return
+    metadata = _interim_metadata(ctx._status_thread_metadata)
+    try:
+        await adapter.send(chat_id, body, metadata=metadata)
+    except Exception:
+        logger.debug("Chat notice failed", exc_info=True)
+
+
 def _timed_out_card_body(adapter, chat_id: str, notice: str, command: str, reason: str = "") -> str:
     """The notice plus the reason and command, which are now the card's only record of the request. It must fit one
     message in the platform's own units (Telegram counts UTF-16), or the edit is truncated in

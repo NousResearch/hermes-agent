@@ -1211,6 +1211,18 @@ class CLIModalMixin:
             _cprint(f"\n{_DIM}  {t('cli.secret.sudo_skipped')}{_RST}")
         return result
 
+    def _gate_notice(self, text: str) -> None:
+        """Post a decision-gate notice in the terminal (called from the agent thread by the gate).
+
+        The CLI has no chat to send to: its approval prompt's own ``_cprint`` is the surface, one dim
+        block so a notice reads as an aside and not as the answer to a question nobody asked.
+        """
+        from cli import _DIM, _RST, _cprint
+
+        body = str(text or "").strip()
+        if body:
+            _cprint(f"\n{_DIM}{body}{_RST}\n")
+
     def _approval_callback(self, command: str, description: str,
                            *, allow_permanent: bool = True,
                            allow_session: bool = True,

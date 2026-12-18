@@ -640,6 +640,22 @@ gateway:
     enabled: "⚡ YOLO mode **ON** for this session — all commands auto-approved. Use with caution."
     admin_only: "Only gateway admins can turn on YOLO mode."
     shared_refused: "YOLO mode can't be turned on in a shared chat or thread — other members would inherit it. Use a DM."
+  gate:
+    usage: "Usage: `/gate ok <id>` (the pass was right) | `/gate wrong <id>` (it was not) | `/gate cancel <id>` | `/gate status`"
+    admin_only: "Only gateway admins can answer a decision-gate notice."
+    unknown_id: "No decision-gate record with id `{verdict_id}`."
+    other_session: "Record `{verdict_id}` belongs to another chat's session."
+    ok_done: "Record `{verdict_id}` marked as a correct pass. No class is held in this chat."
+    wrong_done: "Record `{verdict_id}` marked as a wrong pass. {classes} now goes to the human prompt in this chat."
+    wrong_no_class: "Record `{verdict_id}` marked as a wrong pass, but it flagged no class, so nothing is held."
+    cancel_nothing: "Nothing is waiting on `{verdict_id}`. The hold window is not implemented yet."
+    status: "Decision gate ({tail} log lines read): {records} records, {passes} model passes, {prompts} model prompts, {feedback} feedback events."
+    status_failed: "Decision gate status unavailable: {error}"
+    notice_pass_head: "Decision model passed a command (score {score}, {rule}):"
+    notice_rule: "top rule {rule} \"{policy}\""
+    notice_no_rule: "no rule scored"
+    notice_pass_hint: "`gate wrong {verdict_id}` sends this class to the human prompt; `gate ok {verdict_id}` keeps it passed."
+    notice_down: "the decision model has not answered for the last 5 commands; approvals are back to the normal prompt"
   shared:
     fallback_model_suffix: " — fallback for `{primary}`"
     session_db_unavailable: "Session database not available."
@@ -1698,6 +1714,8 @@ slash:
     description: "Toggle YOLO mode (skip all dangerous command approvals)"
   approvals:
     description: "Show or set the persistent dangerous-command approval mode"
+  gate:
+    description: "Answer a decision-model pass: /gate ok|wrong|cancel <id>, /gate status"
   reasoning:
     description: "Manage reasoning effort and display"
   fast:

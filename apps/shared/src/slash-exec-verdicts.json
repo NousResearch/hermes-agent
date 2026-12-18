@@ -31,6 +31,7 @@
   "/fast": true,
   "/footer": true,
   "/fork": false,
+  "/gate": false,
   "/goal": true,
   "/handoff": false,
   "/help": true,

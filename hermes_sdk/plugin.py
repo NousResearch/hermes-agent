@@ -17,7 +17,8 @@ from typing import Any, TypeVar, get_type_hints, overload
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
 
-from .events import HookContext, ModelOutput, ToolCall, model
+from .events import HookContext, ModelOutput, ToolCall
+from .hooks import Hook, OutputHook, model
 from .services import SetupContext
 
 if sys.version_info >= (3, 14):
@@ -107,13 +108,19 @@ class Tool:
             field.pop("title", None)
         return {"description": self.description, "parameters": schema}
 
-    def invoke(self, call: ToolCall, arguments: dict[str, object]) -> object:
+    def parse(self, arguments: dict[str, object]) -> ToolParams:
         try:
-            values = self.params.model_validate(arguments)
+            return self.params.model_validate(arguments)
         except ValidationError as exc:
             first = exc.errors(include_input=False, include_url=False)[0]
             path = ".".join(map(str, first["loc"]))
             raise TypeError(f"{self.name}: {path}: {first['msg']}") from exc
+
+    def validate(self, arguments: dict[str, object]) -> None:
+        self.parse(arguments)
+
+    def invoke(self, call: ToolCall, arguments: dict[str, object]) -> object:
+        values = self.parse(arguments)
         kwargs = {self.grouped: values} if self.grouped else dict(values)
         return self.function(*((call,) if self.context else ()), **kwargs)
 
@@ -173,12 +180,24 @@ def _check_availability(available: Callable[[], bool] | None) -> None:
         signature(available).bind()
 
 
+_Event = TypeVar("_Event")
+_Answer = TypeVar("_Answer")
+Handler = Callable[[HookContext, _Event], _Answer]
+
+
+@dataclass(frozen=True, slots=True)
+class Subscription:
+    hook: Hook[Any, Any]
+    callback: Handler[Any, Any]
+    hold_stream: bool
+
+
 class Plugin:
     """Export a module-level `plugin` to declare tools and event handlers."""
 
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
-        self._outputs: list[OutputHandler] = []
+        self._subscriptions: list[Subscription] = []
         self._setup: Setup | None = None
 
     def include(self, group: "Plugin") -> None:
@@ -188,10 +207,10 @@ class Plugin:
         duplicate = self._tools.keys() & group._tools.keys()
         if duplicate:
             raise ValueError(f"Duplicate tools: {sorted(duplicate)}")
-        if any(fn in self._outputs for fn in group._outputs):
-            raise ValueError("Duplicate model.output handler")
+        if any(item in self._subscriptions for item in group._subscriptions):
+            raise ValueError("Duplicate event handler")
         self._tools.update(group._tools)
-        self._outputs.extend(group._outputs)
+        self._subscriptions.extend(group._subscriptions)
 
     def setup(self, fn: _Setup) -> _Setup:
         """Run once at profile activation. Return optional cleanup for orderly unload."""
@@ -216,8 +235,8 @@ class Plugin:
         return tuple(self._tools.values())
 
     @property
-    def outputs(self) -> tuple[OutputHandler, ...]:
-        return tuple(self._outputs)
+    def subscriptions(self) -> tuple[Subscription, ...]:
+        return tuple(self._subscriptions)
 
     @overload
     def tool(self, fn: _F, *, available: Callable[[], bool] | None = None) -> _F: ...
@@ -242,23 +261,37 @@ class Plugin:
 
         return declare if fn is None else declare(fn)
 
-    def on(self, event: model) -> Callable[[_Output], _Output]:
-        """Return replacement text or None to keep the current reply."""
-        if event is not model.output:
-            raise ValueError(f"Unknown model event: {event!r}")
+    @overload
+    def on(
+        self, event: OutputHook, *, hold_stream: bool = False
+    ) -> Callable[[_Output], _Output]: ...
 
-        def subscribe(fn: _Output) -> _Output:
+    @overload
+    def on(
+        self, event: Hook[_Event, _Answer]
+    ) -> Callable[[Handler[_Event, _Answer]], Handler[_Event, _Answer]]: ...
+
+    def on(
+        self, event: Hook[Any, Any], *, hold_stream: bool = False
+    ) -> Callable[..., Any]:
+        """Subscribe to a domain event. A held response waits for the output transforms before delivery."""
+        if not isinstance(event, Hook):
+            raise TypeError("Select a hook from a domain, such as model.output")
+        if hold_stream and event is not model.output:
+            raise ValueError("Only model.output can hold the stream")
+
+        def subscribe(fn: Handler[Any, Any]) -> Handler[Any, Any]:
             name, fields = _parameters(fn)
             if len(fields) != 2 or any(
                 field.kind
                 not in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
                 or field.annotation not in (Parameter.empty, expected)
-                for field, expected in zip(fields, (HookContext, ModelOutput))
+                for field, expected in zip(fields, (HookContext, event.event))
             ):
                 raise TypeError(
-                    f"{name}: model.output expects (ctx: HookContext, event: ModelOutput)"
+                    f"{name}: expected (ctx: HookContext, event: {event.event.__name__})"
                 )
-            self._outputs.append(fn)
+            self._subscriptions.append(Subscription(event, fn, hold_stream))
             return fn
 
         return subscribe
@@ -268,12 +301,12 @@ class Plugin:
         return (
             self._setup is callback
             or any(t.function is callback for t in self._tools.values())
-            or any(fn is callback for fn in self._outputs)
+            or any(item.callback is callback for item in self._subscriptions)
         )
 
     def declarations(self) -> dict[str, list[str]]:
         """Names to publish with the package, independent of current availability."""
         return {
             "provides_tools": sorted(self._tools),
-            "provides_hooks": [model.output.value] if self._outputs else [],
+            "provides_hooks": sorted({item.hook.name for item in self._subscriptions}),
         }

@@ -261,7 +261,7 @@ class RecordingContext:
         recorded["tools"].append(str(name))
         return _registration("register_tool", name)
 
-    def register_hook(self, hook_name, callback, *, hold_stream=False):
+    def register_hook(self, hook_name, callback, *, hold_stream=False, sdk_phase=None):
         recorded["hooks"].append(str(hook_name))
         return _registration("register_hook", hook_name)
 

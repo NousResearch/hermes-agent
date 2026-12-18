@@ -465,17 +465,16 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     params.extend([limit, offset])
     source = f"{table}\n            JOIN messages m ON m.id = {table}.rowid"
     highlight = f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet"
-    if order_by_sql == _FTS_ORDER_BY["newest"]:
+    if order_by_sql == _FTS_ORDER_BY["newest"] and isinstance(limit, int) and limit > 0:
         # On appended histories each successive FTS hit can displace an earlier
         # row in the sorter. Highlight only the final page, in the same snapshot.
         page = _search_select_sql("rank AS page_rank", source, where, order_by_sql, "LIMIT ? OFFSET ?")
         sql = f"""WITH page AS MATERIALIZED ({page})
             SELECT page.id, page.session_id, page.role, {highlight},
                    page.timestamp, page.tool_name, page.source, page.model, page.session_started
-            FROM page CROSS JOIN {table} ON {table}.rowid = page.id
-            WHERE {table} MATCH ?
+            FROM {table} JOIN page ON {table}.rowid = page.id
+            WHERE {table} MATCH ?1
             ORDER BY page.timestamp DESC, page.page_rank"""
-        params.append(match_query)
     else:
         sql = _search_select_sql(highlight, source, where, order_by_sql, "LIMIT ? OFFSET ?")
     return sql, params

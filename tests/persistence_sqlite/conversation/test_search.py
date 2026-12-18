@@ -52,6 +52,23 @@ def test_newest_search_only_highlights_the_returned_page(backend, scope_a):
     assert previews == [rows[0][3]]
 
 
+def test_newest_page_uses_no_extra_query_parameters(backend, scope_a):
+    from persistence.sqlite.conversation._store.search import _fts_match_sql, _FTS_ORDER_BY
+
+    _seed(backend, scope_a)
+    # The term, session filter, limit and offset already consume every bind.
+    with sqlite3.connect(store_for(scope_a)) as conn:
+        if hasattr(conn, "setlimit"):
+            conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+        ids = ["s-idx-1", *(f"other-{i}" for i in range(995))]
+        for limit in (1, -1):
+            sql, params = _fts_match_sql("messages_fts", "quick", _FTS_ORDER_BY["newest"], limit=limit, offset=0,
+                                         include_inactive=False, source_filter=None, exclude_sources=None,
+                                         role_filter=None, session_ids=ids)
+            assert len(params) == 999
+            assert len(conn.execute(sql, params).fetchall()) == (1 if limit == 1 else 3)
+
+
 def _match_set(backend, scope, text: str = "quick") -> set:
     return {hit.message_id for hit in backend.open(scope).search.search_messages(text, limit=50)}
 

@@ -2,7 +2,10 @@ from io import StringIO
 from unittest.mock import patch
 
 import pytest
+from hypothesis import example, given, strategies as st
 from rich.console import Console
+from rich.markup import render
+from rich.panel import Panel
 
 from cli import ChatConsole
 from hermes_cli.skills_hub import do_check, do_install, do_list, do_update, handle_skills_slash
@@ -285,6 +288,41 @@ def test_resolve_keeps_catalog_meta_when_later_sources_do_not_fetch():
     assert matched.__class__ is CatalogSource
 
 
+_FIELD_ATOMS = (
+    "\\", "\\\\", "n", "t", "x07", "[", "]", "[red]", "[/]", "[bold", "[/red]", ":rocket:",
+    ":smile:", ":", "🚀", "[a", "[job:rocket:]", "[dim]", r"\n", r"\x07", "[none][/]", "[bold]x[/bold]",
+    "x", " ", "\n", "\t", "\a", "\x1b", "\r", "\x00", "\u200d", "\udc80",
+)
+_fields = st.lists(st.sampled_from(_FIELD_ATOMS) | st.characters(), max_size=20).map("".join)
+
+
+@given(_fields, _fields)
+@example(":[/]🚀", ":[/]:rocket:")
+@example(":[dim]🚀", ":[dim]:rocket:")
+@example(":[red]🚀", ":[red]:rocket:")
+@example(":[/red]🚀", ":[/red]:rocket:")
+@example(":[none][/]🚀", ":[none][/]:rocket:")
+@example(":[job:rocket:]🚀", ":[job:rocket:]:rocket:")
+@example(":[bold]x[/bold]🚀", ":[bold]x[/bold]:rocket:")
+@example(r"file\[1].py", r"file\\[1].py")
+def test_display_values_round_trip_through_rich(left, right):
+    from hermes_cli.skills_hub import _display_value
+
+    def displayed(value):
+        quoted = _display_value(value)
+        expected = "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in value)
+        assert render(quoted, emoji=False).plain == expected
+        assert render(quoted, emoji=True).plain == expected
+        # Delimit the field so panel padding and wrapping cannot hide spaces.
+        console = Console(file=StringIO(), record=True, width=2 * len(expected) + 32, color_system=None)
+        console.print(Panel(f"<{quoted}>", title=f"<{quoted}>"), emoji=False)
+        output = console.export_text()
+        assert output.count(f"<{expected}>") == 2
+        return output
+
+    assert (displayed(left) == displayed(right)) == (left == right)
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_inspect_distinguishes_controls_from_literal_escapes(tmp_path, monkeypatch):
     from hermes_cli import skills_hub as hub
@@ -304,6 +342,20 @@ def test_inspect_distinguishes_controls_from_literal_escapes(tmp_path, monkeypat
         assert sink.getvalue().splitlines().count(f"  a{suffix}b.py") == 1
 
 
+@pytest.mark.parametrize("value", ["demo:[red]:rocket:", "demo:[red]🚀"])
+def test_inspect_literal_shortcode_after_brackets(monkeypatch, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    meta = SkillMeta("demo", value, "github", "owner/demo", "community")
+    bundle = SkillBundle("demo", {"SKILL.md": value}, "github", meta.identifier, "community")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    sink = StringIO()
+    hub.do_inspect(meta.identifier, Console(file=sink, width=120, color_system=None))
+    assert sink.getvalue().count(value) == 2
+
+
 def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
     from hermes_cli import skills_hub
     from tools.skills_hub_models import SkillBundle, SkillMeta
@@ -313,6 +365,7 @@ def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
         "scripts/[bold]run[/bold].py": "script body",
         "notes/:sunny:.txt": "note body",
         "report\\": "", "report\\\\": "", "tab\tname": "",
+        r"file\[1].py": "", r"file\\[1].py": "",
     }
     meta = SkillMeta("example", "metadata", "test", "example/id", "community")
     bundle = SkillBundle("example", files, "test", meta.identifier, "community")
@@ -327,6 +380,7 @@ def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
     assert output.index("notes/:sunny:.txt") < output.index("scripts/[bold]run[/bold].py")
     assert r"  report\\" in output.splitlines() and r"  report\\\\" in output.splitlines()
     assert r"  tab\tname" in output.splitlines()
+    assert r"  file\\[1].py" in output.splitlines() and r"  file\\\\[1].py" in output.splitlines()
     assert "script body" not in output and "note body" not in output
     assert output.count("SKILL.md") == 1
 
@@ -907,7 +961,7 @@ def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
 
     meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
                      "official", "owner/demo", "trusted", tags=["notes", "text"],
-                     extra={"installs": 123, "security_audits": {"check": "ok"}})
+                     extra={"installs": 123, "repo_url": "https://example.com/demo", "security_audits": {"check": "ok"}})
     body = "---\nname: demo\ndescription: Hello\n---\nHello world"
     files: dict[str, str | bytes] = {"SKILL.md": body}
     bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})

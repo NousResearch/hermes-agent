@@ -12,7 +12,6 @@ from typing import Any, Dict, List, Optional
 
 from rich.console import Console
 from rich.emoji import Emoji
-from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -180,9 +179,13 @@ def _display_value(value: object) -> str:
     # Escape backslashes too, so a literal backslash-n differs from a newline.
     text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
                    for ch in str(value))
-    quoted = escape(text)
-    # An empty span splits a shortcode without changing the enclosing style or visible text.
-    return quoted.replace(":", ":[none][/]") if Emoji.replace(text) != text else quoted
+    # Rich consumes one backslash even before a non-tag bracket. An empty
+    # span after each literal '[' prevents tags and defines the exact fragments
+    # Rich checks for emoji. Leave ordinary URLs and timestamps unsplit.
+    return r"\[[none][/]".join(
+        part.replace(":", ":[none][/]") if Emoji.replace(part) != part else part
+        for part in text.split("[")
+    )
 
 
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:

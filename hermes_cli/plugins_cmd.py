@@ -1028,9 +1028,16 @@ def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> lis
         aliases = {alias for name, *_, key in seen.values() for alias in plugin_identity(key, name)}
         # A leaf is a lookup shortcut, not an activation identity. It cannot claim a flat key.
         leaves = {key.rsplit("/", 1)[-1] for key in seen if isinstance(key, str)}
-        declared = {row[0] for row in seen.values() if isinstance(row[0], str)} if for_maintenance else set()
+        masked = {
+            key for key, row in broken.items()
+            if row[3] in ("user", "git") and isinstance(key, str) and "/" in key
+        } if for_maintenance else set()
+        for key in masked:
+            if key in seen and seen[key][3] not in ("user", "git"):
+                del seen[key]
+        declared = {row[0] for row in seen.values() if isinstance(row[0], str)} if masked else set()
         for key, row in broken.items():
-            if for_maintenance and row[3] in ("user", "git") and isinstance(key, str) and "/" in key:
+            if key in masked:
                 # Neither a display alias nor a bundled fallback can replace an installed folder.
                 # Count its fallback name against a declaration, otherwise let all leaves compete.
                 seen[key] = row if row[0] in declared else (key, *row[1:])

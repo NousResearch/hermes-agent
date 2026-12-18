@@ -637,3 +637,15 @@ def test_enable_refusal_keeps_literal_alias(plugin_home, monkeypatch, capsys, co
     assert exc.value is refusal
     out = capsys.readouterr().out
     assert alias in out and "unavailable" in out
+
+
+def test_displaced_bundle_cannot_decide_installed_leaf(plugin_home, tmp_path):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    key = "cron_providers/chronos"
+    _write_plugin(tmp_path / "bundled", key, "name: chronos\n")
+    broken = _write_plugin(root, key, "name: [\n")
+    working = _write_plugin(root, "tools/chronos", "name: baz\n")
+    assert plugins_cmd._user_installed_plugin_dir("chronos") is None
+    assert plugins_cmd._user_installed_plugin_dir(key) == broken
+    assert plugins_cmd._user_installed_plugin_dir("baz") == working

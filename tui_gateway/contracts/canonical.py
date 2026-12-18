@@ -416,6 +416,9 @@ class SessionDetachParams(Params):
     session_id: str
     subscription_id: str
     end_reason: str | None = None
+    # Explicit /new only: the replacement this same connection already holds. The owner fires
+    # on_session_reset toward it when this close ends the row; switches and closes omit it.
+    reset_to_session_id: str | None = None
 
 
 class SessionDetachResult(Result):

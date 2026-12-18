@@ -17,7 +17,7 @@ ALWAYS_WITHHELD = ["SLACK_SIGNING_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD
 # Inference / upload keys Hermes reads in code: withheld unless the child runs with the profile's
 # provider credentials (``inherit_credentials=True``).
 PROVIDER_KEYS = ["HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
-                 "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY"]
+                 "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY", "HINDSIGHT_LLM_API_KEY"]
 USER_VAR = "MY_TOOL_SETTING"
 # Ordinary names that only look like 1Password session names.
 LOOKALIKES = ["OP_SESSIONX", "OPS_SESSION_HOME"]

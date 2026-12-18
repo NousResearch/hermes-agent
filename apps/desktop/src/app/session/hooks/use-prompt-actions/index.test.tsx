@@ -5631,11 +5631,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
   })
 
   it('refuses a slash command sent alongside an attachment instead of silently degrading to a chat message (#81798)', async () => {
-    // The attachment's refText gets prepended ahead of the typed text by
-    // buildContextText, so the merged wire text no longer starts with "/".
-    // Before the fix, submitText's attachment-count gate silently fell through
-    // to a normal prompt.submit — /goal (and every other slash command) with an
-    // attachment vanished into a regular chat message with no feedback.
+    // A status query cannot deliver a file; never turn it into a plain chat message.
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'slash.exec') {
         throw new Error('slash.exec must never be called when an attachment is present')
@@ -5653,7 +5649,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
 
-    const ok = await handle!.submitText('/goal align with the handoff doc', {
+    const ok = await handle!.submitText('/status', {
       attachments: [
         {
           id: 'file:handoff.md',

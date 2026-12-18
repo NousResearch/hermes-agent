@@ -1207,6 +1207,15 @@ _COMPLETION_SPLIT_RE = re.compile(
     r'(\d+)\s+(?:tokens\s+)?(?:in|for) the completion\)'
 )
 
+# The characters between the parameter and comparator are capped so an unrelated ``<= N``
+# elsewhere in a provider envelope cannot be mistaken for the output ceiling. ``\b`` is not
+# used around the parameter: CJK text immediately following ``max_tokens`` is a Unicode word.
+_SYMBOLIC_OUTPUT_CAP_BOUND_RE = re.compile(
+    r'(?<![A-Za-z0-9_])(?:max_tokens|max_completion_tokens|max_output_tokens)'
+    r'(?![A-Za-z0-9_])[^\r\n]{0,96}?(?:<=|≤|=<)[^\S\r\n]*'
+    r'((?:[0-9]{1,3}(?:,[0-9]{3})+)|[0-9]+)(?![0-9,])'
+)
+
 
 def _completion_split_budget(error_lower: str) -> Optional[int]:
     """window - measured prompt from the OpenAI-style parenthetical split, or None when the wording
@@ -1220,10 +1229,17 @@ def _completion_split_budget(error_lower: str) -> Optional[int]:
 
 
 def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
-    """Available OUTPUT tokens from a "max_tokens too large" error, or None. Distinct from "prompt
-    too long" (-> compress): here input + requested_output > window, so the fix is a smaller
-    max_tokens for this call and context_length must NOT be touched."""
+    """Available OUTPUT tokens from a ``max_tokens``-too-large error, or None.
+
+    A parameter followed within 96 same-line characters by ``<=``, ``≤`` or ``=<`` is handled
+    before the English phrase gate; input-overflow signals still win. The remaining extractors
+    recognize specific English wordings. Other natural-language descriptions are not inferred."""
     error_lower = error_msg.lower()
+    symbolic_bound = _SYMBOLIC_OUTPUT_CAP_BOUND_RE.search(error_lower)
+    if symbolic_bound and not any(p in error_lower for p in _INPUT_OVERFLOW_SIGNALS):
+        available = int(symbolic_bound.group(1).replace(',', ''))
+        if available >= 1:
+            return available
     if not _any_phrase_group(error_lower, _PARSEABLE_OUTPUT_CAP_SIGNALS):
         return None
     # Direct cap figures, most specific first: "exceeds model's maximum output tokens (65536)", "Range of
@@ -1242,6 +1258,7 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
         r'supports at most\s+(\d+)\s*(?:completion\s+)?tokens',
         # Scaleway: "max_completion_tokens is limited to 16384 for glm-5.2".
         r'(?:max_tokens|max_completion_tokens) is limited to\s*(\d+)',
+        r"exceeds this server(?:'s)? cap of\s*(\d+)",
         r'=\s*(\d+)\s*$',
     ):
         match = re.search(pattern, error_lower)
@@ -1250,10 +1267,12 @@ def parse_available_output_tokens_from_error(error_msg: str) -> Optional[int]:
     # OpenRouter/Nous: "maximum context length is N … (A of text input, B of tool input, C in the output)" -> ctx - A - B.
     _m_ctx = re.search(r'maximum context length is (\d+)', error_lower)
     _m_parts = re.search(r'\((\d+)\s+of text input,\s*(\d+)\s+of tool input,\s*(\d+)\s+in the output\)', error_lower)
-    if _m_ctx and _m_parts:
-        _available = int(_m_ctx.group(1)) - int(_m_parts.group(1)) - int(_m_parts.group(2))
-        if _available >= 1:
-            return _available
+    if (
+        _m_ctx
+        and _m_parts
+        and (_available := int(_m_ctx.group(1)) - int(_m_parts.group(1)) - int(_m_parts.group(2))) >= 1
+    ):
+        return _available
     _split_available = _completion_split_budget(error_lower)
     if _split_available is not None:
         return _split_available
@@ -1304,6 +1323,7 @@ _INPUT_OVERFLOW_SIGNALS = (
     "prompt length", "prompt contains", "reduce the length",
 )
 # Narrower than _OUTPUT_CAP_SIGNALS: only phrasings we can extract a number from.
+# Parameter + symbolic-upper-bound forms are handled separately before this English phrase gate.
 # "requested N output tokens" means the OUTPUT cap is the problem (the input fits) —
 # reduce max_tokens, don't compress. DashScope's bounded range upper bound IS the
 # real max-output cap ("Range of max_tokens should be [1, 65536]").
@@ -1315,7 +1335,7 @@ _PARSEABLE_OUTPUT_CAP_SIGNALS = (
     ("range of max_tokens should be",), ("exceeds model", "maximum output tokens"),
     ("output limit",), ("max_tokens", "maximum allowed number of output tokens"),
     ("max_tokens is too large", "supports at most"), ("tokens from the input messages", "tokens for the completion"),
-    ("limited to",),
+    ("limited to",), ("max_tokens", "exceeds this server", "cap of"),
 )
 
 
@@ -1331,10 +1351,20 @@ def _any_phrase_group(text: str, groups: tuple) -> bool:
 
 
 def is_output_cap_error(error_msg: str) -> bool:
-    """Yes/no sibling of :func:`parse_available_output_tokens_from_error` for unparseable wordings. An
-    output-cap 400 misclassified as context overflow death-loops the compressor (same max_tokens, same
-    rejection). Signal: talks about max_tokens as a cap/range/limit and NOT about an oversized input."""
+    """Whether an error reports an output cap rather than oversized input.
+
+    Parsed ceilings, including the parameter-plus-symbolic form, win first unless an English
+    extractor also saw an input-overflow signal. Then the completion split and broader English
+    phrase gates handle unparseable wordings. Non-English natural language without a supported
+    symbolic upper bound remains outside this classifier."""
     error_lower = error_msg.lower()
+    parsed_bound = parse_available_output_tokens_from_error(error_msg)
+    if parsed_bound is not None and not any(p in error_lower for p in _INPUT_OVERFLOW_SIGNALS):
+        return True
+    # A syntactically explicit but unusable ceiling (for example ``<= 0``) is not rescued by the
+    # broader "must be" phrase gate.
+    if _SYMBOLIC_OUTPUT_CAP_BOUND_RE.search(error_lower):
+        return False
     # The OpenAI-style split names neither max_tokens nor "output tokens" and ends with "reduce the
     # length", so it fails both gates below; the measured prompt decides instead (#90607).
     if _completion_split_budget(error_lower) is not None:

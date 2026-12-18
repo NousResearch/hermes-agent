@@ -135,7 +135,11 @@ def test_quota_with_context_advice_is_not_a_window(unit):
 
     quota = f"Request too large on {unit}: Limit 6000, Requested 36000."
     window = "Maximum context length is 65536 tokens."
+    echo = "Prompt is too long: 36000 tokens > 6000 maximum."
     assert reported(f"{quota} Reduce context and retry.", 128_000) is None
+    assert reported(f"{quota} {echo}", 128_000) is None
+    assert reported(f"{echo} {quota}", 128_000) is None
+    assert reported(f"{quota} {echo} {window}", 128_000) == 65_536
     assert reported(f"{quota} {window}", 128_000) == 65_536
     assert reported(f"{window} {quota}", 128_000) == 65_536
 
@@ -156,6 +160,7 @@ def test_quota_with_context_advice_is_not_a_window(unit):
     ("TPM: 36000 tokens > 6000 maximum. Reduce context.", None),
     ("TPM: current context window is 36000. Maximum context window: 32768.", 32768),
     ("Output limit 6000. Current context length is 36000 tokens.", None),
+    ("output limits: Max 8192 tokens", None),
 ])
 def test_mixed_quota_only_adopts_capacity(message, expected):
     from agent.model_metadata import get_context_length_from_provider_error

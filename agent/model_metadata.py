@@ -18,7 +18,9 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
-from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
+from agent.model_metadata_cache import (
+    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+)
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
@@ -1187,31 +1189,6 @@ def _invalidate_cached_context_length(model: str, base_url: str) -> None:
 def get_next_probe_tier(current_length: int) -> Optional[int]:
     """Next lower probe tier, or None if already at minimum."""
     return next((tier for tier in CONTEXT_PROBE_TIERS if tier < current_length), None)
-
-
-def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    error_lower = error_msg.lower()  # Mixed quotas require explicit capacity, not usage.
-    model_value = r'\s*(?:is\s*)?[:=(]?\s*(\d{4,})'
-    if re.search(r"\b(?:output\s+(?:limit|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
-        value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
-        maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
-        prompt = rf"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{{4,8}})\s+(?:{maximum}|max(?:imum)?)(?=\s*(?:$|[.;,\n]))"
-        patterns = (maximum + value, r"\bcontext\s+limit" + value, r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + value, prompt)
-    else:
-        patterns = (
-            r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
-            r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
-            r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
-            r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
-            r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
-            r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
-        )
-    patterns = ("max_model_len" + model_value, "maximum model length" + model_value) + patterns
-    for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
-        limit = int(match.group(1))
-        if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window
-            return limit
-    return None
 
 
 def get_context_length_from_provider_error(error_msg: str, current_context_length: int) -> Optional[int]:

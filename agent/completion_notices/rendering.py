@@ -212,6 +212,14 @@ def _failure_recovery_lines(r: dict) -> list[str]:
     return []
 
 
+def _held_line(r: dict) -> str:
+    """A child whose call middleware held locally (``exit_reason='held'``): its text is the hold notice, not
+    partial work, and no provider call ran, so re-dispatching it unchanged is held again."""
+    return (f"Held before the provider ran (held_reason={r.get('held_reason') or 'held'}): no work was done. "
+            f"{str(r.get('error') or '').strip()} Re-dispatching it unchanged is held again; tell the user "
+            "or change what holds it.")
+
+
 def _auto_resume_lines(r: dict) -> list[str]:
     """A mixed unit's line for a child ``delegation.auto_resume`` will continue (``auto_resume``); a give-up's
     terminal failure carries its own reason in ``error``."""
@@ -261,7 +269,8 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
         "The batch's consolidated results will still arrive when the last sibling finishes; this is an early "
         "warning so you can re-dispatch or investigate now instead of then.",
         f"Task: {goal}" if goal else "",
-        f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s" + (f"\nError: {err}" if err else ""),
+        f"Status: {r.get('status', '?')}   Duration: {r.get('duration_seconds', '?')}s"
+        + (f"\n{_held_line(r)}" if r.get("held_reason") else f"\nError: {err}" if err else ""),
     ]
     if r.get("live_transcript"):
         lines.append(f"Live transcript: {r['live_transcript']}")
@@ -321,7 +330,9 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
                   + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
         lines += ["", header + ") ---"]
-        if r_status in _DONE and r_summary:
+        if r.get("held_reason"):
+            lines.append(_held_line(r))
+        elif r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
             lines.append(r_summary)
@@ -382,7 +393,9 @@ def _format_async_delegation(evt: dict) -> str:
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
         + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
         "--- RESULT ---"]
-    if status in _DONE and summary:
+    if evt.get("held_reason"):
+        lines.append(_held_line(evt))
+    elif status in _DONE and summary:
         if truncated:
             lines.append(_TRUNCATED_SUMMARY_NOTE)
         lines.append(summary)

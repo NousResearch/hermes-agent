@@ -161,6 +161,10 @@ def test_real_preparation_refusals_keep_result_and_end_once(admitted, monkeypatc
         marker = {"config": "formatting error", "empty_payload": "nothing to run", "injection": "injection"}[gate]
         assert marker in (result[1] + result[3]).lower()
     db.sessions.end.assert_called_once_with("cleanup-session", "cron_suppressed")
+    if gate == "empty_prompt":
+        db.sessions.set_hidden.assert_called_once_with("cleanup-session", True)
+    else:
+        db.sessions.set_hidden.assert_not_called()
 
 
 @pytest.mark.parametrize("mismatch", ["job", "execution"])

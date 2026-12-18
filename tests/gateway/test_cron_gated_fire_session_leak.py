@@ -305,6 +305,7 @@ def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
             finally:
                 finished.set()
 
+        real_timeout = scheduler._cron_cleanup_timeout_seconds
         monkeypatch.setattr(db.sessions, 'end', stalled)
         monkeypatch.setattr(scheduler, '_cron_cleanup_timeout_seconds', lambda: 0.02)
         try:
@@ -318,6 +319,7 @@ def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
             release.set()
             assert await asyncio.to_thread(finished.wait, 2)
             assert _counts(owner.home, db)['open_sessions'] == 0
+            monkeypatch.setattr(scheduler, '_cron_cleanup_timeout_seconds', real_timeout)
             await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
             assert len(calls) == 2
         finally:

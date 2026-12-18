@@ -1539,6 +1539,8 @@ print(json.dumps({"wakeAgent": True, "context": {"new_issues": latest - prev}}))
 
 When `wakeAgent` is omitted, the default is `true` (wake the agent as usual).
 
+When the gate skips the agent (`wakeAgent: false`, empty script output, or unchanged monitor output), the tick's session is recorded hidden, so it does not appear in session lists.
+
 #### Recipes: cheap pre-run gates
 
 The `wakeAgent` gate gives you a $0 way to decide whether a scheduled job should spend any LLM tokens at all. Three patterns cover most use cases.

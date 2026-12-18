@@ -98,8 +98,10 @@ def _shown_calls(history: Sequence[dict], *, replay: bool = False) -> list[tuple
     # ``(id() of the call in history, its id variants)`` per call the replay shows answered: the call survives
     # its sequence repair and takes one result of the tool run right after it (a Codex interim survives
     # without one, unanswered). Calls merged from several rows give a shared id's result to the latest row,
-    # the one it follows. ``replay`` also drops the interrupted read-only blocks the request copy drops after
-    # repair merges them (``build_api_messages``), so neither read of such a block counts as shown.
+    # the one it follows. The UNKNOWN-effect notice repair projects for a partly recorded batch's missing call
+    # (``project_partial_batches``) is not a result, so that call stays unanswered. ``replay`` also drops the
+    # interrupted read-only blocks the request copy drops after repair merges them (``build_api_messages``),
+    # so neither read of such a block counts as shown.
     rows = _last_turn(history)
     turn = copy.deepcopy(rows)
     origin = {id(copied): (row, id(stored)) for row, (msg, raw) in enumerate(zip(turn, rows))
@@ -115,7 +117,8 @@ def _shown_calls(history: Sequence[dict], *, replay: bool = False) -> list[tuple
         for follower in turn[i + 1:]:
             if follower.get("role") != "tool":
                 break
-            results.append(tool_result_id_variants(follower.get("tool_call_id")))
+            if not follower.get("_projected_orphan"):
+                results.append(tool_result_id_variants(follower.get("tool_call_id")))
         for tc in sorted(msg.get("tool_calls") or (), key=lambda call: -origin[id(call)][0]):
             ids = tool_call_id_variants(tc)
             hit = next((n for n, result in enumerate(results) if result & ids), None)

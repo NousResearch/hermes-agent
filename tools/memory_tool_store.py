@@ -3,6 +3,7 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
+import hashlib
 import logging
 import os
 import re
@@ -310,6 +311,12 @@ class MemoryStore:
     def _entries_for(self, target: str) -> list[str]:
         return self.user_entries if target == "user" else self.memory_entries
 
+    def committed_version(self, target: str) -> str:
+        """Content version of *target*'s committed entries: equal text, equal version, in any
+        process. A memory provider that consolidates can skip a scope whose version it has seen."""
+        joined = ENTRY_DELIMITER.join(self._entries_for(target))
+        return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
     def _set_entries(self, target: str, entries: list[str]):
         setattr(self, "user_entries" if target == "user" else "memory_entries", entries)
 
@@ -412,7 +419,7 @@ class MemoryStore:
 
         def _add(entries, limit):
             if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+                return self._success_response(target, "Entry already exists (no duplicate added).", unchanged=True)
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
@@ -598,11 +605,14 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            unchanged = []  # 1-based indices of adds whose entry was already present
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                if act == "add" and content and content in working:
+                    unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
@@ -645,7 +655,9 @@ class MemoryStore:
                     result_map = {"replace": replaced, "patch": patched, "remove": removed}.get(op.get("action"))
                     if result_map is not None:
                         result_map[i] = previous_content
-            replaced_fields = {"replaced_entries": replaced} if replaced else {}
+            replaced_fields: dict[str, Any] = {"replaced_entries": replaced} if replaced else {}
+            if unchanged:
+                replaced_fields["unchanged_operations"] = unchanged
             if patched:
                 replaced_fields["patched_entries"] = patched
                 replaced_fields["patched_entries_after"] = produced

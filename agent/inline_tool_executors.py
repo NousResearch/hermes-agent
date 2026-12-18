@@ -184,6 +184,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.
     if agent._memory_manager:
+        store = agent._memory_store
         agent._memory_manager.notify_memory_tool_write(
             result,
             args,
@@ -191,6 +192,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
                 task_id=ctx.effective_task_id,
                 tool_call_id=ctx.tool_call_id,
             ),
+            scope_version=store.committed_version(str(args.get("target") or "memory")) if store else None,
         )
     return result
 

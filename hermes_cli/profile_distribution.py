@@ -896,7 +896,7 @@ def _publishable_text(path: Path, rel: str) -> str:
     if path.is_symlink():
         raise DistributionError(f"Profile distributions cannot contain symlinks: {rel}")
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")
     except (UnicodeDecodeError, OSError) as exc:
         raise DistributionError(f"{rel} is not a plain text file; publish only ships text.") from exc
     if redact_sensitive_text(text, force=True, redact_url_credentials=True) != text:

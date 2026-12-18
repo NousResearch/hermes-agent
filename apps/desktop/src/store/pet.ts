@@ -1,8 +1,10 @@
 import { atom, computed } from 'nanostores'
 
+import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
+import { $focusedAgentOwner, $focusedAgentProfile } from '@/store/focused-agent'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import { $busy } from '@/store/session'
+import { $connection } from '@/store/session'
 
 /**
  * Petdex mascot state for the desktop floating pet.
@@ -149,9 +151,28 @@ export const $petActive = computed($petInfo, info => info.enabled && Boolean(inf
  * launch profile (own-profile backends already resolve it) and rebinds for any
  * other profile, which is what makes per-profile pets work in app-global remote
  * mode (one backend serving every profile).
+ *
+ * The pet follows the agent whose chat is on screen (`$focusedAgentProfile`: the
+ * focused chat's owner, or for a draft the agent its Send goes to), not the
+ * window socket's home: one multiplexed backend serves every local agent, so
+ * opening another agent's chat never moves `$activeGatewayProfile`. Pet RPCs go
+ * out on the window's own connection, so a chat owned by ANOTHER connection
+ * keeps the window's agent rather than asking this backend for a same-named
+ * local profile's pet.
  */
+export const $petProfile = computed(
+  [$focusedAgentOwner, $focusedAgentProfile, $activeGatewayProfile, $connection],
+  (owner, focusedProfile, activeProfile, connection): string => {
+    const windowConnection = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
+    const ownerConnection = (owner?.connectionId ?? '').trim()
+    const foreign = Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
+
+    return normalizeProfileKey(foreign ? activeProfile : focusedProfile)
+  }
+)
+
 export function petProfile(): string {
-  return normalizeProfileKey($activeGatewayProfile.get())
+  return $petProfile.get()
 }
 
 /**
@@ -164,8 +185,25 @@ export const $petUnread = atom(false)
 export const markPetUnread = () => $petUnread.set(true)
 export const clearPetUnread = () => $petUnread.set(false)
 
-/** Steady activity flags (toolRunning / reasoning) set + cleared by the stream. */
-export const setPetActivity = (next: Partial<PetActivity>) => $petActivity.set({ ...$petActivity.get(), ...next })
+/** Steady activity flags (toolRunning / reasoning) set + cleared by the stream.
+ *
+ * The reasoning/tool flags are re-asserted on EVERY delta of those streams
+ * (dozens per second). Spreading into a fresh object each time notified every
+ * pet subscriber — and made `useStore($petActivity)` re-render the overlay —
+ * even though the flag it reads was already set. Only publish a genuinely
+ * changed value.
+ */
+export const setPetActivity = (next: Partial<PetActivity>) => {
+  const current = $petActivity.get()
+
+  for (const key in next) {
+    if (current[key as keyof PetActivity] !== next[key as keyof PetActivity]) {
+      $petActivity.set({ ...current, ...next })
+
+      return
+    }
+  }
+}
 
 let flashTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -186,7 +224,7 @@ export const setPetInfo = (info: PetInfo) => $petInfo.set(info)
 
 /**
  * Resolve the live activity state from the dedicated activity atom, falling back
- * to the always-present `$busy` chat signal so the pet reacts out of the box.
+ * to the primary session view's turn-busy so the pet reacts out of the box.
  *
  * `awaitingInput` (a clarify/approval blocking on the user) is an explicit flag
  * on `$petActivity` — set by the controller from `$attentionSessionIds` and
@@ -242,8 +280,12 @@ export const $petRoamDir = atom<-1 | 0 | 1>(0)
  * on this — never on `$petState` itself, which would feed back on its own
  * `$petMotion`-driven pose and stall the wander.
  */
+// Turn-busy comes from the active runtime's own slice (`$primaryBusy` in
+// session-view.tsx explains why the global `$busy` mirror can't be trusted:
+// #84434 / #84438). The pop-out overlay push reads the same atom so both
+// surfaces derive the pose from one signal.
 export const $petAtRest = computed(
-  [$petActivity, $busy],
+  [$petActivity, PRIMARY_SESSION_VIEW.$busy],
   (activity, busy): boolean => deriveLivePetState(activity, busy) === 'idle'
 )
 
@@ -252,8 +294,11 @@ export const $petAtRest = computed(
  * a roam pose (walking → `run`, hopping → `jump`) show through, so the wander
  * reads as deliberate movement.
  */
-export const $petState = computed([$petActivity, $busy, $petMotion], (activity, busy, motion): PetState => {
-  const base = deriveLivePetState(activity, busy)
+export const $petState = computed(
+  [$petActivity, PRIMARY_SESSION_VIEW.$busy, $petMotion],
+  (activity, busy, motion): PetState => {
+    const base = deriveLivePetState(activity, busy)
 
-  return base === 'idle' && motion ? motion : base
-})
+    return base === 'idle' && motion ? motion : base
+  }
+)

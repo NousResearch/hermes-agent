@@ -45,8 +45,30 @@ const HTTPS_JSON_AGENT = new https.Agent({ keepAlive: true, maxSockets: 50 })
 const HTTP_DOWNLOAD_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
 const HTTPS_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
 
-function jsonAgentFor(protocol) {
+// A keep-alive pool can hold a socket whose peer (an SSH forward channel)
+// stalled mid-session: it stays open locally but never delivers, so the next
+// reuse dies with 'socket hang up' or times out while the backend is healthy
+// (#131765). A liveness confirmation asks for `freshSocket`: a one-shot,
+// un-pooled agent, so the answer cannot come from a stale pool entry and the
+// probe never queues behind bulk JSON traffic. Never use it for bulk calls.
+function jsonAgentFor(protocol, freshSocket = false) {
+  if (freshSocket) {
+    return protocol === 'https:'
+      ? new https.Agent({ keepAlive: false, maxSockets: 1 })
+      : new http.Agent({ keepAlive: false, maxSockets: 1 })
+  }
+
   return protocol === 'https:' ? HTTPS_JSON_AGENT : HTTP_JSON_AGENT
+}
+
+/** Per-call options of main.ts's fetchJsonForBackend. */
+interface BackendFetchOptions {
+  body?: unknown
+  freshSocket?: boolean
+  method?: string
+  profileScoped?: boolean
+  timeoutMs?: number
+  upload?: unknown
 }
 
 function downloadAgentFor(protocol) {
@@ -167,12 +189,187 @@ async function withRetry(makeAttempt, options: any = {}) {
   throw lastError
 }
 
+/** The slice of a `ClientRequest` a wall-clock deadline needs. */
+interface DeadlineRequest {
+  destroy(error?: Error): void
+}
+
+interface RequestSettlers<T> {
+  reject(error: unknown): void
+  resolve(value: T): void
+}
+
+/**
+ * Give one request a wall-clock deadline and settle its promise at most once.
+ *
+ * `req.setTimeout(timeoutMs)` only starts once the agent hands the request a
+ * socket: with the shared 50-socket JSON pool stalled behind unresponsive
+ * peers, a QUEUED request never arms that idle timer and waits forever — a hung
+ * gateway froze every caller (#HADESK-916). This timer starts at issue time,
+ * destroys the request (which also drops it from the agent's queue) and rejects
+ * directly: a queued request that never reached a socket does not reliably emit
+ * 'error' when destroyed.
+ *
+ * The deadline, the response and a transport error all race, so the returned
+ * pair settles once and clears the timer on the winner; a destroyed request's
+ * later 'error' is swallowed.
+ */
+function withRequestDeadline<T>(
+  req: DeadlineRequest,
+  timeoutMs: number,
+  resolve: (value: T) => void,
+  reject: (error: unknown) => void
+): RequestSettlers<T> {
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const settle =
+    <V>(fn: (value: V) => void) =>
+    (value: V) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+
+      fn(value)
+    }
+
+  const fail = settle(reject)
+
+  timer = setTimeout(() => {
+    // Worded "connecting" on purpose: isCloudColdStart reads this exact prefix
+    // off the IPC-crossed message to park a sleeping Cloud machine instead of
+    // reporting a failed dial (cloud-cold-start.ts).
+    const error = new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)
+
+    req.destroy(error)
+    fail(error)
+  }, timeoutMs)
+  timer.unref?.()
+
+  return { reject: fail, resolve: settle(resolve) }
+}
+
+/**
+ * The one error shape the REST helpers throw for an HTTP >= 400 response.
+ *
+ * `statusCode` is the structured contract every downstream classifier reads —
+ * isGatewayAuthRejection (401/403 → reauth, never retried), isServerSideHttpError
+ * (502/503/504 → Cloud-down), ensureNativeAccessToken's dead-refresh-token
+ * check — and the "<status>: <body>" message keeps the legacy prefix readers
+ * working. fetchJson used to build a bare Error here, so a native-bearer 401
+ * reached the boot path as an anonymous transport failure: it was retried,
+ * then classified as transient, and the renderer's boot-retry loop flickered
+ * the Sign in overlay away (#95701). Shared by fetchJson, fetchPublicJson and
+ * the OAuth-session fetch so the three paths cannot drift apart again.
+ */
+function httpStatusError(statusCode, text, statusMessage?) {
+  const status = Number.isInteger(statusCode) && statusCode > 0 ? statusCode : 500
+  const detail = String(text || statusMessage || '')
+  const error: any = new Error(`${status}: ${detail}`)
+  error.statusCode = status
+
+  return error
+}
+
+/** Read side of httpStatusError: the HTTP status an error carries, NaN when it carries none. */
+function readStatusCode(error: unknown): number {
+  return Number(error && typeof error === 'object' ? (error as { statusCode?: unknown }).statusCode : NaN)
+}
+
+/**
+ * The structured JSON body an httpStatusError carries after its "<status>: "
+ * prefix, or null when the body was not a JSON object. NAS answers
+ * `{ error: "<code>", ... }` on 4xx, and every reader of that code (the 409
+ * org picker, the stale-team fallback) must parse the prefix the same way.
+ */
+function readJsonErrorBody(error: unknown): null | Record<string, unknown> {
+  const message = error instanceof Error ? error.message : ''
+  const start = message.indexOf('{')
+
+  if (start < 0) {
+    return null
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(message.slice(start))
+
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Error for a JSON endpoint that did not answer JSON. A 2xx HTML body is the
+ * SPA index.html for an unregistered /api path, and downstream capability
+ * probes (isMissingHealthEndpointError, gateway-rpc) key on the "endpoint is
+ * likely missing" wording. A 3xx (callers never follow redirects, whatever
+ * the body) is the request being bounced elsewhere: an access proxy sending
+ * it to its login page, or a scheme / trailing-slash redirect when the saved
+ * URL is off by that much — so it must neither carry that wording nor blame
+ * the backend, and it names the Location when the server sent one.
+ */
+function htmlResponseError(url: string, statusCode: unknown, location?: unknown) {
+  const status = Number(statusCode)
+
+  if (status >= 300 && status < 400) {
+    const target = typeof location === 'string' && location.trim() ? location.trim() : null
+
+    const hint = isSchemeOrSlashRedirect(url, target)
+      ? 'The saved gateway URL differs from the server by scheme or trailing slash; update it to match.'
+      : 'This is usually an authentication proxy in front of the gateway; check the saved token and extra gateway headers.'
+
+    return new Error(
+      `Expected JSON from ${url} but the request was redirected (status ${statusCode})${target ? ` to ${target}` : ''}. ${hint}`
+    )
+  }
+
+  return new Error(
+    `Expected JSON from ${url} but got HTML (status ${statusCode}). The endpoint is likely missing on the Hermes backend.`
+  )
+}
+
+function isSchemeOrSlashRedirect(requestUrl: string, location: null | string): boolean {
+  if (!location) {
+    return false
+  }
+
+  try {
+    const from = new URL(requestUrl)
+    const to = new URL(location, requestUrl)
+    const strip = (value: string) => value.replace(/\/+$/, '')
+
+    return (
+      from.host === to.host &&
+      from.search === to.search &&
+      (from.protocol !== to.protocol || from.pathname !== to.pathname) &&
+      strip(from.pathname) === strip(to.pathname)
+    )
+  } catch {
+    return false
+  }
+}
+
+export type { BackendFetchOptions }
+
 export {
   destroyKeepaliveAgents,
   downloadAgentFor,
+  htmlResponseError,
+  httpStatusError,
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
+  readJsonErrorBody,
+  readStatusCode,
   shouldRetryRequest,
+  withRequestDeadline,
   withRetry
 }

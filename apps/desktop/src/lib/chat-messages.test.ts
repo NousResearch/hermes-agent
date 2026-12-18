@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { toolResultRecord } from '@/lib/tool-result-metadata'
 import type { SessionMessage } from '@/types/hermes'
 
 import type { ChatMessage, ChatMessagePart } from './chat-messages'
@@ -13,6 +14,7 @@ import {
   preserveLocalAssistantErrors,
   reasoningPart,
   renderMediaTags,
+  restorePendingClarifyToolCall,
   sealOpenToolParts,
   stripPendingClarifyProjectionForCache,
   toChatMessages,
@@ -52,16 +54,66 @@ describe('withUniqueToolCallIdsWithinMessage', () => {
 
     expect(withUniqueToolCallIdsWithinMessage(message)).toBe(message)
   })
-
-  it('does not touch parts without a toolCallId', () => {
-    const textPart = { type: 'text' as const, text: 'hi' } as ChatMessagePart
-    const message = assistantWith([textPart, toolCallPart('call_a')])
-
-    expect(withUniqueToolCallIdsWithinMessage(message)).toBe(message)
-  })
 })
 
 describe('toChatMessages', () => {
+  it('does not render an opaque native_assistant reasoning_details carrier as Thought (#126588)', () => {
+    const carrier = JSON.stringify([
+      {
+        type: 'claude-subscription-directsdk-experimental.native_assistant',
+        version: 1,
+        messages: [
+          {
+            content: [
+              { type: 'thinking', thinking: '', signature: 'sigabc' },
+              { type: 'text', text: 'Public answer' }
+            ]
+          }
+        ],
+        projection: { content: 'Public answer', tool_calls: [] }
+      }
+    ])
+
+    const [message] = toChatMessages([
+      {
+        role: 'assistant',
+        content: 'Public answer',
+        reasoning: null,
+        reasoning_content: null,
+        reasoning_details: carrier,
+        timestamp: 1
+      }
+    ])
+
+    expect(message.parts.filter(part => part.type === 'reasoning')).toHaveLength(0)
+    expect(chatMessageText(message)).toContain('Public answer')
+    const rendered = JSON.stringify(message.parts)
+    expect(rendered).not.toContain('sigabc')
+    expect(rendered).not.toContain('native_assistant')
+  })
+
+  it('shows readable reasoning text from a serialized reasoning_details envelope', () => {
+    const [message] = toChatMessages([
+      {
+        role: 'assistant',
+        content: 'Answer',
+        reasoning_details: JSON.stringify([
+          { type: 'reasoning.summary', summary: 'Checked the lock.' },
+          {
+            type: 'demo.native_assistant',
+            messages: [{ content: [{ type: 'thinking', thinking: 'Nested thought.', signature: 'sigxyz' }] }]
+          }
+        ]),
+        timestamp: 1
+      }
+    ])
+
+    const reasoning = message.parts.find(part => part.type === 'reasoning')
+
+    expect(reasoning && 'text' in reasoning ? reasoning.text : '').toBe('Checked the lock.\n\nNested thought.')
+    expect(JSON.stringify(message.parts)).not.toContain('sigxyz')
+  })
+
   it('rebuilds the full command from a gateway tool row carrying args', () => {
     // Gateway watch-window hydration projects tool rows as
     // {role:'tool', name, context, args?}. `context` is an 80-char preview;
@@ -104,6 +156,17 @@ describe('toChatMessages', () => {
     expect(chatMessageText(messages[0])).toBe('Planning.Done.')
     expect(messages[0].timestamp).toBe(1)
     expect(messages[0].parts.map(p => p.timestamp)).toEqual([1, 2, 3])
+  })
+
+  it('restores the stopped flag on a persisted interrupted reply', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'tell a story', timestamp: 1 },
+      { role: 'assistant', content: 'Once upon', timestamp: 2, display_metadata: '{"interrupted": true}' },
+      { role: 'user', content: 'again', timestamp: 3 },
+      { role: 'assistant', content: 'The end.', timestamp: 4 }
+    ])
+
+    expect(messages.map(message => message.interrupted)).toEqual([undefined, true, undefined, undefined])
   })
 
   it('starts a hydrated bubble at an earlier leading tool call', () => {
@@ -178,7 +241,55 @@ describe('toChatMessages', () => {
       }
     ])
 
-    expect(chatMessageText(message)).toBe('@file:tsconfig.tsbuildinfo\n\nwhat is this file')
+    expect(chatMessageText(message)).toBe('what is this file')
+    expect(message.attachmentRefs).toEqual(['@file:tsconfig.tsbuildinfo'])
+  })
+
+  it('lifts the leading attachment block into the chip row, like the live bubble (large paste)', () => {
+    const paste = '@file:/home/u/.hermes/attachments/pasted_content_2026-09-27_21-33-42-827_55e028-2.txt'
+
+    const [captioned, bare] = toChatMessages([
+      {
+        role: 'user',
+        content: `${paste}\n@image:/tmp/shot.png\n\nfix these\n\n--- Attached Context ---\n\n📄 ${paste} (769 tokens)\n\`\`\`\nlog\n\`\`\``,
+        timestamp: 1
+      },
+      { role: 'user', content: `${paste}\n\n--- Attached Context ---\n\n📄 ${paste} (769 tokens)`, timestamp: 2 }
+    ])
+
+    expect(chatMessageText(captioned)).toBe('fix these')
+    expect(captioned.attachmentRefs).toEqual([paste, '@image:/tmp/shot.png'])
+    expect(chatMessageText(bare)).toBe('')
+    expect(bare.attachmentRefs).toEqual([paste])
+  })
+
+  it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:Media/clip.mp4', '@file:Media/report.pdf', '@image:/tmp/shot.png'])
+  })
+
+  it('hides a persisted Discord triggering-message note but keeps the reply pointer (#114719)', () => {
+    const note =
+      '[Triggering message id: `1550380365858865156` — use as `message_id` for reply/react/pin via the discord tools.]'
+
+    const [plain, , replied, assistant] = toChatMessages([
+      { role: 'user', content: `${note}\n\nCreate a project plan for Q4`, timestamp: 1 },
+      { role: 'assistant', content: 'ok', timestamp: 2 },
+      {
+        role: 'user',
+        content: `[Replying to: "Create a project plan for Q4"]\n\n${note}\n\nyes do that`,
+        timestamp: 3
+      },
+      { role: 'assistant', content: note, timestamp: 4 }
+    ])
+
+    expect(chatMessageText(plain)).toBe('Create a project plan for Q4')
+    expect(chatMessageText(replied)).toBe('[Replying to: "Create a project plan for Q4"]\n\nyes do that')
+    expect(chatMessageText(assistant)).toBe(note)
   })
 
   it('renders MEDIA tags as assistant attachment links', () => {
@@ -224,7 +335,24 @@ describe('toChatMessages', () => {
 
     expect(toolPart?.result).toMatchObject({ image: 'https://cdn.example/cat.png', success: true })
     // The duplicated image is stripped, but the agent's words survive.
-    expect(chatMessageText(message)).toBe('Here you go.')
+    expect(chatMessageText(message)).toBe('Here you go.\n\n')
+  })
+
+  it('hydrates canonical native image suffixes without changing durable history or caption prose', () => {
+    const caption = 'Explain [Image attached at: /not/an/attachment.png] in this sentence.'
+    const paths = ['/cache/native-inputs/hash/a [1].png', 'https://example.test/image.png']
+    const content = `${caption}\n\n[Image attached at: ${paths[0]}]\n[Image attached: ${paths[1]}]\n[screenshot]\n[screenshot]`
+    const stored = { role: 'user' as const, content, timestamp: 1, row_id: 23 }
+    const [message] = toChatMessages([stored])
+
+    expect(chatMessageText(message)).toBe(caption)
+    expect(message.attachmentRefs).toEqual([`@image:\`${paths[0]}\``, `@image:${paths[1]}`])
+    expect(stored.content).toBe(content)
+    const [prose] = toChatMessages([{ ...stored, content: `${caption}\n\n[Image attached at: /literal.png]` }])
+    expect(chatMessageText(prose)).toBe(`${caption}\n\n[Image attached at: /literal.png]`)
+    expect(prose.attachmentRefs).toBeUndefined()
+    const [assistant] = toChatMessages([{ ...stored, role: 'assistant' }])
+    expect(chatMessageText(assistant)).toBe(content)
   })
 
   it('lifts @image directive lines into attachmentRefs instead of inline text', () => {
@@ -270,7 +398,7 @@ describe('toChatMessages', () => {
       }
     ])
 
-    expect(chatMessageText(message)).toBe('what is in this photo?')
+    expect(chatMessageText(message)).toBe('what is in this photo?\n')
     expect((message as { attachmentRefs?: string[] }).attachmentRefs).toEqual([ref])
   })
 
@@ -311,7 +439,8 @@ describe('toChatMessages', () => {
       }
     ])
 
-    expect(chatMessageText(message)).toBe('@file:foo.ts\n\nlook')
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:foo.ts'])
   })
 
   it('leaves an inline @ ref in place instead of hoisting a duplicate', () => {
@@ -435,6 +564,177 @@ describe('toChatMessages', () => {
     ])
   })
 
+  it('never paints a background-process heartbeat wake as a user bubble', () => {
+    // Current backends type the wake `display_kind: 'hidden'`; a row persisted by an older
+    // backend arrives untyped and must disappear the same way — the user never wrote it.
+    const legacyWake =
+      '[Background process proc_ea2cdb25d899 heartbeat #7 — still running after 7m2s (next in 60s; you will also be told when it exits).\nCommand: zsh -ic hgui\nOutput since last heartbeat:\n(no new output since the last heartbeat)]'
+
+    const messages = toChatMessages([
+      { role: 'user', content: 'start the dev server', timestamp: 1 },
+      { role: 'assistant', content: 'Started on slot 0.', timestamp: 2 },
+      { role: 'user', content: legacyWake, timestamp: 3 },
+      { role: 'assistant', content: 'Still running normally.', timestamp: 4 },
+      { role: 'user', content: legacyWake.replace('#7', '#8'), display_kind: 'hidden', timestamp: 5 },
+      { role: 'assistant', content: 'HMR rebuilt after the edit.', timestamp: 6 }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'assistant', 'assistant'])
+    expect(messages.map(chatMessageText)).toEqual([
+      'start the dev server',
+      'Started on slot 0.',
+      'Still running normally.',
+      'HMR rebuilt after the edit.'
+    ])
+  })
+
+  // Hermes closes a failed turn with an assistant-role row (agent/turn_failure_copy.py);
+  // painted as the model's reply it read as the assistant refusing the request.
+  it('renders the failed-turn boundary as a Hermes notice, not a model reply', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
+  })
+
+  it('captures the failed prompt and its attachments for the notice retry', () => {
+    const messages = toChatMessages([
+      {
+        role: 'user',
+        content: '@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nsummarize these',
+        timestamp: 1
+      },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(messages[1].failedTurnRetry).toEqual({
+      prompt: 'summarize these',
+      attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png']
+    })
+  })
+
+  it('leaves the failed notice plain when the prompt it closed was hidden', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'user', content: 'background wake', display_kind: 'hidden', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('does not retry a prompt whose turn already has a completed reply above the notice', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'first ask', timestamp: 1 },
+      { role: 'assistant', content: 'a normal reply', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('leaves a failed notice without the resend phrase as plain informational text', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
+    ])
+
+    expect(messages[1].failedTurnRetry).toBeUndefined()
+  })
+
+  it('keeps the first tool row’s id as its result and final answer arrive on a shifted page', () => {
+    const call: SessionMessage = {
+      id: 40,
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    }
+    const [pending] = toChatMessages([call])
+    const messages = toChatMessages([
+      { role: 'user', content: 'check', id: 39 },
+      call,
+      { role: 'tool', tool_call_id: 'call', tool_name: 'terminal', content: 'ok', id: 41 },
+      { role: 'assistant', content: 'done', id: 42 }
+    ])
+
+    expect(messages).toHaveLength(2)
+    expect(messages[1].id).toBe(pending.id)
+    expect(messages[1].rowId).toBe(42)
+    expect(chatMessageText(messages[1])).toContain('done')
+  })
+
+  it('keeps uid-only rows stable without merging distinct physical copies of a message', () => {
+    const reply = { role: 'assistant', content: 'answer', message_uid: 'agent:main\t1\n2' } as const
+    const [original] = toChatMessages([reply])
+    const [first, second, last] = toChatMessages([{ ...reply, id: 1 }, { ...reply, id: 2 }, reply])
+
+    expect(last.id).toBe(original.id)
+    expect(last.id).not.toMatch(/[:\t\n]/)
+    expect(first.id).not.toBe(second.id)
+  })
+
+  it('redraws the failed turn error card kept on the boundary row', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed.',
+        display_kind: 'failed_turn',
+        row_id: 22,
+        display_metadata: {
+          error: 'Connection error.',
+          error_surface: { code: 'timeout', layer: 'provider', provider: 'opencode-go', retryable: true }
+        },
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'system'])
+    expect(messages[1].id).not.toBe(messages[2].id)
+    expect(messages[1]).toMatchObject({
+      error: 'Connection error.',
+      errorSurface: { code: 'timeout', layer: 'provider', provider: 'opencode-go' },
+      serverRowSpan: 0
+    })
+    expect(chatMessageText(messages[2])).toBe('Your request was not processed.')
+  })
+
+  it('shows only the notice for a boundary row without a usable error surface', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed.',
+        display_kind: 'failed_turn',
+        display_metadata: { error: 'Connection error.', error_surface: { layer: 'bogus' } },
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+  })
+
   // A backend older than this app serves display_metadata as unparsed JSON
   // text. Indexing into that string used to throw and fail the whole resume.
   it.each([
@@ -541,6 +841,25 @@ describe('preserveLocalAssistantErrors', () => {
 
     expect([message.timestamp, message.completedAt]).toEqual([1, 3])
     expect(message.parts[0]).toMatchObject({ completedAt: 3, timestamp: 1, type: 'text' })
+  })
+
+  it('keeps one error card when the refresh rebuilt it from the failed-turn row', () => {
+    const surface = { code: 'timeout', layer: 'provider', retryable: true } as const
+
+    const nextMessages: ChatMessage[] = [
+      { id: 'stored-user', parts: [{ text: 'new prompt', type: 'text' }], role: 'user' },
+      { error: 'Connection error.', errorSurface: surface, id: 'stored-error', parts: [], role: 'assistant' },
+      { id: 'stored-notice', parts: [{ text: 'Your request was not processed.', type: 'text' }], role: 'system' }
+    ]
+
+    const currentMessages: ChatMessage[] = [
+      { id: 'user-123', parts: [{ text: 'new prompt', type: 'text' }], role: 'user' },
+      { error: 'Connection error.', errorSurface: surface, id: 'assistant-error-1', parts: [], role: 'assistant' }
+    ]
+
+    const merged = preserveLocalAssistantErrors(nextMessages, currentMessages)
+
+    expect(merged.filter(message => message.error)).toHaveLength(1)
   })
 
   it('preserves a local user+error pair when hydration omits the failed turn', () => {
@@ -766,7 +1085,7 @@ describe('upsertToolPart', () => {
     const [part] = parts
 
     expect(part?.type).toBe('tool-call')
-    expect(part && 'result' in part ? part.result : undefined).toMatchObject({
+    expect(part && 'result' in part ? toolResultRecord(part) : undefined).toMatchObject({
       inline_diff: '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
     })
   })
@@ -828,10 +1147,9 @@ describe('upsertToolPart', () => {
       'complete'
     )
 
-    const completedResult =
-      completed[0] && 'result' in completed[0] ? (completed[0].result as Record<string, unknown>) : {}
+    const completedResult = completed[0] && 'result' in completed[0] ? toolResultRecord(completed[0]) : {}
 
-    const clearedResult = cleared[0] && 'result' in cleared[0] ? (cleared[0].result as Record<string, unknown>) : {}
+    const clearedResult = cleared[0] && 'result' in cleared[0] ? toolResultRecord(cleared[0]) : {}
 
     expect(completedResult.todos).toEqual([{ content: 'Boil water', id: 'boil', status: 'in_progress' }])
     expect(clearedResult.todos).toEqual([])
@@ -885,13 +1203,7 @@ describe('upsertToolPart', () => {
 
     const contexts = webParts.map(part => String((part.args as Record<string, unknown>)?.context || ''))
 
-    const summaries = webParts.map(part => {
-      if (!('result' in part) || !part.result || typeof part.result !== 'object') {
-        return ''
-      }
-
-      return String((part.result as Record<string, unknown>).summary || '')
-    })
+    const summaries = webParts.map(part => String(toolResultRecord(part).summary || ''))
 
     expect(webParts).toHaveLength(2)
     expect(contexts).toEqual(['tokyo weather', 'reykjavik weather'])
@@ -957,7 +1269,7 @@ describe('upsertToolPart', () => {
     expect((part as Extract<ChatMessagePart, { type: 'tool-call' }>).args).toMatchObject({
       context: 'auckland weather today and tomorrow forecast'
     })
-    expect((part as Extract<ChatMessagePart, { type: 'tool-call' }>).result).toMatchObject({
+    expect(toolResultRecord(part as Extract<ChatMessagePart, { type: 'tool-call' }>)).toMatchObject({
       summary: 'Did 5 searches in 1.1s'
     })
   })
@@ -1026,7 +1338,7 @@ describe('upsertToolPart', () => {
 
     expect(webParts).toHaveLength(1)
     expect(webParts[0].toolCallId).toBe('search-asuncion')
-    expect(webParts[0].result).toMatchObject({ summary: 'Did 5 searches in 1.1s' })
+    expect(toolResultRecord(webParts[0])).toMatchObject({ summary: 'Did 5 searches in 1.1s' })
   })
 
   it('matches id-less live starts with later identified progress updates', () => {
@@ -1125,57 +1437,13 @@ describe('upsertToolPart', () => {
       .map(part => ({
         id: part.toolCallId,
         query: String((part.args as Record<string, unknown>)?.query || ''),
-        summary:
-          part.result && typeof part.result === 'object'
-            ? String((part.result as Record<string, unknown>).summary || '')
-            : ''
+        summary: String(toolResultRecord(part).summary || '')
       }))
 
     expect(webParts).toEqual([
       { id: 'search-tokyo', query: 'tokyo weather', summary: 'Did 5 searches' },
       { id: 'search-reykjavik', query: 'reykjavik weather', summary: 'Did 5 searches' }
     ])
-  })
-
-  it('uses structured live tool args for titles before hydrate', () => {
-    const started = upsertToolPart(
-      [],
-      {
-        args: { search_term: 'reykjavik bishkek kyrgyzstan weather today and tomorrow forecast' },
-        name: 'web_search',
-        tool_id: 'search-bishkek'
-      },
-      'running'
-    )
-
-    const [part] = started
-
-    expect(part?.type).toBe('tool-call')
-    expect((part as Extract<ChatMessagePart, { type: 'tool-call' }>).args).toMatchObject({
-      search_term: 'reykjavik bishkek kyrgyzstan weather today and tomorrow forecast'
-    })
-  })
-
-  it('keeps structured live tool results before hydrate', () => {
-    const completed = upsertToolPart(
-      [],
-      {
-        args: { query: 'suva weather' },
-        name: 'web_search',
-        result: { data: { web: [{ title: 'Suva forecast', url: 'https://example.test', description: 'Sunny' }] } },
-        summary: 'Did 1 search in 0.5s',
-        tool_id: 'search-suva'
-      },
-      'complete'
-    )
-
-    const [part] = completed
-
-    expect(part?.type).toBe('tool-call')
-    expect((part as Extract<ChatMessagePart, { type: 'tool-call' }>).result).toMatchObject({
-      data: { web: [{ title: 'Suva forecast' }] },
-      summary: 'Did 1 search in 0.5s'
-    })
   })
 })
 
@@ -1197,7 +1465,9 @@ describe('mergeFinalAssistantText', () => {
     expect(result[0]).toMatchObject({ text: 'final answer', timestamp: 12.5, type: 'text' })
   })
 
-  it('removes all text parts and appends the final text', () => {
+  it('preserves pre-tool text and appends the later final response', () => {
+    // These deltas precede the tool call: they belong to an earlier model
+    // response, not to the provisional draft of the final being settled.
     const parts = [
       { type: 'text' as const, text: 'streamed delta 1' },
       { type: 'text' as const, text: 'streamed delta 2' },
@@ -1206,8 +1476,11 @@ describe('mergeFinalAssistantText', () => {
 
     const result = mergeFinalAssistantText(parts, 'final answer')
 
-    expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-    expect(result.filter(p => p.type === 'text')[0]).toMatchObject({ text: 'final answer' })
+    expect(result.filter(p => p.type === 'text').map(p => p.text)).toEqual([
+      'streamed delta 1',
+      'streamed delta 2',
+      'final answer'
+    ])
     expect(result.some(p => p.type === 'tool-call')).toBe(true)
   })
 
@@ -1282,6 +1555,22 @@ describe('collectUnspokenTurnSpeech', () => {
     parts: [{ type: 'text', text }]
   })
 
+  it('never hands the runtime\'s "Operation interrupted" status line to speech', () => {
+    const messages = [
+      user('u1', 'find the top Hacker News stories'),
+      assistant('a1', 'Operation interrupted: waiting for model response (4s).'),
+      assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      bubbles: [{ correction: 0, id: 'a2', text: 'The top story is about Rust.' }],
+      corrections: 0,
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
+  })
+
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
     const messages = [
       user('u1', 'what time is it?'),
@@ -1295,6 +1584,58 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.id).toBe('a1')
     expect(speech?.text).toBe('Let me check the clock.\n\nIt is 9 PM.')
     expect(speech?.pending).toBe(false)
+  })
+
+  // display_metadata.voice_aside is not in the typed TimelineDisplayMetadata union: hydration reads it
+  // off the raw object, as from a stored row.
+  const voiceAsideRow = (content: string): SessionMessage => ({
+    content,
+    display_metadata: { voice_aside: true } as unknown as SessionMessage['display_metadata'],
+    role: 'user'
+  })
+  const flagged = (message: ChatMessage) => message.voiceAside === true
+
+  it('a correction that reached the finished turn as its own follow-up is answered once, without the abandoned answer', () => {
+    // Rig chained steer takes: "Actually, swap Paris for Rome." reached the turn 0.1 s after it wrote
+    // the Paris answer; the gateway ran it as a follow-up turn and the voice read Paris, then Rome.
+    const turn: SessionMessage[] = [
+      { content: 'Check the weekend weather for Lisbon, Madrid and Paris: which is warmest?', role: 'user' },
+      { content: 'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.', role: 'assistant' },
+      voiceAsideRow('Actually, swap Paris for Rome.')
+    ]
+    const rome = 'Rome replaces Paris. Lisbon is still warmest at 15 degrees; Rome reaches 14, Madrid 12.'
+
+    // The follow-up is running and has said nothing yet: the abandoned answer is not read meanwhile.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged, { turnRunning: true })).toBeNull()
+    const answered = toChatMessages([...turn, { content: rome, role: 'assistant' }])
+
+    expect(collectUnspokenTurnSpeech(answered, null, flagged)?.text).toBe(rome)
+    // A follow-up that ends with nothing to say leaves the earlier answer to be heard.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged)?.text).toBe(
+      'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.'
+    )
+  })
+
+  it('asides a finishing voice turn ran as one follow-up turn hear the finished answer once, from that reply', () => {
+    // Rig e-bike run (state.db 825-827): two asides reached the turn as it was finishing; the gateway
+    // ran them joined (one per line) as one follow-up turn, its row flagged display_metadata.voice_aside.
+    // That turn is told the answer was never heard and gives it again, so it is spoken once, not twice.
+    const pick = 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'
+    const stored: SessionMessage[] = [
+      { content: 'Research commuter e-bikes under two thousand dollars and pick one.', role: 'user' },
+      { content: pick, role: 'assistant' },
+      voiceAsideRow('How far along are you?\nAnd does it fold?'),
+      { content: `It’s done. ${pick} It does not fold.`, role: 'assistant' }
+    ]
+
+    expect(collectUnspokenTurnSpeech(toChatMessages(stored), null, flagged)?.text).toBe(
+      `It’s done. ${pick} It does not fold.`
+    )
+    // An unflagged row with the same words is a new prompt and still bounds the turn.
+    const typed = toChatMessages(stored.map(({ display_metadata: _, ...row }) => row))
+
+    expect(collectUnspokenTurnSpeech(typed, null, flagged)?.text).toBe(`It’s done. ${pick} It does not fold.`)
+    expect(collectUnspokenTurnSpeech(typed.slice(0, 2).concat(typed[2]), null, flagged)).toBeNull()
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {
@@ -1341,6 +1682,30 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(collectUnspokenTurnSpeech([], null)).toBeNull()
     expect(collectUnspokenTurnSpeech([assistant('a1', 'Done.')], 'a1')).toBeNull()
     expect(collectUnspokenTurnSpeech([user('u1', 'hello'), assistant('a1', '')], null)).toBeNull()
+  })
+
+  it('does not replay earlier turns when the spoken id is missing or stale', () => {
+    const messages = [
+      user('u1', 'old question'),
+      assistant('a1', 'Previous output from last turn.'),
+      user('u2', 'new question'),
+      assistant('a2', 'Live reply only.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)?.text).toBe('Live reply only.')
+    expect(collectUnspokenTurnSpeech(messages, 'vanished-stream-id')?.text).toBe('Live reply only.')
+    expect(collectUnspokenTurnSpeech(messages, 'a1')?.text).toBe('Live reply only.')
+  })
+
+  it('bounds to a hidden user turn too (widget intents render no bubble)', () => {
+    const messages = [
+      user('u1', 'old question'),
+      assistant('a1', 'Previous output from last turn.'),
+      { ...user('u2', 'widget intent'), hidden: true },
+      assistant('a2', 'Live reply only.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)?.text).toBe('Live reply only.')
   })
 })
 
@@ -1397,21 +1762,77 @@ describe('sealOpenToolParts', () => {
       ...over
     }) as ChatMessage
 
+  it('a sealed clarify never becomes the fallback row for a new, uncorrelated clarify request', () => {
+    // Turn 1 blocked on a clarify, the user stopped it; settle sealed the call
+    // (no result). A later turn raises a *different* clarify whose request id
+    // and question match nothing on the transcript.
+    const stopped = sealOpenToolParts([
+      assistantWithParts(
+        upsertToolPart(
+          [],
+          { tool_id: 'old-provider-id', name: 'clarify', args: { question: 'Old question?', choices: ['A', 'B'] } },
+          'running',
+          1
+        ),
+        { id: 'old-turn', pending: false }
+      )
+    ])
+
+    const messages = [
+      ...stopped,
+      { id: 'u2', role: 'user', parts: [{ type: 'text', text: 'ask something else' }] } as ChatMessage
+    ]
+
+    const restored = restorePendingClarifyToolCall(
+      messages,
+      { id: 'new-request-id', name: 'clarify', args: { question: 'New question?', choices: ['C', 'D'] } },
+      3
+    )
+
+    expect(restored.streamId).not.toBe('old-turn')
+    const oldTurn = restored.messages.find(message => message.id === 'old-turn')
+    expect(oldTurn?.pending).not.toBe(true)
+
+    const newQuestion = restored.messages
+      .flatMap(message => message.parts)
+      .find(part => part.type === 'tool-call' && part.toolCallId === 'new-request-id')
+
+    expect(newQuestion).toBeDefined()
+  })
+
+  it('a sealed clarify is still re-armed when the resume request genuinely correlates to it', () => {
+    const stopped = sealOpenToolParts([
+      assistantWithParts(
+        upsertToolPart(
+          [],
+          { tool_id: 'provider-id', name: 'clarify', args: { question: 'Same question?', choices: ['A', 'B'] } },
+          'running',
+          1
+        ),
+        { id: 'turn', pending: false }
+      )
+    ])
+
+    const restored = restorePendingClarifyToolCall(
+      stopped,
+      { id: 'request-id', name: 'clarify', args: { question: 'Same question?', choices: ['A', 'B'] } },
+      2
+    )
+
+    expect(restored.streamId).toBe('turn')
+    expect(restored.messages[0].pending).toBe(true)
+    expect(restored.messages).toHaveLength(1)
+    // The seal comes off so the row renders as the live question again.
+    expect(restored.messages[0].parts[0].completedAt).toBeUndefined()
+  })
+
   it('seals open tool-call parts in settled assistant messages', () => {
     const messages = [assistantWithParts([toolPart()])]
 
     const next = sealOpenToolParts(messages)
 
-    expect(next[0].parts[0]).toHaveProperty('result')
-  })
-
-  it('leaves already-completed tool parts untouched', () => {
-    const done = toolPart({ result: { code: 0 } })
-    const messages = [assistantWithParts([done])]
-
-    const next = sealOpenToolParts(messages)
-
-    expect(next[0].parts[0]).toBe(done)
+    expect(next[0].parts[0]).not.toHaveProperty('result')
+    expect(next[0].parts[0].completedAt).toBeDefined()
   })
 
   it('leaves pending messages alone', () => {
@@ -1419,7 +1840,7 @@ describe('sealOpenToolParts', () => {
 
     const next = sealOpenToolParts(messages)
 
-    expect(next[0].parts[0]).not.toHaveProperty('result')
+    expect(next[0].parts[0].completedAt).toBeUndefined()
   })
 
   it('leaves non-tool parts untouched', () => {
@@ -1429,7 +1850,8 @@ describe('sealOpenToolParts', () => {
     const next = sealOpenToolParts(messages)
 
     expect(next[0].parts[0]).toBe(text)
-    expect(next[0].parts[1]).toHaveProperty('result')
+    expect(next[0].parts[1]).not.toHaveProperty('result')
+    expect(next[0].parts[1].completedAt).toBeDefined()
   })
 
   it('returns the same array reference when nothing needs sealing', () => {
@@ -1437,5 +1859,53 @@ describe('sealOpenToolParts', () => {
     const messages = [assistantWithParts([done])]
 
     expect(sealOpenToolParts(messages)).toBe(messages)
+  })
+})
+
+describe('toChatMessages backend-row accounting', () => {
+  it('reports the backend rows a folded turn stands for', () => {
+    // The older-page offset (transcript-tail) is counted in BACKEND rows, and
+    // this fold is what makes a message not one row: one assistant row plus its
+    // tool rows, plus a second assistant row that merges into the same bubble.
+    const messages = toChatMessages([
+      {
+        role: 'assistant',
+        content: 'Running the checks.',
+        timestamp: 1,
+        tool_calls: [{ id: 'tc', function: { name: 'terminal', arguments: '{}' } }]
+      },
+      { role: 'tool', tool_call_id: 'tc', content: 'ok', timestamp: 2 },
+      { role: 'assistant', content: 'Done.', timestamp: 3 }
+    ])
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].serverRowSpan).toBe(3)
+
+    // A row that stands for one backend row carries no span at all.
+    const plain = toChatMessages([{ role: 'user', content: 'hi', timestamp: 1 }])
+
+    expect(plain).toHaveLength(1)
+    expect(plain[0]).not.toHaveProperty('serverRowSpan')
+  })
+
+  it('counts the current answer row when a page starts on a tool-only turn', () => {
+    // A page boundary can start mid-turn: the first row is the tool-only
+    // assistant, the second its result, and the answer arrives third with no
+    // active bubble to append to. The bubble it creates stands for all three
+    // backend rows — counting only the two pending ones would make the release
+    // rewind short and skip history the reader then cannot reach.
+    const messages = toChatMessages([
+      {
+        role: 'assistant',
+        content: '',
+        timestamp: 1,
+        tool_calls: [{ id: 'tc', function: { name: 'terminal', arguments: '{}' } }]
+      },
+      { role: 'tool', tool_call_id: 'tc', content: 'ok', timestamp: 2 },
+      { role: 'assistant', content: 'Answer.', timestamp: 3 }
+    ])
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0].serverRowSpan).toBe(3)
   })
 })

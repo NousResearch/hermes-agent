@@ -5,7 +5,9 @@ import coldStart from './cold-start.mjs'
 import firstToken from './first-token.mjs'
 import idleCost from './idle-cost.mjs'
 import keystroke from './keystroke.mjs'
+import liveWindow from './live-window.mjs'
 import multitab from './multitab.mjs'
+import navSurfaces from './nav-surfaces.mjs'
 import profileSwitch from './profile-switch.mjs'
 import renderChurn from './render-churn.mjs'
 import rightPane from './right-pane.mjs'
@@ -22,6 +24,8 @@ export const SCENARIOS = {
   [keystroke.name]: keystroke,
   [transcript.name]: transcript,
   [multitab.name]: multitab,
+  [navSurfaces.name]: navSurfaces,
+  [liveWindow.name]: liveWindow,
   [renderChurn.name]: renderChurn,
   [rightPane.name]: rightPane,
   [idleCost.name]: idleCost,

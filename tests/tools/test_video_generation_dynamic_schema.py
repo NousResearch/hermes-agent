@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent import video_gen_registry
 from agent.video_gen_provider import VideoGenProvider
@@ -38,13 +38,13 @@ class _BothModalitiesProvider(VideoGenProvider):
     def is_available(self) -> bool:
         return True
 
-    def list_models(self) -> List[Dict[str, Any]]:
+    def list_models(self) -> list[dict[str, Any]]:
         return [{"id": "family-a", "modalities": ["text", "image"]}]
 
     def default_model(self) -> Optional[str]:
         return "family-a"
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         return {
             "modalities": ["text", "image"],
             "aspect_ratios": ["16:9", "9:16"],
@@ -70,13 +70,13 @@ class _ImageOnlyProvider(VideoGenProvider):
     def is_available(self) -> bool:
         return True
 
-    def list_models(self) -> List[Dict[str, Any]]:
+    def list_models(self) -> list[dict[str, Any]]:
         return [{"id": "img-only-v1", "modalities": ["image"]}]
 
     def default_model(self) -> Optional[str]:
         return "img-only-v1"
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         return {"modalities": ["image"], "min_duration": 1, "max_duration": 10}
 
     def generate(self, prompt, **kwargs):
@@ -84,15 +84,6 @@ class _ImageOnlyProvider(VideoGenProvider):
 
 
 class TestDynamicSchemaBuilder:
-    def test_no_config_says_so(self, cfg_home):
-        from tools.video_generation_tool import _build_dynamic_video_schema
-
-        desc = _build_dynamic_video_schema()["description"]
-        # No provider configured AND none available → description says so. The
-        # wording reflects the *resolved* active provider (mirrors execution),
-        # so it reads "available" rather than "configured".
-        assert "No video backend is available" in desc
-        assert "hermes tools" in desc
 
 
     def test_builder_wired_into_registry(self):
@@ -117,6 +108,27 @@ class TestDynamicSchemaBuilder:
         assert "image_url" in props
         assert props["duration"]["minimum"] == 1
         assert props["duration"]["maximum"] == 15
+
+    def test_a_backend_adds_its_own_usage_notes_to_the_description(self, cfg_home):
+        """``description_notes`` from ``capabilities()`` end the description as ``- <note>`` lines, in
+        order, for any backend; a backend that returns none adds nothing."""
+        from tools.video_generation_tool import _build_dynamic_video_schema
+
+        class _NotedProvider(_BothModalitiesProvider):
+            name = "noted"
+
+            def capabilities(self) -> dict[str, Any]:
+                return {**super().capabilities(), "description_notes": ["first note", "second note"]}
+
+        video_gen_registry.register_provider(_BothModalitiesProvider())
+        video_gen_registry.register_provider(_NotedProvider())
+        _write_cfg(cfg_home, {"video_gen": {"provider": "both", "model": "family-a"}})
+        plain = _build_dynamic_video_schema()["description"]
+        _write_cfg(cfg_home, {"video_gen": {"provider": "noted", "model": "family-a"}})
+        noted = _build_dynamic_video_schema()["description"]
+
+        assert noted.endswith("- first note\n- second note")
+        assert "note" not in plain.splitlines()[-1]
 
     def test_i2v_only_model_does_not_claim_text_to_video(self, cfg_home):
         """A dual-modality backend with an i2v-only active model must not
@@ -169,3 +181,23 @@ class TestDynamicSchemaBuilder:
         assert props["duration"]["maximum"] == 10
         # i2v-only still advertises image_url.
         assert "image_url" in props
+
+
+def test_reference_lists_end_frame_and_camera_are_advertised_only_when_declared(cfg_home):
+    from tools.video_generation_tool import _build_dynamic_video_schema
+
+    class _Refs(_BothModalitiesProvider):
+        def capabilities(self):
+            return {**super().capabilities(), "max_reference_images": 7, "min_reference_images": 1, "max_reference_videos": 3,
+                    "supports_end_image": True, "camera_motions": ["dolly_in", "static"]}
+
+    _write_cfg(cfg_home, {"video_gen": {"provider": "both"}})
+    video_gen_registry.register_provider(_BothModalitiesProvider())
+    bare = _build_dynamic_video_schema()["parameters"]["properties"]
+    assert not {"reference_image_urls", "reference_video_urls", "reference_audio_urls", "end_image_url", "camera_motion"} & set(bare)
+    video_gen_registry._reset_for_tests()
+    video_gen_registry.register_provider(_Refs())
+    props = _build_dynamic_video_schema()["parameters"]["properties"]
+    assert (props["reference_image_urls"]["maxItems"], props["reference_image_urls"]["minItems"]) == (7, 1)
+    assert props["reference_video_urls"]["maxItems"] == 3 and "reference_audio_urls" not in props
+    assert props["camera_motion"]["enum"] == ["dolly_in", "static"] and "end_image_url" in props

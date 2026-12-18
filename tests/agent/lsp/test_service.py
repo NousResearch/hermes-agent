@@ -1,10 +1,4 @@
-"""Tests for the synchronous LSPService wrapper.
-
-Drives the service through ``snapshot_baseline`` →
-``get_diagnostics_sync`` against the mock LSP server, exercising the
-delta filter that ``tools/file_operations._check_lint_delta`` relies
-on.
-"""
+"""LSPService driven through ``start_edit_check`` (the write path's entry) against the mock LSP server."""
 from __future__ import annotations
 
 import asyncio
@@ -21,9 +15,18 @@ from agent.lsp.servers import (
     ServerDef,
     SpawnSpec,
 )
+from tests.waiting import wait_until
 
 
 MOCK_SERVER = str(Path(__file__).parent / "_mock_lsp_server.py")
+
+
+def check_edit(svc: LSPService, path, *, pre_text=None, post_text=None, timeout: float = 30.0):
+    """Run one ``start_edit_check`` to completion: its CheckResult, or None when no server checks ``path``.
+    ``post_text`` defaults to the file's content (the edit already landed on disk)."""
+    post = Path(path).read_text(encoding="utf-8") if post_text is None else post_text
+    future = svc.start_edit_check(str(path), pre_text=pre_text, post_text=post)
+    return None if future is None else future.result(timeout=timeout)
 
 
 def _install_mock_server(
@@ -84,12 +87,70 @@ def mock_pyright(monkeypatch, tmp_path):
         pass
 
 
+@pytest.fixture
+def mock_pyright_silent(monkeypatch, tmp_path):
+    """Install the silent mock as ``pyright`` (never pushes diagnostics).
+
+    The silent server accepts the open but never publishes diagnostics
+    for the pre-edit content and rejects the pull channel, so the
+    baseline snapshot has to wait out its full budget — exactly the
+    slow-server shape from the wait_timeout report.
+    """
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".git").mkdir()
+    (repo / "pyproject.toml").write_text("")
+    monkeypatch.chdir(str(repo))
+    gen = _install_mock_server(monkeypatch, "silent", "pyright")
+    next(gen)
+    yield repo
+    try:
+        next(gen)
+    except StopIteration:
+        pass
 
 
+def test_edit_check_honors_wait_timeout(mock_pyright_silent, monkeypatch):
+    """The verdict wait uses ``lsp.wait_timeout``, not the client's 5s fallback: the silent mock never
+    answers, so the check reports no verdict after exactly that budget."""
+    repo = mock_pyright_silent
+    f = repo / "x.py"
+    f.write_text("print('hi')\n")
+
+    # Read off the call, not inferred from wall time: spawn and initialize sit inside the check too.
+    from agent.lsp.client import LSPClient
+    budgets = []
+    real_wait = LSPClient.wait_for_diagnostics
+
+    async def recording_wait(self, path, version, *, mode="document", timeout=None):
+        budgets.append(timeout)
+        return await real_wait(self, path, version, mode=mode, timeout=timeout)
+
+    monkeypatch.setattr(LSPClient, "wait_for_diagnostics", recording_wait)
+
+    svc = LSPService(
+        enabled=True,
+        wait_mode="document",
+        wait_timeout=2.0,
+        install_strategy="manual",
+    )
+    try:
+        start = time.monotonic()
+        result = check_edit(svc, f)
+        elapsed = time.monotonic() - start
+
+        assert elapsed >= 1.5, f"check returned before the wait budget: {elapsed:.2f}s"
+        assert budgets and all(b == pytest.approx(2.0) for b in budgets), (
+            f"check must wait with wait_timeout=2.0, not the 5s fallback: {budgets}"
+        )
+        assert svc.get_status()["broken"] == []
+        assert result is not None and result.diagnostics is None  # no verdict, never stale data
+    finally:
+        svc.shutdown()
 
 
 def test_service_e2e_delta_filter(mock_pyright):
-    """End-to-end: snapshot baseline → wait → delta returned."""
+    """An error already present before the edit is not reported as introduced by it."""
     repo = mock_pyright
     f = repo / "x.py"
     f.write_text("print('hi')\n")
@@ -101,12 +162,10 @@ def test_service_e2e_delta_filter(mock_pyright):
         install_strategy="manual",
     )
     try:
-        assert svc.enabled_for(str(f))
-        # Baseline first — server pushes 1 error.
-        svc.snapshot_baseline(str(f))
-        # Re-poll: same error is in baseline, so delta is empty.
-        new_diags = svc.get_diagnostics_sync(str(f))
-        assert new_diags == []
+        assert svc.resolve_server(str(f)).runnable
+        # The mock reports one error for any content, so the pre-edit verdict holds the same error.
+        result = check_edit(svc, f, pre_text="print('hi')\n")
+        assert result.diagnostics == []
     finally:
         svc.shutdown()
 
@@ -159,39 +218,6 @@ def test_service_replaces_client_after_reader_failure(
             pass
 
 
-def test_service_e2e_delta_filter_with_line_shift(mock_pyright):
-    """End-to-end: an edit that shifts the diagnostic's line still
-    filters correctly when ``line_shift`` is supplied.
-
-    The mock LSP server emits a fixed error at line 0; for this test
-    we don't need to actually shift the server's output — we just
-    need to prove that supplying a line_shift through the API works
-    and doesn't break the existing delta path.  The unit tests in
-    test_delta_key.py cover the shift semantics in detail.
-    """
-    repo = mock_pyright
-    f = repo / "x.py"
-    f.write_text("print('hi')\n")
-
-    svc = LSPService(
-        enabled=True,
-        wait_mode="document",
-        wait_timeout=3.0,
-        install_strategy="manual",
-    )
-    try:
-        svc.snapshot_baseline(str(f))
-        # Identity shift — should behave exactly like no shift.
-        new_diags = svc.get_diagnostics_sync(str(f), line_shift=lambda L: L)
-        assert new_diags == []
-    finally:
-        svc.shutdown()
-
-
-
-
-
-
 def test_reused_client_refreshes_last_used_and_survives_reap(mock_pyright):
     """A client re-acquired from the cache must have its ``_last_used``
     timestamp refreshed so a subsequent sweep does NOT evict it.
@@ -211,13 +237,13 @@ def test_reused_client_refreshes_last_used_and_survives_reap(mock_pyright):
         idle_timeout=60.0,  # sweeps manually below; loop never fires
     )
     try:
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         key = next(iter(svc._clients))
         first_used = svc._last_used[key]
 
         # Age the timestamp past the cutoff, then re-acquire the client.
         svc._last_used[key] = first_used - 120.0
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         assert svc._last_used[key] > first_used - 120.0, (
             "re-acquiring a cached client must refresh _last_used"
         )
@@ -258,13 +284,11 @@ def test_reaper_survives_sweep_error(mock_pyright):
 
         svc._reap_idle_once = _flaky_reap  # type: ignore[method-assign]
 
-        svc.get_diagnostics_sync(str(f))
+        check_edit(svc, f)
         assert svc.get_status()["clients"]
 
         # First sweep raises; later sweeps must still reap the client.
-        deadline = time.monotonic() + 3.0
-        while svc.get_status()["clients"] and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until(lambda: not svc.get_status()["clients"], timeout=5.0, what="idle client reaped")
 
         assert calls["n"] >= 2, "reaper loop died after the failing sweep"
         assert svc.get_status()["clients"] == []
@@ -272,11 +296,3 @@ def test_reaper_survives_sweep_error(mock_pyright):
         assert not svc._idle_reaper_task.done()
     finally:
         svc.shutdown()
-
-
-
-
-
-
-
-

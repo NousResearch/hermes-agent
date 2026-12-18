@@ -9,21 +9,42 @@
  * The two are persisted independently. Shift+X toggles light/dark.
  */
 
+import { ensureContrast, mix, parseColor } from '@hermes/shared/color'
 import { useStore } from '@nanostores/react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
 import { $registryVersion } from '@/contrib/registry'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
+import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
+import { $portalShell, usePortalShell } from '@/store/shell-variant'
 import { setAppearance } from '@/store/translucency'
 
 import { $accentOverride } from './accent-override'
-import { $backendThemes, $pendingSkinApply } from './backend-sync'
-import { ensureContrast, harmonize, hexToRgb, mix, readableOn } from './color'
-import { BUILTIN_THEME_LIST, DEFAULT_SKIN_NAME, DEFAULT_TYPOGRAPHY, nousTheme } from './presets'
+import {
+  $backendCustomCSS,
+  $backendProfileSkins,
+  $backendThemes,
+  $pendingSkinApply,
+  localDisplaySkinProfile
+} from './backend-sync'
+import { writeBootPalette } from './boot-palette'
+import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
+import { harmonize, normalizeHex, readableInk } from './color'
+import {
+  BUILTIN_THEME_LIST,
+  DEFAULT_TYPOGRAPHY,
+  defaultSkinName,
+  nousTheme,
+  PORTAL_SKIN_NAME,
+  RETIRED_SKINS,
+  skinInShell
+} from './presets'
+import { $pendingModeApply } from './request'
 import { retintTheme } from './retint'
-import type { DesktopTheme, DesktopThemeColors } from './types'
+import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
 import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
 
 // Legacy global skin (pre per-profile themes). Still the inheritance fallback
@@ -38,9 +59,6 @@ const PROFILE_MODES_KEY = 'hermes-desktop-profile-modes-v1'
 // Last active profile, recorded so the boot-time paint can pick that profile's
 // theme before the gateway reports which profile actually launched.
 const LAST_PROFILE_KEY = 'hermes-desktop-active-profile-v1'
-// Skins that no longer exist. A profile still pointing at one falls back to
-// DEFAULT_SKIN_NAME rather than painting a name nothing resolves.
-const RETIRED_SKINS = new Set(['nous-light', 'default', 'gold'])
 
 export type ThemeMode = 'light' | 'dark' | 'system'
 
@@ -49,8 +67,10 @@ const INJECTED_FONT_URLS = new Set<string>()
 const resolveMode = (mode: ThemeMode, systemDark = matchesQuery('(prefers-color-scheme: dark)')): 'light' | 'dark' =>
   mode === 'system' ? (systemDark ? 'dark' : 'light') : mode
 
-const normalizeSkin = (name: string | null): string =>
-  name && resolveTheme(name) && !RETIRED_SKINS.has(name) ? name : DEFAULT_SKIN_NAME
+const normalizeSkin = (name: string | null, portalShell = $portalShell.get()): string =>
+  name && resolveTheme(name) && !RETIRED_SKINS.has(name) && skinInShell(name, portalShell)
+    ? name
+    : defaultSkinName(portalShell)
 
 /**
  * A stored mode, or `system` when there isn't one.
@@ -68,31 +88,86 @@ const normalizeMode = (value: string | null): ThemeMode =>
 // it *is* the legacy global slot, so it reads/writes the global directly. Named
 // profiles get their own entry and fall back to that global until assigned, so
 // unassigned profiles and pre-per-profile installs stay on the global value.
-const profilePref = <T extends string>(record: string, legacy: string, normalize: (v: string | null) => T) => ({
-  resolve: (profile: string): T => normalize(storedStringRecord(record)[profile] ?? storedString(legacy)),
-  assign: (profile: string, value: T): void => {
-    if (profile === 'default') {
-      persistString(legacy, value)
-    } else {
-      persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+// Named assigns also mirror into the global slot so a Bot Mode gateway hop onto
+// a never-themed bot inherits the look the user just picked (#101216).
+// Persists from stored (write-on-read). Idempotent. No-op when records disagree.
+const promoteUnanimousLegacy = (record: string, legacy: string): void => {
+  if (storedString(legacy) != null) {
+    return
+  }
+
+  const values = Object.values(storedStringRecord(record)).filter(Boolean)
+
+  if (values.length === 0) {
+    return
+  }
+
+  const unique = [...new Set(values)]
+
+  if (unique.length === 1) {
+    persistString(legacy, unique[0])
+  }
+}
+
+const profilePref = <T extends string>(record: string, legacy: string, normalize: (v: string | null) => T) => {
+  const stored = (profile: string): string | null => {
+    promoteUnanimousLegacy(record, legacy)
+
+    return storedStringRecord(record)[profile] ?? storedString(legacy)
+  }
+
+  return {
+    /** The pick as written, un-normalized. */
+    stored,
+    resolve: (profile: string): T => normalize(stored(profile)),
+    assign: (profile: string, value: T): void => {
+      if (profile === 'default') {
+        persistString(legacy, value)
+      } else {
+        persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+        persistString(legacy, value)
+      }
     }
   }
-})
+}
 
 export const skinPref = profilePref(PROFILE_SKINS_KEY, SKIN_KEY, normalizeSkin)
 export const modePref = profilePref(PROFILE_MODES_KEY, MODE_KEY, normalizeMode)
 
+// The bridge's local skin is only a fallback for the profile this window booted
+// into. A desktop-side pick remains the source of truth, and switching to a
+// different profile cannot borrow a skin from this machine's initial profile.
+const readBootProfileKey = () => normalizeProfileKey(storedString(LAST_PROFILE_KEY))
+const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDisplaySkinProfile ?? readBootProfileKey())
+
+// Provider state keeps the raw pick so a name nothing resolves YET (a backend
+// skin the gateway hasn't seeded on this launch) isn't flattened to the default
+// for the rest of the session — it paints as soon as the registry can resolve it.
+// Null is "no pick": normalizeSkin resolves it to the shell's default at paint
+// time, so it follows a live shell flip.
+// Precedence: saved Desktop appearance > non-default backend skin configured
+// for this profile. Electron's boot-time local skin enters that map for the boot
+// profile at import (backend-sync), so it paints before the gateway connects and
+// goes once the gateway reports that profile on the stock skin. Only the saved
+// pick is provider state; the fallback is read live, so a profile without a
+// pick follows its backend skin when that changes after a switch.
+const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
+  backendSkins[profile] ?? null
+
+const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
+
+/** The live profile's committed theme: what the ThemeProvider paints without a preview. */
+export const committedTheme = (): DesktopTheme =>
+  resolveTheme(normalizeSkin(storedSkin(normalizeProfileKey($activeGatewayProfile.get())))) ?? nousTheme
+
 /** Everything a peer window could change that this one has to repaint for. */
 const APPEARANCE_KEYS = new Set([SKIN_KEY, PROFILE_SKINS_KEY, MODE_KEY, PROFILE_MODES_KEY])
 
-// Last active profile — lets the boot paint pick its appearance before the
-// gateway reports which profile actually launched.
-const readBootProfileKey = () => normalizeProfileKey(storedString(LAST_PROFILE_KEY))
 const rememberActiveProfileKey = (profile: string) => persistString(LAST_PROFILE_KEY, profile)
 
 // ─── Color math (for synthesised light variants of dark-only skins) ────────
-// hexToRgb / mix / readableOn live in ./color so the VS Code converter shares
-// the exact same math.
+// mix / ensureContrast live in @hermes/shared/color (shared with the TUI);
+// readableInk in ./color pins the desktop's near-black ink.
 
 function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
   const accent = seed.colors.ring || seed.colors.primary
@@ -111,7 +186,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
     popover: '#ffffff',
     popoverForeground: '#161616',
     primary: accent,
-    primaryForeground: readableOn(accent),
+    primaryForeground: readableInk(accent),
     secondary: soft,
     secondaryForeground: mix('#2a2a2a', accent, 0.34),
     accent: soft,
@@ -120,7 +195,7 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
     input: mix('#e2e2e6', accent, 0.18),
     ring: accent,
     midground,
-    midgroundForeground: readableOn(midground),
+    midgroundForeground: readableInk(midground),
     destructive: '#b94a3a',
     destructiveForeground: '#ffffff',
     sidebarBackground: mix('#fafafa', accent, 0.05),
@@ -132,8 +207,10 @@ function synthLightColors(seed: DesktopTheme): DesktopThemeColors {
 
 /** Returns the seed palette for a given skin + mode (no overrides applied). */
 export function getBaseColors(skinName: string, mode: 'light' | 'dark'): DesktopThemeColors {
-  const seed = resolveTheme(skinName) ?? nousTheme
+  return paletteFor(resolveTheme(skinName) ?? nousTheme, mode)
+}
 
+function paletteFor(seed: DesktopTheme, mode: 'light' | 'dark'): DesktopThemeColors {
   if (mode === 'dark') {
     return seed.darkColors ?? seed.colors
   }
@@ -141,15 +218,54 @@ export function getBaseColors(skinName: string, mode: 'light' | 'dark'): Desktop
   return seed.darkColors ? seed.colors : synthLightColors(seed)
 }
 
-function deriveTheme(skinName: string, mode: 'light' | 'dark'): DesktopTheme {
-  const seed = resolveTheme(skinName) ?? nousTheme
+// A backend skin named `default`/`mono`/… keeps the desktop's own palette
+// (never shadowed — see ingestBackendSkin), but its customCSS is carried
+// separately in $backendCustomCSS. The seed's own customCSS (non-built-in
+// backend skins) wins when both exist.
+const customCSSOf = (seed: DesktopTheme): string | undefined => seed.customCSS ?? $backendCustomCSS.get()[seed.name]
 
+function deriveFrom(seed: DesktopTheme, mode: 'light' | 'dark'): DesktopTheme {
   return {
     ...seed,
-    name: `${skinName}-${mode}`,
+    name: `${seed.name}-${mode}`,
     label: `${seed.label} ${mode === 'light' ? 'Light' : 'Dark'}`,
     description: `${seed.label} ${mode} palette`,
-    colors: getBaseColors(skinName, mode)
+    colors: paletteFor(seed, mode),
+    customCSS: customCSSOf(seed)
+  }
+}
+
+const deriveTheme = (skinName: string, mode: 'light' | 'dark'): DesktopTheme =>
+  deriveFrom({ ...(resolveTheme(skinName) ?? nousTheme), name: skinName }, mode)
+
+/** The theme a saved accent was retinted from; any other theme is its own base. */
+export const accentBase = (theme: DesktopTheme): DesktopTheme =>
+  (theme.accentOf && resolveTheme(theme.accentOf)) || theme
+
+/**
+ * `theme` with only its accent moved to `accent`, both modes painted exactly as the live accent preview
+ * paints them. Every other colour and the CSS stay the base's. One `<base>-accent-<hex>` copy per base and
+ * colour: user themes are shared by every profile, so a copy per base alone let one profile's accent
+ * overwrite another's. The base's own accent returns the base itself.
+ */
+export function accentedTheme(theme: DesktopTheme, accent: string): DesktopTheme {
+  const base = accentBase(theme)
+  const hex = normalizeHex(accent)
+
+  if (!hex || hex === normalizeHex(base.colors.primary)) {
+    return base
+  }
+
+  const tint = (mode: 'light' | 'dark') => retintTheme({ ...base, colors: paletteFor(base, mode) }, hex).colors
+
+  return {
+    ...base,
+    name: `${base.name}-accent-${hex.slice(1)}`,
+    label: `${base.label} · ${hex}`,
+    accentOf: base.name,
+    colors: tint('light'),
+    darkColors: tint('dark'),
+    customCSS: customCSSOf(base)
   }
 }
 
@@ -159,7 +275,7 @@ function deriveTheme(skinName: string, mode: 'light' | 'dark'): DesktopTheme {
  * the actual background luminance.
  */
 function renderedModeFor(colors: DesktopThemeColors, mode: 'light' | 'dark'): 'light' | 'dark' {
-  const rgb = hexToRgb(colors.background)
+  const rgb = parseColor(colors.background)
 
   if (!rgb) {
     return mode
@@ -194,7 +310,54 @@ const mixesFor = (isDark: boolean): Record<string, string> => ({
   '--theme-mix-bubble': isDark ? '46%' : '0%'
 })
 
-function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
+const TYPOGRAPHY_KNOB_VARS = {
+  baseSize: '--dt-base-size',
+  lineHeight: '--dt-line-height',
+  letterSpacing: '--dt-letter-spacing'
+} as const
+
+/** The person's own face on a variable of its own, unset while they use the theme's. `--dt-font-sans`
+ *  already leads with it; a shell that names its own faces ahead of the theme's (the redesign's
+ *  Mona Sans and Oswald, tokens/type.css) reads this one so the choice leads those too. */
+function applyChosenFont(root: HTMLElement, chatFontFamily: string) {
+  const chosen = chosenChatFontFamily(chatFontFamily)
+
+  if (chosen) {
+    root.style.setProperty('--dt-font-chosen', chosen)
+  } else {
+    root.style.removeProperty('--dt-font-chosen')
+  }
+}
+
+// Optional typography knobs. They are the ONLY vars applyTheme may paint
+// inline conditionally: styles.css declares the same fallbacks on :root, so
+// a theme that stops providing one must drop the inline value — otherwise
+// the previous skin's size/leading/tracking sticks across a switch (#41766).
+function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypography>) {
+  for (const [key, cssVar] of Object.entries(TYPOGRAPHY_KNOB_VARS) as [keyof typeof TYPOGRAPHY_KNOB_VARS, string][]) {
+    const value = typo[key]
+
+    if (value) {
+      root.style.setProperty(cssVar, value)
+    } else {
+      root.style.removeProperty(cssVar)
+    }
+  }
+}
+
+/** A live Light/Dark switch swaps every colour token at once; a control whose `color` eases (hover
+ *  returns, chrome buttons) would spend its transition passing through the new background, so its
+ *  label reads blank for a frame. Transitions stand down until the new mode has painted. */
+function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 'light') {
+  if (!root.dataset.hermesMode || root.dataset.hermesMode === rendered) {
+    return
+  }
+
+  root.dataset.themeSwitching = ''
+  requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
+}
+
+function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
   }
@@ -206,10 +369,24 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
   const isDark = rendered === 'dark'
   const midground = c.midground ?? c.ring
   const skinName = theme.name.endsWith(`-${mode}`) ? theme.name.slice(0, -mode.length - 1) : theme.name
+  // The Portal palette is the only skin that owns the redesign's Figma token layer. Every other skin
+  // — a VS Code Marketplace theme, a local YAML skin, a plugin theme, another built-in — paints the
+  // shell out of its own seeds. The attribute is the CSS switch (tokens/color.css,
+  // portal-artwork.css) and is absent for the default Portal skin, so its dark and light modes stay
+  // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
+  const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
 
+  holdTransitionsThroughModeSwitch(root, rendered)
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
+
+  if (customSkin) {
+    root.dataset.customSkin = ''
+  } else {
+    delete root.dataset.customSkin
+  }
+
   root.classList.toggle('dark', isDark)
 
   // Translucency is tuned per appearance, and "appearance" means the palette
@@ -242,7 +419,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
     '--dt-input': c.input,
     '--dt-ring': c.ring,
     '--dt-muted': c.muted,
-    '--dt-midground-foreground': c.midgroundForeground ?? readableOn(midground),
+    '--dt-midground-foreground': c.midgroundForeground ?? readableInk(midground),
     // A LOUD fill of the brand colour, for the rare surface that has to read as
     // the app speaking rather than as chrome. `primary` alone can't do that job:
     // a pale accent (imported VS Code themes love a pastel pink) is a perfectly
@@ -263,7 +440,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
     // `harmonize`); a blue one turns the sidebar's finished dots teal rather
     // than leaving eight emerald spots fighting the theme.
     '--ui-success': harmonize('#10b981', midground, 0.25),
-    '--dt-font-sans': typo.fontSans,
+    '--dt-font-sans': resolveChatFontFamily(chatFontFamily, typo.fontSans),
     '--dt-font-mono': typo.fontMono,
     '--noise-opacity-mul': isDark ? 'calc(0.04 / 0.21)' : 'calc(0.34 / 0.21)'
   }
@@ -271,6 +448,9 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
   for (const [k, v] of Object.entries({ ...seeds, ...mixesFor(isDark), ...palette })) {
     root.style.setProperty(k, v)
   }
+
+  applyChosenFont(root, chatFontFamily)
+  applyTypographyKnobs(root, typo)
 
   const chromeBg = chromeBackground(c.background, isDark)
 
@@ -290,6 +470,13 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
     // falls back to prefers-color-scheme.
   }
 
+  writeBootPalette({
+    background: chromeBg,
+    foreground: c.foreground,
+    accent: midground,
+    accentForeground: palette['--dt-midground-foreground']
+  })
+
   if (typo.fontUrl && !INJECTED_FONT_URLS.has(typo.fontUrl)) {
     const link = document.createElement('link')
     link.rel = 'stylesheet'
@@ -297,6 +484,28 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark') {
     link.dataset.hermesThemeFont = 'true'
     document.head.appendChild(link)
     INJECTED_FONT_URLS.add(typo.fontUrl)
+  }
+
+  // Inject / clear customCSS from the skin (mirrors web/src/themes/context.tsx).
+  // A theme carries the optional customCSS field; we inject/remove a single
+  // <style> tag to keep the DOM clean and avoid stale rules on switch.
+  const cssId = 'hermes-desktop-custom-css'
+  let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
+  const customCSS = theme.customCSS?.trim()
+
+  if (!customCSS) {
+    if (cssEl) {
+      cssEl.remove()
+    }
+  } else {
+    if (!cssEl) {
+      cssEl = document.createElement('style')
+      cssEl.id = cssId
+      cssEl.dataset.hermesSkinCSS = 'true'
+      document.head.appendChild(cssEl)
+    }
+
+    cssEl.textContent = customCSS
   }
 }
 
@@ -311,19 +520,21 @@ const syncNativeTheme = (pref: ThemeMode, rendered: 'light' | 'dark') =>
 // active profile's appearance so a non-default profile relaunch paints its own
 // skin + light/dark mode.
 if (typeof window !== 'undefined') {
-  const profile = readBootProfileKey()
+  const profile = BOOT_PROFILE_KEY
   const pref = modePref.resolve(profile)
   const resolved = resolveMode(pref)
-  const theme = deriveTheme(skinPref.resolve(profile), resolved)
+  const theme = deriveTheme(normalizeSkin(storedSkin(profile)), resolved)
   applyTheme(theme, resolved)
   syncNativeTheme(pref, renderedModeFor(theme.colors, resolved))
 }
 
 // ─── Context ────────────────────────────────────────────────────────────────
 
-interface ThemeContextValue {
+export interface ThemeContextValue {
   theme: DesktopTheme
   themeName: string
+  /** What an unchosen skin resolves to in this shell (see defaultSkinName). */
+  defaultThemeName: string
   mode: ThemeMode
   /** The light/dark switch the user picked. */
   resolvedMode: 'light' | 'dark'
@@ -346,11 +557,14 @@ interface ThemeContextValue {
   clearThemePreview: () => void
 }
 
-const SKIN_LIST = BUILTIN_THEME_LIST.map(({ name, label, description }) => ({ name, label, description }))
+const SKIN_LIST = BUILTIN_THEME_LIST.filter(({ name }) => skinInShell(name, false)).map(
+  ({ name, label, description }) => ({ name, label, description })
+)
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme: nousTheme,
-  themeName: DEFAULT_SKIN_NAME,
+  themeName: defaultSkinName(false),
+  defaultThemeName: defaultSkinName(false),
   mode: 'light',
   resolvedMode: 'light',
   renderedMode: 'light',
@@ -365,40 +579,50 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // Skin + mode are assigned per profile; the active profile drives which
   // appearance shows. Single-profile users only ever see "default", so their
   // behavior is unchanged.
-  const profileKey = normalizeProfileKey(useStore($activeGatewayProfile))
+  const activeGatewayProfile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
+  // Before a gateway descriptor exists, the bridge is the only authoritative
+  // profile for this window. Once one arrives, follow the live route as usual.
+  const profileKey = normalizeProfileKey(connection?.profile ?? (connection ? activeGatewayProfile : BOOT_PROFILE_KEY))
 
   // Built-ins + user-installed + registry-contributed themes. Reactive so an
   // import or a plugin registration shows up live in the palette, settings
   // grid, and `/skin` without a reload.
   const userThemes = useStore($userThemes)
   const backendThemes = useStore($backendThemes)
+  const backendProfileSkins = useStore($backendProfileSkins)
+  const backendCustomCSS = useStore($backendCustomCSS)
   const registryVersion = useStore($registryVersion)
+
+  const portalShell = usePortalShell()
 
   const availableThemes = useMemo(
     () =>
-      listAllThemes().map(({ name, label, description }) => ({
-        name,
-        label,
-        description
-      })),
+      listAllThemes()
+        .filter(({ name }) => skinInShell(name, portalShell))
+        .map(({ name, label, description }) => ({
+          name,
+          label,
+          description
+        })),
     // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [userThemes, backendThemes, registryVersion]
+    [portalShell, userThemes, backendThemes, registryVersion]
   )
 
-  const [themeName, setThemeNameState] = useState(() =>
-    typeof window === 'undefined' ? DEFAULT_SKIN_NAME : skinPref.resolve(readBootProfileKey())
+  const [themeName, setThemeNameState] = useState<null | string>(() =>
+    typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)
   )
 
   const [mode, setModeState] = useState<ThemeMode>(() =>
-    typeof window === 'undefined' ? 'system' : modePref.resolve(readBootProfileKey())
+    typeof window === 'undefined' ? 'system' : modePref.resolve(BOOT_PROFILE_KEY)
   )
 
   // Follow profile switches: paint the profile's assigned skin + mode and
   // remember it for the next boot's first paint.
   useEffect(() => {
     rememberActiveProfileKey(profileKey)
-    setThemeNameState(skinPref.resolve(profileKey))
+    setThemeNameState(skinPref.stored(profileKey))
     setModeState(modePref.resolve(profileKey))
   }, [profileKey])
 
@@ -414,7 +638,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
       const live = normalizeProfileKey($activeGatewayProfile.get())
 
-      setThemeNameState(skinPref.resolve(live))
+      setThemeNameState(skinPref.stored(live))
       setModeState(modePref.resolve(live))
     }
 
@@ -431,32 +655,54 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // committed appearance.
   const [preview, setPreview] = useState<{ name: string; mode: 'light' | 'dark' } | null>(null)
 
-  const paintedName = preview ? preview.name : themeName
+  // The committed skin, resolved against the CURRENT registry — so a stored
+  // backend skin that failed to resolve at boot paints once the gateway seeds it.
+  // When no Desktop appearance is saved, follow a non-default backend skin
+  // reported for this profile (e.g. from `gateway.ready.profile_skins`).
+  const effectiveThemeName = themeName ?? fallbackSkin(profileKey, backendProfileSkins)
+
+  const committedName = useMemo(
+    () => normalizeSkin(effectiveThemeName, portalShell),
+    // normalizeSkin resolves through the merged registry and the shell's default;
+    // the stores are its reactivity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
+  )
+
+  const paintedName = preview ? preview.name : committedName
   const paintedMode = preview ? preview.mode : resolvedMode
 
   const activeTheme = useMemo(
     () => deriveTheme(paintedName, paintedMode),
     // deriveTheme resolves its seed through the merged registry, so the theme
     // stores are its reactivity too — an in-place palette edit of the ACTIVE
-    // skin (live theme authoring) must repaint, not just a name switch.
+    // skin (live theme authoring) must repaint, not just a name switch. The
+    // backend CSS store matters the same way for built-in-named user skins.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, registryVersion]
+    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
   )
 
-  // Dev-only accent retint. `null` (always, in production) returns the theme
-  // untouched, and retintTheme is an identity when the seed already matches —
-  // so the picker costs nothing until it's actually moved off the default.
+  // Unsaved accent preview (dev picker, onboarding accent card). `null` returns
+  // the theme untouched.
   const accentOverride = useStore($accentOverride)
 
+  // Painted from the same theme persistAccent saves, so committing the accent changes nothing on screen.
   const paintedTheme = useMemo(
-    () => (accentOverride === null ? activeTheme : retintTheme(activeTheme, accentOverride)),
-    [activeTheme, accentOverride]
+    () =>
+      accentOverride === null
+        ? activeTheme
+        : deriveFrom(accentedTheme(resolveTheme(paintedName) ?? nousTheme, accentOverride), paintedMode),
+    [activeTheme, accentOverride, paintedName, paintedMode]
   )
 
   // What actually gets painted (matches the `.dark` class applyTheme toggles).
   const renderedMode = useMemo(() => renderedModeFor(paintedTheme.colors, paintedMode), [paintedTheme, paintedMode])
 
-  useEffect(() => applyTheme(paintedTheme, paintedMode), [paintedTheme, paintedMode])
+  // The chat face rides on the theme paint: the config-backed family is layered
+  // in front of the theme's own stack, so an empty value is exactly the theme.
+  const chatFontFamily = useStore($chatFontFamily)
+
+  useEffect(() => applyTheme(paintedTheme, paintedMode, chatFontFamily), [paintedTheme, paintedMode, chatFontFamily])
 
   // Keep the native window appearance pinned to the app theme (vibrancy
   // material, titlebar, new-window pre-paint background).
@@ -468,12 +714,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const setTheme = useCallback((name: string) => {
     const next = normalizeSkin(name)
+    recordFeatureUse('skins')
     setPreview(null)
     setThemeNameState(next)
     skinPref.assign(liveProfile(), next)
   }, [])
 
   const setMode = useCallback((next: ThemeMode) => {
+    recordFeatureUse('skins')
     setPreview(null)
     setModeState(next)
     modePref.assign(liveProfile(), next)
@@ -497,13 +745,24 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [pendingSkin, setTheme])
 
+  // Same door for light/dark/system (set_theme from the agent).
+  const pendingMode = useStore($pendingModeApply)
+
+  useEffect(() => {
+    if (pendingMode) {
+      setMode(pendingMode)
+      $pendingModeApply.set(null)
+    }
+  }, [pendingMode, setMode])
+
   // The light/dark toggle (Shift+X by default) is owned by the keybind runtime
   // (`appearance.toggleMode`) so it shows up in the hotkey map and is rebindable.
 
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme: paintedTheme,
-      themeName,
+      themeName: committedName,
+      defaultThemeName: defaultSkinName(portalShell),
       mode,
       resolvedMode,
       renderedMode,
@@ -515,7 +774,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }),
     [
       paintedTheme,
-      themeName,
+      committedName,
+      portalShell,
       mode,
       resolvedMode,
       renderedMode,

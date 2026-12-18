@@ -24,9 +24,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 # Stub out optional heavy dependencies not installed in the test environment
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 from agent.context_compressor import ContextCompressor
 
@@ -67,7 +64,6 @@ def _make_compressor():
     c._last_aux_model_failure_model = None
     c.last_real_prompt_tokens = 0
     c.last_compression_rough_tokens = 0
-    c.last_rough_tokens_when_real_prompt_fit = 0
     c.awaiting_real_usage_after_compression = False
     c._previous_summary = None
     c._summary_has_user_turn = None
@@ -91,7 +87,6 @@ def _simulate_cron_session_state(c):
     c._context_probe_persistable = True
     c.last_real_prompt_tokens = 50000
     c.last_compression_rough_tokens = 60000
-    c.last_rough_tokens_when_real_prompt_fit = 55000
     c.awaiting_real_usage_after_compression = True
 
 

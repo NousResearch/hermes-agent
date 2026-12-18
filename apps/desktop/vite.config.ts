@@ -1,6 +1,6 @@
-import { defineConfig } from 'vite'
 import babel from '@rolldown/plugin-babel'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
 
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
@@ -10,12 +10,36 @@ import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 function compilerPreset() {
   const preset = reactCompilerPreset()
   preset.rolldown.filter.code = /\/>|<\/|from\s*['"][^'"]*react/
+
   return preset
 }
-import tailwindcss from '@tailwindcss/vite'
-import path from 'path'
+
+/** The production renderer build memoizes this pass on disk (scripts/compiler-cache.mjs); the
+ *  lockfile and this config (the preset and its filter) pin the toolchain it keys on. The
+ *  cache lives under node_modules: ignored, and outside every freshness hash. */
+async function cachedCompilerPass(command: string) {
+  // Babel resolves the compiler preset's plugin from its cwd. Pin it here: the
+  // Webapp build runs Vite from the checkout root, which a fresh clone leaves
+  // without node_modules (its dependencies live in the private workspace).
+  return withCompilerCache(await babel({ cwd: __dirname, presets: [compilerPreset()] }), {
+    command,
+    cacheRoot: path.join(__dirname, 'node_modules/.cache/hermes-react-compiler'),
+    base: __dirname,
+    toolchain: [path.resolve(__dirname, '../../pnpm-lock.yaml'), fileURLToPath(import.meta.url)]
+  })
+}
+
 import fs from 'fs'
 import { createRequire } from 'module'
+import path from 'path'
+import { fileURLToPath } from 'url'
+
+import tailwindcss from '@tailwindcss/vite'
+
+import { withCompilerCache } from './scripts/compiler-cache.mjs'
+
+// The runner loads this as ESM without the default bundler's CJS globals.
+const __dirname: string = path.dirname(fileURLToPath(import.meta.url))
 
 // `hgui` symlinks a worktree's node_modules to the main checkout. Vite realpaths
 // those before enforcing server.fs.allow, so codicon/font assets resolve outside
@@ -41,13 +65,13 @@ const fsAllow = [
 // React refuses to run when `react` and `react-dom` come from two different
 // installed copies ("Minified React error #527" — a blank window, since it
 // throws before the first paint). Both packages are pinned to one version in
-// this workspace's package.json, but npm hoists whatever *it* considers
+// this workspace's package.json, but npm hoisted whatever *it* considered
 // compatible to the monorepo root: a root dependency whose react peer is a
-// loose range (e.g. `^18 || ^19`) pulls the newest react up there, while
-// react-dom stays at the pinned one. `^19.2.7` accepts `19.2.8`, so npm never
-// warns. Resolving from this workspace instead of a hardcoded root path yields
-// the versions declared here — npm nests a copy under the workspace exactly
-// when the hoisted one differs, so the pair can only ever match.
+// loose range (e.g. `^18 || ^19`) pulled the newest react up there, while
+// react-dom stayed at the pinned one. `^19.2.7` accepts `19.2.8`, so npm never
+// warned. Resolving from this workspace instead of a hardcoded root path yields
+// the versions declared here — pnpm links exactly those into the workspace,
+// so the pair can only ever match.
 const requireFromApp = createRequire(path.join(__dirname, 'vite.config.ts'))
 const reactDir = path.dirname(requireFromApp.resolve('react/package.json'))
 const reactDomDir = path.dirname(requireFromApp.resolve('react-dom/package.json'))
@@ -80,9 +104,16 @@ const emojibaseAssets = () => ({
   }) {
     server.middlewares.use('/emojibase', (req, res, next) => {
       const rel = (req.url ?? '').split('?')[0].replace(/^\/+/, '')
-      if (!emojibaseDir || !EMOJIBASE_PATH.test(rel)) return next()
+
+      if (!emojibaseDir || !EMOJIBASE_PATH.test(rel)) {
+        return next()
+      }
+
       fs.readFile(path.join(emojibaseDir, rel), (err: unknown, buf: Buffer) => {
-        if (err) return next()
+        if (err) {
+          return next()
+        }
+
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('Cache-Control', 'public, max-age=31536000, immutable')
         res.end(buf)
@@ -90,7 +121,10 @@ const emojibaseAssets = () => ({
     })
   },
   generateBundle(this: { emitFile: (asset: { type: 'asset'; fileName: string; source: Uint8Array }) => void }) {
-    if (!emojibaseDir) return
+    if (!emojibaseDir) {
+      return
+    }
+
     for (const rel of ['en/data.json', 'en/messages.json', 'en/shortcodes/emojibase.json']) {
       this.emitFile({
         type: 'asset',
@@ -103,7 +137,7 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), babel({ presets: [compilerPreset()] }), tailwindcss(), emojibaseAssets()],
+  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -118,14 +152,17 @@ export default defineConfig(({ command }) => ({
     postcss: { plugins: [] }
   },
   build: {
+    // Validate the packaged generation with metadata checks at launch, without
+    // reading every lazy vendor chunk (and triggering on-access AV scans).
+    manifest: 'renderer-manifest.json',
     // The renderer intentionally ships FEW chunks (not one, not thousands):
     //   · `codeSplitting: false` (the old setup) inlines every `lazy()` /
     //     dynamic import into the entry, so heavyweight lazy-only deps
-    //     (mermaid, shiki grammars, katex) are parsed + evaluated on every
+    //     (mermaid, highlighter grammars, katex) are parsed + evaluated on every
     //     cold start even though nothing rendered them. By the time the
     //     bundle hit ~28 MB that eval was ~1s of launch on an M-series.
-    //   · Default splitting emits a chunk per shiki grammar/theme — thousands
-    //     of files, which electron-builder OOMs scanning (#38888).
+    //   · Default splitting emitted a chunk per highlighter grammar/theme —
+    //     thousands of files, which electron-builder OOMs scanning (#38888).
     // `advancedChunks` is the middle ground: heavyweight libraries merge into
     // a handful of named vendor chunks loaded on first use, app-level dynamic
     // imports stay lazy, and the file count stays in the tens.
@@ -136,9 +173,9 @@ export default defineConfig(({ command }) => ({
           groups: [
             // Shared foundations FIRST (first match wins): an unmatched
             // module shared by the entry and a heavy chunk gets merged INTO
-            // the heavy chunk, and the entry then statically imports 19 MB of
-            // shiki just to reach react/hast utils — putting the heavy chunk
-            // right back on the boot path.
+            // the heavy chunk, and the entry then statically imports the whole
+            // heavy chunk just to reach react/hast utils — putting it right
+            // back on the boot path.
             //
             // @tanstack/react-query is here for the same reason react-router
             // is: it carries MODULE-LEVEL context (QueryClientContext) that
@@ -161,19 +198,12 @@ export default defineConfig(({ command }) => ({
             // heavy groups for the same boot-path reason.
             {
               name: 'vendor-util',
-              test: /node_modules[\\/](lodash-es|es-toolkit|uuid|dayjs|d3-array|d3-color|d3-force|d3-interpolate|d3-time[^\\/]*|dompurify|stylis)[\\/]/
+              test: /node_modules[\\/](lodash-es|es-toolkit|dayjs|d3-array|d3-color|d3-force|d3-interpolate|d3-time[^\\/]*|dompurify)[\\/]/
             },
-            // One chunk per heavyweight, lazy-only library family.
-            // @streamdown/code lives WITH shiki because it statically imports
-            // the full shiki bundle.
-            {
-              name: 'mermaid',
-              test: /node_modules[\\/](mermaid|cytoscape|dagre|khroma|elkjs|d3|d3-[^\\/]+|@mermaid-js)[\\/]/
-            },
-            {
-              name: 'shiki',
-              test: /node_modules[\\/](shiki|@shikijs|react-shiki|@streamdown[\\/]code|oniguruma-to-es|oniguruma-parser|regex(-[^\\/]+)?)[\\/]/
-            },
+            // One chunk per heavyweight, lazy-only library family. Pele
+            // (mermaid fences) is deliberately not grouped: `pele/lazy` keeps
+            // each diagram type in its own small chunk, and a group would
+            // merge them back into one.
             { name: 'katex', test: /node_modules[\\/]katex[\\/]/ }
           ]
         }
@@ -202,6 +232,7 @@ export default defineConfig(({ command }) => ({
       '@': path.resolve(__dirname, './src'),
       '@hermes/plugin-sdk': path.resolve(__dirname, './src/sdk/index.ts'),
       '@hermes/shared/billing': path.resolve(__dirname, '../shared/src/billing-types.ts'),
+      '@hermes/shared/color': path.resolve(__dirname, '../shared/src/color.ts'),
       '@hermes/shared': path.resolve(__dirname, '../shared/src'),
       // The tour tool's preview surface injects driver.js's prebuilt IIFE into
       // the pane's guest page as raw source; the package's exports map doesn't

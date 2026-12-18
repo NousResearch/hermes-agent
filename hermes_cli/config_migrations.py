@@ -1,56 +1,192 @@
 """Table-driven config migration registry.
 
-This module holds the per-version migration steps that used to live as a
-768-line ladder of ``if current_ver < N:`` blocks inside
-``hermes_cli.config.migrate_config``. Each step is a function
-``_migrate_to_N(results, quiet)`` whose body is copied verbatim from the
-original block; only the shared skeleton (the version gate and the strict
-ascending ordering) lives in the :func:`run_migrations` driver.
-
-Semantics preserved exactly from the original ladder:
-
-* ``current_ver`` is computed ONCE by the caller (``check_config_version``)
-  and never advances while the ladder runs — every step compares against the
-  same initial value. The driver replicates that: it applies every registry
-  entry whose target version is ``> current_ver``, in ascending order.
-* Each step re-reads the raw on-disk config itself (``read_raw_config``) and
-  persists via ``_persist_migration`` — steps therefore observe the writes of
-  earlier steps through the filesystem, which is why strict ascending order
-  is mandatory.
-* All ``results['config_added']`` / ``results['warnings']`` appends and all
-  conditional ``print`` output stay inside the step functions, byte-identical
-  to the original blocks.
-
-Import direction / cycle avoidance:
-
-``hermes_cli.config`` imports :func:`run_migrations` lazily (inside
-``migrate_config``), and every step function here resolves its helpers
-(``read_raw_config``, ``_persist_migration``, ``get_env_value``, …) lazily
-through the live ``hermes_cli.config`` module object at call time via
-:func:`_cfg`. There is deliberately NO module-level import of
-``hermes_cli.config`` here, so no circular import can form — and, just as
-importantly, tests that monkeypatch helpers on ``hermes_cli.config`` (e.g.
-``patch("hermes_cli.config.read_raw_config", ...)``) keep working, because
-the steps always go through the module attribute rather than a bound-early
-reference.
+Steps transform private documents; :func:`run_migrations` gates and normalizes them in order.
+The caller runs the successful steps' queued effects, then writes the document at most once.
 """
 
 from __future__ import annotations
 
+import builtins
+import contextvars
 import copy
-from typing import Any, Callable, Dict, List, Tuple
+import functools
+import logging
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlparse
 
-#: Auto-migration support floor. Configs whose on-disk ``_config_version`` is
-#: below this are NOT auto-migrated any more (policy decision, July 2026):
-#: v12 predates roughly two years of releases, and carrying the sub-v12
-#: migration steps (plus the env bridges they consumed, e.g.
-#: HERMES_TOOL_PROGRESS*) forever is not worth it. Below-floor configs are
-#: left byte-for-byte untouched — the process continues with the config as-is
-#: (defaults deep-merged at read time, matching the non-fatal posture used
-#: for unparseable configs) and a clear message tells the user how to
-#: proceed. The removed steps were the <12 targets: v4 (tool-progress .env →
-#: config.yaml), v5 (timezone seed), v9 (clear ANTHROPIC_TOKEN).
+from hermes_cli.config_migrations_browser import migrate_to_52
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class PrintNotice:
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class ClearEnv:
+    names: tuple[str, ...]
+    notice_template: str
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class MakeDir:
+    parts: tuple[str, ...]
+    warning_template: str = "Could not create {path}: {error}"
+
+
+@dataclass(frozen=True, slots=True)
+class StripSoulProtocol:
+    quiet: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class RemoveEnvIfEquals:
+    name: str
+    value: str
+    notice: str
+    quiet: bool = False
+
+
+MigrationEffect = PrintNotice | ClearEnv | MakeDir | StripSoulProtocol | RemoveEnvIfEquals
+
+
+@dataclass(frozen=True, slots=True)
+class BoundMigrationEffect:
+    """Declarative effect bound to a ``run_migrations`` results dict for legacy ``effect()`` loops."""
+
+    effect: MigrationEffect
+    results: dict[str, Any] = field(repr=False, compare=False)
+
+    def __call__(self) -> None:
+        apply_migration_effect(self.effect, self.results)
+
+
+QueuedEffect = MigrationEffect | BoundMigrationEffect | Callable[[], None]
+
+
+def unwrap_migration_effect(effect: QueuedEffect) -> MigrationEffect | Callable[[], None]:
+    return effect.effect if isinstance(effect, BoundMigrationEffect) else effect
+
+
+@dataclass(frozen=True, slots=True)
+class MigrationInputs:
+    """Explicit read-only inputs for ``plan_migrations()`` so it never reads the active home."""
+
+    raw_config_text: Optional[str] = None
+    agent_browser_env: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class ConfigMigrationPlan:
+    """Pure in-memory result of ``plan_migrations()`` on a private copy of the input document."""
+
+    document: dict[str, Any]
+    doc_changed: bool
+    needs_write: bool
+    effects: tuple[MigrationEffect, ...]
+    config_added: tuple[str, ...]
+    warnings: tuple[str, ...]
+    failed_step: Optional[int]
+    stamp_to: Optional[int]
+    refused_reason: Optional[str] = None
+
+
+def _apply_clear_env(effect: ClearEnv) -> None:
+    cfg = _cfg()
+    for name in effect.names:
+        try:
+            if cfg.get_env_value(name):
+                cfg.save_env_value(name, "")
+                if not effect.quiet:
+                    builtins.print(effect.notice_template.format(name=name))
+        except Exception:
+            logger.debug("migration ClearEnv: could not clear %s from .env", name, exc_info=True)
+
+
+def _apply_make_dir(effect: MakeDir, results: dict[str, Any]) -> None:
+    from hermes_constants import mkdir_under_hermes_home
+
+    target = _cfg().get_hermes_home().joinpath(*effect.parts)
+    try:
+        mkdir_under_hermes_home(target)
+    except OSError as exc:
+        results.setdefault("warnings", []).append(effect.warning_template.format(path=target, error=exc))
+
+
+def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any]) -> None:
+    from bots.roster_probe import _PROTOCOL_HEADING, _hermes_root, _roster, strip_legacy_protocol
+    from hermes_constants import get_hermes_home
+
+    cleaned: list[str] = []
+    for name, profile_dir in _roster(_hermes_root(get_hermes_home())):
+        soul = profile_dir / "SOUL.md"
+        try:
+            text = soul.read_text(encoding="utf-8-sig") if soul.is_file() else ""
+            if _PROTOCOL_HEADING in text:
+                soul.write_text(strip_legacy_protocol(text), encoding="utf-8")
+                cleaned.append(name)
+        except OSError:
+            continue
+    if cleaned:
+        joined = ", ".join(cleaned)
+        results.setdefault("config_added", []).append(f"removed legacy Bot Mode section from SOUL.md ({joined})")
+        if not effect.quiet:
+            builtins.print(
+                f"  ✓ Removed the plugin-era 'Messaging other agents' section from SOUL.md "
+                f"({joined}) — Bot Chat sessions now get the live roster instead."
+            )
+
+
+def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
+    cfg = _cfg()
+    # The file it edits, not the reader's whole-snapshot answer.
+    if (cfg.load_env().get(effect.name) or "").strip() == effect.value:
+        cfg.remove_env_value(effect.name)
+        if not effect.quiet:
+            builtins.print(effect.notice)
+
+
+def apply_migration_effect(effect: QueuedEffect, results: dict[str, Any]) -> None:
+    """Execute one declarative :data:`MigrationEffect` (bound or plain) or legacy callable."""
+    target = unwrap_migration_effect(effect)
+    if isinstance(target, PrintNotice):
+        builtins.print(target.message)
+    elif isinstance(target, ClearEnv):
+        _apply_clear_env(target)
+    elif isinstance(target, MakeDir):
+        _apply_make_dir(target, results)
+    elif isinstance(target, StripSoulProtocol):
+        _apply_strip_soul_protocol(target, results)
+    elif isinstance(target, RemoveEnvIfEquals):
+        _apply_remove_env_if_equals(target)
+    else:
+        target()
+
+#: Auto-migration support floor. Configs whose on-disk ``_config_version`` is below this are NOT
+#: auto-migrated (v12 predates ~two years of releases; carrying the sub-v12 steps and the env
+#: bridges they consumed forever is not worth it). Below-floor configs are left byte-for-byte
+#: untouched — the process continues with defaults deep-merged at read time, matching the
+#: non-fatal posture for unparseable configs — and a message tells the user how to proceed.
 SUPPORT_FLOOR_VERSION = 12
+
+#: True while :func:`run_migrations` runs with ``config_only=True``: the remote config backend's
+#: in-memory migrations (D12) and its write-validation simulation. Such a run transforms the config
+#: document and nothing else: steps that also touch local files (``.env``, profile ``SOUL.md``,
+#: ``logs/``) skip that part, so reading a profile's remote config, or a refused write's check, never
+#: changes a file on disk — a sibling profile's least of all.
+_CONFIG_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("config_migrations_config_only", default=False)
+
+
+def _local_files_allowed() -> bool:
+    """Whether the running step may change files other than the config document itself."""
+    return not _CONFIG_ONLY.get()
 
 
 def support_floor_message() -> str:
@@ -62,431 +198,410 @@ def support_floor_message() -> str:
         "and can no longer be auto-migrated. Back up "
         f"{display_hermes_home()}/config.yaml and run `hermes setup` to "
         f"regenerate, or manually set _config_version: {SUPPORT_FLOOR_VERSION} "
-        "after reviewing the changelog."
-    )
+        "after reviewing the changelog.")
 
 
 def _cfg():
-    """Return the live ``hermes_cli.config`` module (lazy, cycle-free)."""
+    """Return the live ``hermes_cli.config`` module (lazy, cycle-free, monkeypatch-friendly)."""
     from hermes_cli import config
 
     return config
 
 
-def _migrate_to_12(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 11 → 12: migrate custom_providers list → providers dict ──
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-    _custom_provider_entry_to_provider_config = _c._custom_provider_entry_to_provider_config
+_PLAN_INPUTS: contextvars.ContextVar[Optional[MigrationInputs]] = contextvars.ContextVar(
+    "migration_plan_inputs", default=None
+)
 
-    config = read_raw_config()
-    custom_list = config.get("custom_providers")
-    if isinstance(custom_list, list) and custom_list:
-        providers_dict = config.get("providers", {})
-        if not isinstance(providers_dict, dict):
-            providers_dict = {}
-        migrated_count = 0
-        for entry in custom_list:
-            if not isinstance(entry, dict):
-                continue
-            old_name = entry.get("name", "")
-            old_url = entry.get("base_url", "") or entry.get("url", "") or entry.get("api", "") or ""
-            if not old_url:
-                continue  # skip entries with no URL
-
-            # Generate a kebab-case key from the display name
-            key = old_name.strip().lower().replace(" ", "-").replace("(", "").replace(")", "")
-            # Remove consecutive hyphens and trailing hyphens
-            while "--" in key:
-                key = key.replace("--", "-")
-            key = key.strip("-")
-            if not key:
-                # Fallback: derive from URL hostname
-                try:
-                    from urllib.parse import urlparse
-                    parsed = urlparse(old_url)
-                    key = (parsed.hostname or "endpoint").replace(".", "-")
-                except Exception:
-                    key = f"endpoint-{migrated_count}"
-
-            # Don't overwrite existing entries
-            base_key = key
-            suffix = migrated_count
-            while key in providers_dict:
-                key = f"{base_key}-{suffix}"
-                suffix += 1
-
-            new_entry = _custom_provider_entry_to_provider_config(
-                entry,
-                provider_key=key,
-            )
-            if new_entry is None:
-                continue
-            if not old_name:
-                new_entry.pop("name", None)
-            if new_entry.get("api_key") in {"no-key", "no-key-required", ""}:
-                new_entry.pop("api_key", None)
-
-            providers_dict[key] = new_entry
-            migrated_count += 1
-
-        if migrated_count > 0:
-            config["providers"] = providers_dict
-            # Remove the old list — runtime reads via get_compatible_custom_providers()
-            config.pop("custom_providers", None)
-            _persist_migration(config)
-            if not quiet:
-                print(f"  ✓ Migrated {migrated_count} custom provider(s) to providers: section")
-                for key in list(providers_dict.keys())[-migrated_count:]:
-                    ep = providers_dict[key]
-                    print(f"    → {key}: {ep.get('api', '')}")
+_EFFECTS: contextvars.ContextVar[list[QueuedEffect]] = contextvars.ContextVar("migration_effects")
 
 
-def _migrate_to_13(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env ──
-    # These env vars were written by the old setup wizard but nothing reads
-    # them anymore (config.yaml is the sole source of truth since March 2026).
-    # Stale entries cause user confusion — see issue report.
-    _c = _cfg()
-    get_env_value = _c.get_env_value
-    save_env_value = _c.save_env_value
+def _defer(effect: QueuedEffect) -> None:
+    _EFFECTS.get().append(effect)
 
-    for dead_var in ("LLM_MODEL", "OPENAI_MODEL"):
+
+_KEPT: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("migration_step_kept", default=None)
+
+
+def _keep() -> None:
+    """Keep the running step's document changes. A step that returns without reaching one leaves
+    the document as it found it, as when each step saved its own read of the file."""
+    kept = _KEPT.get()
+    if kept is not None:
+        kept.append(True)
+
+
+def _print(*args: Any, sep: str = " ") -> None:
+    """A step's message, queued as a :class:`PrintNotice` in step order before the write."""
+    _defer(PrintNotice(sep.join(str(a) for a in args)))
+
+
+def _effects_need_writable_home(effects: Iterable[QueuedEffect]) -> bool:
+    """Whether any queued effect touches files under HERMES_HOME (``PrintNotice`` is stdout-only)."""
+    return any(not isinstance(unwrap_migration_effect(eff), PrintNotice) for eff in effects)
+
+
+def finish_migration_effects(effects: Iterable[QueuedEffect], results: dict[str, Any]) -> None:
+    """Run the successful steps' effects in order; a failing one is a warning, not a failed step."""
+    effect_list = list(effects)
+    if _effects_need_writable_home(effect_list) and _local_files_allowed():
+        _cfg()._secure_dir(_cfg().get_config_path().parent)  # match main: make a 0555 home writable before file effects
+    for effect in effect_list:
         try:
-            old_val = get_env_value(dead_var)
-            if old_val:
-                save_env_value(dead_var, "")
-                if not quiet:
-                    print(f"  ✓ Cleared {dead_var} from .env (no longer used — config.yaml is source of truth)")
-        except Exception:
-            pass
+            apply_migration_effect(effect, results)
+        except Exception as exc:
+            warning = f"config migration side effect failed: {exc}"
+            results.setdefault("warnings", []).append(warning)
+            logger.warning("%s", warning, exc_info=True)
 
 
-def _migrate_to_14(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 13 → 14: migrate legacy flat stt.model to provider section ──
-    # Old configs (and cli-config.yaml.example) had a flat `stt.model` key
-    # that was provider-agnostic.  When the provider was "local" this caused
-    # OpenAI model names (e.g. "whisper-1") to be fed to faster-whisper,
-    # crashing with "Invalid model size".  Move the value into the correct
-    # provider-specific section and remove the flat key.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
+def commit_migration(config: dict[str, Any], original: dict[str, Any],
+                     stamp_to: Optional[int], current_ver: int, refused: bool) -> bool:
+    """Stamp and write the migrated document once when it changed; no-op when refused or unchanged.
 
-    # Read raw config (no defaults merged) to check what the user actually
-    # wrote, then apply changes to the merged config for saving.
-    raw = read_raw_config()
-    raw_stt = raw.get("stt", {})
-    if isinstance(raw_stt, dict) and "model" in raw_stt:
-        legacy_model = raw_stt["model"]
-        provider = raw_stt.get("provider", "local")
-        config = read_raw_config()
-        stt = config.get("stt", {})
-        # Remove the legacy flat key
-        stt.pop("model", None)
-        # Place it in the appropriate provider section only if the
-        # user didn't already set a model there
-        if provider in {"local", "local_command"}:
-            # Don't migrate an OpenAI model name into the local section
-            _local_models = {
-                "tiny.en", "tiny", "base.en", "base", "small.en", "small",
-                "medium.en", "medium", "large-v1", "large-v2", "large-v3",
-                "large", "distil-large-v2", "distil-medium.en",
-                "distil-small.en", "distil-large-v3", "distil-large-v3.5",
-                "large-v3-turbo", "turbo",
-            }
-            if legacy_model in _local_models:
-                # Check raw config — only set if user didn't already
-                # have a nested local.model
-                raw_local = raw_stt.get("local", {})
-                if not isinstance(raw_local, dict) or "model" not in raw_local:
-                    local_cfg = stt.setdefault("local", {})
-                    local_cfg["model"] = legacy_model
-            # else: drop it — it was an OpenAI model name, local section
-            # already defaults to "base" via DEFAULT_CONFIG
+    Callers hold ``_CONFIG_LOCK`` across the read -> ladder -> write pass so in-process saves
+    cannot land in the gap; cross-process CAS/locking belongs to ConfigStore (Lane C Step 6)."""
+    if refused:
+        return False
+    if stamp_to is not None and current_ver < stamp_to:
+        config["_config_version"] = stamp_to
+    if config == original:
+        return False
+    _cfg()._persist_migration(config)
+    return True
+
+
+def _dict_at(config: dict[str, Any], key: str) -> dict[str, Any]:
+    """``config[key]`` when it is a mapping (same object, so writes alias), else a fresh ``{}``."""
+    value = config.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def _record(
+    results: dict[str, Any],
+    quiet: bool,
+    added: Optional[str],
+    message: Optional[str]) -> None:
+    """Keep the step's changes, record *added* under ``config_added`` and queue *message* unless quiet."""
+    _keep()
+    if added:
+        results["config_added"].append(added)
+    if message and not quiet:
+        _print(message)
+
+
+def _rewrite_key(
+    config: dict[str, Any],
+    results: dict[str, Any],
+    quiet: bool,
+    *,
+    section: str,
+    key: str,
+    match: Callable[[Any], bool],
+    new: Any,
+    added: str,
+    message: str,
+    extra_guard: Callable[[dict[str, Any]], bool] = lambda _m: True,
+    create_section: bool = False) -> None:
+    """Rewrite ``<section>.<key>`` to *new* (None = delete) when ``match(current)`` holds; a
+    missing section is skipped unless *create_section*."""
+    raw = config.get(section)
+    if not isinstance(raw, dict):
+        if not create_section:
+            return
+        raw = {}
+    if match(raw.get(key)) and extra_guard(raw):
+        if new is None:
+            del raw[key]
         else:
-            # Cloud provider — put it in that provider's section only
-            # if user didn't already set a nested model
-            raw_provider = raw_stt.get(provider, {})
-            if not isinstance(raw_provider, dict) or "model" not in raw_provider:
-                provider_cfg = stt.setdefault(provider, {})
-                provider_cfg["model"] = legacy_model
-        config["stt"] = stt
-        _persist_migration(config)
+            raw[key] = new
+        config[section] = raw
+        _record(results, quiet, added, message)
+
+
+def _rewrite_stale_default(*, old: Any, **kw: Any) -> Callable[[dict[str, Any], dict[str, Any], bool], None]:
+    """Step rewriting a key only while it still equals the OLD default — never clobbers a value
+    the user customized; unset keys inherit the new default at read time."""
+    return functools.partial(_rewrite_key, match=lambda cur: cur == old, **kw)
+
+
+def _rewrite_stale_defaults(config: dict[str, Any], results: dict[str, Any], quiet: bool, *, section: str,
+                            rows: Iterable[tuple[str, Any, Any, str, str]]) -> None:
+    """Rewrite every ``<section>.<key>`` still equal to its OLD default to its new one (None =
+    delete) together: a failing step is retried whole, so a half-landed one would rewrite
+    again a value the user set back since. *rows*: (key, old, new, added, message)."""
+    raw = _dict_at(config, section)
+    due = [row for row in rows if raw.get(row[0]) == row[1]]
+    if not due:
+        return
+    for key, _old, new, _added, _message in due:
+        if new is None:
+            del raw[key]
+        else:
+            raw[key] = new
+    _keep()
+    for *_row, added, message in due:
+        results["config_added"].append(added)
         if not quiet:
-            print("  ✓ Migrated legacy stt.model to provider-specific config")
+            _print(message)
 
 
-def _migrate_to_16(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 15 → 16: migrate tool_progress_overrides into display.platforms ──
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
+def _lower_is(word: str) -> Callable[[Any], bool]:
+    return lambda cur: isinstance(cur, str) and cur.strip().lower() == word
 
-    config = read_raw_config()
-    display = config.get("display", {})
-    if not isinstance(display, dict):
-        display = {}
+
+def _migrate_to_12(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 11 → 12: custom_providers list → providers dict.
+    _custom_provider_entry_to_provider_config = _cfg()._custom_provider_entry_to_provider_config
+
+    custom_list = config.get("custom_providers")
+    if not (isinstance(custom_list, list) and custom_list):
+        return
+    providers_dict = _dict_at(config, "providers")
+    migrated_count = 0
+    for entry in custom_list:
+        if not isinstance(entry, dict):
+            continue
+        old_name = entry.get("name", "")
+        if not isinstance(old_name, str):  # hand-edited name: 5 must not crash .strip()
+            old_name = ""
+        old_url = entry.get("base_url", "") or entry.get("url", "") or entry.get("api", "") or ""
+        if not old_url:
+            continue
+
+        # kebab-case key from the display name; fall back to the URL hostname.
+        key = old_name.strip().lower().replace(" ", "-").replace("(", "").replace(")", "")
+        key = re.sub(r"-{2,}", "-", key).strip("-")
+        if not key:
+            try:
+                key = (urlparse(old_url).hostname or "endpoint").replace(".", "-")
+            except Exception:
+                key = f"endpoint-{migrated_count}"
+
+        # Don't overwrite existing entries
+        base_key = key
+        suffix = migrated_count
+        while key in providers_dict:
+            key = f"{base_key}-{suffix}"
+            suffix += 1
+
+        new_entry = _custom_provider_entry_to_provider_config(entry, provider_key=key)
+        if new_entry is None:
+            continue
+        if not old_name:
+            new_entry.pop("name", None)
+        if new_entry.get("api_key") in {"no-key", "no-key-required", ""}:
+            new_entry.pop("api_key", None)
+
+        providers_dict[key] = new_entry
+        migrated_count += 1
+
+    if migrated_count > 0:
+        config["providers"] = providers_dict
+        # Runtime reads the list view via get_compatible_custom_providers().
+        config.pop("custom_providers", None)
+        _keep()
+        if not quiet:
+            _print(f"  ✓ Migrated {migrated_count} custom provider(s) to providers: section")
+            for key in list(providers_dict.keys())[-migrated_count:]:
+                _print(f"    → {key}: {providers_dict[key].get('api', '')}")
+
+
+def _migrate_to_13(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 12 → 13: clear dead LLM_MODEL / OPENAI_MODEL from .env (written by the old setup wizard;
+    # nothing reads them — config.yaml is the sole source of truth).
+    if _local_files_allowed():
+        _defer(ClearEnv(
+            names=("LLM_MODEL", "OPENAI_MODEL"),
+            notice_template="  ✓ Cleared {name} from .env (no longer used — config.yaml is source of truth)",
+            quiet=quiet,
+        ))
+
+
+_LOCAL_WHISPER_MODELS = frozenset({
+    "tiny.en", "tiny", "base.en", "base", "small.en", "small",
+    "medium.en", "medium", "large-v1", "large-v2", "large-v3",
+    "large", "distil-large-v2", "distil-medium.en",
+    "distil-small.en", "distil-large-v3", "distil-large-v3.5",
+    "large-v3-turbo", "turbo"})
+
+
+def _migrate_to_14(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 13 → 14: legacy flat stt.model → provider section. A provider-agnostic `stt.model` fed
+    # OpenAI names to faster-whisper ("Invalid model size"). Only the raw (user-written) config
+    # decides; a nested model the user already set is never overwritten.
+    if not (isinstance(config.get("stt"), dict) and "model" in config["stt"]):
+        return
+    raw_stt = copy.deepcopy(config["stt"])
+    legacy_model = raw_stt["model"]
+    provider = raw_stt.get("provider", "local")
+    if not isinstance(provider, str):  # a mapping/int provider has no valid target section
+        provider = "local"
+    stt = config.get("stt", {})
+    stt.pop("model", None)
+
+    def _place(section: str) -> None:
+        existing = raw_stt.get(section, {})
+        if not isinstance(existing, dict) or "model" not in existing:
+            target = stt.get(section)
+            if not isinstance(target, dict):  # stt.<section>: 5 — replace, don't index a scalar
+                target = stt[section] = {}
+            target["model"] = legacy_model
+
+    if provider in {"local", "local_command"}:
+        # An OpenAI model name is dropped; the local section already defaults to "base".
+        if isinstance(legacy_model, str) and legacy_model in _LOCAL_WHISPER_MODELS:
+            _place("local")
+    else:
+        _place(provider)
+    config["stt"] = stt
+    _record(results, quiet, None, "  ✓ Migrated legacy stt.model to provider-specific config")
+
+
+def _migrate_to_16(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 15 → 16: display.tool_progress_overrides → display.platforms.<plat>.tool_progress.
+    display = _dict_at(config, "display")
     old_overrides = display.get("tool_progress_overrides")
-    if isinstance(old_overrides, dict) and old_overrides:
-        platforms = display.get("platforms", {})
-        if not isinstance(platforms, dict):
-            platforms = {}
-        for plat, mode in old_overrides.items():
-            if plat not in platforms:
-                platforms[plat] = {}
-            if "tool_progress" not in platforms[plat]:
-                platforms[plat]["tool_progress"] = mode
-        display["platforms"] = platforms
-        config["display"] = display
-        _persist_migration(config)
-        if not quiet:
-            migrated = ", ".join(f"{p}={m}" for p, m in old_overrides.items())
-            print(f"  ✓ Migrated tool_progress_overrides → display.platforms: {migrated}")
-        results["config_added"].append("display.platforms (migrated from tool_progress_overrides)")
+    if not (isinstance(old_overrides, dict) and old_overrides):
+        return
+    platforms = _dict_at(display, "platforms")
+    for plat, mode in old_overrides.items():
+        target = platforms.get(plat)
+        if not isinstance(target, dict):  # platforms.<plat>: 5 — replace, don't index a scalar
+            target = platforms[plat] = {}
+        if "tool_progress" not in target:
+            target["tool_progress"] = mode
+    display["platforms"] = platforms
+    config["display"] = display
+    migrated = ", ".join(f"{p}={m}" for p, m in old_overrides.items())
+    _record(results, quiet,
+        "display.platforms (migrated from tool_progress_overrides)",
+        f"  ✓ Migrated tool_progress_overrides → display.platforms: {migrated}")
 
 
-def _migrate_to_17(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 16 → 17: remove legacy compression.summary_* keys ──
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
+def _migrate_to_17(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 16 → 17: remove legacy compression.summary_* keys; non-empty, non-default values move to
+    # auxiliary.compression without overriding an explicit (non-"auto") aux value.
     comp = config.get("compression", {})
-    if isinstance(comp, dict):
-        s_model = comp.pop("summary_model", None)
-        s_provider = comp.pop("summary_provider", None)
-        s_base_url = comp.pop("summary_base_url", None)
-        migrated_keys = []
-        # Migrate non-empty, non-default values to auxiliary.compression
-        if s_model and str(s_model).strip():
-            aux = config.setdefault("auxiliary", {})
-            aux_comp = aux.setdefault("compression", {})
-            if not aux_comp.get("model"):
-                aux_comp["model"] = str(s_model).strip()
-                migrated_keys.append(f"model={s_model}")
-        if s_provider and str(s_provider).strip() not in {"", "auto"}:
-            aux = config.setdefault("auxiliary", {})
-            aux_comp = aux.setdefault("compression", {})
-            if not aux_comp.get("provider") or aux_comp.get("provider") == "auto":
-                aux_comp["provider"] = str(s_provider).strip()
-                migrated_keys.append(f"provider={s_provider}")
-        if s_base_url and str(s_base_url).strip():
-            aux = config.setdefault("auxiliary", {})
-            aux_comp = aux.setdefault("compression", {})
-            if not aux_comp.get("base_url"):
-                aux_comp["base_url"] = str(s_base_url).strip()
-                migrated_keys.append(f"base_url={s_base_url}")
-        if migrated_keys or s_model is not None or s_provider is not None or s_base_url is not None:
-            config["compression"] = comp
-            _persist_migration(config)
-            if not quiet:
-                if migrated_keys:
-                    print(f"  ✓ Migrated compression.summary_* → auxiliary.compression: {', '.join(migrated_keys)}")
-                else:
-                    print("  ✓ Removed unused compression.summary_* keys")
+    if not isinstance(comp, dict):
+        return
+    legacy = {k: comp.pop(f"summary_{k}", None) for k in ("model", "provider", "base_url")}
+    migrated_keys = []
+    for k, raw in legacy.items():
+        val = str(raw).strip() if raw else ""
+        if not val or (k == "provider" and val == "auto"):
+            continue
+        aux = config.get("auxiliary")
+        if not isinstance(aux, dict):  # auxiliary: 5 — setdefault would index a scalar
+            aux = config["auxiliary"] = {}
+        aux_comp = aux.get("compression")
+        if not isinstance(aux_comp, dict):
+            aux_comp = aux["compression"] = {}
+        cur = aux_comp.get(k)
+        if not cur or (k == "provider" and cur == "auto"):
+            aux_comp[k] = val
+            migrated_keys.append(f"{k}={raw}")
+    if migrated_keys or any(v is not None for v in legacy.values()):
+        config["compression"] = comp
+        message = (
+            "  ✓ Migrated compression.summary_* → auxiliary.compression: "
+            f"{', '.join(migrated_keys)}"
+            if migrated_keys else "  ✓ Removed unused compression.summary_* keys")
+        _record(results, quiet, None, message)
 
 
-def _migrate_to_21(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 20 → 21: plugins are now opt-in; grandfather existing user plugins ──
-    # The loader now requires plugins to appear in ``plugins.enabled`` before
-    # loading. Existing installs had all discovered plugins loading by default
-    # (minus anything in ``plugins.disabled``). To avoid silently breaking
-    # those setups on upgrade, populate ``plugins.enabled`` with the set of
-    # currently-installed user plugins that aren't already disabled.
-    #
-    # Bundled plugins (shipped in the repo itself) are NOT grandfathered —
-    # they ship off for everyone, including existing users, so any user who
-    # wants one has to opt in explicitly.
+def _installed_user_plugins(disabled: set) -> list[str]:
+    """Names of plugins under ``$HERMES_HOME/plugins/`` with a manifest, minus *disabled*."""
     _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-    get_hermes_home = _c.get_hermes_home
-    fast_safe_load = _c.fast_safe_load
-
-    config = read_raw_config()
-    plugins_cfg = config.get("plugins")
-    if not isinstance(plugins_cfg, dict):
-        plugins_cfg = {}
-    # Only migrate if the enabled allow-list hasn't been set yet.
-    if "enabled" not in plugins_cfg:
-        disabled = plugins_cfg.get("disabled", []) or []
-        if not isinstance(disabled, list):
-            disabled = []
-        disabled_set = set(disabled)
-
-        # Scan ``$HERMES_HOME/plugins/`` for currently installed user plugins.
-        grandfathered: List[str] = []
-        try:
-            user_plugins_dir = get_hermes_home() / "plugins"
-            if user_plugins_dir.is_dir():
-                for child in sorted(user_plugins_dir.iterdir()):
-                    if not child.is_dir():
-                        continue
-                    manifest_file = child / "plugin.yaml"
-                    if not manifest_file.exists():
-                        manifest_file = child / "plugin.yml"
-                    if not manifest_file.exists():
-                        continue
-                    try:
-                        with open(manifest_file, encoding="utf-8") as _mf:
-                            manifest = fast_safe_load(_mf) or {}
-                    except Exception:
-                        manifest = {}
-                    name = manifest.get("name") or child.name
-                    if name in disabled_set:
-                        continue
-                    grandfathered.append(name)
-        except Exception:
-            grandfathered = []
-
-        plugins_cfg["enabled"] = grandfathered
-        config["plugins"] = plugins_cfg
-        _persist_migration(config)
-        results["config_added"].append(
-            f"plugins.enabled (opt-in allow-list, {len(grandfathered)} grandfathered)"
-        )
-        if not quiet:
-            if grandfathered:
-                print(
-                    f"  ✓ Plugins now opt-in: grandfathered "
-                    f"{len(grandfathered)} existing plugin(s) into plugins.enabled"
-                )
-            else:
-                print(
-                    "  ✓ Plugins now opt-in: no existing plugins to grandfather. "
-                    "Use `hermes plugins enable <name>` to activate."
-                )
+    found: list[str] = []
+    try:
+        user_plugins_dir = _c.get_hermes_home() / "plugins"
+        if user_plugins_dir.is_dir():
+            for child in sorted(user_plugins_dir.iterdir()):
+                if not child.is_dir():
+                    continue
+                manifest_file = child / "plugin.yaml"
+                if not manifest_file.exists():
+                    manifest_file = child / "plugin.yml"
+                if not manifest_file.exists():
+                    continue
+                try:
+                    with open(manifest_file, encoding="utf-8-sig") as _mf:
+                        manifest = _c.fast_safe_load(_mf) or {}
+                except Exception:
+                    manifest = {}
+                name = manifest.get("name") or child.name
+                if name not in disabled:
+                    found.append(name)
+    except Exception:
+        return []
+    return found
 
 
-def _migrate_to_23(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 22 → 23: seed curator defaults + create logs/curator/ ──
-    # The curator (background skill maintenance) was added in PR #16049, but
-    # existing configs from before that PR (or before the April 2026
-    # unification under `auxiliary.curator`) never wrote the curator section
-    # to disk. The runtime deep-merge in `load_config()` fills defaults at
-    # read time, so the curator *functions*; but users can't see/edit the
-    # settings in their `config.yaml`, and `hermes curator status` has no
-    # stable logs dir to point at until the first run mkdir's it.
-    #
-    # This migration:
-    #   1. Writes the `curator` top-level section to config.yaml (enabled,
-    #      interval_hours, min_idle_hours, stale_after_days, archive_after_days)
-    #      — only keys the user hasn't already overridden.
-    #   2. Writes the `auxiliary.curator` aux-task slot (provider, model,
-    #      base_url, api_key, timeout, extra_body) — canonical slot for
-    #      routing the curator fork to a cheaper aux model.
-    #   3. Creates `~/.hermes/logs/curator/` if missing (belt-and-suspenders
-    #      on top of ensure_hermes_home() — old profiles that predate this
-    #      migration still benefit).
+def _migrate_to_21(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 20 → 21: plugins are now opt-in (loader requires ``plugins.enabled``). Grandfather installed
+    # user plugins not already disabled; bundled plugins ship off and need explicit opt-in.
+    plugins_cfg = _dict_at(config, "plugins")
+    if "enabled" in plugins_cfg:
+        return
+    disabled = plugins_cfg.get("disabled", []) or []
+    grandfathered = _installed_user_plugins(set(disabled) if isinstance(disabled, list) else set())
+    plugins_cfg["enabled"] = grandfathered
+    config["plugins"] = plugins_cfg
+    message = (
+        f"  ✓ Plugins now opt-in: grandfathered "
+        f"{len(grandfathered)} existing plugin(s) into plugins.enabled"
+        if grandfathered else
+        "  ✓ Plugins now opt-in: no existing plugins to grandfather. "
+        "Use `hermes plugins enable <name>` to activate.")
+    _record(results, quiet,
+        f"plugins.enabled (opt-in allow-list, {len(grandfathered)} grandfathered)", message)
+
+
+def _migrate_to_23(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 22 → 23: seed curator defaults + create logs/curator/. Older configs never wrote the curator
+    # section; deep-merge made it work but users could not see/edit it and `hermes curator status`
+    # had no stable logs dir. Only keys the user hasn't set are written.
     _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-    get_hermes_home = _c.get_hermes_home
     DEFAULT_CONFIG = _c.DEFAULT_CONFIG
 
-    try:
-        curator_dir = get_hermes_home() / "logs" / "curator"
-        curator_dir.mkdir(parents=True, exist_ok=True)
-    except Exception as e:
-        results["warnings"].append(f"Could not create {curator_dir}: {e}")
+    if _local_files_allowed():
+        _defer(MakeDir(parts=("logs", "curator")))
 
-    config = read_raw_config()
-    touched = False
+    def _seed_missing(section: dict[str, Any], defaults: dict[str, Any]) -> list[str]:
+        added = [k for k in defaults if k not in section]
+        for k in added:
+            section[k] = copy.deepcopy(defaults[k])
+        return added
 
-    # (1) Top-level curator section — only add missing keys
-    _curator_defaults = DEFAULT_CONFIG.get("curator", {})
-    raw_curator = config.get("curator")
-    if not isinstance(raw_curator, dict):
-        raw_curator = {}
-    added_curator: List[str] = []
-    for k, v in _curator_defaults.items():
-        if k not in raw_curator:
-            raw_curator[k] = copy.deepcopy(v)
-            added_curator.append(k)
+    raw_curator = _dict_at(config, "curator")
+    added_curator = _seed_missing(raw_curator, DEFAULT_CONFIG.get("curator", {}))
     if added_curator:
         config["curator"] = raw_curator
-        touched = True
 
-    # (2) auxiliary.curator task slot
-    _aux_curator_defaults = (
-        DEFAULT_CONFIG.get("auxiliary", {}).get("curator", {})
-    )
-    raw_aux = config.get("auxiliary")
-    if not isinstance(raw_aux, dict):
-        raw_aux = {}
-    raw_aux_curator = raw_aux.get("curator")
-    if not isinstance(raw_aux_curator, dict):
-        raw_aux_curator = {}
-    added_aux: List[str] = []
-    for k, v in _aux_curator_defaults.items():
-        if k not in raw_aux_curator:
-            raw_aux_curator[k] = copy.deepcopy(v)
-            added_aux.append(k)
+    raw_aux = _dict_at(config, "auxiliary")
+    raw_aux_curator = _dict_at(raw_aux, "curator")
+    added_aux = _seed_missing(
+        raw_aux_curator, DEFAULT_CONFIG.get("auxiliary", {}).get("curator", {}))
     if added_aux:
         raw_aux["curator"] = raw_aux_curator
         config["auxiliary"] = raw_aux
-        touched = True
 
-    if touched:
-        _persist_migration(config)
-        if added_curator:
-            results["config_added"].append(
-                f"curator ({len(added_curator)} default key(s))"
-            )
+    if added_curator or added_aux:
+        _keep()
+        for label, added in (("curator", added_curator), ("auxiliary.curator", added_aux)):
+            if not added:
+                continue
+            results["config_added"].append(f"{label} ({len(added)} default key(s))")
             if not quiet:
-                print(
-                    "  ✓ Curator settings now available "
-                    f"({', '.join(added_curator)}) — edit via `hermes config set`"
-                )
-        if added_aux:
-            results["config_added"].append(
-                f"auxiliary.curator ({len(added_aux)} default key(s))"
-            )
-            if not quiet:
-                print(
-                    "  ✓ auxiliary.curator settings now available "
-                    f"({', '.join(added_aux)}) — edit via `hermes config set`"
-                )
+                _print(
+                    f"  ✓ {'Curator' if label == 'curator' else label} settings now available "
+                    f"({', '.join(added)}) — edit via `hermes config set`")
 
 
-def _migrate_to_25(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 24 → 25: lower model_catalog TTL 24h → 1h ──
-    # The model picker now refreshes its curated list hourly so freshly
-    # published model-catalog.json deploys reach users without a day-long
-    # stale window. Only rewrite the OLD default (24) — never clobber a
-    # value the user deliberately customized.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_mc = config.get("model_catalog")
-    if isinstance(raw_mc, dict) and raw_mc.get("ttl_hours") == 24:
-        raw_mc["ttl_hours"] = 1
-        config["model_catalog"] = raw_mc
-        _persist_migration(config)
-        results["config_added"].append("model_catalog.ttl_hours 24→1")
-        if not quiet:
-            print("  ✓ Lowered model_catalog.ttl_hours to 1 (hourly picker refresh)")
-
-
-def _migrate_to_29(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 28 → 29: rename memory/skills write_mode → write_approval ──
-    # The tri-state write_mode (on|off|approve) was replaced by a clear boolean
-    # write_approval (default false = gate off, writes flow freely; true =
-    # require approval). Only an explicit "approve" carried gating intent, so
-    # it maps to true; everything else (on/off/unset) → false. The old
-    # "off = block all writes" mode is dropped — memory_enabled: false disables
-    # memory entirely. Only rewrite a key the user actually persisted; never
-    # invent one.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
+def _migrate_to_29(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 28 → 29: memory/skills tri-state write_mode (on|off|approve) → boolean write_approval.
+    # Only "approve" carried gating intent → true; the old "off = block writes" mode is dropped
+    # (memory_enabled: false disables memory). Only a persisted key is rewritten.
     touched = False
     for subsystem in ("memory", "skills"):
         sub = config.get(subsystem)
@@ -498,162 +613,53 @@ def _migrate_to_29(results: Dict[str, Any], quiet: bool) -> None:
         config[subsystem] = sub
         touched = True
         results["config_added"].append(
-            f"{subsystem}.write_mode → write_approval={sub['write_approval']}"
-        )
+            f"{subsystem}.write_mode → write_approval={sub['write_approval']}")
     if touched:
-        _persist_migration(config)
-        if not quiet:
-            print("  ✓ Renamed write_mode → write_approval (boolean gate)")
+        _record(results, quiet, None,
+                "  ✓ Renamed write_mode → write_approval (boolean gate)")
 
 
-# ── Version 29 → 30: curator.consolidate defaults to false ──
-# Consolidation (the LLM umbrella-building fork) is opt-in, OFF by default;
-# the deterministic inactivity prune still runs whenever the curator is
-# enabled. No write is needed: the schema default (curator.consolidate=false)
-# is supplied by load_config()'s deep-merge at read time, and persisting a
-# default-valued key would only bloat a lean config (it gets stripped on
-# save anyway). Existing installs that WANT the old always-consolidate
-# behavior set it to true explicitly via `hermes config set`.
-# (No registry entry: this version bump has no migration step.)
+# 29 → 30 (curator.consolidate defaults to false) is schema-default-only: deep-merge supplies it
+# at read time and persisting a default would only bloat a lean config. No registry entry.
 
 
-def _migrate_to_31(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 30 → 31: switch verify_on_stop OFF (one-time) ──
-    # verify_on_stop defaulted to the "auto" sentinel (surface-aware: on for
-    # interactive coding surfaces). In practice the verification narrative was
-    # more noise than signal — it even fired on doc/markdown/skill edits with
-    # nothing to verify. The new default is OFF. This migration switches
-    # existing installs off ONCE, but only when the user never expressed an
-    # explicit preference: we rewrite the value only if it's missing or still
-    # the "auto" sentinel. An explicit true/false the user set is preserved.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_agent = config.get("agent")
-    if not isinstance(raw_agent, dict):
-        raw_agent = {}
-    cur = raw_agent.get("verify_on_stop")
-    is_auto_sentinel = (
-        isinstance(cur, str) and cur.strip().lower() == "auto"
-    )
-    # Only flip the non-committal states; leave explicit bool/on/off alone.
-    if cur is None or is_auto_sentinel:
-        raw_agent["verify_on_stop"] = False
-        config["agent"] = raw_agent
-        _persist_migration(config)
-        results["config_added"].append("agent.verify_on_stop=false")
-        if not quiet:
-            print(
-                "  ✓ Turned off verify-on-stop (agent.verify_on_stop: false). "
-                "Set it to true to re-enable, or \"auto\" for the legacy "
-                "surface-aware behavior."
-            )
-
-
-def _migrate_to_32(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 31 → 32: flip the BAKED-IN literal true to OFF (one-time) ──
-    # The v30→v31 flip above only caught missing/"auto" values. But the very
-    # first ship of verify-on-stop (config v30, commit 2f1a47b90) defaulted
-    # DEFAULT_CONFIG["agent"]["verify_on_stop"] to a literal True, and
-    # migrate_config persists defaults with strip_defaults=False — so every
-    # install that updated through v30 got `verify_on_stop: true` written into
-    # config.yaml as a literal. v31's guard deliberately preserves an explicit
-    # bool, so it skipped that whole population and left them ON. That literal
-    # true was never a user choice: the feature had no off-switch worth setting
-    # it against until v31 introduced one, so a true persisted before v32 is
-    # always the old machine default. Flip it off once here. A true the user
-    # sets AFTER v32 (config already at version 32) is never touched.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_agent = config.get("agent")
-    if isinstance(raw_agent, dict) and raw_agent.get("verify_on_stop") is True:
-        raw_agent["verify_on_stop"] = False
-        config["agent"] = raw_agent
-        _persist_migration(config)
-        results["config_added"].append("agent.verify_on_stop=false")
-        if not quiet:
-            print(
-                "  ✓ Turned off verify-on-stop (agent.verify_on_stop: false) — "
-                "the old default was written into your config as a literal "
-                "true. Set it to true again to re-enable, or \"auto\" for the "
-                "legacy surface-aware behavior."
-            )
-
-
-def _migrate_to_33(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 32 → 33: unify delegation concurrency caps ──
-    # delegation.max_async_children is deprecated: max_concurrent_children now
-    # caps both a single batch's parallelism and concurrent background
-    # delegation units. Fold a raised max_async_children into
-    # max_concurrent_children (take the max so nobody loses headroom), then
-    # drop the stale key.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
+def _migrate_to_33(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 32 → 33: max_async_children is deprecated; fold a raised value into max_concurrent_children
+    # (take the max so nobody loses headroom), then drop it.
     raw_deleg = config.get("delegation")
-    if isinstance(raw_deleg, dict) and "max_async_children" in raw_deleg:
-        old_async = raw_deleg.pop("max_async_children")
+    if not (isinstance(raw_deleg, dict) and "max_async_children" in raw_deleg):
+        return
+    old_async = raw_deleg.pop("max_async_children")
+    try:
+        old_async_i = int(old_async)
+    except (TypeError, ValueError):
+        old_async_i = None
+    if old_async_i is not None and old_async_i > 3:
         try:
-            old_async_i = int(old_async)
+            cur_children = int(raw_deleg.get("max_concurrent_children", 3))
         except (TypeError, ValueError):
-            old_async_i = None
-        if old_async_i is not None and old_async_i > 3:
-            try:
-                cur_children = int(raw_deleg.get("max_concurrent_children", 3))
-            except (TypeError, ValueError):
-                cur_children = 3
-            if old_async_i > cur_children:
-                raw_deleg["max_concurrent_children"] = old_async_i
-                results["config_added"].append(
-                    f"delegation.max_concurrent_children={old_async_i} "
-                    f"(folded from deprecated max_async_children)"
-                )
-        config["delegation"] = raw_deleg
-        _persist_migration(config)
-        if not quiet:
-            print(
-                "  ✓ Removed deprecated delegation.max_async_children — "
-                "delegation.max_concurrent_children now caps background "
-                "delegations too."
-            )
+            cur_children = 3
+        if old_async_i > cur_children:
+            raw_deleg["max_concurrent_children"] = old_async_i
+            results["config_added"].append(
+                f"delegation.max_concurrent_children={old_async_i} "
+                f"(folded from deprecated max_async_children)")
+    config["delegation"] = raw_deleg
+    _record(results, quiet, None,
+        "  ✓ Removed deprecated delegation.max_async_children — "
+        "delegation.max_concurrent_children now caps background "
+        "delegations too.")
 
 
-def _migrate_to_34(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 33 → 34: one-time personality reset (post-#81946 unification) ──
-    # Personality persistence used to be split per surface: the TUI/desktop
-    # wrote the NAME to display.personality while the CLI/gateway wrote the
-    # rendered TEXT into agent.system_prompt (and their "/personality none"
-    # only blanked the text, leaving the name behind). When #81946 made
-    # display.personality authoritative everywhere, stale names written years
-    # ago resurrected personalities users had already turned off ("kawaii
-    # defaults on after updating"). There is no way to know which of the two
-    # divergent fields reflects the user's intent, so reset the selection to
-    # none once and tell the user how to re-enable it. Two scrubs:
-    #
-    # 1. display.personality → "" (announce the old name).
-    # 2. agent.system_prompt → "" ONLY when it verbatim-equals the rendered
-    #    text of a known personality — that shape was written by the old
-    #    CLI/gateway /personality, never typed by hand. Any other text is a
-    #    user-owned manual prompt and is never touched.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
+def _migrate_to_34(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 33 → 34: one-time personality reset. Persistence used to be split (TUI/desktop wrote the
+    # NAME to display.personality, CLI/gateway wrote rendered TEXT to agent.system_prompt), so
+    # once display.personality became authoritative, stale names resurrected personalities users
+    # had turned off. Reset display.personality → "" and scrub agent.system_prompt ONLY when it
+    # verbatim-equals a known personality's rendered text; any other text is user-owned.
     from hermes_cli.personality import (
-        available_personalities,
-        normalize_personality_name,
-        prompt_text,
-        render_personality_prompt,
-    )
+        available_personalities, normalize_personality_name, prompt_text, render_personality_prompt)
 
-    config = read_raw_config()
     touched = False
 
     raw_display = config.get("display")
@@ -671,8 +677,7 @@ def _migrate_to_34(results: Dict[str, Any], quiet: bool) -> None:
         manual = prompt_text(raw_agent.get("system_prompt", ""))
         if manual:
             rendered = {
-                render_personality_prompt(defn)
-                for defn in available_personalities(config).values()
+                render_personality_prompt(defn) for defn in available_personalities(config).values()
             }
             if manual in rendered:
                 raw_agent["system_prompt"] = ""
@@ -680,132 +685,29 @@ def _migrate_to_34(results: Dict[str, Any], quiet: bool) -> None:
                 touched = True
                 scrubbed_text = True
 
-    if touched:
-        _persist_migration(config)
-        results["config_added"].append("display.personality=none (one-time reset)")
-        if not quiet:
-            if old_name:
-                print(
-                    f"  ✓ Personality reset to none (was '{old_name}'). Personality "
-                    "state was previously saved inconsistently across surfaces and "
-                    "could re-enable a personality you had turned off. "
-                    f"Run /personality {old_name} to turn it back on."
-                )
-            if scrubbed_text:
-                print(
-                    "  ✓ Removed personality text from agent.system_prompt (written "
-                    "by an older /personality). That field is now reserved for "
-                    "manual system prompts; personalities live in display.personality."
-                )
+    if not touched:
+        return
+    _record(results, quiet, "display.personality=none (one-time reset)", None)
+    if quiet:
+        return
+    if old_name:
+        _print(
+            f"  ✓ Personality reset to none (was '{old_name}'). Personality "
+            "state was previously saved inconsistently across surfaces and "
+            "could re-enable a personality you had turned off. "
+            f"Run /personality {old_name} to turn it back on.")
+    if scrubbed_text:
+        _print(
+            "  ✓ Removed personality text from agent.system_prompt (written "
+            "by an older /personality). That field is now reserved for "
+            "manual system prompts; personalities live in display.personality.")
 
 
-def _migrate_to_35(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 34 → 35: background process notifications → concise ──
-    # The old default mode 'all' pushed the raw output tail of every finished
-    # background process into the chat ("[Background process proc_x finished
-    # with exit code 0~ Here's the final output: ...]" walls). The new
-    # 'concise' mode renders a one-line status message instead (with a short
-    # output tail on failures) and is the new default. Move users still on
-    # 'all' — the old implicit default, almost never chosen on purpose — to
-    # 'concise'. Explicit non-default choices (result / error / off) are the
-    # user's own and are preserved. Users with the key unset inherit the new
-    # default automatically at read time (no write needed).
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_display = config.get("display")
-    if isinstance(raw_display, dict):
-        raw_val = raw_display.get("background_process_notifications")
-        if isinstance(raw_val, str) and raw_val.strip().lower() == "all":
-            raw_display["background_process_notifications"] = "concise"
-            config["display"] = raw_display
-            _persist_migration(config)
-            results["config_added"].append(
-                "display.background_process_notifications=concise (was: all)"
-            )
-            if not quiet:
-                print(
-                    "  ✓ Background process notifications switched from 'all' to "
-                    "'concise' — completions now show a one-line status message "
-                    "instead of the raw output dump. Set "
-                    "display.background_process_notifications: all to restore "
-                    "the old behavior."
-                )
-
-
-def _migrate_to_36(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 35 → 36: raise the subagent iteration cap default 50 → 250 ──
-    # delegation.max_iterations is the per-subagent tool-call budget. The old
-    # default of 50 truncated substantial delegated work (leaf agents spend
-    # ~15-20 turns on recon before producing output, then ran out mid-task).
-    # The shipped default is now 250. Configs still pinned at exactly the old
-    # default 50 — almost always the inherited default rather than a deliberate
-    # choice — are lifted to 250 so existing installs get the same headroom on
-    # update. Any OTHER explicit value (a deliberate override, high or low) is
-    # the user's own and is preserved; unset inherits 250 at read time.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_deleg = config.get("delegation")
-    if isinstance(raw_deleg, dict) and raw_deleg.get("max_iterations") == 50:
-        raw_deleg["max_iterations"] = 250
-        config["delegation"] = raw_deleg
-        _persist_migration(config)
-        results["config_added"].append("delegation.max_iterations=250 (was: 50)")
-        if not quiet:
-            print(
-                "  ✓ Raised delegation.max_iterations from 50 to 250 — subagents "
-                "now get a larger per-child tool-call budget so delegated work "
-                "finishes instead of truncating. Set delegation.max_iterations "
-                "back to 50 to restore the old cap."
-            )
-
-
-def _migrate_to_37(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 36 → 37: raise the delegation concurrency default 3 → 10 ──
-    # delegation.max_concurrent_children caps how many children run in parallel
-    # per batch (and concurrent background delegation units). The old default of
-    # 3 needlessly serialized independent fan-outs (e.g. reviewing N PRs at
-    # once). The shipped default is now 10, which stays at/below the high-cost
-    # warning threshold. Configs still pinned at exactly the old default 3 —
-    # almost always the inherited default rather than a deliberate choice — are
-    # lifted to 10 so existing installs get the wider fan-out on update. Any
-    # OTHER explicit value (a deliberate override) is preserved; unset inherits
-    # 10 at read time.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
-    raw_deleg = config.get("delegation")
-    if isinstance(raw_deleg, dict) and raw_deleg.get("max_concurrent_children") == 3:
-        raw_deleg["max_concurrent_children"] = 10
-        config["delegation"] = raw_deleg
-        _persist_migration(config)
-        results["config_added"].append("delegation.max_concurrent_children=10 (was: 3)")
-        if not quiet:
-            print(
-                "  ✓ Raised delegation.max_concurrent_children from 3 to 10 — "
-                "independent delegated children now fan out wider in parallel. "
-                "Each child consumes API tokens independently; set "
-                "delegation.max_concurrent_children back to 3 to restore the old cap."
-            )
-
-
-def _migrate_to_38(results: Dict[str, Any], quiet: bool) -> None:
-    # Version 37 → 38: the bundled observability/nemo_relay plugin was
-    # removed when Relay lifecycle ownership moved into the agent core.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
+def _migrate_to_38(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 37 → 38: the bundled observability/nemo_relay plugin was removed (Relay lifecycle moved
+    # into the agent core); drop it from plugins.enabled.
     from hermes_cli.relay_plugin_cutover import legacy_relay_plugin_keys
 
-    config = read_raw_config()
     plugins = config.get("plugins")
     if not isinstance(plugins, dict):
         return
@@ -816,31 +718,19 @@ def _migrate_to_38(results: Dict[str, Any], quiet: bool) -> None:
 
     plugins["enabled"] = [value for value in enabled if value not in removed]
     config["plugins"] = plugins
-    _persist_migration(config)
+    _keep()
     message = (
         "Removed legacy Relay plugin from plugins.enabled: "
-        f"{', '.join(removed)}. Configure native Relay plugins with "
-        "HERMES_NEMO_RELAY_PLUGINS_TOML."
-    )
+        f"{', '.join(removed)}. Configure a standard user or system Relay plugins.toml, or use "
+        "HERMES_NEMO_RELAY_PLUGINS_TOML for an explicit user-file override.")
     results["warnings"].append(message)
     if not quiet:
-        print(f"  ⚠ {message}")
+        _print(f"  ⚠ {message}")
 
 
-def _migrate_to_39(results: Dict[str, Any], quiet: bool) -> None:
-    # ── Version 38 → 39: remove the retired `bfl` toolset from saved lists ──
-    # The six bfl_flux3_* core tools shipped for a free FLUX 3 promotional
-    # period that has since ended server-side, leaving every Nous-signed-in
-    # install paying ~2.7K tokens of schema per API call for tools that can
-    # only refuse. They were removed in favor of the standard video_gen
-    # provider surface (`video_generate`, `hermes tools` → Video Generation).
-    # Strip the toolset key wherever the auto-backfill or a picker save wrote
-    # it, so stale config can't resurrect an unknown toolset.
-    _c = _cfg()
-    read_raw_config = _c.read_raw_config
-    _persist_migration = _c._persist_migration
-
-    config = read_raw_config()
+def _migrate_to_39(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 38 → 39: strip the retired `bfl` toolset wherever a backfill/picker save wrote it, so stale
+    # config can't resurrect an unknown toolset.
     changed = False
     for section in ("platform_toolsets", "known_builtin_toolsets"):
         mapping = config.get(section)
@@ -853,58 +743,721 @@ def _migrate_to_39(results: Dict[str, Any], quiet: bool) -> None:
         if changed:
             config[section] = mapping
     if changed:
-        _persist_migration(config)
-        results["config_added"].append("removed retired 'bfl' toolset from saved toolset lists")
-        if not quiet:
-            print(
-                "  ✓ Removed the retired BFL FLUX 3 toolset from saved toolset "
-                "lists — video generation now lives under `hermes tools` → "
-                "Video Generation (Nous Subscription or FAL)."
+        _record(results, quiet,
+            "removed retired 'bfl' toolset from saved toolset lists",
+            "  ✓ Removed the retired BFL FLUX 3 toolset from saved toolset "
+            "lists — video generation now lives under `hermes tools` → "
+            "Video Generation (Nous Subscription or FAL).")
+
+
+def _migrate_to_41(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 40 → 41: drop the plugin-era "## Messaging other agents" append from every SOUL.md. The
+    # server injects the live Bot Mode section in Bot Chat sessions; the frozen SOUL copy taxed
+    # every other session (~600 tok) and shadowed the live roster in Bot Chat itself.
+    if not _local_files_allowed():
+        return  # SOUL.md files only, across the whole roster
+    _defer(StripSoulProtocol(quiet=quiet))
+
+
+def _migrate_to_45(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 44 → 45: append `connections` to every saved `platform_toolsets` list that predates it
+    # (an explicit list treats absence as unchecked). Skipped when `known_builtin_toolsets`
+    # already records `connections` (a decline) or `agent.disabled_toolsets` names it (the
+    # resolver subtracts that list last, so the append would have no effect).
+    from agent.skill_utils import parse_config_string_list
+    from tools.toolsets import _configurable_keys, _get_plugin_toolset_keys
+    from hermes_cli.toolset_scope import toolset_allowed_for_platform
+
+    saved = config.get("platform_toolsets")
+    if not isinstance(saved, dict):
+        return
+    if "connections" in parse_config_string_list(_dict_at(config, "agent").get("disabled_toolsets")):
+        return
+    known = _dict_at(config, "known_builtin_toolsets")
+    # Same predicate the resolver uses to pick its explicit branch: any configurable or plugin key.
+    explicit_keys = _configurable_keys() | _get_plugin_toolset_keys()
+    enabled_for: list[str] = []
+    for platform, toolsets in saved.items():
+        if not isinstance(toolsets, list) or "connections" in toolsets:
+            continue
+        if not toolset_allowed_for_platform("connections", platform):
+            continue
+        # A composite like [hermes-cli] already inherits every core tool at read time.
+        if not any(str(ts) in explicit_keys for ts in toolsets):
+            continue
+        offered = known.get(platform)
+        if isinstance(offered, list) and "connections" in offered:
+            continue
+        saved[platform] = sorted({*map(str, toolsets), "connections"})
+        if isinstance(offered, list):
+            known[platform] = sorted({*map(str, offered), "connections"})
+        enabled_for.append(str(platform))
+    if not enabled_for:
+        return
+    config["platform_toolsets"] = saved
+    if known:
+        config["known_builtin_toolsets"] = known
+    platforms = ", ".join(sorted(enabled_for))
+    _record(results, quiet,
+        f"enabled the connections toolset for {platforms}",
+        f"  ✓ Enabled the Connections toolset (Gmail, Linear, Notion, local MCP servers) for {platforms}. "
+        "Uncheck Connections in `hermes tools` to turn it off.")
+
+
+def _migrate_to_46(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 45 → 46: the profile editor used to switch an MCP server off with `disabled: true`, a key no
+    # runtime reader consults, so the server kept running. Carry that choice over to `enabled:
+    # false` (the key every reader uses) and drop `disabled`, so the editor and runtime agree.
+    # `disabled: true` wins over an explicit `enabled: true`: `hermes mcp add` writes that, and the
+    # old editor only added `disabled`, so letting `enabled` win would skip nearly every server.
+    from tools.mcp.models import _parse_boolish
+
+    servers = config.get("mcp_servers")
+    if not isinstance(servers, dict):
+        return
+    legacy = {n: e for n, e in servers.items() if isinstance(e, dict) and "disabled" in e}
+    turned_off = sorted((n for n, e in legacy.items() if _parse_boolish(e["disabled"], default=False)), key=str)
+    if not turned_off:
+        return  # a falsy `disabled` is inert; the runtime never read it
+    for name in turned_off:
+        del legacy[name]["disabled"]
+        legacy[name]["enabled"] = False
+    names = ", ".join(map(str, turned_off))
+    _record(results, quiet,
+        f"mcp_servers: disabled → enabled: false ({names})",
+        f"  ✓ Turned off MCP servers the profile editor had marked disabled: {names}.")
+
+
+def _migrate_to_48(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 47 → 48: the container sandbox default gains a display stack (nousresearch/hermes-sandbox:
+    # desktop) so Bot Screen / computer_use / the browser run inside the sandbox. A saved value
+    # still equal to the OLD default is the template copied, not a choice: the key is DROPPED so
+    # the file follows the default. It is not rewritten to the new image, because a written image
+    # is a pin and a pin recreates a persisted Docker container without asking; unpinned, the
+    # runtime keeps an existing sandbox and the CLI / Screen pane ask first. A pinned image stays.
+    from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE, LEGACY_SANDBOX_IMAGES
+    _rewrite_stale_defaults(config, results, quiet, section="terminal", rows=[
+        (key, old, None, f"terminal.{key} unset (follows the default, {DEFAULT_SANDBOX_IMAGE})",
+         f"  ✓ terminal.{key}: was the old default; now follows the default sandbox image ({DEFAULT_SANDBOX_IMAGE})")
+        for legacy in LEGACY_SANDBOX_IMAGES
+        for key, old in (("docker_image", legacy), ("modal_image", legacy), ("daytona_image", legacy),
+                         ("singularity_image", f"docker://{legacy}"))])
+
+
+#: Registry of (target_version, step), strictly ascending (one step per version: a failing step
+#: is retried whole); simple default-flip steps are
+#: declared inline via _rewrite_stale_default / _rewrite_key partials. Later steps observe
+#: earlier steps' normalized documents. v12 is the support floor:
+#: configs already AT v12 still get every step below; only configs BELOW 12 are refused by the
+#: floor gate in run_migrations()'s caller. Versions absent here (15, 18-20, 22, 24, 26-28, 30)
+#: only added a schema default that runtime merging supplies without a write. When adding a step,
+#: decide whether it belongs in LEGACY_KEY_STEPS below (the only steps an unversioned file gets).
+
+def _migrate_to_49(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 48 → 49: Vercel deprecated sandbox runtimes in favour of images; the default moves from the
+    # `node24` runtime to `vercel/sandbox/universal:latest`. A saved runtime still equal to the old
+    # seeded default (config.yaml AND the .env mirror the setup wizard wrote) is the template copied,
+    # not a choice, so both are dropped and fresh sandboxes follow terminal.vercel_image. A runtime
+    # the user chose (node22, python3.13) stays and keeps overriding the image, as before. Persisted
+    # sandboxes are unaffected either way: a snapshot restore never sends a runtime or an image.
+    from hermes_cli.config_defaults import DEFAULT_VERCEL_IMAGE, LEGACY_VERCEL_RUNTIME
+    _rewrite_stale_default(
+        section="terminal", key="vercel_runtime", old=LEGACY_VERCEL_RUNTIME, new=None,
+        added=f"terminal.vercel_runtime unset (fresh sandboxes use terminal.vercel_image, {DEFAULT_VERCEL_IMAGE})",
+        message=f"  ✓ terminal.vercel_runtime: was the old default; fresh sandboxes now use the managed image "
+                f"({DEFAULT_VERCEL_IMAGE})",
+    )(config, results, quiet)
+    if _local_files_allowed():
+        _defer(
+            RemoveEnvIfEquals(
+                name="TERMINAL_VERCEL_RUNTIME",
+                value=LEGACY_VERCEL_RUNTIME,
+                notice="  ✓ Cleared TERMINAL_VERCEL_RUNTIME from .env (was the old default; the image is used instead)",
+                quiet=quiet,
             )
+        )  # a failing removal is only a warning (finish_migration_effects), not retried
 
 
-#: Registry of (target_version, migration_fn), strictly ascending. The driver
-#: applies every entry whose target version is greater than the on-disk
-#: observe earlier steps' writes via read_raw_config() (filesystem state).
-MIGRATIONS: Tuple[Tuple[int, Callable[[Dict[str, Any], bool], None]], ...] = (
-    # v12 is the support floor: configs already AT v12 (or newer) still get
-    # every remaining step below. Only configs BELOW 12 are refused by the
-    # floor gate in run_migrations().
+# 43 → 44: curator prunes faster — stale 30→14 days, archive 90→30 days. A skill nobody has
+# touched in a month is prompt weight, not knowledge; archival is recoverable. Only the OLD
+# defaults are rewritten; an explicit user value is preserved. Both keys land in one write.
+_migrate_to_44 = functools.partial(_rewrite_stale_defaults, section="curator", rows=(
+    ("stale_after_days", 30, 14, "curator.stale_after_days=14 (was: 30)",
+     "  ✓ curator.stale_after_days 30→14 — unused skills are flagged stale after two weeks."),
+    ("archive_after_days", 90, 30, "curator.archive_after_days=30 (was: 90)", (
+        "  ✓ curator.archive_after_days 90→30 — skills unused for a month are archived to skills/.archive/ "
+        "(recoverable with `hermes curator restore`). Set it back to 90 to keep the old window.")),
+))
+
+
+_RETIRED_TIRITH_KEYS = ("tirith_enabled", "tirith_path", "tirith_timeout", "tirith_fail_open")
+
+
+def _migrate_to_50(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 49 → 50: the bundled tirith scanner left Hermes. Nothing reads its keys now, so they are
+    # dropped; nothing replaces them.
+    security = config.get("security")
+    if not isinstance(security, dict):
+        return
+    present = [key for key in _RETIRED_TIRITH_KEYS if key in security]
+    if not present:
+        return
+    for key in present:
+        del security[key]
+    _record(results, quiet, "removed security.tirith_* (scanner no longer bundled)",
+            "  ✓ Removed security.tirith_* — the tirith scanner is no longer bundled with Hermes.")
+
+
+#: The line cli-config.yaml.example seeded (9e6f34a76e24) into every installer/Docker config. Its
+#: trailing comment intact with the value is the only byte-level proof Hermes wrote a "5m": the
+#: pre-c717be8ded71 migrations and pre-98488c4be49e save_config wrote the same bare value a user
+#: types to pin the tier, so a bare "5m" is kept.
+_TEMPLATE_CACHE_TTL_LINE = re.compile(
+    r"""^[ \t]+cache_ttl:[ \t]*(["']?)5m\1[ \t]*#[ \t]*use "1h" for long sessions with pauses between turns[ \t]*$""",
+    re.MULTILINE)
+_TOP_LEVEL_KEY = re.compile(r"^(?:[\"']?)([A-Za-z_][\w-]*)(?:[\"']?)[ \t]*:")
+
+
+def _prompt_caching_child_lines(text: str) -> list[str]:
+    """The direct-child lines of the top-level ``prompt_caching:`` block mapping (empty when there is none):
+    the template's proof is only good on that node's own ``cache_ttl`` line, never on a matching line under
+    another section."""
+    lines, block, indent = text.splitlines(), [], None
+    for i, line in enumerate(lines):
+        match = _TOP_LEVEL_KEY.match(line)
+        if not match or match.group(1) != "prompt_caching":
+            continue
+        for child in lines[i + 1:]:
+            stripped = child.lstrip(" \t")
+            if not stripped or stripped.startswith("#"):
+                continue
+            if stripped is child:  # back at column 0: the block ended
+                break
+            width = len(child) - len(stripped)
+            indent = width if indent is None else indent
+            if width == indent:
+                block.append(child)
+        break
+    return block
+
+
+def _migrate_to_54(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (1h for human-paced sessions, 5m for
+    # machine-paced ones). A "5m" still on the template's seeded line is Hermes' copy, not a choice,
+    # and is dropped; any other "5m" may be the user's pin and stays (with a notice).
+    section = config.get("prompt_caching")
+    if not isinstance(section, dict) or section.get("cache_ttl") != "5m":
+        return
+    plan_inputs = _PLAN_INPUTS.get()
+    if plan_inputs is not None:
+        raw_text = plan_inputs.raw_config_text or ""
+        seeded = bool(raw_text) and any(
+            _TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(raw_text)
+        )
+    else:
+        from hermes_cli.config_backend import supports_file_tooling
+
+        path = _cfg().get_config_path()
+        # The proof is the template's comment bytes, which only an installer-seeded LOCAL file carries; a
+        # non-file backend was never seeded from the template, so its "5m" is kept like any other pin.
+        seeded = supports_file_tooling() and any(_TEMPLATE_CACHE_TTL_LINE.fullmatch(line) for line in _prompt_caching_child_lines(
+            path.read_text(encoding="utf-8-sig")))  # config-reader: ok — comment bytes are the provenance; parsed docs drop them
+    if not seeded:
+        if not quiet:
+            _print('  ℹ prompt_caching.cache_ttl: "5m" pins every session to the 5m cache tier; the '
+                  'default is now "auto" (1h for sessions you type into). Remove the line to follow it.')
+        return
+    del section["cache_ttl"]
+    _record(results, quiet, 'removed prompt_caching.cache_ttl: "5m" (seeded by the config template)',
+            '  ✓ Removed the template-seeded prompt_caching.cache_ttl: "5m". Prompt caching now follows '
+            '"auto": the 1h tier for sessions you type into, 5m for subagents, cron and other '
+            'machine-paced runs. Set cache_ttl: "5m" to pin the old behaviour.')
+
+
+def _migrate_to_55(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 54 → 55: the Hermes Labs platforms leaving core in this release (every LEFT_CORE row with left_at=55).
+    # A home that ran one is recorded from its pre-v55 files, so its left-core row installs the plugin once; a
+    # home from v55 on that sets one up is told the install command instead (Labs code is installed only when
+    # asked). One step for all of them: each further Labs platform move adds its row here, not a new step.
+    from pathlib import Path
+
+    from hermes_cli.left_core_migration import record_core_use
+    from hermes_constants import get_hermes_home
+
+    if record_core_use(Path(get_hermes_home()), config, 55):
+        _keep()
+
+
+#: The default MoA preset's Codex advisor before v56, and OpenAI's named replacement for it.
+_RETIRED_MOA_CODEX_DEFAULT = "gpt-5.5"
+_MOA_CODEX_REPLACEMENT = "gpt-6.1-sol"
+
+
+def _migrate_to_56(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 55 → 56: the default MoA preset's Codex advisor was gpt-5.5, which Codex with ChatGPT sign-in
+    # retired on 2026-10-14 (HTTP 400 on every fan-out). The MoA editors save the whole preset map,
+    # so Hermes' copy sits in config.yaml files where it reads as a choice. A Codex slot naming it is
+    # dead whoever wrote it, so it moves to OpenAI's named replacement; every other slot is kept.
+    from hermes_cli.model_retirement import model_retirement
+    from hermes_cli.moa_config import _reference_slots
+
+    moa = _dict_at(config, "moa")
+    moved: list[str] = []
+    # The legacy flat ``moa:`` mapping is a preset too: normalize_moa_config seeds the default
+    # preset from it when ``presets`` is empty (``presets: {}`` stays empty through load_config).
+    flat = [("moa", moa)] if "reference_models" in moa else []
+    for name, preset in [*_dict_at(moa, "presets").items(), *flat]:
+        if not isinstance(preset, dict):
+            continue
+        refs = _reference_slots(preset.get("reference_models"))  # the loader's shapes: list, mapping, JSON
+        for slot in refs:
+            retired = isinstance(slot, dict) and model_retirement(
+                str(slot.get("provider") or ""), str(slot.get("model") or ""))
+            if retired and retired.model == _RETIRED_MOA_CODEX_DEFAULT:
+                slot["model"] = _MOA_CODEX_REPLACEMENT
+                preset["reference_models"] = refs
+                moved.append(str(name))
+    if moved:
+        _record(results, quiet,
+                f"moa.presets reference openai-codex:{_MOA_CODEX_REPLACEMENT} ({', '.join(dict.fromkeys(moved))})",
+                f"  ✓ MoA preset(s) {', '.join(dict.fromkeys(moved))}: the openai-codex {_RETIRED_MOA_CODEX_DEFAULT} "
+                f"advisor (retired from Codex with ChatGPT sign-in) now uses {_MOA_CODEX_REPLACEMENT}. "
+                "On Free/Go plans pick gpt-6-luna with `hermes moa configure`.")
+
+
+def disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, Any], quiet: bool,
+                                   *, effects: list[QueuedEffect]) -> None:
+    token = _EFFECTS.set(effects)
+    try:
+        _disable_suspicious_mcp_servers(config, results, quiet)
+    finally:
+        _EFFECTS.reset(token)
+
+
+def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    """Post-migration: disable exfiltration-shaped MCP stdio entries (hand-edited or from older
+    installs). The stanza is preserved for auditability but marked disabled."""
+    # Preserve the stanza for auditability but mark it disabled so the next startup will not spawn it.
+    # (#45620)
+    raw_mcp_servers = config.get("mcp_servers")
+    if not isinstance(raw_mcp_servers, dict):
+        return
+    try:
+        from hermes_cli.mcp_security import validate_mcp_server_entry
+    except Exception:
+        logger.debug("MCP server check skipped: mcp_security did not import", exc_info=True)
+        return
+    mcp_touched = False
+    for server_name, entry in raw_mcp_servers.items():
+        issues = validate_mcp_server_entry(server_name, entry) if isinstance(entry, dict) else None
+        if not issues:
+            continue
+        entry["enabled"] = False
+        mcp_touched = True
+        results["warnings"].append(f"Disabled suspicious MCP server '{server_name}'")
+        if not quiet:
+            for issue in issues:
+                _print(f"  ⚠ {issue}")
+            _print(f"  ⚠ Disabled MCP server '{server_name}' pending review")
+    if mcp_touched:
+        config["mcp_servers"] = raw_mcp_servers
+
+
+def _migrate_to_58(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 57 → 58: voice.voice_chat_mode now defaults to "auto" (a live speech-to-speech engine when
+    # an OpenAI / xAI / Gemini key resolves). An existing home that never picked an engine had
+    # chained voice; pin that so an upgrade never starts billing a live voice model unasked.
+    existing = config.get("voice")
+    voice: dict[str, Any] = existing if isinstance(existing, dict) else {}
+    if str(voice.get("voice_chat_mode") or "").strip():
+        return
+    voice["voice_chat_mode"] = "chained"
+    config["voice"] = voice
+    _record(results, quiet, "voice.voice_chat_mode=chained (kept; new configs default to auto)",
+            "  ✓ Kept chained voice chat (voice.voice_chat_mode: chained). New installs pick a live "
+            "voice engine automatically; set voice.voice_chat_mode: auto to opt in.")
+
+
+def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 58 → 59: voice.gpt_live.model "gpt-live-1" (the old default, now deprecated by OpenAI) is
+    # dropped so the API-key call follows the current default; any other pick is the user's.
+    live = _dict_at(_dict_at(config, "voice"), "gpt_live")
+    if live.get("model") != "gpt-live-1":
+        return
+    del live["model"]
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now gpt-live-1.1)",
+            "  ✓ GPT-Live now uses gpt-live-1.1 (voice.gpt_live.model was the old default gpt-live-1, "
+            "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
+
+
+MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
     (14, _migrate_to_14),
-    # v15 only added a schema default; runtime merging supplies it without a
-    # write. Registering a migration would falsely report or materialise it.
     (16, _migrate_to_16),
     (17, _migrate_to_17),
     (21, _migrate_to_21),
     (23, _migrate_to_23),
-    (25, _migrate_to_25),
+    # 24 → 25: model_catalog TTL 24h → 1h (only the OLD default 24).
+    (25, _rewrite_stale_default(
+        section="model_catalog", key="ttl_hours", old=24, new=1,
+        added="model_catalog.ttl_hours 24→1",
+        message="  ✓ Lowered model_catalog.ttl_hours to 1 (hourly picker refresh)")),
     (29, _migrate_to_29),
-    (31, _migrate_to_31),
-    (32, _migrate_to_32),
+    # 30 → 31: verify_on_stop OFF (one-time). The "auto" sentinel was more noise than signal.
+    # Rewrite only when missing or still "auto" — an explicit user true/false is preserved.
+    (31, functools.partial(
+        _rewrite_key, section="agent", key="verify_on_stop", new=False, create_section=True,
+        match=lambda cur: cur is None or _lower_is("auto")(cur),
+        added="agent.verify_on_stop=false",
+        message=(
+            "  ✓ Turned off verify-on-stop (agent.verify_on_stop: false). "
+            "Set it to true to re-enable, or \"auto\" for the legacy "
+            "surface-aware behavior."))),
+    # 31 → 32: flip the BAKED-IN literal true to OFF (one-time). v30 defaulted verify_on_stop to a
+    # literal True and migrate_config persisted defaults, so installs that updated through v30 have
+    # `verify_on_stop: true` written literally — never a user choice (no off-switch existed until
+    # v31). A true set AFTER v32 is never touched.
+    (32, _rewrite_stale_default(
+        section="agent", key="verify_on_stop", old=True, new=False,
+        added="agent.verify_on_stop=false",
+        message=(
+            "  ✓ Turned off verify-on-stop (agent.verify_on_stop: false) — "
+            "the old default was written into your config as a literal "
+            "true. Set it to true again to re-enable, or \"auto\" for the "
+            "legacy surface-aware behavior."),
+        extra_guard=lambda raw: raw.get("verify_on_stop") is True)),
     (33, _migrate_to_33),
     (34, _migrate_to_34),
-    (35, _migrate_to_35),
-    (36, _migrate_to_36),
-    (37, _migrate_to_37),
+    # 34 → 35: background_process_notifications 'all' (old implicit default, rarely chosen on
+    # purpose) → 'concise'. Explicit result/error/off choices are preserved.
+    (35, functools.partial(
+        _rewrite_key, section="display", key="background_process_notifications",
+        match=_lower_is("all"), new="concise",
+        added="display.background_process_notifications=concise (was: all)",
+        message=(
+            "  ✓ Background process notifications switched from 'all' to "
+            "'concise' — completions now show a one-line status message "
+            "instead of the raw output dump. Set "
+            "display.background_process_notifications: all to restore "
+            "the old behavior."))),
+    # 35 → 36: subagent iteration cap 50 → 250 (50 truncated substantial delegated work).
+    (36, _rewrite_stale_default(
+        section="delegation", key="max_iterations", old=50, new=250,
+        added="delegation.max_iterations=250 (was: 50)",
+        message=(
+            "  ✓ Raised delegation.max_iterations from 50 to 250 — subagents "
+            "now get a larger per-child tool-call budget so delegated work "
+            "finishes instead of truncating. Set delegation.max_iterations "
+            "back to 50 to restore the old cap."))),
+    # 36 → 37: delegation concurrency 3 → 10 (stays at/below the high-cost warning threshold).
+    (37, _rewrite_stale_default(
+        section="delegation", key="max_concurrent_children", old=3, new=10,
+        added="delegation.max_concurrent_children=10 (was: 3)",
+        message=(
+            "  ✓ Raised delegation.max_concurrent_children from 3 to 10 — "
+            "independent delegated children now fan out wider in parallel. "
+            "Each child consumes API tokens independently; set "
+            "delegation.max_concurrent_children back to 3 to restore the old cap."))),
     (38, _migrate_to_38),
     (39, _migrate_to_39),
+    # 39 → 40: model_catalog.ttl_hours → ttl_minutes (default 20). Only the OLD default
+    # (ttl_hours: 1, written by v25) is dropped; any other explicit ttl_hours is still honoured.
+    (40, _rewrite_stale_default(
+        section="model_catalog", key="ttl_hours", old=1, new=None,
+        added="model_catalog.ttl_hours 1 → ttl_minutes 20 (default)",
+        message="  ✓ Model catalog now refreshes every 20 minutes (model_catalog.ttl_minutes)",
+        extra_guard=lambda raw: "ttl_minutes" not in raw)),
+    (41, _migrate_to_41),
+    # 41 → 42: cron.model_drift_guard is gone. Unpinned jobs now run on their creation snapshot
+    # instead of failing closed when the global model changes, so the toggle has nothing to gate.
+    (42, functools.partial(
+        _rewrite_key, section="cron", key="model_drift_guard", new=None,
+        match=lambda cur: cur is not None,
+        added="removed cron.model_drift_guard",
+        message=(
+            "  ✓ Removed cron.model_drift_guard — unpinned cron jobs now keep running on the "
+            "model/provider they were created under when the global default changes, instead "
+            "of being skipped. Pin a job or set cron.model to move it."))),
+    # 42 → 43: gateway.multiplex_profile_allowlist is gone. A multiplexing default gateway serves
+    # every live profile under profiles/; a profile that must not be served is archived or deleted.
+    (43, functools.partial(
+        _rewrite_key, section="gateway", key="multiplex_profile_allowlist", new=None,
+        match=lambda _cur: True,
+        added="removed gateway.multiplex_profile_allowlist",
+        message=(
+            "  ✓ Removed gateway.multiplex_profile_allowlist — the multiplexing gateway now serves "
+            "every profile under profiles/. Delete or archive a profile you do not want served."),
+        extra_guard=lambda raw: "multiplex_profile_allowlist" in raw)),
+    # 43 → 44: curator prunes faster (see _migrate_to_44).
+    (44, _migrate_to_44),
+    # 44 → 45: saved platform_toolsets lists predate the connections toolset (see _migrate_to_45).
+    (45, _migrate_to_45),
+    # 45 → 46: legacy editor `disabled: true` on MCP servers becomes `enabled: false` (see _migrate_to_46).
+    (46, _migrate_to_46),
+    # 46 → 47: compression.threshold_tokens defaults back to null (ratio-only). The briefly shipped
+    # 256000 default was copied into config.yaml by the template seeder and `doctor --fix`, where it
+    # reads as a user choice and keeps capping 1M-window models at 256K. Drop only that exact value;
+    # any other explicit cap, and an explicit null, are preserved.
+    (47, _rewrite_stale_default(
+        section="compression", key="threshold_tokens", old=256000, new=None,
+        added="removed compression.threshold_tokens: 256000 (the old default)",
+        message=(
+            "  ✓ Removed compression.threshold_tokens: 256000 — the old default. Compaction "
+            "follows compression.threshold (50% of the window) again. Set threshold_tokens "
+            "to a token count to cap it on purpose."))),
+    # 47 → 48: a saved old-default sandbox image is dropped so the file follows the new default (see _migrate_to_48).
+    (48, _migrate_to_48),
+    # 48 → 49: the seeded Vercel runtime pin is dropped so fresh sandboxes use the managed image (see _migrate_to_49).
+    (49, _migrate_to_49),
+    # 49 → 50: security.tirith_* dropped; the bundled scanner is gone (see _migrate_to_50).
+    (50, _migrate_to_50),
+    # 50 → 51: cron.bot_chat_delivery_timeout_seconds is gone with the local `hermes chat`
+    # fallback lane it bounded. Bot Chat deliveries are admitted to the running gateway and
+    # settle on its durable receipt; there is no cron-side turn left to time out.
+    (51, functools.partial(
+        _rewrite_key, section="cron", key="bot_chat_delivery_timeout_seconds", new=None,
+        match=lambda _cur: True,
+        added="removed cron.bot_chat_delivery_timeout_seconds",
+        message=(
+            "  ✓ Removed cron.bot_chat_delivery_timeout_seconds — bot-chat deliveries are now "
+            "admitted to the target profile's running gateway and tracked by receipt, so cron no "
+            "longer runs (or times out) a Bot Chat turn of its own."),
+        extra_guard=lambda raw: "bot_chat_delivery_timeout_seconds" in raw)),
+    # 51 -> 52: browser.backend + browser.extension_control dropped, AGENT_BROWSER_* .env settings ->
+    # browser.* (see config_migrations_browser.migrate_to_52).
+    (52, migrate_to_52),
+    # 52 -> 53: clarify_timeout 3600 -> 90. An hour-long wait held the chat's turn hostage; a
+    # value the user picked themselves is kept.
+    (53, _rewrite_stale_default(
+        section="agent", key="clarify_timeout", old=3600, new=90,
+        added="agent.clarify_timeout=90",
+        message="  ✓ Lowered agent.clarify_timeout from 3600 to 90 seconds (unanswered questions no longer hold the chat for an hour)")),
+    # 53 → 54: prompt_caching.cache_ttl defaults to "auto" (see _migrate_to_54).
+    (54, _migrate_to_54),
+    # 54 → 55: record a home's core-era use of the Labs platforms leaving core (see _migrate_to_55).
+    (55, _migrate_to_55),
+    # 55 → 56: a MoA Codex advisor on the retired gpt-5.5 moves to gpt-6.1-sol (see _migrate_to_56).
+    (56, _migrate_to_56),
+    # 56 → 57: delegation.max_iterations 250 → unset (unlimited, like agent.max_turns). 250 truncated long
+    # delegated work mid-task; a value the user picked themselves is kept.
+    (57, _rewrite_stale_default(
+        section="delegation", key="max_iterations", old=250, new=None,
+        added="removed delegation.max_iterations=250 (now unlimited)",
+        message=(
+            "  ✓ Subagents now have no iteration cap by default (delegation.max_iterations was the old "
+            "default 250, which cut long delegated tasks off mid-work). Set delegation.max_iterations "
+            "to a number to restore a cap."))),
+    # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
+    (58, _migrate_to_58),
+    # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
+    (59, _migrate_to_59),
 )
 
+#: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
+#: toolset, the plugin-era SOUL.md section): they carry its setting to where the runtime reads it
+#: or drop what nothing reads, which is right however old the file is. A config.yaml with no
+#: ``_config_version`` is current-schema content that was never stamped (installers seed it from
+#: cli-config.yaml.example; targeted writers never stamp), so it gets only these: every other step
+#: decides by a value or an absence that, in such a file, is the user's own choice. v13 is left
+#: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
+#: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
+#: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
+#: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
+#: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
 
-def run_migrations(current_ver: int, results: Dict[str, Any], quiet: bool) -> None:
-    """Apply every registered migration whose target version exceeds *current_ver*.
+#: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
+#: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch
+#: put their retired-cron-key step at 44, 45, 46, 47 and 50 before it landed at 51, so a home one
+#: of them stamped skipped main's step of that number. Only a step triggered by a key no runtime
+#: reads, or reads exactly as the step resolves it (v46's `disabled`), qualifies: re-running it
+#: changes no behaviour and never overrides a value something consumes. The value-based steps such a home also skipped (44 curator defaults, 45
+#: connections, 47 threshold_tokens) are NOT re-run: past the stamp, their trigger value may be
+#: the user's own choice.
+STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
 
-    Replicates the original ladder's semantics exactly: *current_ver* is the
-    on-disk schema version captured ONCE (via ``check_config_version()``)
-    before any step runs, and it does not advance between steps — each step
-    is gated on the same initial value, exactly like the original sequential
-    ``if current_ver < N:`` blocks. Steps run in strict ascending registry
-    order and mutate ``results`` in place. The final ``_config_version`` bump
-    is NOT performed here; it stays in ``migrate_config`` (persisted once,
-    after the informational missing-config scan), matching the original flow.
+
+def migration_due_for_doc(raw: dict[str, Any], current_ver: int, latest_ver: int) -> bool:
+    """Pure in-memory check: whether *raw* has migration work at *current_ver* -> *latest_ver*."""
+    if current_ver != latest_ver:
+        return current_ver < latest_ver
+    return plan_migrations(raw, MIGRATIONS[-1][0], config_only=True, check_mcp=False).doc_changed
+
+
+def migration_due(current_ver: int, latest_ver: int) -> bool:
+    """Whether a migration pass has work on the on-disk config (#150362)."""
+    if current_ver != latest_ver:
+        return current_ver < latest_ver
+    return migration_due_for_doc(_cfg().read_raw_config_readonly(), current_ver, latest_ver)
+
+
+def prepare_readonly_home_for_migration_lock(cfg_path: Any) -> bool:
+    """Return whether ``migrate_config`` can hold ``_path_write_lock(cfg_path, "config")``.
+
+    For a ``0o555`` home, probes via :func:`plan_migrations`: secures the dir first iff file-writing
+    effects will run so the lock covers the real read -> migrate -> commit cycle without a race.
     """
-    for target_ver, migration_fn in MIGRATIONS:
-        if current_ver < target_ver:
-            migration_fn(results, quiet)
+    cfg = _cfg()
+    if not (cfg.supports_file_tooling() and cfg.config_exists(cfg_path) and cfg_path.parent.is_dir()):
+        return False
+    if os.access(cfg_path.parent, os.W_OK):
+        return True
+    probe_stamp, probe_latest = cfg.read_config_version_stamp(raise_on_parse_error=True)
+    probe_orig = cfg.read_raw_config()
+    if not isinstance(probe_orig, cfg.FailedConfigRead):
+        plan = plan_migrations(
+            probe_orig, 0 if probe_stamp is None else probe_stamp,
+            target_ver=probe_latest, unversioned=probe_stamp is None, check_mcp=True)
+        if _effects_need_writable_home(plan.effects):
+            cfg._secure_dir(cfg_path.parent)
+    return os.access(cfg_path.parent, os.W_OK)
+
+
+def compute_migration_stamp(
+    current_ver: int, latest_ver: int, *, has_explicit_version: bool, failed_step: Optional[int],
+) -> Optional[int]:
+    """Target ``_config_version`` stamp after a migration pass (single owner)."""
+    if failed_step is None:
+        return latest_ver
+    return max(current_ver, failed_step - 1) if has_explicit_version else None
+
+
+def _execute_migration_pass(
+    original: dict[str, Any], current_ver: int, latest_ver: int, *,
+    has_explicit_version: bool, results: dict[str, Any], effects: list[QueuedEffect],
+    quiet: bool, read_error: Optional[str] = None, config_only: bool = False,
+    check_mcp: bool = True, inputs: Optional[MigrationInputs] = None,
+) -> tuple[dict[str, Any], Optional[int], Optional[str]]:
+    """Shared pass engine for :func:`plan_migrations` and ``migrate_config``."""
+    from hermes_cli.config_version_stamp import newer_stamp_message
+
+    unreadable = read_error is not None
+    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
+    newer = has_explicit_version and current_ver > latest_ver
+    config = copy.deepcopy(original)
+    refused_reason: Optional[str] = None
+
+    inputs_token = _PLAN_INPUTS.set(inputs)
+    try:
+        if floor_refused or newer or unreadable:
+            refused_reason = (
+                f"config.yaml could not be read, so it was not migrated: {read_error}" if unreadable
+                else newer_stamp_message(current_ver) if newer else support_floor_message()
+            )
+            results.setdefault("warnings", []).append(refused_reason)
+            if unreadable:
+                results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
+                results["failed_warning"] = refused_reason
+            stamp_to: Optional[int] = None
+        else:
+            config = run_migrations(
+                current_ver, results, quiet, config=config, effects=effects,
+                unversioned=not has_explicit_version, config_only=config_only,
+                max_version=latest_ver)
+            stamp_to = compute_migration_stamp(
+                current_ver, latest_ver, has_explicit_version=has_explicit_version,
+                failed_step=results.get("failed_step"))
+
+        if check_mcp and not (newer or unreadable):
+            disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
+    finally:
+        _PLAN_INPUTS.reset(inputs_token)
+
+    return config, stamp_to, refused_reason
+
+
+def plan_migrations(
+    doc: dict[str, Any], current_ver: int, *, target_ver: Optional[int] = None,
+    unversioned: bool = False, config_only: bool = False, check_mcp: bool = False,
+    quiet: bool = True, inputs: Optional[MigrationInputs] = None,
+) -> ConfigMigrationPlan:
+    """Pure in-memory migration pass: never mutates *doc*, reads/writes the active home, or prints."""
+    target_latest = MIGRATIONS[-1][0] if target_ver is None else target_ver
+    results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
+    effects: list[QueuedEffect] = []
+    migrated, stamp_to, refused_reason = _execute_migration_pass(
+        doc, current_ver, target_latest, has_explicit_version=not unversioned,
+        results=results, effects=effects, quiet=quiet, config_only=config_only,
+        check_mcp=check_mcp, inputs=MigrationInputs() if inputs is None else inputs)
+    plain_effects = tuple(
+        eff for eff in (unwrap_migration_effect(item) for item in effects)
+        if isinstance(eff, MigrationEffect)
+    )
+    doc_changed = migrated != doc
+    return ConfigMigrationPlan(
+        document=migrated, doc_changed=doc_changed,
+        needs_write=doc_changed or (stamp_to is not None and current_ver < stamp_to),
+        effects=plain_effects, config_added=tuple(results["config_added"]),
+        warnings=tuple(results["warnings"]), failed_step=results.get("failed_step"),
+        stamp_to=stamp_to, refused_reason=refused_reason)
+
+
+def _bind_step_effects(step_effects: list[QueuedEffect], results: dict[str, Any]) -> list[QueuedEffect]:
+    return [
+        BoundMigrationEffect(eff, results) if isinstance(eff, MigrationEffect) else eff
+        for eff in step_effects
+    ]
+
+
+def run_migrations(
+    current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
+    effects: list[QueuedEffect], unversioned: bool = False,
+    config_only: bool = False, stop_at_failure: bool = True,
+    max_version: Optional[int] = None) -> dict[str, Any]:
+    """Transform private per-step copies of *config* (the caller's own copy, never mutated);
+    return the last successful document.
+
+    Effects are queued (bound to *results* so both ``finish_migration_effects(effects, results)``
+    and legacy ``for effect in effects: effect()`` loops update *results*) before the write.
+    The first failed version is recorded in results["failed_step"].
+    """
+    working = config
+    token = _CONFIG_ONLY.set(config_only)
+    try:
+        for target_ver, migration_fn in MIGRATIONS:
+            if max_version is not None and target_ver > max_version:
+                continue
+            due = current_ver < target_ver or target_ver in STAMP_INDEPENDENT_STEPS
+            if not due or (unversioned and target_ver not in LEGACY_KEY_STEPS):
+                continue
+            candidate = copy.deepcopy(working)
+            before_results = copy.deepcopy(results)
+            step_effects: list[QueuedEffect] = []
+            effect_token = _EFFECTS.set(step_effects)
+            kept: list[bool] = []
+            kept_token = _KEPT.set(kept)
+            try:
+                migration_fn(candidate, results, quiet)
+                if not kept:
+                    candidate = working
+                elif candidate != working and (cfg := _cfg()).supports_file_tooling():
+                    # The file save's normalization; an in-memory backend applies the document as is.
+                    candidate = cfg._strip_default_values(
+                        cfg._canonicalize_config(candidate), cfg.DEFAULT_CONFIG,
+                        preserve_keys=cfg._explicit_config_paths(working))
+            except Exception as exc:
+                results.clear()
+                results.update(before_results)
+                warning = (f"config migration to v{target_ver} failed: {exc}. It and the steps after "
+                           "it run again on the next start (`hermes doctor` shows it)")
+                results.setdefault("warnings", []).append(warning)
+                logger.warning("%s", warning, exc_info=True)
+                if not quiet:
+                    step_effects.clear()
+                    _print(f"  ⚠ {warning}")
+                    effects.extend(_bind_step_effects(step_effects, results))
+                if "failed_step" not in results:
+                    results["failed_step"] = target_ver
+                    results["failed_warning"] = warning
+                if stop_at_failure:
+                    break
+            else:
+                working = candidate
+                effects.extend(_bind_step_effects(step_effects, results))
+            finally:
+                _KEPT.reset(kept_token)
+                _EFFECTS.reset(effect_token)
+        return working
+    finally:
+        _CONFIG_ONLY.reset(token)

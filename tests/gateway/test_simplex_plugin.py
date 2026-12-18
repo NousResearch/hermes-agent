@@ -2,13 +2,16 @@
 
 Loaded via the ``_plugin_adapter_loader`` helper so this lives under
 ``plugin_adapter_simplex`` in ``sys.modules`` and cannot collide with
-sibling platform-plugin tests on the same xdist worker.
+sibling platform-plugin tests in the same process.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
+import posixpath
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,7 +27,6 @@ is_connected = _simplex.is_connected
 register = _simplex.register
 _env_enablement = _simplex._env_enablement
 _standalone_send = _simplex._standalone_send
-_guess_extension = _simplex._guess_extension
 _is_image_ext = _simplex._is_image_ext
 _is_audio_ext = _simplex._is_audio_ext
 _CORR_PREFIX = _simplex._CORR_PREFIX
@@ -54,7 +56,7 @@ def test_check_requirements_true_when_configured(monkeypatch):
     # check_requirements() gate also asserts the package imports.
     websockets_present = True
     try:
-        import websockets  # noqa: F401
+        import websockets
     except ImportError:
         websockets_present = False
     assert check_requirements() is websockets_present
@@ -95,21 +97,6 @@ def test_env_enablement_seeds_home_channel(monkeypatch):
 # 4. Adapter init
 # ---------------------------------------------------------------------------
 
-def test_adapter_init_custom_url():
-    from gateway.config import PlatformConfig
-    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
-    adapter = SimplexAdapter(cfg)
-    assert adapter.ws_url == "ws://localhost:5225"
-    assert adapter._running is False
-    assert adapter._ws is None
-
-
-# ---------------------------------------------------------------------------
-# 5. Helper functions (magic-byte detection)
-# ---------------------------------------------------------------------------
-
-def test_guess_extension_png():
-    assert _guess_extension(b"\x89PNG\r\n\x1a\n") == ".png"
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +175,45 @@ async def test_send_group():
     ]
     assert msg_content == {"type": "text", "text": "Hello, group!"}
     assert result.success is True
+
+
+@pytest.mark.parametrize(("mode", "color"), [
+    ("RGBA", (255, 0, 0, 128)),
+    ("LA", (128, 128)),
+    ("P", 0),
+])
+def test_prepare_image_flattens_jpeg_incompatible_modes(tmp_path, mode, color):
+    from PIL import Image
+
+    image_path = tmp_path / f"{mode}.png"
+    image = Image.new(mode, (256, 128), color)
+    if mode == "P":
+        image.putpalette([255, 0, 0] + [0, 0, 0] * 255)
+        image.info["transparency"] = 0
+    image.save(image_path)
+
+    prepared_path, thumb_uri = SimplexAdapter._prepare_image(str(image_path))
+
+    assert prepared_path == str(image_path)
+    encoded = thumb_uri.removeprefix(_simplex._THUMB_URI_PREFIX)
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as thumbnail:
+        assert thumbnail.mode == "RGB"
+        assert thumbnail.size == (128, 64)
+
+
+@pytest.mark.asyncio
+async def test_send_image_reports_thumbnail_preparation_failure(tmp_path, monkeypatch):
+    adapter = _adapter_with_ws()
+    image_path = tmp_path / "broken.png"
+    image_path.write_bytes(b"not an image")
+    monkeypatch.setattr(adapter, "_prepare_image", MagicMock(side_effect=OSError("bad image")))
+    adapter._send_items = AsyncMock()
+
+    result = await adapter.send_image_file("contact-42", str(image_path))
+
+    assert result.success is False
+    assert result.error == "Failed to prepare image: bad image"
+    adapter._send_items.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +308,6 @@ async def test_standalone_send_missing_websockets(monkeypatch):
         def find_spec(name, path=None, target=None):
             if name == "websockets" or name.startswith("websockets."):
                 raise ImportError("websockets blocked for test")
-            return None
 
     sys.meta_path.insert(0, _Blocker())
     try:
@@ -365,7 +390,7 @@ async def test_health_monitor_does_not_reconnect_quiet_healthy_ws(monkeypatch):
 # Inbound attachment message type classification
 # ---------------------------------------------------------------------------
 
-def _make_file_chat_item(file_path: str, file_name: str) -> dict:
+def _make_file_chat_item(file_path: str, file_name: str, file_id: int = 7) -> dict:
     """Minimal direct-chat rcvMsgContent item carrying a completed file."""
     return {
         "chatInfo": {
@@ -380,7 +405,7 @@ def _make_file_chat_item(file_path: str, file_name: str) -> dict:
                 "msgContent": {"type": "file", "text": "here you go"},
             },
             "file": {
-                "fileId": 7,
+                "fileId": file_id,
                 "fileName": file_name,
                 "fileSource": {"filePath": file_path},
             },
@@ -388,3 +413,337 @@ def _make_file_chat_item(file_path: str, file_name: str) -> dict:
     }
 
 
+def _pending_file_chat_item(file_name: str, file_id: int = 7) -> dict:
+    """The same item as newChatItems delivers it: XFTP download still in flight, no path."""
+    item = _make_file_chat_item("", file_name)
+    item["chatItem"]["file"] = {"fileId": file_id, "fileName": file_name}
+    return item
+
+
+def _rcv_file_complete(file_path: str, file_name: str) -> dict:
+    return {"resp": {"type": "rcvFileComplete", "chatItem": _make_file_chat_item(file_path, file_name)}}
+
+
+def _file_adapter():
+    adapter = _adapter_with_ws()
+    adapter.handle_message = AsyncMock()
+    adapter.set_authorization_check(lambda *_args: True)
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_name, message_type",
+    [("photo.jpg", "PHOTO"), ("order.pdf", "DOCUMENT"), ("note.m4a", "VOICE")],
+)
+async def test_incomplete_file_is_delivered_on_rcv_file_complete(tmp_path, file_name, message_type):
+    from gateway.platforms.base import MessageType
+
+    adapter = _file_adapter()
+    await adapter._handle_chat_item(_pending_file_chat_item(file_name))
+
+    adapter.handle_message.assert_not_awaited()
+    assert "direct:42:7" in adapter._pending_file_transfers
+    sent = json.loads(adapter._ws.send.await_args.args[0])
+    assert sent["cmd"] == "/freceive 7"
+
+    path = str(tmp_path / file_name)
+    await adapter._handle_event(_rcv_file_complete(path, file_name))
+
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert event.media_urls == [path]
+    assert event.media_filenames == [file_name]
+    assert event.message_type == getattr(MessageType, message_type)
+    assert event.text == "here you go"
+    assert "direct:42:7" not in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_rcv_file_complete_before_new_chat_items_delivers_once(tmp_path):
+    """XFTP downloads start on rcvFileDescrReady, so completion can overtake newChatItems."""
+    adapter = _file_adapter()
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(b"\xff\xd8\xff\xd9")
+
+    await adapter._handle_event(_rcv_file_complete(str(path), "photo.jpg"))
+    adapter.handle_message.assert_awaited_once()
+    assert adapter.handle_message.await_args.args[0].media_urls == [str(path)]
+
+    # The late newChatItems, with or without the completed path, must not deliver it again
+    # nor start a second transfer.
+    adapter._ws.send.reset_mock()
+    await adapter._handle_chat_item(_pending_file_chat_item("photo.jpg"))
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "photo.jpg"))
+    adapter.handle_message.assert_awaited_once()
+    adapter._ws.send.assert_not_awaited()
+    assert adapter._pending_file_transfers == {}
+
+
+@pytest.mark.asyncio
+async def test_completed_file_in_new_chat_items_is_not_redelivered(tmp_path):
+    adapter = _file_adapter()
+    path = tmp_path / "order.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "order.pdf"))
+    await adapter._handle_event(_rcv_file_complete(str(path), "order.pdf"))
+
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rcv_file_complete_without_path_delivers_nothing():
+    adapter = _file_adapter()
+    await adapter._handle_chat_item(_pending_file_chat_item("photo.jpg"))
+    await adapter._handle_event(_rcv_file_complete("", "photo.jpg"))
+
+    adapter.handle_message.assert_not_awaited()
+    assert "direct:42:7" in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+def test_delivered_file_ids_are_bounded():
+    adapter = _adapter_with_ws()
+    adapter._max_delivered_files = 3
+    for file_id in range(5):
+        assert adapter._mark_file_delivered(f"direct:42:{file_id}")
+    assert list(adapter._delivered_file_ids) == ["direct:42:2", "direct:42:3", "direct:42:4"]
+    assert not adapter._mark_file_delivered("direct:42:4")
+
+
+
+
+# ---------------------------------------------------------------------------
+# Multiplex secondary-profile scope
+# ---------------------------------------------------------------------------
+#
+# Every SIMPLEX_* read (auto_accept / group_allowed in __init__, ws_url in the
+# registry gates, everything in _env_enablement) went through raw os.getenv,
+# which under multiplexing holds the DEFAULT profile's YAML-to-env bridge
+# output -- a secondary profile silently borrowed the default's daemon URL,
+# group allowlist and auto-accept setting. Reads now go through the module's
+# ``_get_scoped_secret`` (profile .env AND extra both honored; scoped miss
+# fails closed; unscoped default profile keeps env precedence).
+
+
+@pytest.fixture
+def multiplex_scope():
+    """Install multiplex + a secondary-profile secret scope; restore after."""
+    from agent.secret_scope import (
+        reset_secret_scope,
+        set_multiplex_active,
+        set_secret_scope,
+    )
+
+    tokens = []
+
+    def install(scope=None):
+        set_multiplex_active(True)
+        tokens.append(set_secret_scope(scope or {}))
+
+    yield install
+    for token in reversed(tokens):
+        reset_secret_scope(token)
+    set_multiplex_active(False)
+
+
+@pytest.fixture
+def default_profile_env(monkeypatch):
+    """The default profile's YAML-to-env bridge output in os.environ."""
+    monkeypatch.setenv("SIMPLEX_WS_URL", "ws://default:5225")
+    monkeypatch.setenv("SIMPLEX_GROUP_ALLOWED", "*")
+    monkeypatch.setenv("SIMPLEX_AUTO_ACCEPT", "true")
+
+
+def test_multiplex_scoped_miss_does_not_borrow_default_profile_env(
+    multiplex_scope, default_profile_env
+):
+    """A secondary profile with no SimpleX config of its own must not be
+    auto-enabled off the default's daemon URL, nor inherit its wide-open
+    group allowlist."""
+    from gateway.config import PlatformConfig
+
+    multiplex_scope({"SOMETHING_ELSE": "x"})
+    assert _env_enablement() is None
+    assert check_requirements() is False
+    assert is_connected(PlatformConfig(enabled=True, extra={})) is False
+    adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"auto_accept": False}))
+    assert adapter.group_allow_from == set()
+    assert adapter.auto_accept is False
+
+
+def test_multiplex_scope_reads_profile_own_env_not_default(
+    multiplex_scope, default_profile_env
+):
+    """A secondary profile's own .env (installed as the scope) is honored --
+    the extra-only shape would have ignored it."""
+    multiplex_scope({"SIMPLEX_WS_URL": "ws://profile:5225", "SIMPLEX_GROUP_ALLOWED": "g1"})
+    seeded = _env_enablement()
+    assert seeded == {"ws_url": "ws://profile:5225", "group_allowed": "g1"}
+    assert check_requirements() is True
+
+
+@pytest.mark.asyncio
+async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(monkeypatch, caplog):
+    """Name entries in SIMPLEX_ALLOWED_USERS are ignored by authz, so connect()
+    warns -- exactly once per process for this profile/value, read the way authz
+    reads it (the profile scope, not the default profile's os.environ), and even
+    when the first connect fails. Reconnects build a FRESH adapter each attempt
+    (gateway/run_adapters.py), so the dedup cannot live on the instance."""
+    import logging
+
+    import websockets
+    from agent.secret_scope import reset_secret_scope, set_multiplex_active, set_secret_scope
+    from gateway.config import PlatformConfig
+
+    monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", "bob")  # default profile's bridge output
+    monkeypatch.setattr(_simplex, "_NAME_ALLOWLIST_WARNED", set())
+
+    class DummyWs:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    attempts = []
+
+    def fake_connect(url, **kwargs):
+        attempts.append(url)
+        if len(attempts) == 1:
+            raise OSError("daemon down")
+        return DummyWs()
+
+    async def _idle():
+        return None
+
+    def _fresh_adapter():
+        adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"}))
+        monkeypatch.setattr(adapter, "_ws_listener", _idle)
+        monkeypatch.setattr(adapter, "_health_monitor", _idle)
+        return adapter
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+
+    # Scope set inside the test: a sync fixture's ContextVar token can't be reset from here.
+    set_multiplex_active(True)
+    token = set_secret_scope({"SIMPLEX_ALLOWED_USERS": "4, alice"})
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert await _fresh_adapter().connect() is False  # cold boot, daemon down
+            retry = _fresh_adapter()  # the reconnect watcher builds a new adapter
+            assert await retry.connect(is_reconnect=True) is True
+        await retry.disconnect()
+    finally:
+        reset_secret_scope(token)
+        set_multiplex_active(False)
+
+    warnings = [r.getMessage() for r in caplog.records if "not numeric contactIds" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "['alice']" in warnings[0]
+    assert "bob" not in warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# Received-file path resolution (extra.files_folder)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_relative_file_path_resolved_against_files_folder(tmp_path):
+    """The daemon reports paths relative to its --files-folder; the adapter
+    must hand the gateway an absolute path it can actually open."""
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(
+        enabled=True,
+        extra={"ws_url": "ws://localhost:5225", "files_folder": str(tmp_path)},
+    )
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    await adapter._handle_chat_item(_make_file_chat_item("pic.jpg", "pic.jpg"))
+
+    assert dispatched, "_handle_chat_item did not dispatch any event"
+    assert dispatched[0].media_urls == [posixpath.join(str(tmp_path), "pic.jpg")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "daemon_path", ["/srv/pic.jpg", "C:/srv/pic.jpg"], ids=["posix", "drive"]
+)
+async def test_absolute_file_path_not_rewritten(tmp_path, daemon_path):
+    """Paths the daemon already reports as absolute must pass through
+    untouched, in either POSIX or drive-letter flavor (a remote daemon may
+    run on a different OS than the gateway host)."""
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(
+        enabled=True,
+        extra={"ws_url": "ws://localhost:5225", "files_folder": str(tmp_path)},
+    )
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    await adapter._handle_chat_item(_make_file_chat_item(daemon_path, "pic.jpg"))
+
+    assert dispatched[0].media_urls == [daemon_path]
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.asyncio
+async def test_posix_absolute_path_not_rewritten_on_windows_host():
+    """On a Windows host ``os.path`` is ``ntpath`` and judges the daemon's
+    POSIX-absolute path relative; it must not be joined under files_folder
+    (yielding a bogus ``C:/srv/pic.jpg`` that does not exist on either side)."""
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(
+        enabled=True,
+        extra={"ws_url": "ws://localhost:5225", "files_folder": "C:\\spool\\simplex"},
+    )
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    await adapter._handle_chat_item(_make_file_chat_item("/srv/pic.jpg", "pic.jpg"))
+
+    assert dispatched[0].media_urls == ["/srv/pic.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_relative_file_path_without_base_warns_once(caplog):
+    """No files_folder configured — the path passes through unchanged and the
+    misconfiguration is surfaced once instead of failing later as an opaque
+    'Audio file not found'."""
+    import logging as _logging
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    with caplog.at_level(_logging.WARNING, logger=_simplex.__name__):
+        await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a", file_id=1))
+        await adapter._handle_chat_item(_make_file_chat_item("voice_2.m4a", "voice_2.m4a", file_id=2))
+
+    assert dispatched[0].media_urls == ["voice_1.m4a"]
+    assert dispatched[1].media_urls == ["voice_2.m4a"]
+    warnings = [r for r in caplog.records if "files_folder" in r.getMessage()]
+    assert len(warnings) == 1

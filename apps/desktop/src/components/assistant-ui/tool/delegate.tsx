@@ -7,10 +7,10 @@ import { useSessionView } from '@/app/chat/session-view'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
+import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
-import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { useI18n } from '@/i18n'
-import { AlertCircle, CheckCircle2 } from '@/lib/icons'
+import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
@@ -34,9 +34,11 @@ const TICKER_DEPTH = 6
 
 function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
   if (isDelegateRowLive(status)) {
-    return (
-      <GlyphSpinner ariaLabel={label} className="size-3.5 text-[0.95rem] text-(--ui-text-tertiary)" spinner="breathe" />
-    )
+    // A running child already reports itself through its ticking activity line
+    // and elapsed timer. A looping glyph here would be a second animation in a
+    // row whose whole point is to sit quietly beside the command that is
+    // actually running (HADESK-597), so the live mark is static.
+    return <RefreshCw aria-label={label} className="size-3.5 text-(--ui-text-tertiary)" />
   }
 
   if (status === 'failed' || status === 'interrupted') {
@@ -50,7 +52,7 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
     return <span aria-hidden className="size-1.5 rounded-full bg-(--ui-text-tertiary)" />
   }
 
-  return <CheckCircle2 aria-label={label} className="size-3.5 text-emerald-600/85 dark:text-emerald-400/85" />
+  return <CheckCircle2 aria-label={label} className="size-3.5 text-ds-success" />
 }
 
 /**
@@ -64,6 +66,7 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
  * whatever they get up to.
  */
 function DelegateRowView({ row }: { row: DelegateRow }) {
+  const parentSessionId = useStore(useSessionView().$storedId)
   const { t } = useI18n()
   const copy = t.assistant.tool
   const { sessionId } = row
@@ -83,17 +86,22 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   ].filter(Boolean)
 
   // Only a child that reported its own session id has somewhere to go.
-  const open = sessionId ? () => void openSessionInNewWindow(sessionId, { watch: true }) : undefined
+  const open = sessionId ? () => void openSessionInNewWindow(sessionId, { watch: true, parentSessionId }) : undefined
 
+  // The scaffold mark goes on the goal row, NEVER on this wrapper: it fades to
+  // 0.67, and opacity opens a stacking context around the ticker's transformed
+  // reel, which is how old activity lines painted through the one-line window
+  // and the whole card read as stacked ghosts (#105579). styles.css's own
+  // invariant: the mark is per surface and never on a container.
   return (
-    <div className="grid min-w-0 max-w-full gap-0.5" data-conversation-scaffold="">
-      <div className="flex min-w-0 max-w-full items-center gap-1.5">
+    <div className="grid grid-cols-1 min-w-0 max-w-full gap-0.5 rounded-xl border border-(--ui-stroke-tertiary) px-3 py-2">
+      <div className="flex min-w-0 max-w-full items-center gap-1.5" data-conversation-scaffold="">
         <span className={SCAFFOLD_GLYPH_CLASS}>{statusGlyph(row.status, statusLabel)}</span>
         <button
           className={cn(
             SCAFFOLD_LABEL_CLASS,
             'min-w-0 truncate text-left transition-colors',
-            open ? 'hover:text-foreground focus-visible:text-foreground focus-visible:outline-none' : 'cursor-default'
+            open ? 'hover:text-foreground focus-visible:text-foreground' : 'cursor-default'
           )}
           disabled={!open}
           onClick={open}
@@ -103,13 +111,14 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
         </button>
         {meta.length > 0 && <span className={SCAFFOLD_META_CLASS}>{meta.join(' · ')}</span>}
         {live && <ActivityTimerText className={cn(SCAFFOLD_META_CLASS, 'ml-auto')} seconds={elapsed} />}
+        <Codicon className="ml-auto shrink-0 text-(--conversation-scaffold-text)" name="agent" size="0.625rem" />
       </div>
       {activity.length > 0 && (
         <div className="min-w-0 max-w-full pl-5">
           <ToolRunTicker>
             {activity.map((text, index) => (
               <FadeText
-                className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)', live && 'shimmer')}
+                className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
                 key={`${row.id}:${index}`}
               >
                 {text}
@@ -149,7 +158,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   }
 
   return (
-    <div className="grid min-w-0 gap-(--tool-row-gap)" data-delegate-card="" data-slot="tool-block">
+    <div className="grid grid-cols-1 min-w-0 gap-(--tool-row-gap)" data-delegate-card="" data-slot="tool-block">
       {rows.map(row => (
         <DelegateRowView key={row.id} row={row} />
       ))}

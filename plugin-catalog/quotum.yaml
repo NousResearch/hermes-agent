@@ -1,0 +1,24 @@
+name: quotum
+repo: https://github.com/qvotvm/hermes-quotum
+sha: f5f09cf0937d8ddc1deebea6ec027f09ef42a3ff
+description: "A quotum seat, prepaid PAYG project or sponsored tester key as a provider, with usage and dashboard records or balance and receipts. Seat 401/402 recovery hints, opt-in advisory preflight and shared meter caching. Disclosure — seat mode sends prompts and QUOTUM_SEAT_KEY to api.venice.ai, except officina-* models, whose prompts and seat key go to api.quotum.org/v1, where quotum runs those open models; before seat and PAYG chats it reads keyless public model health from metrics.venice.ai (QUOTUM_MODEL_HEALTH: warn by default, route or off); the Desktop quotum page and its status-bar chip (on by default, refreshed every 60 s while Desktop is open) send the seat key to api.quotum.org/v1/meter for the free Officina quota; /usage, Desktop usage, 402 guidance, optional QUOTUM_PREFLIGHT and the dashboard Seals tab send only a 16-hex sha256 handle of the seat key to quotum.org and read the seat's public record and model catalog there; QUOTUM_X_SEARCH=1 drops Hermes web_search from seat requests for Venice-side web and X search (billed per search); PAYG mode (QUOTUM_PAYG_KEY, takes precedence) and sponsored tester mode (QUOTUM_SPONSORED_KEY) send prompts, replies and their key to quotum.org/api/payg/v1, whose gateway processes them and bills a prepaid project balance or a tester allowance, and the dashboard reads balance and receipt metadata from it; a spent free Officina quota lets Hermes' configured fallback chain switch models; all modes replace Hermes' HTTP client via create_client; seats are funded by the QUOTUM crypto token; keys are read only through Hermes' profile secret scope; no telemetry, shell commands, background processes or stored credentials."
+maintainer: quotumorg
+tier: community
+category: models
+version: "0.5.4"
+image: https://raw.githubusercontent.com/qvotvm/hermes-quotum/b820ea8006056ae0be9ed3f63ca9c5646fd9b5d4/docs/catalog-1200x600.png
+requires_hermes: ">=0.22.1"
+docs_url: https://github.com/qvotvm/hermes-quotum#readme
+known_issues:
+  - Requires agent.secret_scope.get_secret. Hosts without that API can load the plugin, but provider actions refuse credentials and the dashboard asks for a Hermes upgrade and restart.
+  - Both modes supply a client through create_client and require plugins.isolation in_process (the default); host isolation is unsupported.
+  - Hermes credential pools or configured fallback chains may run before terminal provider hints. Older builds without the classification hook cannot guarantee a Hermes-level stop.
+  - QUOTUM_PREFLIGHT is advisory and seat-only. Missing metadata skips the warning; it never switches the model or blocks inference.
+  - Set QUOTUM_SEAT_KEY, QUOTUM_SPONSORED_KEY or QUOTUM_PAYG_KEY; precedence is PAYG, then sponsored, then seat. requires_env is empty because Hermes has no either/or declaration. Restart Hermes and its gateway after changing modes.
+  - PAYG intake and model availability are controlled by the gateway. Per-request x402 intake remains closed; use prepaid project keys.
+  - Hermes' bundled Achievements page has no hook for outside achievements, so the seat's seals live in the plugin's own Seals tab.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -35,12 +35,12 @@ import type { MutableRefObject } from 'react'
 
 import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
 import type { ClientSessionState } from '@/app/types'
-import { $removedSessionIds, $sessionMutationsInFlight } from '@/store/projects'
 import { isSessionGoneForBackgroundPolling } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
-import { $focusedStoredSessionId, sessionTileOwnerRoute, storedSessionIdForRuntimeId } from '@/store/session-states'
+import { runtimeSessionOwner, sessionTileOwnerRoute, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import { findStoredIdForRuntimeId, resolveRoutingSessionId, resolveSessionRpcOwner } from './wiring-routing'
 
@@ -56,6 +56,25 @@ export interface SessionRpcDispatcherDeps {
   runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
   selectedStoredSessionIdRef: MutableRefObject<null | string>
   sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>>
+}
+
+/** The owner the dispatcher routes a session RPC to from what is known now, before any probe.
+ *  Read-only, so a caller that must not dial can ask where a request would go. */
+export function sessionRpcOwner(routingSessionId: null | string, paramSessionId?: string): SessionOwnerScope {
+  return resolveSessionRpcOwner({
+    // An owner an inbound runtime event already proved for THIS session (#97511):
+    // the exact (connectionId, profile) of the socket that delivered its
+    // events. It outranks the connection-blind row/rung profile — the rung
+    // that makes two connections sharing a profile name collapse onto the
+    // primary socket (another machine) instead of the session's own.
+    eventOwner: storedSessionId =>
+      runtimeSessionOwner(storedSessionId) ??
+      (paramSessionId && paramSessionId !== storedSessionId ? runtimeSessionOwner(paramSessionId) : undefined),
+    routingSessionId,
+    sessionOwnerHint: storedSessionId => getSessionOwnerHint(storedSessionId),
+    sessionRowOwner: storedSessionId => knownSessionOwner(ownerLookupSessionRows(), storedSessionId),
+    tileOwnerRoute: sessionTileOwnerRoute
+  })
 }
 
 export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): AmbientGatewayRequest {
@@ -75,12 +94,7 @@ export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): Ambi
         undefined
     })
 
-    let owner: SessionOwnerScope = resolveSessionRpcOwner({
-      routingSessionId,
-      sessionOwnerHint: storedSessionId => getSessionOwnerHint(storedSessionId),
-      sessionRowOwner: storedSessionId => knownSessionOwner(ownerLookupSessionRows(), storedSessionId),
-      tileOwnerRoute: sessionTileOwnerRoute
-    })
+    let owner = sessionRpcOwner(routingSessionId, paramSessionId)
 
     if (!owner && routingSessionId) {
       // Unknown owner for a REAL session: probe across profiles (REST, not the
@@ -107,14 +121,14 @@ export function createSessionRpcDispatcher(deps: SessionRpcDispatcherDeps): Ambi
       // calls; this seam covers the other session-scoped callers and wakes
       // route-resume for the visible main session only. Do not retry the
       // failing RPC — it may be destructive, and a fresh binding is async.
+      // A session the user just deleted is filtered by requestSessionResume,
+      // which drops resume requests for a removal-pending id.
       if (
         method !== 'session.resume' &&
         method !== 'session.activate' &&
         paramSessionId &&
         routingSessionId &&
         routingSessionId === selectedStoredSessionIdRef.current &&
-        !$removedSessionIds.get().has(routingSessionId) &&
-        !$sessionMutationsInFlight.get().has(routingSessionId) &&
         isSessionGoneForBackgroundPolling(error)
       ) {
         requestSessionResume(routingSessionId, typeof owner === 'object' && owner ? owner : undefined)

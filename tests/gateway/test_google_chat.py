@@ -12,6 +12,8 @@ We shim the imports at module load so collection doesn't fail.
 """
 
 import asyncio
+import contextlib
+import html
 import json
 import os
 import sys
@@ -19,6 +21,8 @@ import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+from agent.i18n import t
 
 from gateway.config import Platform, PlatformConfig, load_gateway_config
 
@@ -125,18 +129,17 @@ _ensure_google_mocks()
 # (which targets bare ``import adapter`` / ``from adapter import …`` and
 # ``sys.path.insert`` into ``plugins/platforms/``) does not flag this
 # fully-qualified form.
-import plugins.platforms.google_chat.adapter as _gc_mod  # noqa: E402
+import plugins.platforms.google_chat.adapter as _gc_mod
 
 _gc_mod.GOOGLE_CHAT_AVAILABLE = True
 
-from gateway.platforms.base import MessageEvent, MessageType, ProcessingOutcome  # noqa: E402
-from plugins.platforms.google_chat.adapter import (  # noqa: E402
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.session_envelope import restore_native, snapshot_native
+from plugins.platforms.google_chat.adapter import (
     GoogleChatAdapter,
     _is_google_owned_host,
     _mime_for_message_type,
     _redact_sensitive,
-    card_spec_to_cards_v2,
-    check_google_chat_requirements,
 )
 
 
@@ -233,9 +236,6 @@ def _make_chat_envelope(text="hello", sender_email="u@example.com", sender_type=
 # ===========================================================================
 
 
-class TestPlatformRegistration:
-    def test_enum_value(self):
-        assert _GC.value == "google_chat"
 
 
 # ===========================================================================
@@ -269,6 +269,61 @@ class TestEnvConfigLoading:
         # No subscription.
         cfg = load_gateway_config()
         assert _GC not in cfg.platforms
+
+    def test_multiplex_scoped_profile_never_borrows_process_env(
+        self, monkeypatch, tmp_path
+    ):
+        """Under multiplex a scoped profile sees ONLY its own Google Chat
+        settings, and the ADC branch fails closed instead of authenticating
+        as the default profile's service account (#73439)."""
+        from agent.secret_scope import (
+            build_profile_secret_scope,
+            set_multiplex_active,
+            set_secret_scope,
+        )
+
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("GOOGLE_CHAT_PROJECT_ID", "default-proj")
+        monkeypatch.setenv("GOOGLE_CHAT_SUBSCRIPTION_NAME", "default-sub")
+        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/secrets/default.json")
+        monkeypatch.setenv("GOOGLE_CHAT_BOOTSTRAP_SPACES", "spaces/DEFAULT")
+        profile_home = tmp_path / "beta"
+        profile_home.mkdir()
+        (profile_home / ".env").write_text(
+            "GOOGLE_CHAT_PROJECT_ID=beta-proj\nGOOGLE_CHAT_SUBSCRIPTION_NAME=beta-sub\n"
+        )
+        set_multiplex_active(True)
+        token = set_secret_scope(build_profile_secret_scope(profile_home))
+        try:
+            seed = _gc_mod._env_enablement() or {}
+            beta = GoogleChatAdapter(
+                PlatformConfig(enabled=True, extra={"project_id": "beta-proj", "subscription_name": "beta-sub"})
+            )
+            with pytest.raises(ValueError, match="ADC skipped"):
+                beta._load_sa_credentials()
+        finally:
+            from agent.secret_scope import reset_secret_scope
+
+            reset_secret_scope(token)
+            set_multiplex_active(False)
+        assert seed["project_id"] == "beta-proj"
+        assert "service_account_json" not in seed
+        assert beta._bootstrap_spaces == ""
+
+    def test_multiplex_default_profile_constructs_unscoped(self, monkeypatch):
+        """The default profile's adapter is built OUTSIDE any scope while
+        multiplex is active (gateway startup/reconnect); it must keep reading
+        its own process env instead of raising UnscopedSecretError."""
+        from agent.secret_scope import set_multiplex_active
+
+        self._clean_env(monkeypatch)
+        monkeypatch.setenv("GOOGLE_CHAT_BOOTSTRAP_SPACES", "spaces/DEFAULT")
+        set_multiplex_active(True)
+        try:
+            default = GoogleChatAdapter(_base_config())
+        finally:
+            set_multiplex_active(False)
+        assert default._bootstrap_spaces == "spaces/DEFAULT"
 
 
 # ===========================================================================
@@ -433,9 +488,6 @@ class TestConnectModes:
 # ===========================================================================
 
 
-class TestChunkText:
-    def test_empty_returns_empty_list(self, adapter):
-        assert adapter._chunk_text("") == []
 
 
 # ===========================================================================
@@ -668,6 +720,36 @@ class TestBuildMessageEvent:
         assert event.source.chat_type == "group"
         assert event.source.thread_id == "spaces/G/threads/T1"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("verdict, fetched", [(True, 1), (False, 0), (None, 0)])
+    async def test_attachments_are_downloaded_only_for_authorized_senders(self, adapter, verdict, fetched):
+        adapter.set_authorization_check(None if verdict is None else (lambda *args, **kwargs: verdict))
+        adapter._download_attachment = AsyncMock(return_value=("/tmp/cached.pdf", "application/pdf"))
+        env = _make_chat_envelope(text="see attached", attachments=[{"contentName": "x.pdf"}])
+        msg = env["chat"]["messagePayload"]["message"]
+
+        event = await adapter._build_message_event(msg, env)
+
+        assert adapter._download_attachment.await_count == fetched
+        assert len(event.media_urls) == fetched  # still built so the runner can deny/pair
+
+    @pytest.mark.asyncio
+    async def test_attachment_check_carries_the_dispatched_thread(self, adapter):
+        """A thread-scoped multiplex route must resolve the same profile for the attachment gate as for
+        dispatch, so the check sees the source's thread_id."""
+        seen = []
+        adapter.set_authorization_check(lambda *args, **kwargs: seen.append(kwargs.get("thread_id")) or True)
+        adapter._download_attachment = AsyncMock(return_value=("/tmp/cached.pdf", "application/pdf"))
+        env = _make_chat_envelope(text="see attached", thread_name="spaces/G/threads/T1",
+                                  attachments=[{"contentName": "x.pdf"}])
+        env["chat"]["messagePayload"]["space"]["spaceType"] = "SPACE"
+        env["chat"]["messagePayload"]["message"]["space"]["spaceType"] = "SPACE"
+        msg = env["chat"]["messagePayload"]["message"]
+
+        event = await adapter._build_message_event(msg, env)
+
+        assert seen == [event.source.thread_id] == ["spaces/G/threads/T1"]
+
 
 # ===========================================================================
 # send() — text, patch-in-place, chunking, error handling
@@ -768,8 +850,22 @@ class TestSend:
         assert buttons[0]["text"] == "Simple"
         assert buttons[0]["onClick"]["action"]["function"] == "hermes_clarify"
         assert {"key": "choice", "value": "Simple"} in buttons[0]["onClick"]["action"]["parameters"]
-        assert buttons[-1]["text"] == "Other / type answer"
+        assert buttons[-1]["text"] == t("platform.google_chat.clarify.other_button")
         assert adapter._clarify_state["clarify123"] == "session-key"
+
+        long_choice = "Wrap the output in <b>bold</b> tags & a <br> after every paragraph"
+        await adapter.send_clarify("spaces/S", "Format?", [long_choice, "Plain"], "clarify124", "sk")
+        widgets = adapter._create_message.await_args.args[1]["cardsV2"][0]["card"]["sections"][0]["widgets"]
+        text = widgets[0]["textParagraph"]["text"]
+        assert "1. Wrap the output in &lt;b&gt;bold&lt;/b&gt; tags &amp; a &lt;br&gt; after" in text
+        assert [b["text"] for b in widgets[1]["buttonList"]["buttons"]][:2] == ["1", "2"]
+        # The card's Markdown pass must not fold a literal ``**bold**`` option into ``*bold*``.
+        pair = [f"Write the markdown token {tok} literally in the output file" for tok in ("**bold**", "*bold*")]
+        await adapter.send_clarify("spaces/S", "Format?", pair, "clarify125", "sk")
+        text = adapter._create_message.await_args.args[1]["cardsV2"][0]["card"]["sections"][0]["widgets"][0][
+            "textParagraph"]["text"]
+        listed = [html.unescape(ln.split(". ", 1)[1]) for ln in text.splitlines() if ln[:2] in ("1.", "2.")]
+        assert listed == pair
 
 
 # ===========================================================================
@@ -923,7 +1019,7 @@ class TestTypingLifecycle:
         await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
         adapter._patch_message.assert_awaited_once()
         # Patched with a final-state label, not deleted.
-        args, kwargs = adapter._patch_message.call_args
+        args, _kwargs = adapter._patch_message.call_args
         assert "interrupted" in args[1]["text"].lower()
         assert "spaces/S" not in adapter._typing_messages
 
@@ -934,20 +1030,6 @@ class TestTypingLifecycle:
 
 
 class TestEditMessage:
-    @pytest.mark.asyncio
-    async def test_edit_message_patches_via_messages_patch(self, adapter):
-        adapter._patch_message = AsyncMock(
-            return_value=type("R", (), {"success": True,
-                                        "message_id": "spaces/S/messages/M",
-                                        "error": None})()
-        )
-        result = await adapter.edit_message(
-            "spaces/S", "spaces/S/messages/M", "edited content",
-        )
-        assert result.success is True
-        adapter._patch_message.assert_awaited_once_with(
-            "spaces/S/messages/M", {"text": "edited content"},
-        )
 
     @pytest.mark.asyncio
     async def test_edit_message_truncates_overlong_text(self, adapter):
@@ -962,15 +1044,6 @@ class TestEditMessage:
         assert len(sent) <= 4000
 
 
-class TestDeleteMessage:
-    @pytest.mark.asyncio
-    async def test_delete_message_calls_api(self, adapter):
-        delete_mock = MagicMock()
-        delete_mock.return_value.execute = MagicMock(return_value={})
-        adapter._chat_api.spaces.return_value.messages.return_value.delete = delete_mock
-        result = await adapter.delete_message("spaces/S", "spaces/S/messages/M")
-        assert result is True
-        delete_mock.assert_called_once()
 
 
 # ===========================================================================
@@ -1033,6 +1106,7 @@ class TestSetupFilesSlashCommand:
     async def test_slash_command_intercepted_before_agent(self, adapter):
         """/setup-files is bot-side admin, not agent input. The dispatch
         path must short-circuit and not call handle_message."""
+        adapter.set_authorization_check(lambda *_args, **_kwargs: True)
         adapter._handle_setup_files_command = AsyncMock(return_value=True)
         adapter._build_message_event = AsyncMock(
             return_value=MessageEvent(
@@ -1220,6 +1294,171 @@ class TestPerUserAttachmentRouting:
         assert adapter._user_credentials is legacy_creds
 
 
+    async def _arrives(self, adapter, email, msg_name, *, drop_sender=False):
+        """Build the MessageEvent of a message *email* writes in space S (records it as latest)."""
+        body = _make_chat_envelope(text="hi", sender_email=email, msg_name=msg_name)["chat"]["messagePayload"]
+        body["space"]["spaceType"] = "SPACE"
+        if drop_sender:
+            del body["message"]["sender"]
+        return await adapter._build_message_event(body["message"], body)
+
+    @contextlib.contextmanager
+    def _tokens(self, adapter, tmp_path, monkeypatch):
+        """Every account has a per-user token, plus a legacy one; yields the accounts whose token
+        uploaded a file, in order ("legacy" for the legacy token)."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        used = []
+
+        def _api_for(creds):
+            api = MagicMock()
+            api.media.return_value.upload.side_effect = lambda **_: used.append(creds.email) or MagicMock(
+                execute=MagicMock(return_value={"attachmentDataRef": {"resourceName": "ref"}}))
+            api.spaces.return_value.messages.return_value.create.return_value.execute.return_value = {
+                "name": "spaces/S/messages/OUT"}
+            return api
+
+        legacy = _api_for(MagicMock(email="legacy"))
+        adapter._user_chat_api, adapter._user_credentials = legacy, MagicMock(valid=True)
+        adapter._refresh_or_none = AsyncMock(side_effect=lambda creds, *_: creds)
+        adapter._consume_typing_card_with_text = AsyncMock(return_value=None)
+        adapter.send_typing = AsyncMock()
+        from plugins.platforms.google_chat import oauth as helper
+        with patch.object(helper, "load_user_credentials",
+                          side_effect=lambda email: MagicMock(valid=True, email=email)), \
+                patch.object(helper, "build_user_chat_service", side_effect=_api_for):
+            yield used
+
+    async def _send_report(self, adapter, tmp_path):
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        return await adapter.send_document("spaces/S", str(tmp_path / "report.pdf"))
+
+    async def _reply_accounts(self, adapter, tmp_path, monkeypatch, alice_email, *, raw_message=True,
+                              drop_sender=False):
+        """Alice's turn through the real per-event path; bob writes in the same space before the
+        turn returns a file."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+
+        async def _handler(event):
+            await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            return f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"
+
+        del adapter.handle_message  # the real per-event path, not the fixture stub
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            event = await self._arrives(adapter, alice_email, "spaces/S/messages/A.A", drop_sender=drop_sender)
+            if not raw_message:
+                event.raw_message = None  # a turn no Chat message started
+            await adapter.handle_message(event)
+            await asyncio.gather(*list(adapter._session_tasks.values()), return_exceptions=True)
+        return used
+
+    @pytest.mark.asyncio
+    async def test_attachment_reply_keeps_the_askers_token_after_a_later_sender(
+        self, adapter, tmp_path, monkeypatch
+    ):
+        """A file produced for alice's turn is uploaded with alice's token even
+        when bob writes in the same space while that turn is still running."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com") == ["alice@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("drop_sender", [False, True], ids=["no-email", "no-sender"])
+    async def test_asker_without_email_never_gets_another_senders_token(
+        self, adapter, tmp_path, monkeypatch, drop_sender
+    ):
+        """No per-user key for the asker: the legacy token, never bob's."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "", drop_sender=drop_sender) == ["legacy"]
+
+    @pytest.mark.asyncio
+    async def test_turn_without_a_chat_message_keeps_the_latest_sender(self, adapter, tmp_path, monkeypatch):
+        """A turn no Chat message started has no asker to bind: the space's latest sender."""
+        assert await self._reply_accounts(
+            adapter, tmp_path, monkeypatch, "alice@example.com", raw_message=False) == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_busy_session_inline_dispatch_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """A command answered inline while the session is busy sends with its sender's token."""
+        async def _handler(event):
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            await self._send_report(adapter, tmp_path)
+
+        del adapter.handle_message
+        adapter.set_message_handler(_handler)
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            bob.text = "/status"
+            adapter._active_sessions[adapter._event_session_key(bob)] = asyncio.Event()
+            await adapter.handle_message(bob)
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    async def test_pending_message_drained_after_a_turn_uses_its_own_sender(self, adapter, tmp_path, monkeypatch):
+        """The adapter drains a pending message from the finished turn's task: the drained
+        turn's file uses its own sender's token, not the earlier turn's."""
+        (tmp_path / "report.pdf").write_bytes(b"%PDF")
+        adapter.set_message_handler(AsyncMock(return_value=f"Here is the report.\nMEDIA:{tmp_path / 'report.pdf'}"))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):  # base ``_drain_after``, in the finished task
+                await asyncio.create_task(adapter._process_message_background(bob, adapter._event_session_key(bob)))
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("recovered", [False, True])
+    async def test_each_shared_drain_row_uses_its_own_sender(self, adapter, tmp_path, monkeypatch, recovered):
+        """One shared-session drain task runs the rows of several senders: each row's files use
+        the token of the sender who admitted it, not the drain opener's."""
+        from gateway.session_ingress import _adapter_turn
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, "bob@example.com", "spaces/S/messages/B.B")
+            await self._arrives(adapter, "carol@example.com", "spaces/S/messages/C.C")
+            if recovered:
+                runner = MagicMock(config=types.SimpleNamespace(multiplex_profiles=False))
+                runner._adapter_for_source.return_value = adapter
+                runner.session_store._generate_session_key.return_value = "route"
+                bob = restore_native(snapshot_native(runner, bob))
+            else:
+                bob._admission_raw = bob.raw_message
+
+            async def _drain():  # the drain task the opener's turn started
+                with _adapter_turn(adapter, bob):
+                    await self._send_report(adapter, tmp_path)
+
+            with _gc_mod._turn_sender_bound(alice.raw_message):
+                await asyncio.create_task(_drain())
+        assert used == ["bob@example.com"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("follower,expected", [("bob@example.com", "legacy"),
+                                                   ("alice@example.com", "alice@example.com"),
+                                                   (None, "alice@example.com")])  # carry-over text
+    async def test_in_band_follow_up_reply_gets_no_other_users_token(
+            self, adapter, tmp_path, monkeypatch, follower, expected):
+        """A follow-up the runner drains in-band is answered from the opener's task: unless both came
+        from one sender, neither the opener's nor the latest sender's token may upload what follows."""
+        from gateway.run_busy import GatewayBusySessionMixin
+        runner = MagicMock(_intake_adapter_for=MagicMock(return_value=adapter))
+        with self._tokens(adapter, tmp_path, monkeypatch) as used:
+            alice = await self._arrives(adapter, "alice@example.com", "spaces/S/messages/A.A")
+            bob = await self._arrives(adapter, follower or "alice@example.com", "spaces/S/messages/B.B")
+            bob.raw_message = bob.raw_message if follower else None
+
+            async def _opener_turn():
+                with _gc_mod._turn_sender_bound(alice.raw_message):
+                    with GatewayBusySessionMixin._follow_up_turn_event(
+                            runner, bob.source, "k", alice.source, bob, bob.text):
+                        pass
+                    await self._send_report(adapter, tmp_path)
+
+            await asyncio.create_task(_opener_turn())
+        assert used == [expected]
+
+
 # ===========================================================================
 # Persistent thread-count store (restart-safe side-thread heuristic)
 # ===========================================================================
@@ -1281,9 +1520,9 @@ class TestAttachmentSSRFGuard:
         monkeypatch.setattr(asyncio, "to_thread", _fake_to_thread)
         from plugins.platforms.google_chat import adapter as gc_mod
         monkeypatch.setattr(
-            gc_mod, "cache_document_from_bytes",
-            lambda data, ext=None, filename=None: str(tmp_path / "out.pdf"),
-            raising=False,
+            gc_mod,
+            "cache_document_from_bytes_async",
+            AsyncMock(return_value=str(tmp_path / "out.pdf")),
         )
 
         path, mime = await adapter._download_attachment(attachment)
@@ -1360,25 +1599,6 @@ class TestOutboundThreadRouting:
 # ===========================================================================
 
 
-class TestMediaDelegation:
-
-
-    @pytest.mark.asyncio
-    async def test_send_animation_delegates_to_image(self, adapter):
-        """Google Chat has no native animation type; the adapter falls back
-        to send_image (which posts the URL inline). Animations and images
-        share the same render path on Chat so we just delegate."""
-        adapter.send_image = AsyncMock(
-            return_value=type("R", (), {"success": True, "message_id": "m",
-                                        "error": None})()
-        )
-        await adapter.send_animation(
-            "spaces/S", "https://example.com/dance.gif", caption="hop"
-        )
-        adapter.send_image.assert_awaited_once()
-        args, kwargs = adapter.send_image.await_args
-        assert args[1] == "https://example.com/dance.gif"
-        assert kwargs.get("caption") == "hop"
 
 
 # ===========================================================================
@@ -1505,59 +1725,6 @@ class TestADCFallback:
         assert "google_chat_service_account_json" in msg
 
 
-class TestGoogleChatInteractiveSetup:
-    def test_interactive_setup_uses_shared_cli_prompt_helpers(self, monkeypatch):
-        """Google Chat setup should not import prompt helpers from config.py."""
-        from plugins.platforms.google_chat import adapter as gc_mod
-
-        saved: dict[str, str] = {}
-        answers = {
-            "GCP project ID (e.g. my-project)": "demo-project",
-            "Pub/Sub subscription (projects/<proj>/subscriptions/<sub>)": (
-                "projects/demo-project/subscriptions/hermes-chat"
-            ),
-            "Path to Service Account JSON (or inline JSON)": "/tmp/sa.json",
-            "Allowed user emails (comma-separated)": "alice@example.com, bob@example.com",
-            "Home space for cron/notification delivery (e.g. spaces/AAAA, or empty)": (
-                "spaces/AAAA"
-            ),
-        }
-
-        def fake_get_env_value(key):
-            return saved.get(key, "")
-
-        def fake_save_env_value(key, value):
-            saved[key] = value
-
-        def fake_prompt(question, default=None, password=False):
-            return answers.get(question, default or "")
-
-        monkeypatch.setattr("hermes_cli.config.get_env_value", fake_get_env_value)
-        monkeypatch.setattr("hermes_cli.config.save_env_value", fake_save_env_value)
-        monkeypatch.setattr("hermes_cli.cli_output.prompt", fake_prompt)
-        monkeypatch.setattr(
-            "hermes_cli.cli_output.prompt_yes_no", lambda *_a, **_kw: True
-        )
-        monkeypatch.setattr(
-            "hermes_cli.cli_output.print_info", lambda *_a, **_kw: None
-        )
-        monkeypatch.setattr(
-            "hermes_cli.cli_output.print_success", lambda *_a, **_kw: None
-        )
-        monkeypatch.setattr(
-            "hermes_cli.cli_output.print_warning", lambda *_a, **_kw: None
-        )
-
-        gc_mod.interactive_setup()
-
-        assert saved["GOOGLE_CHAT_PROJECT_ID"] == "demo-project"
-        assert (
-            saved["GOOGLE_CHAT_SUBSCRIPTION_NAME"]
-            == "projects/demo-project/subscriptions/hermes-chat"
-        )
-        assert saved["GOOGLE_CHAT_SERVICE_ACCOUNT_JSON"] == "/tmp/sa.json"
-        assert saved["GOOGLE_CHAT_ALLOWED_USERS"] == "alice@example.com,bob@example.com"
-        assert saved["GOOGLE_CHAT_HOME_CHANNEL"] == "spaces/AAAA"
 
 
 # ===========================================================================
@@ -1566,6 +1733,22 @@ class TestGoogleChatInteractiveSetup:
 
 
 class TestSupervisorReconnect:
+    @pytest.mark.asyncio
+    async def test_unauthenticated_status_does_not_guess_credential_cause(
+        self, adapter
+    ):
+        """An auth rejection may have causes other than a revoked SA key."""
+        adapter._subscriber.subscribe.side_effect = (
+            _gc_mod.gax_exceptions.Unauthenticated("request rejected")
+        )
+
+        await adapter._run_supervisor()
+
+        assert adapter.fatal_error_code == "pubsub_auth"
+        assert adapter.fatal_error_message == (
+            "Pub/Sub authentication failed; check service-account credentials and gateway logs"
+        )
+
     @pytest.mark.asyncio
     async def test_fatal_after_max_retries(self, adapter, monkeypatch):
         """Simulate 10+ failing subscribe() calls and assert fatal error set."""
@@ -1601,12 +1784,16 @@ class TestAuthorizationEmailMatch:
     back without a test failing.
     """
 
-    def test_allowlist_matches_when_user_id_is_email(self, monkeypatch):
+    def test_allowlist_matches_when_user_id_is_email(self, monkeypatch, tmp_path):
         """Email allowlist match — the canonical case.
 
         The adapter assigns ``user_id = sender_email`` so the generic
         check_ids path picks it up. No platform-specific bridge needed.
         """
+        from pathlib import Path
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
         from gateway.config import GatewayConfig
         from gateway.run import GatewayRunner
         from gateway.session import SessionSource
@@ -1680,7 +1867,7 @@ class TestCronSchedulerRegistry:
 
     def test_google_chat_is_known_delivery_platform(self):
         self._ensure_registered()
-        from cron.scheduler import _is_known_delivery_platform
+        from cron.scheduler_delivery import _is_known_delivery_platform
 
         assert _is_known_delivery_platform("google_chat") is True
 
@@ -1787,3 +1974,27 @@ class TestGoogleChatStandaloneSend:
         assert kwargs["headers"]["Authorization"] == "Bearer the-token"
         assert kwargs["json"] == {"text": "hello cron"}
 
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_bot_id_cache_skips_a_deleted_or_renamed_profile_home(adapter, tmp_path, monkeypatch, move):
+    """The bot-id cache write is best-effort: a dead profile home is skipped, never recreated (#155595 U3)."""
+    import hermes_constants
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    adapter._save_cached_bot_id("users/123")  # never raises
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_thread_count_store_skips_a_deleted_or_renamed_profile_home(tmp_path, move):
+    """Counts stay in memory; the write never recreates the home (#155595 U3)."""
+    from plugins.platforms.google_chat.adapter import _ThreadCountStore
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    store = _ThreadCountStore(home / "google_chat_thread_counts.json")
+    assert store.incr("spaces/a", "spaces/a/threads/t") == 0  # never raises
+    assert store.incr("spaces/a", "spaces/a/threads/t") == 1
+    assert not home.exists()

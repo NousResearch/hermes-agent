@@ -1,24 +1,31 @@
 """Shared GFM table → bullet conversion helpers."""
 
 from gateway.platforms.helpers import (
-    TABLE_SEPARATOR_RE,
-    is_table_row,
-    split_markdown_table_row,
     convert_table_to_bullets,
 )
 
 
-class TestTablePrimitives:
-
-    def test_separator_re_matches_basic(self):
-        assert TABLE_SEPARATOR_RE.match("|---|---|")
-
-
-    def test_is_table_row_with_pipe(self):
-        assert is_table_row("| Alice | 150 |")
 
 
 class TestConvertTableToBullets:
+
+    def test_inline_flags_do_not_displace_the_last_column(self):
+        for flags in ("use`re.I\t|\tre.M`", "run`ll\u00a0|\u00a0grep`",
+                      "use`re.I\u00a0|\u00a0re.M`here", "run`ll\t|\tgrep py`now",
+                      "use`s.isalpha()\u00a0|\u00a0s.isdigit()`here", "run`  ls | wc -l  `now"):
+            table = ("| Name | Flags | Status |\n| --- | --- | --- |\n"
+                     f"| One | plain | ok |\n| Two | {flags} | KEEP |")
+            rendered = convert_table_to_bullets(table)
+            assert f"• Flags: {flags}" in rendered
+            assert "• Status: KEEP" in rendered
+
+            # A later inline-code cell must not claim the glued closer (Greptile on #170904).
+            rendered = convert_table_to_bullets(f"| Flags | Code |\n| --- | --- |\n| plain | ok |\n| {flags} | `x` |")
+            assert "• Code: `x`" in rendered and f"**{flags}**" in rendered
+
+        labeled = ("| Flags | Status |\n| --- | --- |\n"
+                   "| Sam`ll attend | we`ll see | ok |\n| Two | plain | KEEP |")
+        assert "• Status: KEEP" in convert_table_to_bullets(labeled)
 
     def test_basic_table(self):
         text = (
@@ -66,5 +73,19 @@ class TestConvertTableToBullets:
         assert "**a**" in out
         assert "• head1: a" not in out
         assert "• head2: b" in out
+
+    def test_code_span_pipes_keep_both_backticks_in_bullet(self):
+        text = "| Feature | Example |\n|---------|---------|\n| Table | `| table |` |"
+
+        out = convert_table_to_bullets(text)
+
+        assert "• Example: `| table |`" in out
+
+    def test_escaped_pipe_stays_in_bullet_cell(self):
+        text = "| Feature | Example |\n|---------|---------|\n| Route | left\\|right |"
+
+        out = convert_table_to_bullets(text)
+
+        assert "• Example: left\\|right" in out
 
 

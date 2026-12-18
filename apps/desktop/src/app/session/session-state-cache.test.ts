@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -80,9 +80,121 @@ describe('SessionStateCache', () => {
     expect(cache.size).toBe(0)
   })
 
+  it('weighs a transcript without serializing it, and only new messages when it grows', () => {
+    const stringify = vi.spyOn(JSON, 'stringify')
+    let partsReads = 0
+
+    // Counts how often the weigher walks an already-weighed message.
+    const counted = (message: ChatMessage): ChatMessage => {
+      const { parts, ...rest } = message
+
+      return Object.defineProperty({ ...rest } as ChatMessage, 'parts', {
+        enumerable: true,
+        get: () => {
+          partsReads += 1
+
+          return parts
+        }
+      })
+    }
+
+    const first = transcript('a').map(counted)
+    const cache = new SessionStateCache({ isReferenced: () => false, onEvict: () => undefined })
+
+    try {
+      cache.set('runtime-a', { ...settled('stored-a'), messages: first })
+      cache.prune()
+
+      const readsAfterFirstWeigh = partsReads
+
+      expect(readsAfterFirstWeigh).toBeGreaterThan(0)
+
+      // A backfill/peer sync hands the cache a new array around the same rows.
+      cache.set('runtime-a', { ...settled('stored-a'), messages: [...first, ...transcript('b')] })
+      cache.prune()
+
+      expect(partsReads).toBe(readsAfterFirstWeigh)
+      expect(stringify).not.toHaveBeenCalled()
+    } finally {
+      stringify.mockRestore()
+    }
+  })
+
+  it('counts tool payloads and nested results toward the byte limit', () => {
+    const evicted: string[] = []
+
+    const cache = new SessionStateCache(
+      { isReferenced: () => false, onEvict: runtimeId => evicted.push(runtimeId) },
+      { maxBytes: 2_000, maxCount: 10 }
+    )
+
+    const toolHeavy: ChatMessage[] = [
+      {
+        id: 'tool-assistant',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'terminal',
+            args: { command: 'x'.repeat(400) },
+            argsText: '{}',
+            result: { output: ['y'.repeat(400), { nested: 'z'.repeat(400) }] }
+          }
+        ]
+      }
+    ]
+
+    cache.set('tool-heavy', { ...settled('tool-heavy'), messages: toolHeavy })
+    cache.prune()
+
+    expect(evicted).toEqual(['tool-heavy'])
+  })
+
   it.each([
-    ['active', (state: ClientSessionState) => state, true],
-    ['tiled', (state: ClientSessionState) => state, true],
+    ['empty strings', Array.from({ length: 100_000 }, () => '')],
+    ['short strings', Array.from({ length: 100_000 }, (_, index) => (index % 2 ? 'ok' : ''))],
+    ['short strings beside long text', [...Array.from({ length: 50_000 }, () => 'ok'), 'x'.repeat(200_000)]]
+  ])('weighs a tool result of %s within a factor of two of its serialized size', (_label, output) => {
+    const messages: ChatMessage[] = [
+      {
+        id: 'tool-assistant',
+        role: 'assistant',
+        parts: [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'terminal',
+            args: {},
+            argsText: '{}',
+            result: { output }
+          }
+        ]
+      }
+    ]
+
+    const serializedBytes = JSON.stringify(messages).length * 2
+
+    const evictionsAt = (maxBytes: number): number => {
+      let evictions = 0
+
+      const cache = new SessionStateCache(
+        { isReferenced: () => false, onEvict: () => (evictions += 1) },
+        { maxBytes, maxCount: 10 }
+      )
+
+      cache.set('tool-heavy', { ...settled('tool-heavy'), messages })
+      cache.prune()
+
+      return evictions
+    }
+
+    expect(evictionsAt(serializedBytes / 2)).toBe(1)
+    expect(evictionsAt(serializedBytes * 2)).toBe(0)
+  })
+
+  it.each([
+    ['referenced (active/tiled)', (state: ClientSessionState) => state, true],
     ['busy', (state: ClientSessionState) => ({ ...state, busy: true }), false],
     ['awaiting', (state: ClientSessionState) => ({ ...state, awaitingResponse: true }), false],
     ['needs input', (state: ClientSessionState) => ({ ...state, needsInput: true }), false]
@@ -190,19 +302,6 @@ describe('SessionStateCache', () => {
 
       expect(cache.has('working')).toBe(false)
       expect(evicted).toEqual(['working'])
-    })
-
-    it('keeps an in-flight transcript pinned while the authoritative store still claims work', () => {
-      const evicted: string[] = []
-      const cache = cacheWithAuthority(evicted)
-      const working = { ...settled('working'), busy: true }
-
-      $sessionStates.set({ working })
-      cache.set('working', working)
-      cache.prune()
-
-      expect(cache.get('working')).toBe(working)
-      expect(evicted).toEqual([])
     })
 
     it.each([

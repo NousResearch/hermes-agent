@@ -1,0 +1,33 @@
+name: venice-media
+title: Venice AI Media (Image & Video)
+repo: https://github.com/veniceai/venice-hermes-plugin
+sha: 1f94be3a08ad27c7229965a5419e470e953f9446
+subdir: src/hermes_media_venice
+description: >-
+  Venice AI image generation, editing, upscaling, and video generation backends for
+  image_generate (image_gen.provider: venice, default krea-2-turbo) and video_generate
+  (video_gen.provider: venice, default grok-imagine-1-5-private) in one plugin.
+  Disclosure — sends prompts, optional source/reference images, and VENICE_API_KEY
+  (read through Hermes's profile-aware credential helpers) to api.venice.ai (or
+  VENICE_BASE_URL); every generation, edit, upscale, and video queue call spends Venice
+  credits with no separate Hermes approval prompt. Private models run on Venice
+  infrastructure and anonymized models route upstream to third-party vendors; image
+  safe_mode follows your API key's safeMode setting unless explicitly overridden in
+  config. Downloads Venice's image/edit/video catalogs into an in-memory cache, routes
+  HTTP through Hermes's credentialed URL helper, downloads completed private videos from
+  pre-signed download_url links without sending VENICE_API_KEY (then revokes them via
+  DELETE), validates local edit source paths via Hermes file safety, and saves outputs
+  under $HERMES_HOME/cache/generated/images/ and $HERMES_HOME/cache/generated/videos/.
+  No telemetry, shell commands, self-updates, or extra Python dependencies.
+maintainer: veniceai
+tier: community
+category: tools
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/veniceai/venice-hermes-plugin/tree/main/src/hermes_media_venice#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - VENICE_API_KEY

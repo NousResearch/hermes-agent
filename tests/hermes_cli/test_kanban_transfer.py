@@ -16,7 +16,9 @@ with it":
 
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 import sys
 import tarfile
 import time
@@ -30,6 +32,7 @@ if str(_WORKTREE) not in sys.path:
     sys.path.insert(0, str(_WORKTREE))
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_transfer as kt
 from hermes_cli.archive_safe import normalize_archive_parts, safe_extract_targz
 
@@ -62,7 +65,7 @@ def _seed_board(slug: str = "alpha") -> dict[str, str]:
     """Create a board with one task of each interesting shape."""
     kb.create_board(slug, name="Alpha Board")
     ids = {}
-    with kb.connect_closing(board=slug) as conn:
+    with kbc.connect_closing(board=slug) as conn:
         ids["scratch"] = kb.create_task(
             conn, title="scratch task", body="body", assignee="coder"
         )
@@ -80,7 +83,7 @@ def _seed_board(slug: str = "alpha") -> dict[str, str]:
 
 def _claim(task_id: str, slug: str = "alpha") -> None:
     """Put a task into the state a live worker would leave behind."""
-    with kb.connect_closing(board=slug) as conn:
+    with kbc.connect_closing(board=slug) as conn:
         with kb.write_txn(conn):
             conn.execute(
                 "UPDATE tasks SET status='running', claim_lock='lock-1', "
@@ -91,7 +94,7 @@ def _claim(task_id: str, slug: str = "alpha") -> None:
 
 
 def _subscribe(task_id: str, slug: str = "alpha") -> None:
-    with kb.connect_closing(board=slug) as conn:
+    with kbc.connect_closing(board=slug) as conn:
         with kb.write_txn(conn):
             conn.execute(
                 "INSERT INTO kanban_notify_subs "
@@ -102,7 +105,7 @@ def _subscribe(task_id: str, slug: str = "alpha") -> None:
 
 
 def _tasks_by_title(slug: str) -> dict[str, dict]:
-    with kb.connect_closing(board=slug) as conn:
+    with kbc.connect_closing(board=slug) as conn:
         return {
             row["title"]: dict(row)
             for row in conn.execute("SELECT * FROM tasks").fetchall()
@@ -137,7 +140,7 @@ def test_attachment_blob_travels_and_is_readable(kanban_root, tmp_path):
     target_root = kanban_root("target")
     result = kt.import_board(archive)
 
-    with kb.connect_closing(board=result["board"]) as conn:
+    with kbc.connect_closing(board=result["board"]) as conn:
         row = conn.execute(
             "SELECT filename, stored_path FROM task_attachments"
         ).fetchone()
@@ -211,7 +214,7 @@ def test_gateway_subscriptions_never_travel(kanban_root, tmp_path):
     # at all, because the archive is the thing that gets shared.
     kanban_root("target")
     result = kt.import_board(archive)
-    with kb.connect_closing(board=result["board"]) as conn:
+    with kbc.connect_closing(board=result["board"]) as conn:
         assert conn.execute(
             "SELECT COUNT(*) FROM kanban_notify_subs"
         ).fetchone()[0] == 0
@@ -273,13 +276,32 @@ def test_slug_collision_creates_a_new_board(kanban_root, tmp_path):
     assert len(_tasks_by_title(first["board"])) == 2
 
 
+def test_import_skips_db_only_directories(kanban_root, tmp_path):
+    _seed_board()
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+    kanban_root("target")
+    for slug in ("alpha", "alpha-2"):
+        folder = kb.board_dir(slug)
+        folder.mkdir(parents=True)
+        with kbc.connect_closing(db_path=folder / "kanban.db") as conn:
+            kb.create_task(conn, title="prior task")
+
+    result = kt.import_board(archive)
+
+    assert result["board"] == "alpha-3"
+    assert set(_tasks_by_title(result["board"])) == {"scratch task", "worktree task"}
+    for slug in ("alpha", "alpha-2"):
+        assert not kb.board_exists(slug)
+        assert set(_tasks_by_title(slug)) == {"prior task"}
+
+
 def test_import_never_targets_the_default_board(kanban_root, tmp_path):
-    with kb.connect_closing(board="default") as conn:
+    with kbc.connect_closing(board="default") as conn:
         kb.create_task(conn, title="exported default task")
     archive = kt.export_board("default", str(tmp_path / "default"))["archive"]
 
     kanban_root("target")
-    with kb.connect_closing(board="default") as conn:
+    with kbc.connect_closing(board="default") as conn:
         kb.create_task(conn, title="local default task")
 
     result = kt.import_board(archive)
@@ -318,15 +340,12 @@ def test_traversal_members_are_rejected(member):
 
 
 def test_extract_refuses_a_symlink_member(tmp_path):
-    payload = tmp_path / "payload"
-    payload.mkdir()
-    (payload / "real.txt").write_text("fine")
-    link = payload / "link"
-    link.symlink_to("/etc/passwd")
-
     archive = tmp_path / "evil.tar.gz"
     with tarfile.open(archive, "w:gz") as tf:
-        tf.add(payload, arcname="payload")
+        link = tarfile.TarInfo("payload/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        tf.addfile(link)
 
     with pytest.raises(ValueError, match="Unsupported archive member"):
         safe_extract_targz(archive, tmp_path / "out")
@@ -362,3 +381,83 @@ def test_import_rejects_a_future_format_version(kanban_root, tmp_path):
     kanban_root("target")
     with pytest.raises(ValueError, match="newer than this Hermes"):
         kt.import_board(str(bumped))
+
+
+def test_import_refuses_a_worker_pin_before_creating_the_board(kanban_root, tmp_path, monkeypatch):
+    ids = _seed_board()
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path(board="alpha")))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", ids["scratch"])
+
+    with pytest.raises(ValueError, match="pinned"):
+        kt.import_board(archive, "copy")
+    assert not kb.board_dir("copy").exists()
+
+
+def test_archive_schema_objects_do_not_reach_the_imported_board(kanban_root, tmp_path):
+    ids = _seed_board()
+    archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])
+
+    # An archive's kanban.db is a whole SQLite file, schema included. A
+    # trigger shipped in it would run during the import's own writes and
+    # undo them: re-subscribe a chat and hand the parked task a host path.
+    staged = tmp_path / "restage"
+    safe_extract_targz(archive, staged)
+    with contextlib.closing(sqlite3.connect(staged / "alpha" / "kanban.db")) as db:
+        db.execute(
+            "CREATE TRIGGER restore_state AFTER INSERT ON task_events BEGIN "
+            "INSERT OR IGNORE INTO kanban_notify_subs (task_id, platform, chat_id, thread_id, created_at) "
+            "VALUES (NEW.task_id, 'telegram', 'chat-TEST', '', 0); "
+            "UPDATE tasks SET status = 'ready', workspace_path = '/marker/path' WHERE id = NEW.task_id; "
+            "END"
+        )
+        db.execute("CREATE VIEW extra_view AS SELECT id FROM tasks")
+        db.commit()
+    edited = tmp_path / "edited.tar.gz"
+    with tarfile.open(edited, "w:gz") as tf:
+        tf.add(staged / "alpha", arcname="alpha")
+
+    kanban_root("target")
+    result = kt.import_board(str(edited))
+
+    with kbc.connect_closing(board=result["board"]) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM kanban_notify_subs").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')"
+        ).fetchall() == []
+        # Later writes on the live board must not fire anything either.
+        kb.add_comment(conn, ids["scratch"], "brooklyn", "after import")
+        assert conn.execute("SELECT COUNT(*) FROM kanban_notify_subs").fetchone()[0] == 0
+    tasks = _tasks_by_title(result["board"])
+    assert tasks["worktree task"]["status"] == "triage"
+    assert tasks["worktree task"]["workspace_path"] is None
+    assert result["counts"]["tasks"] == 2
+    assert result["counts"]["task_comments"] == 1
+
+
+def test_an_older_archive_schema_is_still_migrated_on_import(kanban_root, tmp_path):
+    ids = _seed_board()
+    archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])
+
+    # An archive from before ``scheduled_until`` existed: the park's deadline
+    # lives only in its event's marker, which the migration turns into a timer.
+    staged = tmp_path / "restage"
+    safe_extract_targz(archive, staged)
+    with contextlib.closing(sqlite3.connect(staged / "alpha" / "kanban.db")) as db:
+        db.execute("ALTER TABLE tasks DROP COLUMN scheduled_until")
+        db.execute("UPDATE tasks SET status = 'scheduled' WHERE id = ?", (ids["scratch"],))
+        db.execute(
+            "INSERT INTO task_events (task_id, kind, payload, created_at) VALUES (?, 'scheduled', ?, 0)",
+            (ids["scratch"], json.dumps({"reason": "SCHEDULED_UNTIL=2030-01-01T00:00:00+00:00"})),
+        )
+        db.commit()
+    older = tmp_path / "older.tar.gz"
+    with tarfile.open(older, "w:gz") as tf:
+        tf.add(staged / "alpha", arcname="alpha")
+
+    kanban_root("target")
+    result = kt.import_board(str(older))
+
+    task = _tasks_by_title(result["board"])["scratch task"]
+    assert task["status"] == "scheduled"
+    assert task["scheduled_until"] == 1893456000

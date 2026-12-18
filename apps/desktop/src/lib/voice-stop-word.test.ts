@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { interceptsTypedVoiceStop, isVoiceStopCommand } from './voice-stop-word'
+import { interceptsTypedVoiceStop, isVoiceStatusQuestion, isVoiceStopCommand } from './voice-stop-word'
 
 describe('isVoiceStopCommand', () => {
   it('matches bare stop commands', () => {
     for (const phrase of ['stop', 'Stop', 'STOP', 'stop.', 'stop!', ' stop ', 'stop…']) {
-      expect(isVoiceStopCommand(phrase)).toBe(true)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(true)
     }
   })
 
@@ -25,13 +25,13 @@ describe('isVoiceStopCommand', () => {
       'bye',
       'cancel'
     ]) {
-      expect(isVoiceStopCommand(phrase)).toBe(true)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(true)
     }
   })
 
   it('matches stop commands addressed to Hermes', () => {
     for (const phrase of ['hermes stop', 'hey hermes stop', 'hey hermes, stop', 'ok stop', 'okay stop']) {
-      expect(isVoiceStopCommand(phrase)).toBe(true)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(true)
     }
   })
 
@@ -44,20 +44,50 @@ describe('isVoiceStopCommand', () => {
       "don't stop now",
       'the bus stop is closed'
     ]) {
-      expect(isVoiceStopCommand(phrase)).toBe(false)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
     }
   })
 
   it('does not match bare address words or empty input', () => {
     for (const phrase of ['', '  ', 'hermes', 'hey hermes', 'ok', 'okay', 'hey']) {
-      expect(isVoiceStopCommand(phrase)).toBe(false)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
     }
   })
 
   it('does not match unrelated short utterances', () => {
     for (const phrase of ['hello', 'yes', 'what time is it', 'thanks']) {
-      expect(isVoiceStopCommand(phrase)).toBe(false)
+      expect(isVoiceStopCommand(phrase, { mode: 'default' })).toBe(false)
     }
+  })
+
+  it('honours configured voice.stop_phrases in any language (#117801)', () => {
+    const config = { mode: 'custom' as const, phrases: ['отбой', 'стоп', 'stop'] }
+
+    expect(isVoiceStopCommand('отбой', config)).toBe(true)
+    expect(isVoiceStopCommand('Стоп!', config)).toBe(true)
+    expect(isVoiceStopCommand('hermes отбой', config)).toBe(true)
+    expect(isVoiceStopCommand('stop the docker container', config)).toBe(false)
+    // Built-in English extras are NOT active when the key is set.
+    expect(isVoiceStopCommand('goodbye', config)).toBe(false)
+  })
+
+  it('matches configured phrases regardless of Unicode form and script punctuation (#117801)', () => {
+    const config = { mode: 'custom' as const, phrases: ['отбой', 'стоп', '停止'] }
+
+    // Whisper can emit decomposed (NFD) Cyrillic: "й" as "и" + combining breve.
+    expect(isVoiceStopCommand('Отбой.'.normalize('NFD'), config)).toBe(true)
+    expect(isVoiceStopCommand('«Стоп»', config)).toBe(true)
+    expect(isVoiceStopCommand('停止。', config)).toBe(true)
+    expect(isVoiceStopCommand('стоп машина', config)).toBe(false)
+  })
+
+  it('matches the built-in list with typographic apostrophes', () => {
+    expect(isVoiceStopCommand('That’s all.', { mode: 'default' })).toBe(true)
+  })
+
+  it('disables spoken stop when voice.stop_phrases is an empty list', () => {
+    expect(isVoiceStopCommand('stop', { mode: 'disabled' })).toBe(false)
+    expect(isVoiceStopCommand('отбой', { mode: 'disabled' })).toBe(false)
   })
 })
 
@@ -82,5 +112,37 @@ describe('interceptsTypedVoiceStop', () => {
 
   it('passes through when attachments ride along (real payload)', () => {
     expect(interceptsTypedVoiceStop(true, 'stop', 1)).toBe(false)
+  })
+})
+
+describe('isVoiceStatusQuestion', () => {
+  it('matches a whole-utterance question about how the task is going', () => {
+    for (const phrase of [
+      'How far along are you?',
+      'How far on are you',
+      'How far are you',
+      "how's it going?",
+      'So, how is that coming along?',
+      'Are you done yet?',
+      'Is it finished?',
+      'Any update?',
+      "What's the status?",
+      'Still working on it?',
+      'How much longer?'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(true)
+    }
+  })
+
+  it('does not match a request or a question about something else', () => {
+    for (const phrase of [
+      'How far is it to Muir Woods?',
+      'How is the weather going to be on Sunday?',
+      'Are you done with the hike plan? Then email it to Sam.',
+      'Any update on the Warriors game?',
+      'And save it to a file called hike plan dot md'
+    ]) {
+      expect(isVoiceStatusQuestion(phrase)).toBe(false)
+    }
   })
 })

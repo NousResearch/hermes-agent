@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import type { ComponentProps } from 'react'
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react'
 
 import { TreeSkeleton } from '@/components/chat/skeletons'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -7,13 +7,19 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useDelayedTrue } from '@/hooks/use-delayed-true'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
+import { displayPath } from '@/lib/display-path'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { middleEllipsis } from '@/lib/middle-ellipsis'
 import { cn } from '@/lib/utils'
+import { refreshRepoStatus, registerRepoStatusCwd } from '@/store/coding-status'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
-import { $currentCwd, $selectedStoredSessionId, $workspaceCwdOwner } from '@/store/session'
+import { openFolderAsProject } from '@/store/projects'
+import { $focusedWorkspaceCwd } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
@@ -29,14 +35,8 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
   const { t } = useI18n()
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
-  const currentCwd = useStore($currentCwd).trim()
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
-  const workspaceCwdOwner = useStore($workspaceCwdOwner)
-
-  // A transition intentionally retains the old CWD until the new session
-  // confirms its workspace. Do not issue a filesystem read against that path:
-  // under a gateway switch it may belong to a different remote machine.
-  const hasWorkspace = Boolean(currentCwd) && (workspaceCwdOwner ?? null) === (selectedStoredSessionId ?? null)
+  const targetCwd = useStore($focusedWorkspaceCwd)
+  const hasWorkspace = Boolean(targetCwd)
 
   const {
     collapseAll,
@@ -48,8 +48,29 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
     refreshRoot,
     rootError,
     rootLoading,
-    setNodeOpen
-  } = useProjectTree(hasWorkspace ? currentCwd : '')
+    setNodeOpen,
+    setShowIgnored,
+    showIgnored
+  } = useProjectTree(hasWorkspace ? targetCwd : '')
+
+  useEffect(() => {
+    const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
+
+    if (!activeCwd) {
+      return
+    }
+
+    return registerRepoStatusCwd(activeCwd)
+  }, [effectiveCwd, hasWorkspace, targetCwd])
+
+  const handleRefresh = useCallback(() => {
+    void refreshRoot()
+    const activeCwd = effectiveCwd || (hasWorkspace ? targetCwd : '')
+
+    if (activeCwd) {
+      void refreshRepoStatus(activeCwd)
+    }
+  }, [effectiveCwd, hasWorkspace, refreshRoot, targetCwd])
 
   const cwdName =
     effectiveCwd
@@ -67,7 +88,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
         throw new Error(r.couldNotPreview(path))
       }
 
-      openPreview(preview, 'file-browser')
+      openPreview(preview)
     } catch (error) {
       notifyError(error, r.previewUnavailable)
     }
@@ -82,6 +103,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
           ? 'border-r shadow-[inset_-0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
           : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
+      data-slot="files-pane"
     >
       <FilesystemTab
         canCollapse={canCollapse}
@@ -98,8 +120,10 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
         onLoadChildren={loadChildren}
         onNodeOpenChange={setNodeOpen}
         onPreviewFile={previewFile}
-        onRefresh={() => void refreshRoot()}
+        onRefresh={handleRefresh}
+        onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
         openState={openState}
+        showIgnored={showIgnored}
       />
     </aside>
   )
@@ -111,6 +135,8 @@ interface FilesystemTabProps extends FileTreeBodyProps {
   hasWorkspace: boolean
   onCollapseAll: () => void
   onRefresh: () => void
+  onToggleShowIgnored: () => void
+  showIgnored: boolean
 }
 
 // Sidebar palette + hover-reveal: header actions stay reachable while moving
@@ -136,23 +162,53 @@ function FilesystemTab({
   onNodeOpenChange,
   onPreviewFile,
   onRefresh,
-  openState
+  onToggleShowIgnored,
+  openState,
+  showIgnored
 }: FilesystemTabProps) {
   const { t } = useI18n()
   const r = t.rightSidebar
+  const portal = usePortalShell()
 
-  // No working directory (a bare/detached chat) → no tree, just a terse hint.
-  // Switching workspace is a project/worktree action, never a raw folder picker.
+  // No working directory (a bare/detached chat) → no tree, but keep a way back
+  // into a folder (#53004): the projects paradigm removed the old folder picker,
+  // which stranded global sessions on a dead-end "No project open" pane. The
+  // affordance is the project-shaped one — ⌘O's open-folder-as-project flow,
+  // which upserts/enters the project and anchors a fresh session at the picked
+  // folder — entirely decoupled from $currentCwd.
   if (!hasWorkspace) {
-    return <PaneEmptyState label={r.noProjectOpen} />
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-4 text-center">
+        <SidebarPanelLabel className="pl-0 text-(--ui-text-quaternary)">{r.noProjectOpen}</SidebarPanelLabel>
+        <Button className="h-7 gap-1.5 text-xs" onClick={() => void openFolderAsProject()} size="sm" variant="outline">
+          <Codicon name="folder-opened" size="0.8125rem" />
+          {r.openFolder}
+        </Button>
+      </div>
+    )
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <RightSidebarSectionHeader>
-        <div className="flex min-w-0 flex-1">
-          <SidebarPanelLabel>{cwdName}</SidebarPanelLabel>
+        <div className="flex min-w-0 flex-1 flex-col" data-slot="pane-title">
+          <SidebarPanelLabel title={cwd}>{cwdName}</SidebarPanelLabel>
+          {portal && <PanePath path={cwd} />}
         </div>
+        <Tip label={showIgnored ? r.hideIgnored : r.showIgnored}>
+          <Button
+            aria-label={showIgnored ? r.hideIgnored : r.showIgnored}
+            aria-pressed={showIgnored}
+            // Stays visible while active: the tree is showing more than the
+            // repo does, and that has to be legible without hovering.
+            className={showIgnored ? HEADER_ACTION_CLASS : HEADER_ACTION_LABEL_REVEAL}
+            onClick={onToggleShowIgnored}
+            size="icon-xs"
+            variant="ghost"
+          >
+            <Codicon name={showIgnored ? 'eye' : 'eye-closed'} size="0.8125rem" />
+          </Button>
+        </Tip>
         <Tip label={r.refreshTree}>
           <Button
             aria-label={r.refreshTree}
@@ -174,7 +230,11 @@ function FilesystemTab({
             size="icon-xs"
             variant="ghost"
           >
-            <Codicon name="collapse-all" size="0.8125rem" />
+            {/* #55358: `collapse-all` draws two offset rounded squares — at
+                13px its top edge reads as an asymmetric hamburger line.
+                `three-bars` is the symmetric three-line glyph from the same
+                codicon vocabulary, matching the eye/refresh siblings. */}
+            <Codicon name="three-bars" size="0.8125rem" />
           </Button>
         </Tip>
       </RightSidebarSectionHeader>
@@ -196,9 +256,51 @@ function FilesystemTab({
   )
 }
 
+/** The pane's full path under its title, home collapsed to `~`: one line that gives way in the
+ *  middle, so the leaf (the folder you are in) stays readable and nothing gaps between the ends. */
+function PanePath({ path }: { path: string }) {
+  const shown = displayPath(path)
+  const ref = useRef<HTMLSpanElement>(null)
+  const [text, setText] = useState(shown)
+
+  const fit = useCallback(
+    (entries: readonly ResizeObserverEntry[]) => {
+      const element = ref.current
+      const width = entries[0]?.contentRect.width ?? element?.clientWidth ?? 0
+
+      if (!element || !width) {
+        return
+      }
+
+      const style = getComputedStyle(element)
+      const context = textMeasure()
+      context.font = style.font
+      context.letterSpacing = style.letterSpacing
+      setText(middleEllipsis(shown, width, value => context.measureText(value).width))
+    },
+    [shown]
+  )
+
+  useResizeObserver(fit, ref)
+
+  return (
+    <span className="block min-w-0 overflow-hidden whitespace-nowrap" data-slot="pane-subtitle" ref={ref} title={path}>
+      {text}
+    </span>
+  )
+}
+
+let measureContext: CanvasRenderingContext2D | null = null
+
+const textMeasure = () => (measureContext ??= document.createElement('canvas').getContext('2d')!)
+
 export function RightSidebarSectionHeader({ children, className, ...props }: ComponentProps<'div'>) {
   return (
-    <div className={cn('group/project-header flex h-7 shrink-0 items-center px-2.5', className)} {...props}>
+    <div
+      className={cn('group/project-header flex h-7 shrink-0 items-center px-2.5', className)}
+      data-slot="pane-section-header"
+      {...props}
+    >
       {children}
     </div>
   )

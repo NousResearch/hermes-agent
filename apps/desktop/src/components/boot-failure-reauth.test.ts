@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionConfig } from '@/global'
 
+import { makeReauthRequiredError, makeUnsignedOauthError } from '../../electron/backend-health'
+
 import {
   deriveProviderShape,
   isRemoteConfig,
   isRemoteReauthError,
   isRemoteReauthFailure,
   shouldApplyPostBootProgressError,
-  signInLabel,
   sshFailureMessage
 } from './boot-failure-reauth'
 
@@ -101,12 +102,42 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(null)).toBe(false)
     expect(isRemoteReauthFailure(undefined)).toBe(false)
   })
+
+  it.each(['remote', 'cloud'] as const)(
+    'keeps a disconnected %s timeout or transport failure on the retry path',
+    mode => {
+      for (const error of [
+        'Timed out minting the gateway WebSocket URL',
+        // What the IPC bridge hands the renderer for a ticket-mint transport
+        // fault (electron/connection-config.ts gatewayTicketTransportMessage).
+        "Error invoking remote method 'hermes:connection': Error: Could not reach the remote Hermes gateway " +
+          'while refreshing its WebSocket ticket. Try reconnecting.',
+        'Hermes backend did not become ready: timeout'
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(false)
+      }
+    }
+  )
+
+  it.each(['remote', 'cloud'] as const)(
+    'still offers sign-in for the not-signed-in and expired %s boot errors',
+    mode => {
+      for (const error of [
+        makeUnsignedOauthError().message,
+        `Error invoking remote method 'hermes:connection': Error: ${makeUnsignedOauthError().message}`,
+        makeReauthRequiredError().message
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(true)
+      }
+    }
+  )
 })
 
 describe('isRemoteReauthError', () => {
   it('recognizes auth-shaped boot errors', () => {
     expect(isRemoteReauthError('Your remote gateway session has expired.')).toBe(true)
     expect(isRemoteReauthError('OAuth: please sign in')).toBe(true)
+    expect(isRemoteReauthError('Reached the gateway over HTTP, but the app token is invalid.')).toBe(true)
   })
 
   it('ignores non-auth boot errors and nullish', () => {
@@ -171,23 +202,5 @@ describe('deriveProviderShape', () => {
     expect(deriveProviderShape([{ name: 'basic', displayName: '', supportsPassword: true }]).providerLabel).toBe(
       'basic'
     )
-  })
-})
-
-describe('signInLabel', () => {
-  it('password gateway gets the plain "Sign in to remote gateway" copy', () => {
-    expect(signInLabel({ url: 'x', isPassword: true, providerLabel: 'Username & Password' })).toBe(
-      'Sign in to remote gateway'
-    )
-  })
-
-  it('OAuth gateway names the provider', () => {
-    expect(signInLabel({ url: 'x', isPassword: false, providerLabel: 'Nous Research' })).toBe(
-      'Sign in with Nous Research'
-    )
-  })
-
-  it('null reauth falls back to the generic provider phrase', () => {
-    expect(signInLabel(null)).toBe('Sign in with your identity provider')
   })
 })

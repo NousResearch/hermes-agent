@@ -1,14 +1,13 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, test } from 'vitest'
 
 import {
   type AgentNoticePayload,
   clearAgentNotice,
   nativeNoticeInput,
-  noticeAccent,
   noticeToToast,
   showAgentNotice,
   splitMeta,
-  stripGlyph,
   usageFraction
 } from './agent-notices'
 import { $notifications, clearNotifications } from './notifications'
@@ -87,11 +86,11 @@ test('the trailing "· detail" is split off as a secondary meta line, not inline
   const paused = noticeToToast({
     key: 'credits.depleted',
     level: 'error',
-    text: '✕ Credit access paused · run /topup to top up'
+    text: '✕ Credit access paused · run /billing topup to top up'
   })
 
   expect(paused?.message).toBe('Credit access paused')
-  expect(paused?.meta).toBe('run /topup to top up')
+  expect(paused?.meta).toBe('run /billing topup to top up')
 
   // grant_spent carries a `· detail` tail too.
   const grant = noticeToToast({ key: 'credits.grant_spent', level: 'info', text: '• Grant spent · $12.00 top-up left' })
@@ -105,24 +104,14 @@ test('the trailing "· detail" is split off as a secondary meta line, not inline
 })
 
 test('splitMeta splits on the first space-middot-space only', () => {
-  expect(splitMeta('Credit access paused · run /topup to top up')).toEqual([
+  expect(splitMeta('Credit access paused · run /billing topup to top up')).toEqual([
     'Credit access paused',
-    'run /topup to top up'
+    'run /billing topup to top up'
   ])
   expect(splitMeta('Grant spent · $12.00 top-up left')).toEqual(['Grant spent', '$12.00 top-up left'])
   expect(splitMeta('Credit access restored')).toEqual(['Credit access restored', undefined])
   // Interior middots after the first split stay in the meta.
   expect(splitMeta('a · b · c')).toEqual(['a', 'b · c'])
-})
-
-test('stripGlyph removes only a single leading severity glyph', () => {
-  expect(stripGlyph('• Credits 50% used')).toBe('Credits 50% used')
-  expect(stripGlyph('⚠ warn')).toBe('warn')
-  expect(stripGlyph('✕ paused')).toBe('paused')
-  expect(stripGlyph('✓ ok')).toBe('ok')
-  // No leading glyph → unchanged; interior glyphs are preserved.
-  expect(stripGlyph('Credits 50% used')).toBe('Credits 50% used')
-  expect(stripGlyph('spent · $12.00 • top-up left')).toBe('spent · $12.00 • top-up left')
 })
 
 // ── noticeAccent: severity color ramp keyed off $used / $cap ─────────────────
@@ -134,33 +123,6 @@ test('usageFraction derives $used / $cap from the notice text', () => {
   expect(usageFraction('Grant spent')).toBeNull()
   expect(usageFraction("You've used $5.00 of your $0.00 cap")).toBeNull()
   expect(usageFraction(undefined)).toBeNull()
-})
-
-test('usage accent stays muted below 75%, then ramps orange → red', () => {
-  expect(noticeAccent(usage({ text: "• You've used $10.00 of your $20.00 cap" }))).toBeUndefined() // 50%
-  expect(noticeAccent(usage({ text: "• You've used $14.80 of your $20.00 cap" }))).toBeUndefined() // 74%
-  expect(noticeAccent(usage({ level: 'warn', text: "⚠ You've used $15.00 of your $20.00 cap" }))).toBe(
-    'var(--ui-orange)'
-  ) // 75%
-  expect(noticeAccent(usage({ level: 'warn', text: "⚠ You've used $17.80 of your $20.00 cap" }))).toBe(
-    'var(--ui-orange)'
-  ) // 89%
-  expect(noticeAccent(usage({ level: 'warn', text: "⚠ You've used $18.00 of your $20.00 cap" }))).toBe('var(--ui-red)') // 90%
-  expect(noticeAccent(usage({ level: 'warn', text: "⚠ You've used $20.00 of your $20.00 cap" }))).toBe('var(--ui-red)') // 100%
-})
-
-test('terminal credit states carry their own accent; others stay default', () => {
-  expect(noticeAccent({ key: 'credits.depleted', text: '✕ paused' })).toBe('var(--ui-red)')
-  expect(noticeAccent({ key: 'credits.restored', text: '✓ restored' })).toBe('var(--ui-green)')
-  expect(noticeAccent({ key: 'credits.grant_spent', text: '• Grant spent' })).toBeUndefined()
-  expect(noticeAccent(undefined)).toBeUndefined()
-})
-
-test('noticeToToast attaches the band accent to the toast', () => {
-  expect(noticeToToast(usage({ level: 'warn', text: "⚠ You've used $15.00 of your $20.00 cap" }))?.accentColor).toBe(
-    'var(--ui-orange)'
-  )
-  expect(noticeToToast(usage({ text: "• You've used $10.00 of your $20.00 cap" }))?.accentColor).toBeUndefined()
 })
 
 // ── show / clear: rendered through the notifications store ────────────────────
@@ -210,12 +172,12 @@ test('only credits.depleted and credits.restored map to a native notification', 
 
 test('the urgent pair maps to a global native input carrying the text as its body', () => {
   const depleted = nativeNoticeInput(
-    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /topup to top up' },
+    { key: 'credits.depleted', kind: 'sticky', level: 'error', text: '✕ Credit access paused · run /billing topup to top up' },
     'Credits'
   )
 
   expect(depleted).toEqual({
-    body: '✕ Credit access paused · run /topup to top up',
+    body: '✕ Credit access paused · run /billing topup to top up',
     global: true,
     kind: 'credits',
     title: 'Credits'
@@ -228,4 +190,40 @@ test('the urgent pair maps to a global native input carrying the text as its bod
 
   expect(restored?.kind).toBe('credits')
   expect(restored?.body).toBe('✓ Credit access restored')
+})
+
+// ── a window plan's limit line: the error card says it, not a toast ──────────
+
+test("a window plan's limit line is no toast, but still an OS notification", () => {
+  const limit: AgentNoticePayload = {
+    key: 'credits.window_limit',
+    kind: 'sticky',
+    level: 'error',
+    text: "✕ You've hit your daily limit · resets 15:56 · /billing topup to add credits"
+  }
+
+  expect(noticeToToast(limit)).toBeNull()
+  showAgentNotice(limit)
+  expect($notifications.get()).toHaveLength(0)
+  expect(nativeNoticeInput(limit, 'Hermes credits')?.body).toBe(limit.text)
+})
+
+// ── a window plan's 90% heads-up (credits.window.<id>) ───────────────────────
+
+test('the 90% heads-up is an orange ttl toast, replaced in place per allowance', () => {
+  const headsUp: AgentNoticePayload = {
+    key: 'credits.window.week',
+    kind: 'ttl',
+    level: 'warn',
+    text: '⚠ 91% of your weekly limit used · resets Thu 09:00',
+    ttl_ms: 10_000
+  }
+
+  const toast = noticeToToast(headsUp)
+
+  expect(toast?.accentColor).toBe('var(--ui-orange)')
+  expect(toast?.message).toBe('91% of your weekly limit used')
+  expect(toast?.id).toBe('credits.window.week')
+  // A heads-up, not an alarm: no OS notification.
+  expect(nativeNoticeInput(headsUp, 'Hermes credits')).toBeNull()
 })

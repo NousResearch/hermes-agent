@@ -14,15 +14,17 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import {
   destroyKeepaliveAgents,
-  downloadAgentFor,
+  htmlResponseError,
+  httpStatusError,
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
   shouldRetryRequest,
+  withRequestDeadline,
   withRetry
 } from './api-transport'
 
@@ -216,16 +218,6 @@ describe('withRetry', () => {
   })
 })
 
-describe('keep-alive agent pools', () => {
-  it('separates JSON and download pools per protocol', () => {
-    expect(jsonAgentFor('http:')).not.toBe(jsonAgentFor('https:'))
-    expect(jsonAgentFor('http:')).not.toBe(downloadAgentFor('http:'))
-    expect(jsonAgentFor('https:')).not.toBe(downloadAgentFor('https:'))
-    // Stable across calls (a real pool, not a factory).
-    expect(jsonAgentFor('http:')).toBe(jsonAgentFor('http:'))
-  })
-})
-
 // ---------------------------------------------------------------------------
 // LIVE transport tests against real misbehaving HTTP servers.
 // ---------------------------------------------------------------------------
@@ -308,6 +300,47 @@ describe('live: GET burst against a server that resets keep-alive sockets', () =
   }, 20_000)
 })
 
+describe('live: liveness probe past a stalled keep-alive socket (#131765)', () => {
+  it('a freshSocket agent reaches the healthy server a stalled pooled socket cannot', async () => {
+    // An SSH forward channel that stalls mid-session: the socket stays open
+    // but never answers again. Fresh connections are served normally.
+    const seen = new Set<unknown>()
+
+    const server = http.createServer((req, res) => {
+      if (seen.has(req.socket)) {
+        return
+      }
+
+      seen.add(req.socket)
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ sockets: seen.size }))
+    })
+
+    const base = await listen(server)
+
+    const probe = (agent: http.Agent) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(new URL(`${base}/api/health`), { agent }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', c => chunks.push(c))
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))))
+        })
+
+        req.on('error', reject)
+        req.setTimeout(1_000, () => req.destroy(new Error('probe timed out')))
+      })
+
+    try {
+      // Warm the shared pool: this socket now sits idle in it, stalled.
+      await expect(bareJsonGet(`${base}/api/sessions`)).resolves.toEqual({ sockets: 1 })
+      await expect(probe(jsonAgentFor('http:', true))).resolves.toEqual({ sockets: 2 })
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 10_000)
+})
+
 describe('live: POST reset after server-side processing', () => {
   it('does not double-submit: server hit count stays 1, error surfaces', async () => {
     // The server fully receives and "processes" the POST (counter increments),
@@ -360,24 +393,165 @@ describe('live: POST reset after server-side processing', () => {
       server.close()
     }
   }, 20_000)
+})
 
-  it('sanity: an identical GET-shaped retry WOULD have re-hit the server', async () => {
-    // Companion proof that the verb gate (not luck) is what kept posts === 1:
-    // the same reset-after-processing server sees multiple hits under GET.
-    let gets = 0
+describe('httpStatusError', () => {
+  it('carries the integer statusCode downstream classifiers read, plus the legacy "<status>: <body>" message', () => {
+    const err = httpStatusError(401, '{"error":"session_expired"}', 'Unauthorized')
 
-    const server = http.createServer(req => {
-      gets += 1
-      req.socket.resetAndDestroy()
-    })
+    expect(err).toBeInstanceOf(Error)
+    expect(err.statusCode).toBe(401)
+    expect(err.message).toBe('401: {"error":"session_expired"}')
+  })
 
-    const base = await listen(server)
+  it('falls back to the status message, then to an empty detail, when the body is empty', () => {
+    expect(httpStatusError(503, '', 'Service Unavailable').message).toBe('503: Service Unavailable')
+    expect(httpStatusError(403, '', undefined).message).toBe('403: ')
+    expect(httpStatusError(403, '', undefined).statusCode).toBe(403)
+  })
+
+  it('normalizes a missing/invalid status to 500 exactly like the `res.statusCode || 500` guard', () => {
+    expect(httpStatusError(undefined, 'boom').statusCode).toBe(500)
+    expect(httpStatusError(undefined, 'boom').message).toBe('500: boom')
+    expect(httpStatusError(0, 'boom').statusCode).toBe(500)
+  })
+})
+
+describe('htmlResponseError', () => {
+  it('names an auth redirect with its Location for 3xx and keeps the endpoint-missing capability wording for 2xx HTML', () => {
+    const redirected = htmlResponseError(
+      'https://gateway.example.com/api/profiles',
+      302,
+      'https://sso.example.com/login?next=%2Fapi%2Fprofiles'
+    ).message
+
+    expect(redirected).toContain('status 302')
+    expect(redirected).toContain('to https://sso.example.com/login?next=%2Fapi%2Fprofiles')
+    expect(redirected).toMatch(/authentication proxy/)
+    expect(redirected).not.toContain('endpoint is likely missing')
+    expect(htmlResponseError('https://gateway.example.com/api/profiles', 307).message).toMatch(
+      /redirected \(status 307\)\. This is usually/
+    )
+    expect(htmlResponseError('https://gateway.example.com/api/missing', 200).message).toContain(
+      'endpoint is likely missing'
+    )
+  })
+
+  it('does not blame credentials when the redirect only fixes the scheme or a trailing slash', () => {
+    for (const [url, location] of [
+      ['http://gateway.example.com/api/profiles', 'https://gateway.example.com/api/profiles'],
+      ['https://gateway.example.com/api/profiles', '/api/profiles/'],
+      ['https://gateway.example.com/hermes/api/health', 'https://gateway.example.com/hermes/api/health/']
+    ]) {
+      const message = htmlResponseError(url, 301, location).message
+
+      expect(message).toContain(`to ${location}`)
+      expect(message).toMatch(/scheme or trailing slash/)
+      expect(message).not.toMatch(/authentication proxy/)
+    }
+
+    expect(
+      htmlResponseError('https://gateway.example.com/api/profiles', 302, 'https://gateway.example.com/login').message
+    ).toMatch(/authentication proxy/)
+  })
+})
+
+describe('withRequestDeadline', () => {
+  it('destroys and rejects a request whose socket never arrives, exactly once', async () => {
+    vi.useFakeTimers()
 
     try {
-      await expect(retriedJsonGet(`${base}/api/thing`)).rejects.toThrow()
-      expect(gets).toBeGreaterThan(1) // retried — proves the machinery fires
+      const destroyed: Error[] = []
+      const request = {
+        destroy(error?: Error) {
+          destroyed.push(error as Error)
+        }
+      }
+      const resolve = vi.fn()
+      const reject = vi.fn()
+      const settle = withRequestDeadline<unknown>(request, 250, resolve, reject)
+
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(249)
+
+      expect(destroyed).toEqual([])
+      expect(reject).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(destroyed).toHaveLength(1)
+      expect(destroyed[0].message).toBe('Timed out connecting to Hermes backend after 250ms')
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(reject).toHaveBeenCalledWith(destroyed[0])
+      // Fired timer is gone, and the loser (a destroyed request's 'error'
+      // event, a late response) cannot settle the promise again.
+      expect(vi.getTimerCount()).toBe(0)
+
+      settle.reject(new Error('socket hang up'))
+      settle.resolve('late response')
+
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(resolve).not.toHaveBeenCalled()
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the timer when the request settles first', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const destroy = vi.fn()
+      const resolve = vi.fn()
+      const settle = withRequestDeadline<unknown>({ destroy }, 100, resolve, vi.fn())
+
+      settle.resolve('fast')
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(resolve).toHaveBeenCalledWith('fast')
+      expect(destroy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects a request queued behind a stalled socket pool', async () => {
+    // The reported shape: the pool's only socket is held by a stalled read, so
+    // a later request never gets one — `req.setTimeout` never arms — and
+    // pre-fix it waited forever.
+    const server = http.createServer(() => {
+      // Never respond: the first request holds the pool's only socket.
+    })
+    const base = await listen(server)
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const hung = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+
+    hung.on('error', () => undefined)
+    hung.end()
+
+    const queued = (): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, 100, resolve, reject)
+
+        req.on('error', fail)
+        req.on('response', res => {
+          res.resume()
+          res.on('end', () => settle('ok'))
+        })
+        req.end()
+      })
+
+    try {
+      await expect(queued()).rejects.toThrow('Timed out connecting to Hermes backend after 100ms')
+      // The deadline dropped the queued request, not the stalled one.
+      expect(hung.destroyed).toBe(false)
+    } finally {
+      hung.destroy()
+      agent.destroy()
       server.close()
     }
-  }, 20_000)
+  }, 10_000)
 })

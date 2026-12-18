@@ -5,14 +5,14 @@ before ``run_job`` builds the agent. The gates that decide no agent runs (config
 payload, monitor gate, ``wakeAgent`` script gate, empty script output) used to run only after that
 admission, so every suppressed tick of a monitor or script-gated job left a session behind.
 
-The firer now evaluates them first, when the owner that will execute the fire is provably this code
-version: the owner bound in this process (``owner_for_home``), or an external worker whose spawning
-gateway says it consumes the handoff. A suppressed fire returns its result with nothing admitted. A
-fire that passes forwards its gate output ``{monitor_context, prerun_script}`` in the fire's
-admission journal record (not its params, so the wire and journal identity are unchanged), and the
-owner consumes it instead of running the script or the monitor source again. An identity whose
-journal already exists (exact retry) is never pre-gated, and an owner that finds no forwarded
-output (an old firer, ``hermes cron run`` against a remote gateway) runs the gates itself as before.
+The firer now evaluates them first, as a pure observation, and only when the owner receiving the
+submission affirms it consumes forwarded output (``run_canonical_job`` negotiates that on the
+connection itself). A suppressed fire returns with nothing admitted. A passing fire forwards
+``{monitor_context, monitor_state, prerun_script, gate_inputs}`` on its admission journal record (not
+its params: wire shape and journal identity are unchanged). The firer never commits monitor state:
+the owner commits the staged hash when it accepts and executes the run, over the pre-fire baseline,
+so a refused, draining or uncertain admission loses no change. A finished ledger identity is only
+observed, never submitted or gated again.
 """
 from __future__ import annotations
 
@@ -21,25 +21,18 @@ from typing import Any, Optional
 
 from cron.executions import FIRER_FINISHED_STATES, get_execution
 from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
-from cron.monitor import job_has_monitor
+from cron.monitor import commit_staged_monitor_state, job_has_monitor
 from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
 from hermes_constants import get_hermes_home
 
-_owner_consumes_pregate = False
-
-
-def mark_owner_consumes_pregate() -> None:
-    """An external worker whose spawning gateway consumes the forwarded gate output."""
-    global _owner_consumes_pregate
-    _owner_consumes_pregate = True
-
-
 def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
-                        prepared: Optional[dict] = None) -> tuple[Optional[tuple], Optional[str], Optional[tuple]]:
+                        prepared: Optional[dict] = None, staged: Optional[list] = None,
+                        ) -> tuple[Optional[tuple], Optional[str], Optional[tuple]]:
     """Every gate before the prompt is built, for an agent job: ``(early_result, monitor_context,
-    prerun_script)``. With *prepared* (the firer's forwarded output) the monitor source and the
-    script are not run again."""
+    prerun_script)``. With *prepared* (the firer's forwarded output, read by the owner that accepted
+    the run) the monitor source and the script are not run again and the staged monitor change is
+    committed now. With *staged* (the firer) the monitor is only observed: its change is appended."""
     from cron import scheduler as s  # health: allow PLC0415 -- scheduler imports this module; its gate helpers stay patchable there
     from hermes_cli.config import InvalidUserConfigError, require_parseable_user_config  # health: allow PLC0415 -- config stack loads on first fire, as in run_job
 
@@ -56,8 +49,10 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     script_path = job.get("script")
     if prepared is not None and prepared["monitor_ok"]:
         monitor_context = prepared["monitor_context"]
+        if prepared["monitor_state"] is not None:
+            commit_staged_monitor_state(job_id, prepared["monitor_state"])
     else:
-        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt)
+        early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, staged)
         if early is not None:
             return early, None, None
     prerun_script = None
@@ -96,38 +91,35 @@ def _gate_inputs(job: dict) -> dict:
     return {"monitor": {f: job.get(f) for f in _MONITOR_FIELDS}, "script": {f: job.get(f) for f in _SCRIPT_FIELDS}}
 
 
-def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
-    from gateway.session_cron import owner_for_home  # health: allow PLC0415 -- cron never imports the gateway at module load (scheduler_authority does the same)
-
-    if not (job_has_monitor(job) or str(job.get("script") or "").strip()):
-        return False
-    if owner_for_home(get_hermes_home()) is None and not _owner_consumes_pregate:
-        return False  # the owner may predate the handoff: it would run the gates again
-    request_id = execution_id or job.get("execution_id")
-    if not request_id:
-        return True
-    # An identity already admitted (a journal awaiting its receipt) or already booked (a finished
-    # ledger row) keeps the decision its first attempt made: gates never run twice for one fire.
-    row = get_execution(request_id)
-    return not journal_path(job["id"], request_id).exists() and not (
-        row is not None and row["status"] in FIRER_FINISHED_STATES)
+def _firer_gates(job: dict, extra_prompt: Optional[str], cancel_event) -> tuple[Optional[tuple], Optional[dict]]:
+    job_id = job["id"]
+    job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
+    staged: list = []
+    early, monitor_context, prerun_script = run_pre_agent_gates(
+        job, job_id, job_name, extra_prompt, cancel_event, staged=staged)
+    if early is not None:
+        return early, None
+    return None, {"monitor_context": monitor_context, "monitor_state": staged[0] if staged else None,
+                  "gate_inputs": _gate_inputs(job),
+                  "prerun_script": None if prerun_script is None else list(prerun_script)}
 
 
 def pregate_and_submit(job: dict, *, extra_prompt: Optional[str], cancel_event, execution_id: Optional[str]):
     """``run_job``'s firer side for an agent job: gate first, admit only a fire that will run."""
-
-    if not _pregate_applies(job, execution_id):
-        return authority.run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
-                                           execution_id=execution_id)
-    job_id = job["id"]
-    job_name = str(job.get("name") or job.get("prompt") or job_id or "cron job")
-    early, monitor_context, prerun_script = run_pre_agent_gates(job, job_id, job_name, extra_prompt, cancel_event)
-    if early is not None:
-        return early
-    prepared = {"monitor_context": monitor_context, "gate_inputs": _gate_inputs(job),
-                "prerun_script": None if prerun_script is None else list(prerun_script)}
+    kwargs: dict[str, Any] = {}
+    request_id = execution_id or job.get("execution_id")
+    admitted = bool(request_id) and journal_path(job["id"], request_id).exists()
+    row = get_execution(request_id) if request_id else None
+    if row is not None and row["status"] in FIRER_FINISHED_STATES and not admitted:
+        # Already booked: observe its admission if it has one, else return what it booked. Never
+        # rerun its gates or start an agent for it.
+        from cron.scheduler import SILENT_MARKER  # health: allow PLC0415 -- scheduler imports this module
+        completed = row["status"] == "completed"
+        kwargs["booked"] = (completed, "", SILENT_MARKER if completed else "", row["error"])
+    elif not admitted and (job_has_monitor(job) or str(job.get("script") or "").strip()):
+        kwargs["pregate"] = lambda: _firer_gates(job, extra_prompt, cancel_event)
     return authority.run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
-                                       execution_id=execution_id, prepared=prepared)
+                                       execution_id=execution_id, **kwargs)
 
 
 def owner_prepared(owner_execution: Optional[tuple], job: dict, extra_prompt: Optional[str]) -> Optional[dict]:
@@ -146,8 +138,8 @@ def owner_prepared(owner_execution: Optional[tuple], job: dict, extra_prompt: Op
     if prepared is None:
         return None
     # A job edited between the firer's gates and admission froze other sources: rerun only the
-    # check whose inputs changed. The monitor already saved its new hash, so its result is kept
-    # whenever its own source is unchanged (rerunning it would read the change as no_change).
+    # check whose inputs changed. Nothing was committed by the firer, so a rerun monitor diffs
+    # against the pre-fire baseline.
     inputs = record["prepared"].get("gate_inputs") or {}
     now = _gate_inputs(job)
     prepared["monitor_ok"] = inputs.get("monitor") == now["monitor"]
@@ -160,9 +152,14 @@ def _valid_prepared(prepared: Any) -> Optional[dict]:
     if not isinstance(prepared, dict):
         return None
     context, script = prepared.get("monitor_context"), prepared.get("prerun_script")
+    state = prepared.get("monitor_state")
     if context is not None and not isinstance(context, str):
+        return None
+    if state is not None and not (isinstance(state, dict) and isinstance(state.get("hash"), str)
+                                  and isinstance(state.get("output"), str)
+                                  and (state.get("baseline") is None or isinstance(state["baseline"], str))):
         return None
     if script is not None and not (isinstance(script, list) and len(script) == 2
                                    and isinstance(script[0], bool) and isinstance(script[1], str)):
         return None
-    return {"monitor_context": context, "prerun_script": script}
+    return {"monitor_context": context, "monitor_state": state, "prerun_script": script}

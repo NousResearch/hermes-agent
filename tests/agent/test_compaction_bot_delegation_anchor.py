@@ -156,3 +156,49 @@ def test_delegation_delivery_sets_auto_focus_topic_to_delegated_task():
         "the most recent focus item must be the delegated task, not the "
         f"finished human task: {focus!r}"
     )
+
+
+def _tool_group(index: int) -> list[dict]:
+    call_id = f"call_{index}"
+    return [
+        _assistant("", tool_calls=[{"id": call_id, "function": {"name": "inspect", "arguments": "x" * 440}}]),
+        {"role": "tool", "tool_call_id": call_id, "content": f"result-{index}:" + "r" * 110},
+    ]
+
+
+def test_relay_qualified_delegation_survives_repeated_compression():
+    """Review on #172303: the relay qualifies the stamp handle
+    (``@alice@mini``), and the first compression's standalone restatement
+    puts the replay frame before the stamp. Both forms must stay actionable,
+    or the second compression falls back to the finished human task."""
+    messages = [
+        {"role": "system", "content": "sys"},
+        _human("Investigate topic X"),
+        _assistant("Task 1 done."),
+        {
+            "role": "user",
+            "content": "Message from 🤖 alice (@alice@mini): Investigate topic Y",
+            "display_kind": "internal_notification",
+        },
+    ]
+    for index in range(30):
+        messages.extend(_tool_group(index))
+    for cycle in range(2):
+        if cycle:
+            for index in range(30, 60):
+                messages.extend(_tool_group(index))
+        cc = _compressor()
+        inflight = cc._find_inflight_user_task(messages)
+        assert inflight is not None and "Investigate topic Y" in str(inflight.get("content")), (
+            f"cycle {cycle}: in-flight scan lost the delegated task"
+        )
+        assert "Investigate topic X" not in str(inflight.get("content"))
+        focus = cc._derive_auto_focus_topic(messages)
+        assert focus is not None and "Investigate topic Y" in focus, (
+            f"cycle {cycle}: auto-focus lost the delegated task: {focus!r}"
+        )
+        messages = cc.compress(messages, current_tokens=90_000, force=True)
+    restated = [m for m in messages if _INFLIGHT_TASK_REPLAY_HEADER in str(m.get("content"))]
+    assert len(restated) == 1
+    assert "Investigate topic Y" in str(restated[0].get("content"))
+    assert "Investigate topic X" not in str(restated[0].get("content"))

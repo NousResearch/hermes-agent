@@ -1402,15 +1402,16 @@ def _unadopted_payload_selection(root: Path) -> bool:
             return False
         if sealed_steward(root) != STEWARD_DESKTOP:
             return False
-        # This runs on the bare store interpreter, before activation: ``pm.install`` needs the very
-        # dependencies a plugin-less bundle may lack. The baked fact is read with stdlib-only
-        # ``pm.lock``, and currency is asked of a ready PM runtime through ``pm.client``.
-        from pm.client import venv_is_current
+        # This runs on the bare store interpreter, before activation. The baked fact is read with
+        # stdlib-only ``pm.lock``. Currency is the launch's own check: answered in-process from the
+        # payload's environment (a PM worker only when it cannot be), and a current verdict is kept
+        # for check_runtime, so a plugin-free bundle pays nothing extra on each launch.
+        from hermes_cli.venv_sync import _launch_venv_is_current
         from pm.lock import Facts
 
         if Facts(paths.facts_path()).get("venv") is None:
             return False
-        return not venv_is_current(project_root=root)
+        return not _launch_venv_is_current(root.resolve())
     except (OSError, RuntimeError, ValueError, ImportError, InstallError):  # startup never depends on this probe
         return False
 

@@ -106,3 +106,64 @@ plugin.tool(label_box, available=ready.exists)
     finally:
         plugins.get_plugin_manager().unload("packing")
     assert not registry.get_definitions(names)
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_setup_is_not_inspection_and_failed_setup_releases_resources(
+    tmp_path, monkeypatch, mode
+):
+    folder = tmp_path / "plugins" / "reporter"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    bundled = tmp_path / "empty"
+    bundled.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    (folder / "plugin.yaml").write_text(
+        "name: reporter\nversion: 1.0.0\ndescription: Reporter\nprovides_tools: [report_total]\n"
+    )
+    (folder / "__init__.py").write_text("""
+from pathlib import Path
+from hermes_sdk import Plugin, SetupContext
+
+feature = Plugin()
+@feature.tool
+def report_total() -> str:
+    return 'ready'
+
+plugin = Plugin()
+plugin.include(feature)
+
+@plugin.setup
+def start(ctx: SetupContext):
+    root = Path(__file__).parent
+    def record(event):
+        with (root / 'log').open('a') as f:
+            print(event, file=f)
+    record('start')
+    ctx.on_cleanup(lambda: record('release'))
+    if not (root / 'enabled').exists():
+        raise ValueError('missing resource')
+    return lambda: record('stop')
+""")
+    assert validate_plugin_dir(folder).ok
+    log = folder / "log"
+    assert not log.exists()
+    (tmp_path / "config.yaml").write_text(
+        f"plugins:\n  enabled: [reporter]\n  isolation: {mode}\n"
+    )
+    plugins.discover_plugins(force=True)
+    assert not registry.get_definitions({"report_total"})
+    assert log.read_text().splitlines() == ["start", "release"]
+    (folder / "enabled").touch()
+    plugins.discover_plugins(force=True)
+    try:
+        assert handle_function_call("report_total", {}) == "ready"
+    finally:
+        plugins.get_plugin_manager().unload("reporter")
+    assert log.read_text().splitlines() == [
+        "start",
+        "release",
+        "start",
+        "stop",
+        "release",
+    ]

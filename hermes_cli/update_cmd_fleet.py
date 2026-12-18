@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import time as _time
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -804,8 +805,9 @@ def _service_unit_supports_graceful_sigusr1_restart(svc_name: str) -> bool:
     return svc_name == "hermes-gateway" or svc_name.startswith("hermes-gateway-")
 
 
-def _warn_incomplete_gateway_fleet_restart(failed_units: list) -> None:
-    """Print an explicit incomplete-update warning for unrestarted units."""
+def _warn_incomplete_gateway_fleet_restart(failed_units: list, left_running: Collection[str] = ()) -> None:
+    """Print an explicit incomplete-update warning for unrestarted units; *left_running* system units
+    (already given their root repair) are excluded from the ``sudo systemctl restart`` advice."""
     from hermes_cli.gateway import is_macos
     if not failed_units:
         return
@@ -829,7 +831,9 @@ def _warn_incomplete_gateway_fleet_restart(failed_units: list) -> None:
     print("    hermes gateway status")
     if any(not name.startswith("ai.hermes.") for name in ordered):
         print("    systemctl --user restart <unit>   # user-scope")
-        print("    sudo systemctl restart <unit>     # system-scope")
+        not_system = sorted(set(left_running) & set(ordered))
+        exception = f" (not {', '.join(not_system)}: use the root command above)" if not_system else ""
+        print(f"    sudo systemctl restart <unit>     # system-scope{exception}")
     if any(name.startswith("ai.hermes.") for name in ordered):
         print("    launchctl kickstart -k gui/$UID/<label>   # macOS (or user/$UID)")
 
@@ -1292,10 +1296,12 @@ def _repair_unit_without_fatal_exit_park(svc_name: str, scope: str) -> None:
 def _restart_one_systemd_gateway_unit(
     svc_name: str, *, scope: str, scope_cmd: list, drain_budget: float, _manage_cmd_cache: dict,
     restarted_services: list, failed_or_stale_units: list, self_restart_pending: set | None = None,
+    left_running: set | None = None,
 ) -> None:
     """Restart one active systemd gateway/serve unit: graceful SIGUSR1 drain, then forced restart.
 
-    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``.
+    Appends settled names to ``restarted_services`` and failures to ``failed_or_stale_units``; a
+    unit left on its stale ``ExecStart`` is also added to ``left_running`` when the caller passes it.
     """
     check = _systemctl(scope_cmd + ["is-active", svc_name], timeout=5)
     if check.stdout.strip() != "active":
@@ -1303,6 +1309,14 @@ def _restart_one_systemd_gateway_unit(
     if not _systemd_unit_owned_by_update(scope_cmd, svc_name):
         return
     _repair_unit_without_fatal_exit_park(svc_name, scope)
+    from hermes_cli.update_cmd_stale_survivors import stale_system_unit_home, warn_stale_system_unit_left_running
+    # Checked before the drain: a SIGUSR1 exit respawns the unit as installed too (#151375).
+    if _needs_sudo(scope) and (unit_home := stale_system_unit_home(svc_name, scope)) is not None:
+        failed_or_stale_units.append(svc_name)
+        warn_stale_system_unit_left_running(svc_name, unit_home)
+        if left_running is not None:
+            left_running.add(svc_name)
+        return
 
     # None ⇒ no non-interactive privilege path; avoid manage-units verbs
     # entirely or polkit prompts inside the captured subprocess.
@@ -1400,6 +1414,7 @@ def _restart_one_systemd_gateway_unit(
 
 def _restart_systemd_gateway_units(
     restarted_services, failed_or_stale_units, restarted_scoped_units, drain_budget, self_restart_pending=None,
+    left_running=None,
 ):
     """Restart every active hermes-gateway*/hermes-serve* systemd unit (user + system).
 
@@ -1476,6 +1491,7 @@ def _restart_systemd_gateway_units(
                 restarted_services=restarted_services,
                 failed_or_stale_units=failed_or_stale_units,
                 self_restart_pending=self_restart_pending,
+                left_running=left_running,
             )
         except subprocess.TimeoutExpired as exc:
             _on_unit_timeout(svc_name, exc)
@@ -1525,19 +1541,30 @@ class _GatewayRestartOutcome:
     #: (``_drain_or_signal_gateway_for_update`` branch 1): they restart only after this process
     #: exits, so the fleet matrix renders them as pending instead of STALE (#119597).
     self_restart_pending_pids: set = field(default_factory=set)
+    #: System units left running because their installed ``ExecStart`` differs from the generated one
+    #: (#151375): the stale-survivor escalation must not drain their gateways into a respawn of that
+    #: command, and the generic ``sudo systemctl restart`` advice must not point at them.
+    left_running_units: set = field(default_factory=set)
     #: Units the restart phase itself could not restart. Verification warns about the ones its fleet
     #: probe does not prove current: a timed-out ``systemctl`` call can still bring its unit up. Not
     #: ``failed_or_stale_units``: the Windows resume merge and an aborted phase add to that list, and
     #: neither gets this systemctl/launchctl advice.
     unrestarted_units: list = field(default_factory=list)
+    #: On-demand gateways (``gateway run --idle-exit``) with no work running when the restart phase took
+    #: stock (:func:`_idle_on_demand_gateways`). Such a gateway ends by itself when idle and whoever needs it
+    #: starts it again, so one that is gone afterwards is not down, not expected back and owes no restart.
+    idle_on_demand_pids: set = field(default_factory=set)
+    #: ``{pid: start time}`` of those gateways, read at the same moment: with the pid, which process each was.
+    idle_on_demand_started: dict = field(default_factory=dict)
 
     def fleet_probe_signals(self) -> tuple:
-        """``(pre_restart_pids, killed_pids)`` with the unmapped stops removed — the signals that
-        legitimately predict a fleet-matrix row."""
+        """``(pre_restart_pids, killed_pids)`` with the unmapped stops and the idle on-demand gateways
+        removed — the signals that legitimately predict a fleet-matrix row."""
+        gone = self.stopped_unmapped_pids | self.idle_on_demand_pids
         pre = self.pre_restart_gateway_pids
         if pre is not None:
-            pre = [pid for pid in pre if pid not in self.stopped_unmapped_pids]
-        return pre, self.killed_pids - self.stopped_unmapped_pids
+            pre = [pid for pid in pre if pid not in gone]
+        return pre, self.killed_pids - gone
 
     def record_receipt(self, **extra) -> None:
         """Best-effort ``record_gateway_restart`` from the current bookkeeping."""
@@ -1549,6 +1576,33 @@ class _GatewayRestartOutcome:
                 killed_pids=sorted(self.killed_pids), failed_units=self.failed_or_stale_units,
                 incomplete=self.incomplete, **extra,
             )
+
+
+def _idle_on_demand_gateways(pids) -> set:
+    """Those of *pids* that run ``gateway run --idle-exit`` (started on demand by a chat window or a relaying
+    dashboard) and whose own runtime record shows no work now. Anything not proven (no flag, an unreadable
+    command line, no record of this process, an agent or drain work in it) is left out, so it keeps the
+    treatment every other gateway gets."""
+    from gateway.status import parse_active_agents, read_runtime_status
+    from hermes_cli.gateway import _capture_gateway_argv
+    from hermes_cli.update_fleet_scope import gateway_pid_home
+    idle = set()
+    for pid in pids or ():
+        with suppress(Exception):
+            if "--idle-exit" not in (_capture_gateway_argv(pid) or ()):
+                continue
+            home = gateway_pid_home(pid)
+            record = read_runtime_status(Path(home) / "gateway_state.json") if home else None
+            if (record and record.get("pid") == pid and not parse_active_agents(record.get("active_agents"))
+                    and not record.get("active_work")):
+                idle.add(pid)
+    return idle
+
+
+def _process_start_times(pids) -> dict:
+    """``{pid: start time}`` for *pids*; None where it cannot be read."""
+    from gateway.status import get_process_start_time
+    return {pid: get_process_start_time(pid) for pid in pids or ()}
 
 
 def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None:
@@ -1801,10 +1855,12 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
             out.pre_restart_gateway_pids = _scoped_manual_gateway_pids(find_gateway_pids(all_profiles=True), quiet=True)
         except Exception:
             out.pre_restart_gateway_pids = None
+        out.idle_on_demand_pids = _idle_on_demand_gateways(out.pre_restart_gateway_pids)
+        out.idle_on_demand_started = _process_start_times(out.idle_on_demand_pids)
 
         _restart_systemd_gateway_units(
             out.restarted_services, out.failed_or_stale_units, restarted_scoped_units, _drain_budget,
-            out.self_restart_pending_pids,
+            out.self_restart_pending_pids, out.left_running_units,
         )
 
         # macOS: EVERY ai.hermes.gateway* LaunchAgent (systemd parity).
@@ -1820,7 +1876,12 @@ def _restart_gateway_fleet_after_update(_pre_update_plan, gateway_mode: bool):
         if out.failed_or_stale_units:
             # Owed restart (C3): verification records the follow-up; the /update marker stays committed.
             out.incomplete = True
+        # A left-running unit printed its own root repair; generic systemctl advice would boot it.
+        # One occurrence each: a same-named user unit that failed keeps its advice.
         out.unrestarted_units = list(out.failed_or_stale_units)
+        for unit in out.left_running_units:
+            if unit in out.unrestarted_units:
+                out.unrestarted_units.remove(unit)
         out.record_receipt()
         _force_kill_stuck_gateways(out.killed_pids)
 
@@ -1863,7 +1924,9 @@ def _fleet_probe_expected_runtimes(
 
     ``collect_fleet_versions()`` swallows every failure and an empty matrix prints as
     healthy, so zero rows is only proof-of-safety when NOTHING says a gateway existed
-    pre-update. Signals: ``restarted_services``/``killed_pids``; ``pre_restart_pids``
+    pre-update. Signals: ``restarted_services`` (a restarted serve/dashboard unit publishes no row, so
+    it is not one: a dashboard-only host would otherwise end every update owing a gateway restart)
+    and ``killed_pids``; ``pre_restart_pids``
     non-empty or None (same contract as ``_restart_phase_failure_is_incomplete``); plan
     inventoried ≥1 ``kind == "gateway"`` runtime. ``windows_resume_token`` is deliberately EXCLUDED: it is
     pause/resume bookkeeping, not an inventory, and its entries don't map to probe rows
@@ -1878,7 +1941,10 @@ def _fleet_probe_expected_runtimes(
     """
     del windows_resume_token  # excluded on purpose — see docstring
     # See #93406.
-    if restarted_services or killed_pids:
+    if killed_pids or any(
+        not _is_serve_or_dashboard_unit(str(unit).rsplit("/", 1)[-1].removesuffix(".service") + ".service")
+        for unit in restarted_services or ()
+    ):
         return True
     if pre_restart_pids is None or pre_restart_pids:
         return True

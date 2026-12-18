@@ -33,7 +33,7 @@ def _install_plugin_platform_context(monkeypatch, runner, adapter):
     _install_secondary_reconnect_context(monkeypatch, runner, adapter)
     monkeypatch.setattr(
         "gateway.config.load_gateway_config",
-        lambda: GatewayConfig(
+        lambda **_: GatewayConfig(
             multiplex_profiles=True,
             platforms={
                 Platform("irc"): PlatformConfig(enabled=True, token="plugin-token")
@@ -66,7 +66,7 @@ def _install_none_buildable_context(monkeypatch, runner, platform):
     _install_secondary_reconnect_context(monkeypatch, runner, _SecondaryRecoveryAdapter())
     monkeypatch.setattr(
         "gateway.config.load_gateway_config",
-        lambda: GatewayConfig(
+        lambda **_: GatewayConfig(
             multiplex_profiles=True,
             platforms={
                 platform: PlatformConfig(enabled=True, token="probe-token")
@@ -368,7 +368,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         runner._profile_bot_platforms = {"reviewer": {Platform("irc")}}  # an earlier tick's claim
         config = PlatformConfig(enabled=cause != "disabled", token="plugin-token")
         monkeypatch.setattr("gateway.config.load_gateway_config",
-                            lambda: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
+                            lambda **_: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
         monkeypatch.setattr(gateway_run, "_platform_has_bot_credential",
                             lambda platform, cfg: cause != "no credential")
         if cause == "duplicate":
@@ -395,6 +395,131 @@ class TestSecondaryAdapterUnavailableRecovery:
                                                    "error_message": reason, "needs_attention": False})
         elif cause == "duplicate":
             assert (writes[-1][1]["platform_state"], writes[-1][1]["error_code"]) == ("fatal", "duplicate_credential")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["disabled", "settings"])
+    async def test_a_platform_its_reconnect_built_follows_later_config_changes(self, monkeypatch, change):
+        """A never-built platform its reconnect healed is a build the rescan knows about: disabling it
+        stops the live adapter and a settings change restarts it, as for a platform boot built."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        _record_connects(monkeypatch, runner)
+        monkeypatch.setattr(runner, "_schedule_restart_notice_replay", lambda: None)
+        monkeypatch.setattr(runner, "_schedule_resume_pending_sessions", lambda **_: None)
+        irc = Platform("irc")
+
+        await runner._run_secondary_profile_reconnect("reviewer", irc)
+        healed = runner._profile_adapters["reviewer"][irc]
+
+        now = PlatformConfig(enabled=change != "disabled", token="plugin-token", extra={"channel": "#new"})
+        await runner._retire_stale_profile_platforms(
+            "reviewer", Path("/profiles/reviewer"), GatewayConfig(multiplex_profiles=True, platforms={irc: now}), {})
+
+        plan = runner._profile_platform_plans["reviewer"]
+        assert (plan.stop if change == "disabled" else plan.restart) == (irc,)
+        assert healed.disconnected and irc not in runner._profile_adapters["reviewer"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("case", ["disabled while live", "removed while down", "still wanted while down",
+                                      "restarted", "removed, claim still held",
+                                      "removed, never built, reconnect queued"])
+    async def test_a_bot_the_config_no_longer_has_stops_being_the_profiles(self, monkeypatch, case):
+        """Cron and delivery read ``_profile_bot_platforms`` to keep a routed home off the primary's bot. A
+        disconnect keeps that record; the bot leaving the profile's config drops it, or the routed home
+        stays undeliverable until the gateway restarts."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, create = _shared_token_runner(monkeypatch)
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        boot = PlatformConfig(enabled=True, token="plugin-token")
+        runner._profile_build_prints = {"reviewer": {irc: runner._secondary_build_print(home, irc, boot).built()}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        live = case in ("disabled while live", "restarted")
+        runner._profile_adapters = {"reviewer": {irc: create(irc, boot)} if live else {}}
+        now = {"disabled while live": PlatformConfig(enabled=False, token="plugin-token"),
+               "removed while down": None, "still wanted while down": boot, "removed, claim still held": None,
+               "removed, never built, reconnect queued": None,
+               "restarted": PlatformConfig(enabled=True, token="plugin-token", extra={"channel": "#new"})}[case]
+        if case == "removed, claim still held":  # a cancelled reconnect still settling: its end reconciles again
+            runner._secondary_held_claims = {("reviewer", irc): (object(), (("irc", "bot"), None))}
+        if case == "removed, never built, reconnect queued":  # its own end drops the record (stand-down)
+            runner._profile_build_prints = {"reviewer": {}}
+            runner._profile_failed_platforms = {"reviewer": {irc: object()}}
+
+        await runner._retire_stale_profile_platforms(
+            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms={irc: now} if now else {}), {})
+
+        keeps = case in ("still wanted while down", "restarted", "removed, claim still held",
+                         "removed, never built, reconnect queued")
+        assert (irc in runner._profile_bot_platforms["reviewer"]) is keeps
+
+    @pytest.mark.asyncio
+    async def test_a_removed_bot_whose_teardown_held_its_claim_is_disowned_once_it_lets_go(self, monkeypatch):
+        """A bot removed while its fatal teardown still holds the claim keeps its record at that rescan (the
+        hold says it is still going down). The release must bring a rescan back: nothing else does, the
+        profile's files are already acknowledged."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        tearing_down = object()  # _handle_profile_adapter_fatal_error holds with the adapter as owner
+        runner._profile_build_prints = {"reviewer": {}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        runner._profile_adapters = {"reviewer": {}}
+        runner._secondary_held_claims = {("reviewer", irc): (tearing_down, (("irc", "bot"), None))}
+        rescans = []
+        monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
+        removed = GatewayConfig(multiplex_profiles=True, platforms={})
+
+        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        assert irc in runner._profile_bot_platforms["reviewer"] and rescans == []
+
+        runner._release_secondary_claims("reviewer", irc, tearing_down)  # the teardown finished
+        assert [name for name, _reason in rescans] == ["reviewer"]
+        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        assert irc not in runner._profile_bot_platforms["reviewer"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("change", ["removed", "settings"])
+    async def test_a_reconnect_slow_to_cancel_brings_back_one_rescan(self, monkeypatch, change):
+        """A queued reconnect that outlasts the disconnect timeout on cancel still holds its claim: the
+        rescan rebuilds (or disowns) once it settles. Its release and its settling are one event, one
+        rescan of the profile."""
+        import hermes_cli.gateway as gateway_cli
+        monkeypatch.setattr(gateway_cli, "_get_restart_drain_timeout", lambda: 0.0)
+        runner, _create = _shared_token_runner(monkeypatch)
+        runner._adapter_disconnect_timeout_secs = lambda: 0  # the cancel never settles within it
+        irc, home = Platform("irc"), Path("/profiles/reviewer")
+        boot = PlatformConfig(enabled=True, token="plugin-token")
+        runner._profile_build_prints = {"reviewer": {irc: runner._secondary_build_print(home, irc, boot).built()}}
+        runner._profile_bot_platforms = {"reviewer": {irc}}
+        runner._profile_adapters = {"reviewer": {}}
+        settle = asyncio.Event()
+
+        async def reconnect():
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await settle.wait()  # still releasing past the disconnect timeout
+                raise
+
+        task = asyncio.ensure_future(reconnect())
+        await asyncio.sleep(0)  # running, so the cancel lands in its except
+        runner._profile_failed_platforms = {"reviewer": {irc: task}}
+        runner._hold_secondary_claims("reviewer", irc, task, (("irc", "bot"), None))
+        rescans = []
+        monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
+        now = {} if change == "removed" else {
+            irc: PlatformConfig(enabled=True, token="plugin-token", extra={"channel": "#new"})}
+
+        await runner._retire_stale_profile_platforms(
+            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms=now), {})
+        assert not task.done() and rescans == []
+        settle.set()
+        await asyncio.wait([task])  # its done callbacks ran before this waiter's
+
+        assert [name for name, _reason in rescans] == ["reviewer"]
 
     @pytest.mark.asyncio
     async def test_concurrent_heals_and_retry_ticks_share_one_bot(self, monkeypatch):

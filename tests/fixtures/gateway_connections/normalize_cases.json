@@ -200,6 +200,126 @@
           "url": "http://b"
         }
       ]
+    },
+    "ssh-owner-tokens": {
+      "version": 2,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.lan",
+          "token": {
+            "encoding": "plain",
+            "value": "latest"
+          },
+          "ownerTokens": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              "encoding": "plain",
+              "value": "tok-a"
+            },
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+              "encoding": "safeStorage",
+              "value": "YmxvYg=="
+            },
+            "conn:box::default": "bad-key",
+            "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC": "upper",
+            "cccccccccccccccccccccccccccccccc": null
+          }
+        },
+        {
+          "id": "box2",
+          "kind": "ssh",
+          "label": "Box2",
+          "host": "box2.lan",
+          "ownerTokens": [
+            "not",
+            "a",
+            "map"
+          ]
+        }
+      ]
+    },
+    "cloud-machine-link": {
+      "version": 1,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "hermes-1",
+          "kind": "cloud",
+          "label": "Hermes 1",
+          "url": "https://a1.agents.nousresearch.com",
+          "authMode": "oauth",
+          "org": "team-a",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_1",
+          "autoDiscovered": true
+        },
+        {
+          "id": "by-hand",
+          "kind": "cloud",
+          "label": "By hand",
+          "url": "https://a2.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_2",
+          "autoDiscovered": "yes"
+        },
+        {
+          "id": "half",
+          "kind": "cloud",
+          "label": "Half link",
+          "url": "https://a3.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "autoDiscovered": true
+        }
+      ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": " user-1:org-a ",
+          "machineId": " agt_1 "
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-1:org-a",
+          "machineId": ""
+        },
+        {
+          "accountId": 42,
+          "machineId": "agt_2"
+        },
+        "bad",
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -633,6 +753,108 @@
           "label": "LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL 2",
           "url": "http://b",
           "authMode": "token"
+        }
+      ]
+    },
+    "ssh-owner-tokens": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "box",
+          "kind": "ssh",
+          "label": "Box",
+          "host": "box.lan",
+          "token": {
+            "encoding": "plain",
+            "value": "latest"
+          },
+          "ownerTokens": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              "encoding": "plain",
+              "value": "tok-a"
+            },
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+              "encoding": "safeStorage",
+              "value": "YmxvYg=="
+            }
+          }
+        },
+        {
+          "id": "box2",
+          "kind": "ssh",
+          "label": "Box2",
+          "host": "box2.lan"
+        }
+      ]
+    },
+    "cloud-machine-link": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "hermes-1",
+          "kind": "cloud",
+          "label": "Hermes 1",
+          "url": "https://a1.agents.nousresearch.com",
+          "authMode": "oauth",
+          "org": "team-a",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_1",
+          "autoDiscovered": true
+        },
+        {
+          "id": "by-hand",
+          "kind": "cloud",
+          "label": "By hand",
+          "url": "https://a2.agents.nousresearch.com",
+          "authMode": "oauth",
+          "cloudAccountId": "user-1:org-a",
+          "cloudMachineId": "agt_2"
+        },
+        {
+          "id": "half",
+          "kind": "cloud",
+          "label": "Half link",
+          "url": "https://a3.agents.nousresearch.com",
+          "authMode": "oauth"
+        }
+      ]
+    },
+    "disconnected-cloud-machines": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        }
+      ],
+      "disconnectedCloudMachines": [
+        {
+          "accountId": "user-1:org-a",
+          "machineId": "agt_1"
+        },
+        {
+          "accountId": "user-2:org-b",
+          "machineId": "agt_3"
         }
       ]
     }

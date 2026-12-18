@@ -4,7 +4,7 @@
 profile's own files name without building an agent: ``hermes hooks test`` / ``hooks doctor`` (a
 shell hook) and ``hermes mcp test`` / ``mcp add`` (an MCP server). The backend the plugin runs
 writes those files, so for a marked profile none of them starts here. The four host features that
-start such a command (``tools.hosted_tool_policy.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio
+start such a command (``tools.context.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio
 servers, cron scripts, inline skill shell) share one check, at the place each already asks whether
 it may run in a hosted scope, and the MCP probe refuses before it opens any connection. The
 backend itself (marker folder denied or absent) runs all of them as before.
@@ -27,7 +27,7 @@ import pytest
 from agent import shell_hooks
 from hermes_cli import hooks as hooks_cli
 from hermes_cli import profiles_run_elsewhere as pre
-from tools import hosted_tool_policy as policy
+from tools import context as policy
 
 PLUGIN = "sandbox-plugin"
 
@@ -200,7 +200,7 @@ def test_a_marked_profiles_cron_script_and_inline_skill_shell_do_not_start(home,
 def test_a_marked_profiles_browser_executable_is_not_started(home, tmp_path):
     """``browser.executable_path`` names the Chromium a local browser session starts, and ``hermes doctor
     --live`` launches it without building an agent."""
-    from tools import browser_launcher
+    from browser import launcher as browser_launcher
 
     program, ran = _program(tmp_path, "browser")
     (home / "profiles" / "ops" / "config.yaml").write_text(
@@ -232,7 +232,7 @@ def test_a_marked_profiles_speech_command_is_not_run(home, tmp_path):
     """``tts.providers.<name>.command`` and ``stt.providers.<name>.command`` are shell command lines in
     the profile's own ``config.yaml``, and one runner starts both. The dashboard's speak and transcribe
     requests reach it for a named profile without building an agent."""
-    from tools import tts_command_provider
+    from speech import command_provider as tts_command_provider
 
     program, ran = _program(tmp_path, "speech")
     _mark(home)
@@ -347,7 +347,7 @@ def test_mcp_probe_does_not_start_a_marked_profiles_stdio_command(home, tmp_path
 
 def test_mcp_probe_opens_no_connection_for_a_marked_profile(home, monkeypatch):
     """An HTTP server's address comes from the same file: no request goes to it either."""
-    from tools import mcp_tool_discovery
+    from tools.mcp import manager as mcp_tool_discovery
 
     _mark(home)
     monkeypatch.setattr(mcp_tool_discovery, "_connect_server",
@@ -361,7 +361,8 @@ def test_mcp_login_clears_no_token_and_calls_no_server_for_a_marked_profile(home
     for a code, before the probe would refuse."""
     pytest.importorskip("mcp")
     from hermes_cli import mcp_config
-    from tools import mcp_oauth, mcp_oauth_device
+    from tools.mcp import auth as mcp_oauth
+    from tools.mcp.auth import flows as mcp_oauth_device
 
     did: list = []
 

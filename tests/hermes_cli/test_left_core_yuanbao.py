@@ -11,11 +11,14 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import homes as lcm_homes
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import platform_use as lcm_platform_use
 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("YUANBAO_APP_ID", "YUANBAO_APP_KEY", "YUANBAO_APP_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -161,34 +164,30 @@ def test_plugins_disabled_naming_the_bundled_adapter_is_not_use_and_still_disabl
 
 def test_a_bare_yuanbao_in_plugins_disabled_is_still_use(tmp_path):
     """Core's adapter was ``platforms/yuanbao`` / ``yuanbao-platform``: a bare ``yuanbao`` never stopped it, so
-    the home gets the plugin. The install's enable lifts that entry; one that survives it (a managed overlay
-    pin) now turns the plugin off, and the notice says so."""
-    from hermes_cli.config import read_user_config_raw
+    the home gets the plugin. The automatic install keeps that entry (the plugin is placed but off), and the
+    one notice names the enable command."""
+    import shutil
     home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n",
                  config="plugins:\n  disabled: [yuanbao]\n")
     assert lcm.yuanbao_in_use(home) is True
-    sentence = "plugins.disabled lists 'yuanbao', which now turns Yuanbao off; remove it to keep using Yuanbao"
-    for lifted in (True, False):
-        (home / "config.yaml").write_text("plugins:\n  disabled: [yuanbao]\n", encoding="utf-8")
+    sentence = "so it is installed but off: run `hermes plugins enable yuanbao`"
+    for kept_off in (True, False):
         said = []
 
         def install(name):
             (home / "plugins" / name).mkdir(parents=True, exist_ok=True)
-            if lifted:  # what the real enable does (_apply_activation)
-                (home / "config.yaml").write_text("plugins:\n  enabled: [yuanbao]\n  disabled: []\n", encoding="utf-8")
-            return {"ok": True}
+            return {"ok": True, **({"kept_disabled": True} if kept_off else {})}
 
-        lcm._attempted.clear()
-        import shutil
+        lcm_migrate._attempted.clear()
         shutil.rmtree(home / "plugins", ignore_errors=True)
+        (home / "config.yaml").write_text("plugins:\n  disabled: [yuanbao]\n", encoding="utf-8")
         assert lcm.migrate_home(home, install=install, say=said.append) == ["yuanbao"]
-        assert (sentence in said[0]) is (not lifted)
-        assert ("yuanbao" in (read_user_config_raw(home / "config.yaml")["plugins"].get("disabled") or [])) is (not lifted)
+        assert said[0].count(sentence) == (1 if kept_off else 0), said
 
-    # A failed install leaves the entry, but the install command it names lifts it: no sentence there either.
+    # A failed install names the install command: no off sentence there.
     (home / "config.yaml").write_text("plugins:\n  disabled: [yuanbao]\n", encoding="utf-8")
     shutil.rmtree(home / "plugins", ignore_errors=True)
-    lcm._attempted.clear()
+    lcm_migrate._attempted.clear()
     said = []
     assert lcm.migrate_home(home, install=lambda name: {"ok": False, "error": "offline"}, say=said.append) == []
     assert said and sentence not in said[-1]
@@ -229,3 +228,62 @@ def test_a_disabled_hermes_yuanbao_bundle_keeps_the_yb_tools_disabled(tmp_path, 
     from hermes_cli.config import read_user_config_raw
     assert read_user_config_raw(home / "config.yaml")["agent"]["disabled_toolsets"] == [
         bundle, "memory", "yuanbao"]
+
+
+def test_one_yuanbao_check_merges_the_home_s_platform_block_once(tmp_path, monkeypatch):
+    # Split credentials take the shared platform_in_use predicate past its on/off check to the per-field read:
+    # the whole check still merges gateway.json + config.yaml for the platform one time, not once per step.
+    home = _home(tmp_path, env="YUANBAO_APP_SECRET=s\n", config="platforms:\n  yuanbao:\n    extra: {app_id: a}\n")
+    merges, real = [], lcm_homes._merged_platform_block
+    monkeypatch.setattr(lcm_platform_use, "_merged_platform_block", lambda *a, **k: merges.append(a) or real(*a, **k))
+    assert lcm.yuanbao_in_use(home) is True
+    assert len(merges) == 1
+
+
+def test_a_present_plugin_the_home_disables_is_said_off_once_and_stays_disabled(tmp_path):
+    """Greptile #159640: core ran Yuanbao despite a bare ``yuanbao`` in plugins.disabled; the plugin the home
+    already has honours it, so the upgrade turns Yuanbao off. Nothing installs or lifts the entry, and the
+    home is told once."""
+    from hermes_cli.config import read_user_config_raw
+    home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n", config="plugins:\n  disabled: [yuanbao]\n")
+    (home / "plugins" / "yuanbao").mkdir(parents=True)
+    calls, said = [], []
+
+    def install(name):
+        calls.append(name)
+        return {"ok": True}
+
+    assert lcm.migrate_home(home, install=install, say=said.append) == []
+    assert lcm.migrate_home(home, install=install, say=said.append) == []
+    assert calls == []
+    assert read_user_config_raw(home / "config.yaml")["plugins"]["disabled"] == ["yuanbao"]
+    off = [line for line in said if "plugins.disabled lists 'yuanbao'" in line]
+    assert len(off) == 1 and "so it is installed but off: run `hermes plugins enable yuanbao`" in off[0], said
+
+
+def test_a_failed_config_write_reports_one_outcome_once(tmp_path, monkeypatch):
+    """Greptile #159640: the config write that marks the row fails on a readable config. The start says one
+    line (the scope could not be kept, and the disable that keeps the plugin off), and the next start, whose
+    write fails again, says nothing new."""
+    import hermes_cli.config as config_mod
+    home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n", config="plugins:\n  disabled: [yuanbao]\n")
+    (home / "plugins" / "yuanbao").mkdir(parents=True)
+
+    def refuse(*_a, **_k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(config_mod, "atomic_config_write", refuse)
+    starts = []
+    for _ in range(2):
+        said = []
+        lcm.migrate_home(home, install=lambda name: {"ok": True}, say=said.append)
+        starts.append([line for line in said if "'yuanbao' plugin" in line])
+    assert len(starts[0]) == 1 and "could not be kept" in starts[0][0], starts
+    assert "plugins.disabled lists 'yuanbao'" in starts[0][0]
+    assert starts[1] == []
+    # The operator removes the plugin while the write still fails: the new state's remedy is said (greptile #159651).
+    (home / "plugins" / "yuanbao").rmdir()
+    said = []
+    lcm.migrate_home(home, install=lambda name: {"ok": True}, say=said.append)
+    told = [line for line in said if "could not be kept" in line]
+    assert len(told) == 1 and "`hermes plugins install yuanbao`" in told[0], said

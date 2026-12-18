@@ -22,6 +22,7 @@ from hermes_dir_acl import make_user_dir
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from session_rules.api_payloads import carries_audio
 from utils import fsync_directory
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,11 @@ _lease_scope = ContextVar('native_media_lease_scope', default=None)
 # release began. Its held set is read in a write that ends before its unlinks, so an admission
 # committed in between is only seen through its lease.
 _releases = {}
+# Unadmitted captures (``/steer``, side agents, ``/review``/``/refine`` files): no admission row holds
+# them, and their consumer can outlive the request (a background reviewer), so each path is held
+# against every release until main's media age passes (path -> expiry). ``sweep_settled_media``'s
+# orphan pass collects them once that age passes and nothing names them.
+_holds = {}
 
 
 def _touch(path):
@@ -87,6 +93,28 @@ def drop_capture_lease(paths=None, *, scope=None):
             _leases[path] -= 1
             if _leases[path] <= 0:
                 del _leases[path]
+
+
+def hold_unadmitted_media(paths, *, now=None):
+    """Hold *paths* (captured inside the caller's ``capture_lease``, which must still be open) against
+    every release for ``MEDIA_CACHE_MAX_AGE_HOURS``: no admission will ever hold them, but an agent
+    reads them after the capture lease ends. Taken under the lease lock before that lease drops, so a
+    concurrent release never sees them unheld."""
+    import time
+    from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
+    now = time.time() if now is None else now
+    expiry = now + MEDIA_CACHE_MAX_AGE_HOURS * 3600
+    with _lease_lock:
+        for path in [path for path, until in _holds.items() if until <= now]:
+            del _holds[path]
+        for path in paths:
+            _holds[str(path)] = max(_holds.get(str(path), 0), expiry)
+            _touch(str(path))
+
+
+def _held_unadmitted(path):
+    import time
+    return _holds.get(path, 0) > time.time()
 
 
 async def abandon_capture(scope):
@@ -149,6 +177,11 @@ def sniff_image_mime(data):
     return None
 
 
+def _admissible_mime(mime):
+    """An admission image type, or an audio file / video a client staged for native input."""
+    return mime in _ATTACHMENT_MIMES or (isinstance(mime, str) and mime.startswith(('audio/', 'video/')))
+
+
 def admit_attachments(attachments, *, admitted=None):
     """Wire ``attachments: [{path, mime}]`` -> committed payload fields (``{}`` when absent).
 
@@ -158,7 +191,7 @@ def admit_attachments(attachments, *, admitted=None):
         return {}
     if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
-                   or not isinstance(item['path'], str) or item['mime'] not in _ATTACHMENT_MIMES
+                   or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):
         raise AuthorityRefusal('invalid_params')
     from gateway.platforms.base import get_image_cache_dir
@@ -185,7 +218,7 @@ def admit_attachments(attachments, *, admitted=None):
         # Retry identity is the committed bytes, not the disposable staging name.
         retry = (committed is not None and committed['media_types'] == mimes
                  and [r['sha256'] for r in committed['media']] == hashes)
-    if retry:
+    if retry and row is not None and committed is not None:
         # A live row still executes these bytes, so they must verify; a terminal row is
         # exact-retry evidence by digest only. ``admissions.admit`` still checks the digest.
         if row['status'] != 'terminal':
@@ -308,7 +341,14 @@ def restore_attachments(payload):
     data = payload.get('attachments_v1')
     if not data:
         return {}
-    return {'media_urls': restore_native_media(data['media']), 'media_types': list(data['media_types'])}
+    types = list(data['media_types'])
+    restored = {'media_urls': restore_native_media(data['media']), 'media_types': types}
+    if any(t.startswith('audio/') for t in types):
+        # An attached audio FILE (never a voice note: those keep STT); the inbound
+        # classifier reads AUDIO as a file attachment, per-item MIME still sorts images/videos.
+        from gateway.platforms.base import MessageType
+        restored['message_type'] = MessageType.AUDIO
+    return restored
 
 
 def _open_regular(path):
@@ -471,8 +511,8 @@ def release_admission_media(store, admission_id):
     if row is None or row.status != 'terminal':
         return 0
     api_turn = row.payload.get('api_turn_v1', {})
-    if api_turn.get('media') or isinstance(api_turn.get('history'), list):
-        # Settled: inline base64 of committed images and the client history are redundant row weight.
+    if api_turn and (api_turn.get('media') or isinstance(api_turn.get('history'), list) or carries_audio(row.payload)):
+        # Settled: inline base64 of committed images/audio and the client history are redundant row weight.
         from gateway.session_api_media import compact_settled_api_payloads
         compact_settled_api_payloads(store, admission_id)
     # Native and hosted inputs are named in the prompt the transcript keeps ("It is saved at: <path>"),
@@ -509,7 +549,37 @@ def sweep_settled_media(store, *, now=None):
                     stale[reference['path']] = reference
             except OSError:
                 continue
-    return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    released = release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
+    return released + _sweep_unadmitted_media(store, cutoff, settled=stale)
+
+
+def _sweep_unadmitted_media(store, cutoff, *, settled):
+    """Aged retained files no settled admission lists (an unadmitted ``/steer``/side/command capture,
+    or a capture whose admission never committed): released only when no live admission, transcript
+    row, lease or hold names them, so hosted documents and anything a transcript still tells an agent
+    to open stay. API images keep their own collector. Enumerates the ACTIVE home's media root, so a
+    store of another profile collects nothing (``collect_unheld_api_images``)."""
+    from hermes_constants import get_hermes_home
+    if store.scope.profile_dir != get_hermes_home().resolve():
+        return 0
+    root = native_inputs_store()
+    orphans = []
+    try:
+        # Compare before enumeration: resolving first would silently adopt another profile's tree.
+        if root.resolve() != root:
+            return 0
+        for path in (root.glob('*/*') if root.is_dir() else ()):
+            if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
+                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                continue
+            try:
+                if path.stat(follow_symlinks=False).st_mtime < cutoff:
+                    orphans.append({'path': str(path), 'sha256': path.parent.name})
+            except OSError:
+                continue
+    except OSError:
+        return 0
+    return release_unheld_media(store, orphans) if orphans else 0
 
 
 def collect_unheld_api_images(store):
@@ -556,6 +626,7 @@ def _unlink_unheld(references, held, identities, touched):
         try:
             with _lease_lock:
                 if (reference['path'] in _leases or reference['path'] in touched
+                        or _held_unadmitted(reference['path'])
                         or path.parent.resolve() != path.parent
                         or _file_identity(path) in identities):
                     continue

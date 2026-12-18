@@ -7,9 +7,10 @@ Prune selection: ``older_than_days`` becomes ``last_active_before = now - days *
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, fields
 from datetime import timedelta
-from typing import Mapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Collection, Iterable, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..conversation.messages import TranscriptRow
 from ..core.identity import JsonValue, SessionId
@@ -25,6 +26,11 @@ __all__ = [
     "IMPORT_MAX_TOTAL_MESSAGES",
     "ORPHAN_REAP_END_REASON",
     "PRUNE_FILTER_NAMES",
+    "SESSIONS_LIST_REVISION_KEY",
+    "SESSIONS_LIST_REVISION_TRIGGERS",
+    "SESSION_CHANGE_JOURNAL",
+    "SESSION_CHANGE_JOURNAL_ROWS",
+    "SESSION_PLACEMENT_FIELDS",
     "SESSION_PROJECTION_FIELDS",
     "ExportedMessage",
     "ForeignImportResult",
@@ -35,11 +41,14 @@ __all__ = [
     "PruneCriteria",
     "PruneReclaimEstimate",
     "PruneResult",
+    "SessionChangeWindow",
     "SessionExport",
     "SessionExportRow",
+    "SessionFingerprint",
     "SessionLineageExport",
     "SessionMaintenance",
     "TreeServeFacts",
+    "session_fingerprints",
 ]
 
 #: ``end_reason`` stamped on rows the orphan sweep ends.
@@ -50,6 +59,19 @@ GHOST_SESSION_SOURCE = "tui"
 
 #: A ghost row must have started at least this long ago.
 GHOST_SESSION_MIN_AGE = timedelta(hours=24)
+
+#: An open row of a state-owned source must have started at least this long ago for the stale
+#: open-empty prune: an empty row holds nothing to resume, so it does not need the orphan sweep's
+#: full retention window (a crashed fire's row would otherwise sit open, saturating live-session
+#: iteration, for ``retention_days`` before the sweep even closes it).
+STALE_OPEN_EMPTY_MIN_AGE = timedelta(hours=24)
+
+#: The sources the stale open-empty prune reaps: the fire-driven lifecycles whose process can die
+#: before the first turn. ``cli``, ``api_server`` and ``acp`` are excluded on purpose: a LIVE
+#: process there owns an open empty row between turns (an eager ``/new``, a provisioned API
+#: session) with no lease, lock or ledger to fence with, and retiring the id would break that
+#: session's persistence. Those sources keep the orphan sweep's close-after-retention semantics.
+STALE_OPEN_EMPTY_SOURCES: tuple[str, ...] = ("cron", "kanban", "subagent", "tool", "recovered")
 
 #: Sources whose stale open rows the automatic prune reaps.
 AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp", "api_server", "subagent", "tool", "recovered")
@@ -72,8 +94,86 @@ IMPORT_MAX_TOTAL_BYTES = 25 * 1024 * 1024
 SESSION_PROJECTION_FIELDS: tuple[str, ...] = (
     "id", "source", "session_key", "display_name", "model", "parent_session_id", "started_at", "ended_at", "end_reason", "message_count",
     "tool_call_count", "cwd", "git_branch", "git_repo_root", "title", "title_source", "profile_name", "archived", "pinned", "hidden",
-    "last_read_at", "handoff_state",
+    "last_read_at", "handoff_state", "project_id",
 )
+
+#: ``state_meta`` key of the session-list revision: one bump per committed change to a projection field.
+SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
+#: The ``sessions`` triggers that bump it; a store missing any of them keeps no trustworthy revision.
+SESSIONS_LIST_REVISION_TRIGGERS: tuple[str, ...] = (
+    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
+)
+#: ``(revision INTEGER PRIMARY KEY, session_id)``: the row each revision bump touched, written by the same trigger
+#: and capped to the newest ``SESSION_CHANGE_JOURNAL_ROWS``, so a reader names every row a revision span changed.
+SESSION_CHANGE_JOURNAL = "sessions_change_journal"
+SESSION_CHANGE_JOURNAL_ROWS = 4096
+
+#: The projection fields that place a session in the session tree; with whether it has messages, they make up a
+#: fingerprint's ``placement``.
+SESSION_PLACEMENT_FIELDS = frozenset({
+    "archived", "cwd", "git_branch", "git_repo_root", "hidden", "parent_session_id", "project_id", "source",
+})
+
+
+@dataclass(frozen=True, slots=True)
+class SessionFingerprint:
+    """Compact digest of one session's projection fields: ``content`` over all of them, ``placement`` over the tree-placing ones."""
+
+    content: bytes
+    placement: bytes
+    end_reason: str = ""
+    parent_session_id: str = ""
+
+
+def _digest_values(values: tuple[Any, ...]) -> bytes:
+    h = hashlib.blake2b(digest_size=12)
+    h.update(repr(values).encode("utf-8", "backslashreplace"))
+    return h.digest()
+
+
+def session_fingerprints(rows: Iterable[Sequence[Any]], fields: Sequence[str]) -> dict[str, SessionFingerprint]:
+    """Fingerprint ``rows`` of ``fields`` values (``fields`` holds ``"id"``) by session id; a row with an empty id is skipped."""
+    id_idx = fields.index("id")
+    placement_indices = tuple(i for i, col in enumerate(fields) if col in SESSION_PLACEMENT_FIELDS)
+    msg_idx = fields.index("message_count") if "message_count" in fields else -1
+    end_idx = fields.index("end_reason") if "end_reason" in fields else -1
+    parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
+
+    result: dict[str, SessionFingerprint] = {}
+    for row in rows:
+        row = tuple(row)
+        sid = row[id_idx]
+        if not sid:
+            continue
+        placement_vals = tuple(row[i] for i in placement_indices)
+        if msg_idx >= 0:
+            placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
+        result[str(sid)] = SessionFingerprint(
+            content=_digest_values(row),
+            placement=_digest_values(placement_vals),
+            end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
+            parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
+        )
+    return result
+
+
+@dataclass(frozen=True, slots=True)
+class SessionChangeWindow:
+    """What ``session_change_window`` read in one snapshot.
+
+    ``rows`` fingerprints the most recently active sessions (every session unless ``overflow``). ``outside`` holds the
+    named or journaled sessions outside ``rows`` that still exist, or is None when more than the caller's cap of those
+    ids fall outside ``rows`` (counted before their rows are looked up). ``revision`` is the session-list revision, None
+    when the store keeps no change journal with all its revision triggers. ``touched`` is the sessions the journal names
+    for revisions after the caller's ``since_revision``, None when the journal does not cover that whole span or the
+    store fits the window.
+    """
+
+    rows: Mapping[str, SessionFingerprint]
+    outside: Optional[Mapping[str, SessionFingerprint]]
+    overflow: bool
+    revision: Optional[int] = None
+    touched: Optional[frozenset[str]] = None
 
 #: One exported transcript row: the stored row ``MessageRepository.read_transcript`` serves; ``as_wire_row()`` is its exported wire dict.
 ExportedMessage = TranscriptRow
@@ -127,10 +227,15 @@ class PruneCandidate:
 
 @dataclass(frozen=True, slots=True)
 class PruneResult:
-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
+    """Outcome of ``prune_sessions``: committed deletes and completion state.
+
+    ``incomplete`` means lock contention deferred a later batch or final cleanup.
+    The next pass must retry even when there are no remaining candidates.
+    """
 
     count: int
     deleted_ids: tuple[SessionId, ...] = ()
+    incomplete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +318,7 @@ class SessionExportRow:
     tool_names: Optional[str]
     transcript_revision: int
     prompt_cache_clock: Optional[str]
+    project_id: Optional[str]
     last_active: Optional[float] = None
     reset_from: Optional[SessionId] = None
     branched_from: Optional[SessionId] = None
@@ -315,8 +421,16 @@ class SessionMaintenance(Protocol):
         """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
+    def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        """Delete every OPEN row of a ``STALE_OPEN_EMPTY_SOURCES`` source that started more than ``STALE_OPEN_EMPTY_MIN_AGE`` ago, has been equally idle, is untitled and holds no message row, in one write; return the deleted ids. Spared: pinned rows (and continuations of a pinned segment), rows a live turn lease or compression lock guards (expired guards are reclaimed), and rows whose ledger holds work; a local reset/compression conversation is swept only whole, as ``retire_prunable`` fences it. The sources are the fire-driven lifecycles only — a ``cli``/``api_server``/``acp`` row can be a live process's own empty session between turns, so those keep the orphan sweep's close-after-retention semantics. An empty row of a reaped source holds nothing to resume, so unlike the orphan sweep it is deleted outright rather than closed to age another retention window. ``media_root`` as for ``SessionRepository.delete``."""
+        ...
+
     def sweep_orphaned_sessions(self, *, max_idle_seconds: float, sources: tuple[str, ...] = ('tui', 'desktop', 'subagent'), exclude_ids: tuple[str, ...] = (), exclude_pinned: bool = False, heartbeat_staleness_seconds: Optional[float] = None, heartbeat_ownership_grace_seconds: Optional[float] = None, respect_gateway_heartbeats: bool = True) -> tuple[SessionId, ...]:
         """End the open rows of ``sources`` whose ``started_at`` and recency are both older than ``max_idle_seconds``, with ``end_reason = ORPHAN_REAP_END_REASON``, and return their ids. ``max_idle_seconds <= 0`` or no non-empty source returns () without store access. Spared: ``exclude_ids``, pinned rows (and continuations of a pinned segment) under ``exclude_pinned``, rows under a live turn lease or compression lock, and, with ``respect_gateway_heartbeats``, rows a live backend could own (a heartbeat within the staleness window, default ``2 * max_idle_seconds``, whose ``started_at`` is at most the row's ``started_at`` plus the grace, default the staleness). Selection and update are one write."""
+        ...
+
+    def compact_settled_results(self) -> int:
+        """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in one write: the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
         ...
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:
@@ -379,8 +493,16 @@ class SessionMaintenance(Protocol):
         """The session imported from ``origin``: a row of source ``origin.tool`` whose ``origin_json.imported_from`` names the tool and the same foreign id, or, without one, the same path."""
         ...
 
+    def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
+        """Opaque, comparable session-list revision and store generation stamp; None if the store keeps none (use ``session_projection_digest``)."""
+        ...
+
     def session_projection_digest(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[tuple[str, ...], bytes]]:
         """The ``SESSION_PROJECTION_FIELDS`` the store has and a 16-byte digest over those columns of every row ordered by id (tui_gateway/change_watcher.py:205-262); None when the store has no sessions table. Contention past ``busy_timeout_s`` raises ``StoreContention``."""
+        ...
+
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        """One read, in one snapshot, of what the change watcher diffs (tui_gateway/change_notice_log.py): fingerprints over the ``SESSION_PROJECTION_FIELDS`` the store has, of every session, or, when there are more than ``max_rows``, of the newest ``max_rows`` by ``COALESCE(last_activity_at, started_at)`` then ``started_at``, both descending. With overflow, ``touched`` is read for ``(since_revision, revision]`` and ``outside`` fingerprints the sessions of ``named_ids`` and ``touched`` not in the window (None when more than ``max_outside`` of those ids are not in it). A negative ``max_rows`` or ``max_outside`` raises ``ValueError``. A backend that keeps no change journal answers ``revision`` and ``touched`` None, so its caller full-refreshes a store over ``max_rows`` on every change. None when the store has no ``sessions`` table with an ``id`` column, or overflows without both activity columns. Contention past ``busy_timeout_s`` on the verb's reads raises ``StoreContention``; opening the handle waits the handle's own patience (``open_persistence_reader(..., patience_s=...)``)."""
         ...
 
     def retained_tree_is_live(self, worktree_path: str, *, pending_only: bool = False) -> bool:

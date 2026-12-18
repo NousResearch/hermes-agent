@@ -141,12 +141,12 @@ async def test_session_messages_default_to_latest_bounded_page(adapter, session_
         assert explicit_resp.status == 200
         explicit = await explicit_resp.json()
 
-    assert payload["pagination"] == {
-        "limit": 500,
-        "offset": 0,
-        "order": "latest",
-        "returned": 500,
-    }
+    assert payload["pagination"]["limit"] == 500
+    assert payload["pagination"]["offset"] == 0
+    assert payload["pagination"]["order"] == "latest"
+    assert payload["pagination"]["returned"] == 500
+    assert payload["pagination"]["has_more"] is True
+    assert isinstance(payload["pagination"]["next_cursor"], str) and payload["pagination"]["next_cursor"]
     assert payload["data"][0]["content"] == "msg 1"
     assert payload["data"][-1]["content"] == "msg 500"
     assert [message["content"] for message in explicit["data"]] == [
@@ -315,7 +315,7 @@ async def test_run_agent_binds_api_session_context_for_tool_env(adapter, monkeyp
 
         def run_conversation(self, user_message, conversation_history, task_id):
             from gateway.session_context import get_session_env
-            from tools.environments.local import _make_run_env
+            from terminal_backends.local import _make_run_env
 
             observed["task_id"] = task_id
             observed["context_session_id"] = get_session_env("HERMES_SESSION_ID")
@@ -508,6 +508,33 @@ async def test_session_chat_stream_classifies_failed_tool_completions(adapter, s
     assert any("event: tool.failed" in b and '"tool_name": "web_search"' in b for b in blocks)
     assert body.count("event: tool.completed") == 1
     assert body.count("event: tool.failed") == 2
+
+
+@pytest.mark.asyncio
+async def test_session_chat_stream_tool_events_name_their_call(adapter, session_db):
+    """Parallel same-name calls finish in any order: each tool event carries its call id, so B failing
+    before A succeeds is not read as A failing."""
+    session_id = seed_session(session_db, "tool-ids-stream", "api_server")
+
+    async def fake_run(**kwargs):
+        progress = kwargs["tool_progress_callback"]
+        for call_id in ("call_A", "call_B"):
+            progress("tool.started", "web_search", call_id, {"query": call_id}, tool_call_id=call_id)
+        progress("tool.completed", "web_search", None, None, is_error=True, result="boom", tool_call_id="call_B")
+        progress("tool.completed", "web_search", None, None, is_error=False, result="ok", tool_call_id="call_A")
+        progress("tool.completed", "terminal", None, None, is_error=False)  # a runtime that sends no id
+        return {"final_response": "done", "session_id": session_id}, {"total_tokens": 1}
+
+    app = _create_session_app(adapter)
+    with patch.object(adapter, "_run_agent", side_effect=fake_run):
+        async with TestClient(TestServer(app)) as cli:
+            body = await (await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})).text()
+
+    frames = [dict(line.split(": ", 1) for line in block.splitlines() if ": " in line) for block in body.split("\n\n")]
+    tool_events = [(f["event"], json.loads(f["data"]).get("tool_call_id", "absent"))
+                   for f in frames if f.get("event", "").startswith("tool.")]
+    assert tool_events == [("tool.started", "call_A"), ("tool.started", "call_B"), ("tool.failed", "call_B"),
+                           ("tool.completed", "call_A"), ("tool.completed", "absent")]
 
 
 @pytest.mark.asyncio
@@ -730,7 +757,7 @@ def _patch_api_server_runtime(monkeypatch):
         staticmethod(lambda: None),
     )
     monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 90)
-    monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda *_: set())
+    monkeypatch.setattr("tools.toolsets._get_platform_tools", lambda *_: set())
     monkeypatch.setattr(
         "gateway.run._resolve_runtime_agent_kwargs_for_provider",
         lambda provider, target_model=None: {

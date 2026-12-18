@@ -53,6 +53,48 @@ def stamp_claim(job: dict[str, Any], slot: str) -> None:
     job.pop(RESTORE_KEY, None)
 
 
+_SLOT_FIELDS = ("next_run_at", "pending_slot", RESTORE_KEY)
+_SCHEDULE_FIELDS = (*_SLOT_FIELDS, "schedule", "timezone", "enabled", "state", "manual_run_at")
+
+
+def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_manual_undo: bool) -> Optional[dict[str, Any]]:
+    from cron.jobs import compute_next_run
+
+    undo = {key: job[key] for key in _SLOT_FIELDS if key in job} if save_manual_undo else None
+    job.pop("pending_slot", None)
+    if slot := pending_slot(job, now, manual_fire):
+        stamp_claim(job, slot)
+    elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
+        nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))
+        if nxt:
+            job["next_run_at"] = nxt
+    return undo
+
+
+def release_unstarted_manual_claim(claimed_job: dict[str, Any]) -> bool:
+    """Release only an unchanged claim. Restore its schedule as a unit, never across an edit or a tick."""
+    from cron.jobs import _under_fire_fence, _with_job, save_jobs
+
+    claim = claimed_job.get("fire_claim")
+    undo = claimed_job.get("_unstarted_undo")
+    if not isinstance(claim, dict) or not claim.get("by") or not isinstance(undo, dict) or claimed_job.get("execution_id"):
+        return False
+
+    def apply(jobs, _i, job):
+        if job.get("fire_claim") != claim:
+            return False
+        job["fire_claim"] = None
+        if all(job.get(key) == claimed_job.get(key) and (key in job) == (key in claimed_job) for key in _SCHEDULE_FIELDS):
+            for key in _SLOT_FIELDS:
+                job.pop(key, None)
+            job.update(undo)
+        save_jobs(jobs)
+        return True
+
+    job_id = claimed_job["id"]
+    return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
+
+
 def is_extra(job: dict[str, Any]) -> bool:
     claim = job.get("fire_claim")
     return isinstance(claim, dict) and bool(claim.get(_CLAIM_KEY))

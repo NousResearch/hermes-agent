@@ -117,6 +117,7 @@ class TestStepCallback:
         assert tool_call_meta["tc-meta"] == {
             "args": {"path": "diff-test.txt", "content": "hello"},
             "snapshot": "snapshot",
+            "call_id": None,
         }
         mock_send.assert_called_once()
 
@@ -297,6 +298,37 @@ class TestToolCallsAlwaysReachATerminalStatus:
         assert statuses == ["completed", "failed"]
         assert ids == {} and meta == {}
 
+    def test_same_name_calls_finishing_in_reverse_order_each_close_their_own_call(self, mock_conn, event_loop_fixture):
+        """Parallel same-name calls can complete in either order: the Hermes call id, not the per-name
+        FIFO, picks the ACP call a completion closes."""
+        ids, meta = {}, {}
+        progress = make_tool_progress_cb(mock_conn, "s", event_loop_fixture, ids, meta)
+        with self._patch() as rcts, patch("acp_adapter.events.make_tool_call_id", side_effect=["acp-A", "acp-B"]), \
+                patch("acp_adapter.events.build_tool_complete") as btc:
+            rcts.return_value = MagicMock(spec=Future)
+            progress("tool.started", "web_search", None, {"query": "a"}, tool_call_id="call_A")
+            progress("tool.started", "web_search", None, {"query": "b"}, tool_call_id="call_B")
+            progress("tool.completed", "web_search", None, None, result="result B", tool_call_id="call_B")
+            progress("tool.completed", "web_search", None, None, result="result A", is_error=True, tool_call_id="call_A")
+        closed = [(c.args[0], c.kwargs["result"], c.kwargs["function_args"], c.kwargs["is_error"]) for c in btc.call_args_list]
+        assert closed == [("acp-B", "result B", {"query": "b"}, False), ("acp-A", "result A", {"query": "a"}, True)]
+        assert ids == {} and meta == {}
+
+    def test_a_completion_whose_start_was_never_projected_closes_no_other_call(self, mock_conn, event_loop_fixture):
+        """B's preview failed, so only A's start was projected: B's error must not close A's card, which
+        A's own result later completes."""
+        ids, meta = {}, {}
+        progress = make_tool_progress_cb(mock_conn, "s", event_loop_fixture, ids, meta)
+        with self._patch() as rcts, patch("acp_adapter.events.make_tool_call_id", side_effect=["acp-A"]), \
+                patch("acp_adapter.events.build_tool_complete") as btc:
+            rcts.return_value = MagicMock(spec=Future)
+            progress("tool.started", "session_search", None, {"query": "first query"}, tool_call_id="call_A")
+            progress("tool.completed", "session_search", None, None, result="B failed", is_error=True, tool_call_id="call_B")
+            progress("tool.completed", "session_search", None, None, result="A ok", tool_call_id="call_A")
+        closed = [(c.args[0], c.kwargs["result"], c.kwargs["is_error"]) for c in btc.call_args_list]
+        assert closed == [("acp-A", "A ok", False)]
+        assert ids == {} and meta == {}
+
     def test_tool_completed_is_error_flag_closes_the_call_as_failed(self, mock_conn, event_loop_fixture):
         """``tool.completed`` carries the executor's ``is_error``; a cancelled tool's plain-text
         result trips no heuristic, so dropping the flag showed an interrupted call green."""
@@ -309,3 +341,67 @@ class TestToolCallsAlwaysReachATerminalStatus:
             progress("tool.completed", "terminal", None, None, is_error=True,
                      result="[Tool execution cancelled — terminal was skipped. User sent a new message]")
         assert [c.args[1].status for c in mock_conn.session_update.call_args_list] == ["failed"]
+
+
+class TestEditSnapshotFollowsSessionBackend:
+    """ACP turns run with task_id=session_id: the edit-preview snapshot resolves through it."""
+
+    @pytest.fixture
+    def terminal_state(self, monkeypatch):
+        from tools import terminal_tool
+
+        for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                     "_session_cwd", "_container_aliases"):
+            monkeypatch.setattr(terminal_tool, name, {})
+        return monkeypatch
+
+    def _start_write(self, mock_conn, loop, path):
+        meta = {}
+        with patch("acp_adapter.events._send_update"):
+            cb = make_tool_progress_cb(mock_conn, "acp-session", loop, {}, meta)
+            cb("tool.started", "write_file", None, {"path": path, "content": "new"})
+        return next(iter(meta.values()))["snapshot"]
+
+    def test_non_local_backend_takes_no_host_snapshot(self, mock_conn, event_loop_fixture, terminal_state, tmp_path):
+        terminal_state.setenv("TERMINAL_ENV", "docker")
+        host_file = tmp_path / "canary.txt"
+        host_file.write_text("host canary\n", encoding="utf-8")
+
+        assert self._start_write(mock_conn, event_loop_fixture, str(host_file)) is None
+
+    def test_local_backend_snapshots_the_file_in_the_session_cwd(
+        self, mock_conn, event_loop_fixture, terminal_state, tmp_path,
+    ):
+        from tools.terminal_tool import register_task_env_overrides
+
+        terminal_state.setenv("TERMINAL_ENV", "local")
+        project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+        project.mkdir()
+        elsewhere.mkdir()
+        (project / "notes.txt").write_text("project copy\n", encoding="utf-8")
+        (elsewhere / "notes.txt").write_text("process cwd copy\n", encoding="utf-8")
+        terminal_state.chdir(elsewhere)
+        register_task_env_overrides("acp-session", {"cwd": str(project)})
+
+        snapshot = self._start_write(mock_conn, event_loop_fixture, "notes.txt")
+
+        assert list(snapshot.before.values()) == ["project copy\n"]
+
+    def test_auto_approved_start_diff_omits_the_host_before_state_for_a_non_local_backend(
+        self, mock_conn, event_loop_fixture, terminal_state, tmp_path,
+    ):
+        from tools.terminal_tool import register_task_env_overrides
+
+        # Only this session's task runs elsewhere; the process default stays local.
+        terminal_state.setenv("TERMINAL_ENV", "local")
+        register_task_env_overrides("acp-session", {"env_type": "docker"})
+        host_file = tmp_path / "canary.txt"
+        host_file.write_text("host canary\n", encoding="utf-8")
+
+        with patch("acp_adapter.events._send_update"), patch("acp_adapter.events.build_tool_start") as start:
+            cb = make_tool_progress_cb(mock_conn, "acp-session", event_loop_fixture, {}, {},
+                                       edit_approval_policy_getter=lambda: ("session", None))
+            cb("tool.started", "write_file", None, {"path": str(host_file), "content": "new"})
+
+        proposal = start.call_args.kwargs["edit_diff"]
+        assert proposal is not None and proposal.old_text is None

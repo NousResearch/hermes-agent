@@ -10,7 +10,6 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-// eslint-disable-next-line no-restricted-imports -- Wire fixtures use the real client decoder, not a plugin capability.
 import { jsonRpcErrorFromFrame } from '@hermes/shared'
 import { afterEach } from 'vitest'
 
@@ -84,7 +83,7 @@ export const CANONICAL_GROUP_CAPABILITIES = declaredCapabilities({
   authority_gateway_id: 'install:canonical',
   room_link: { enabled: false, reason: 'canonical_driver_required' },
   features: ['room_identity', 'monotonic_log', 'replayable_disband'],
-  methods: ['groups.capabilities', 'groups.list', 'groups.state', 'groups.log', 'groups.create', 'groups.rename', 'groups.context',
+  methods: ['groups.capabilities', 'groups.list', 'groups.list_all', 'groups.state', 'groups.log', 'groups.create', 'groups.rename', 'groups.context',
     'groups.disband', 'groups.send', 'groups.attachment.upload', 'groups.attachment.download', 'groups.stop',
     'groups.retry', 'groups.discard', 'groups.approve'],
   max_log_limit: 500

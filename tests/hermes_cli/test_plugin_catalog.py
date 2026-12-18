@@ -129,7 +129,7 @@ def test_live_catalog_falls_back_to_in_tree_and_unions_removals(tmp_path, monkey
     monkeypatch.setattr(httpx, "stream", record_stream)
     cache = tmp_path / "cache" / "plugin-catalog.json"
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("http://127.0.0.1:9/nope",))  # unreachable
     assert [e.name for e in pc.load_catalog_live()] == [e.name for e in pc.load_catalog()]
 
     cache.parent.mkdir(parents=True)
@@ -159,7 +159,7 @@ def _fresh_cache(tmp_path, monkeypatch, doc: dict):
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(doc))
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # never reached / unreachable
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("http://127.0.0.1:9/nope",))  # never reached / unreachable
     return cache
 
 
@@ -373,7 +373,7 @@ def test_a_redirect_off_the_catalog_hosts_is_a_failed_fetch(tmp_path, monkeypatc
     downgrade to http) must not let whoever answers there pick them (#127900)."""
     cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
     cache.unlink()
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json")
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",))
     _serve_with(monkeypatch, _redirecting_to(target, {"entries": [_entry("hijacked")], "removed": []}))
     assert pc.fetch_live_catalog(force=True) is None
     assert not cache.exists()
@@ -384,10 +384,59 @@ def test_the_docs_host_redirect_to_github_pages_is_followed(tmp_path, monkeypatc
     """The published doc really lives behind a 301 to GitHub Pages; that hop must keep working."""
     cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
     cache.unlink()
-    monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json")
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", ("https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",))
     pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
     _serve_with(monkeypatch, _redirecting_to(pages, {"entries": [_entry("published")], "removed": []}))
     assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["published"]
+
+
+def test_the_cdn_mirror_is_read_first_and_the_docs_url_when_it_is_down(tmp_path, monkeypatch):
+    """Shipped URL order: hermes-assets first; a failing mirror falls back to the docs host's redirect."""
+    import httpx
+    shipped = pc.LIVE_CATALOG_URLS
+    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
+    cache.unlink()
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", shipped)
+    asked, cdn_up = [], [True]
+    pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
+    docs = _redirecting_to(pages, {"entries": [_entry("from-docs")], "removed": []})
+
+    def handler(request):
+        asked.append(request.url.host)
+        if request.url.host == "hermes-assets.nousresearch.com":
+            return (httpx.Response(200, json={"entries": [_entry("from-cdn")], "removed": []})
+                    if cdn_up[0] else httpx.Response(503))
+        return docs(request)
+
+    _serve_with(monkeypatch, handler)
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-cdn"]
+    assert asked == ["hermes-assets.nousresearch.com"]
+    asked.clear()
+    cdn_up[0] = False
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-docs"]
+    assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com", "nousresearch.github.io"]
+
+
+@pytest.mark.parametrize("mirror_body", [b"{not json", b'{"items": []}'])
+def test_a_mirror_answering_200_with_a_broken_document_falls_back_to_the_docs_url(
+        tmp_path, monkeypatch, mirror_body):
+    """A 200 is not a catalog: an unusable document on the mirror must not hide the docs host's one."""
+    import httpx
+    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
+    cache.unlink()
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", (
+        "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
+        "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"))
+    pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
+    docs = _redirecting_to(pages, {"entries": [_entry("from-docs")], "removed": []})
+
+    def handler(request):
+        if request.url.host == "hermes-assets.nousresearch.com":
+            return httpx.Response(200, content=mirror_body, headers={"content-type": "application/json"})
+        return docs(request)
+
+    _serve_with(monkeypatch, handler)
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-docs"]
 
 
 def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
@@ -481,3 +530,31 @@ def test_an_endless_gzip_stream_that_inflates_to_nothing_stops_at_the_cap(tmp_pa
         200, headers={"content-encoding": "gzip"}, stream=_Wire()))
     assert pc.fetch_live_catalog(force=True) is None
     assert len(sent) <= 128
+
+
+def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypatch):
+    """load_catalog_cached reuses entries_from_live_payload without HTTP and returns None past TTL."""
+    import time
+
+    in_tree_dir = tmp_path / "catalog"
+    in_tree_dir.mkdir()
+    newer_sha = "b" * 40
+    (in_tree_dir / "demo.yaml").write_text(yaml.safe_dump(_entry("demo", sha=newer_sha, tier="official", default=True)))
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: in_tree_dir)
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", 2_000_000_000.0)
+    monkeypatch.setattr(pc, "_download_live_catalog", lambda *_a, **_k: pytest.fail("cached read must not hit network"))
+
+    cache = _fresh_cache(tmp_path, monkeypatch, {
+        "generated_at": "2025-01-01T00:00:00+00:00",
+        "entries": [_entry("demo", sha=SHA, tier="official")],
+        "removed": [],
+    })
+    cached = pc.load_catalog_cached()
+    assert cached is not None and len(cached) == 1
+    assert cached[0].sha == newer_sha and cached[0].default is True
+    assert pc.live_cache_signature() is not None
+
+    expired = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 60
+    os.utime(cache, (expired, expired))
+    assert pc.load_catalog_cached() is None
+    assert pc.live_cache_signature() is None

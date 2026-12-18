@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
 from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
 
@@ -21,7 +22,7 @@ TITLE_SOURCE_LLM = "llm"
 TITLE_SOURCE_USER = "user"
 
 
-_PREVIEW_MAX_CHARS = 60
+_PREVIEW_MAX_CHARS = PREVIEW_MAX_CHARS
 
 
 def escape_like(text: str) -> str:
@@ -49,7 +50,7 @@ _RESET_END_REASONS = ("session_reset", "session_switch", "idle", "daily", "suspe
 # never heal one of these (#106459); tools/session_search_tool.py derives its fresh-reset set from it.
 _BOUNDARY_END_REASONS = frozenset(_RESET_END_REASONS) | {"new_session"}
 
-# Accidental end reasons recovery treats as resumable (website/docs/developer-guide/gateway-session-lifecycle.md); single source of truth for
+# Accidental end reasons recovery treats as resumable (apps/docs/content/en/developer-guide/gateway-session-lifecycle.md); single source of truth for
 # recovery SQL and the session store's RECOVERABLE_END_REASONS.  superseded_by_resume = sentinel-parked runtime replaced
 # by a fresh session.resume; startup_orphan_reap = dead-gateway sweep, same class as ws_orphan_reap but kept
 # distinct for forensics.
@@ -176,7 +177,7 @@ def _read_lock_holder_record(handle):
         handle.seek(0)
         raw = handle.read(4096)
         record = json.loads(raw.decode("utf-8", "replace")) if raw else None
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: deep nesting on 3.11
         return None
     return record if isinstance(record, dict) else None
 
@@ -215,7 +216,7 @@ def _lock_holder_provably_dead(record) -> bool:
     is False: FAIL CLOSED and defer.  Unstamped records keep probing: see ``process_identity``."""
     try:
         pid = int(record["pid"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):  # OverflowError: a JSON float that parsed as inf
         return False
     if pid <= 0:
         return False
@@ -225,10 +226,10 @@ def _lock_holder_provably_dead(record) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    except OSError:
-        return False  # PermissionError et al.: PID exists (or unknowable) — closed
+    except (OSError, OverflowError):  # PermissionError: PID exists; OverflowError: malformed record — closed
+        return False
     recorded_ticks = record.get("start_ticks")
-    if recorded_ticks is None:
+    if type(recorded_ticks) is not int:  # unstamped or malformed: a mismatch would prove nothing
         return False
     current_ticks = _proc_start_ticks(pid)
     return current_ticks is not None and current_ticks != recorded_ticks  # different start time: PID recycled
@@ -303,7 +304,7 @@ def _describe_lock_holder(record) -> str:
     if not isinstance(record, dict) or "pid" not in record:
         return "unknown (no holder record; pre-fix writer or non-Hermes)"
     age = ""
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, OverflowError):  # OverflowError: an int past float range
         if record.get("acquired_at") is not None:
             age = f", acquired {time.time() - float(record['acquired_at']):.0f}s ago"
     return f"pid {record.get('pid')}{age}"
@@ -311,6 +312,8 @@ def _describe_lock_holder(record) -> str:
 
 def _acquire_msvcrt_lock(lock_path, handle, timeout):
     """Windows counterpart of ``_acquire_db_flock`` (no orphan break); same True / False / None contract."""
+    if sys.platform != "win32":
+        return None
     import msvcrt
     deadline = time.monotonic() + timeout
     while True:

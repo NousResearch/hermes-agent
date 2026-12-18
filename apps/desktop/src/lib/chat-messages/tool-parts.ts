@@ -8,6 +8,7 @@ import { isCardToolName } from '@/lib/tool-render-class'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
+import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart, GatewayEventPayload } from './types'
 
 function toolId(payload: GatewayEventPayload | undefined): string {
@@ -972,45 +973,96 @@ export function sealOpenToolParts(messages: ChatMessage[]): ChatMessage[] {
   return changed ? next : messages
 }
 
-// ── Stored-tool conversion (hydration path) ────────────────────────────────
+const unresolvedToolCallIds = (message: ChatMessage): string[] =>
+  message.parts.flatMap(part =>
+    part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
+      ? [part.toolCallId]
+      : []
+  )
 
-export function textFromUnknown(value: unknown, depth = 0): string {
-  if (typeof value === 'string') {
-    return value
-  }
+/**
+ * Running-turn counterpart of `sealOpenToolParts`. Stored rows carry no
+ * liveness, so a transcript rebuilt from them mid-turn puts the call still
+ * executing (its row is stored, its result is not) on a settled row, and a
+ * settled row draws an unanswered call as "Result unavailable" for as long as
+ * the tool runs. The rebuilt row of a call the local turn was waiting on
+ * (`previous`, the transcript before the rebuild) takes that row's liveness
+ * back. Newest row first, and that row settles an id whether or not its call
+ * was answered: call ids repeat across turns, and an older row reusing one is
+ * history.
+ */
+export function keepWaitingToolCallsRunning(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const waiting = new Map<string, ChatMessage>()
 
-  if (value === null || value === undefined) {
-    return ''
-  }
-
-  if (depth > 2) {
-    return ''
-  }
-
-  if (Array.isArray(value)) {
-    return value.map(item => textFromUnknown(item, depth + 1)).join('')
-  }
-
-  if (typeof value === 'object') {
-    const row = value as Record<string, unknown>
-    const textValue = row.text ?? row.output_text ?? row.content ?? row.message
-    const nestedText = textFromUnknown(textValue, depth + 1)
-
-    if (nestedText) {
-      return nestedText
-    }
-
-    try {
-      return JSON.stringify(value)
-    } catch {
-      return ''
+  for (const message of previous) {
+    if (message.pending) {
+      unresolvedToolCallIds(message).forEach(id => waiting.set(id, message))
     }
   }
 
-  return String(value)
+  let next = messages
+
+  for (let index = messages.length - 1; index >= 0 && waiting.size > 0; index -= 1) {
+    const message = messages[index]
+
+    if (message.role !== 'assistant') {
+      continue
+    }
+
+    const local = unresolvedToolCallIds(message)
+      .map(id => waiting.get(id))
+      .find(Boolean)
+
+    for (const part of message.parts) {
+      if (part.type === 'tool-call' && part.toolCallId) {
+        waiting.delete(part.toolCallId)
+      }
+    }
+
+    if (local && !message.pending) {
+      next = next === messages ? [...messages] : next
+      // A bubble a steer sealed is `interim` too: that is what un-pends it at the turn's completion.
+      next[index] = { ...message, pending: true, ...(local.interim ? { interim: true } : {}) }
+    }
+  }
+
+  return next
 }
 
-function parseStoredToolResult(content: unknown): unknown {
+/**
+ * The same rebuild with no local turn to consult (a reload, a second window,
+ * a chat opened while it runs elsewhere): on a session its owner reports
+ * running, a transcript that ENDS on an unanswered call is waiting on it. A
+ * dangling call from an earlier, crashed turn has rows after it and stays
+ * history.
+ */
+const isEmptyPendingAssistantShell = (message: ChatMessage | undefined): boolean =>
+  Boolean(message && message.role === 'assistant' && message.pending && message.parts.length === 0 && !message.error)
+
+export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
+  let index = messages.findLastIndex(message => !message.hidden)
+
+  // Live resume projections append an empty `assistant-stream-*` shell after
+  // the stored tool-call row while the command is still executing.
+  while (index > 0 && isEmptyPendingAssistantShell(messages[index])) {
+    index = messages.slice(0, index).findLastIndex(message => !message.hidden)
+  }
+
+  const tail = messages[index]
+
+  if (tail?.role !== 'assistant' || tail.pending || !hasUnresolvedToolCall(tail)) {
+    return messages
+  }
+
+  const next = [...messages]
+  next[index] = { ...tail, pending: true }
+
+  return next
+}
+
+// ── Stored-tool conversion (hydration path) ────────────────────────────────
+
+export function parseStoredToolResult(content: unknown): unknown {
   if (content === null) {
     return null
   }
@@ -1072,6 +1124,30 @@ function storedToolResultMetadata(toolMessage: SessionMessage): ToolResultMetada
   return typeof metadata.inline_diff === 'string' ? { inline_diff: metadata.inline_diff } : undefined
 }
 
+function storedToolPreviewFields(toolMessage: SessionMessage): {
+  resultRowId?: number
+  resultTruncated?: boolean
+  resultBytes?: number
+  resultChars?: number
+} {
+  if (toolMessage.content_truncated !== true) {
+    return {}
+  }
+
+  const rowId = toolMessage.row_id ?? (typeof toolMessage.id === 'number' ? toolMessage.id : undefined)
+
+  if (typeof rowId !== 'number' || !Number.isInteger(rowId) || rowId <= 0) {
+    return {}
+  }
+
+  return {
+    resultRowId: rowId,
+    resultTruncated: true,
+    ...(typeof toolMessage.content_bytes === 'number' ? { resultBytes: toolMessage.content_bytes } : {}),
+    ...(typeof toolMessage.content_chars === 'number' ? { resultChars: toolMessage.content_chars } : {})
+  }
+}
+
 export function applyStoredToolResult(messages: ChatMessage[], toolMessage: SessionMessage): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i]
@@ -1128,6 +1204,7 @@ export function applyStoredToolResultToParts(
     storedResultToolName: toolName,
     result: parseStoredToolResult(content),
     toolResultMetadata: storedToolResultMetadata(toolMessage),
+    ...storedToolPreviewFields(toolMessage),
     isError: false
   } as ChatMessagePart
 
@@ -1156,6 +1233,7 @@ export function storedToolMessagePart(toolMessage: SessionMessage, fallbackIndex
     completedAt: toolMessage.timestamp,
     result: toolMessage.content !== undefined ? parseStoredToolResult(toolMessage.content) : context ? { context } : {},
     toolResultMetadata: storedToolResultMetadata(toolMessage),
+    ...storedToolPreviewFields(toolMessage),
     isError: false
   }
 }

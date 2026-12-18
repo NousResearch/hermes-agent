@@ -26,11 +26,18 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes-desktop-user-themes-v1',
   'hermes.desktop.backdrop.v1',
   'hermes.desktop.chat-text-scale.v1',
+  'hermes.desktop.edgeHoverReveal.v1',
   'hermes.desktop.interfaceMode.v1',
+  'hermes.desktop.portalAccent.v1',
+  'hermes.desktop.portalArtwork.v1',
+  'hermes.desktop.portalDensity.v1',
+  'hermes.desktop.portalReadingWidth.v1',
+  'hermes.desktop.portalSidebarStyle.v1',
   'hermes.desktop.textDirection',
   'hermes.desktop.translucency.v2',
   'hermes.desktop.user-bubble-transparency.v1',
   // Sessions sidebar and profile rail.
+  'hermes.desktop.agentShell.v1',
   'hermes.desktop.agentsGroupedByWorkspace',
   'hermes.desktop.profileColors',
   'hermes.desktop.profileOrder',
@@ -43,12 +50,14 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.sidebarCardRows',
   'hermes.desktop.sidebarGrouping',
   'hermes.desktop.sidebarGrouping.allProfiles',
+  'hermes.desktop.sidebarHideMessaging',
   'hermes.desktop.sidebarRowMeta',
   'hermes.desktop.sidebarShowAllSessions',
   'hermes.desktop.sidebarShowArchived',
   'hermes.desktop.sidebarSortKey',
   // Status bar.
   'hermes.desktop.statusbarHidden.v2',
+  'hermes.desktop.statusbarOrder.v1',
   'hermes.desktop.statusbarVisible.v2',
   // Transcript and tools.
   'hermes.desktop.hideThreadTimeline',
@@ -58,6 +67,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Shell, panes and behaviour.
   'hermes.desktop.alwaysExternalLinks.v1',
   'hermes.desktop.capabilities.catalogCardView',
+  'hermes.desktop.composerAutopredict.v1',
   'hermes.desktop.composerPopout.enabled',
   'hermes.desktop.composerPopout.gesturesEnabled',
   'hermes.desktop.files.showIgnored',
@@ -69,6 +79,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Guidance: what the user already skipped, saw or dismissed does not come
   // back in every new browser or origin (#145600).
   'hermes-onboarding-skipped-v1',
+  'hermes.desktop.guidance.v1',
   'hermes.desktop.tips.last.v1',
   'hermes.desktop.tips.next.v1',
   'hermes.desktop.tips.retired.v1',
@@ -78,6 +89,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Sound and media.
   'hermes.desktop.autoSpeakReplies',
   'hermes.desktop.completionSoundVariantId',
+  'hermes.desktop.completionSoundVolume',
   'hermes.desktop.hapticsMuted',
   'hermes.desktop.videoPlaybackSpeed',
   // Model picker.

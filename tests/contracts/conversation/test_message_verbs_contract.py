@@ -94,6 +94,36 @@ def test_append_completion_note_is_once_per_admission_over_the_lineage(backend, 
     assert repo.read_transcript(CHILD) == ()
 
 
+def test_tool_attempts_belong_to_one_active_request_and_require_its_turn_lease(backend, scope_a):
+    require_capability(backend, "transactional_claims")
+    store = backend.open(scope_a)
+    repo = store.messages
+    request = msg("", 1, "assistant", tool_calls=(CALL,), message_uid="req", tool_call_uids={"call-1": "uid"})
+    for sid in (S, OTHER):
+        store.sessions.create(NewSession(session_id=sid, source="cli"))
+        repo.append_batch(sid, [request])
+    assert store.coordination.try_acquire_turn_lease(session_id=S, holder="turn", ttl_seconds=300.0)
+
+    def start(attempt="first", uid="uid", holder="turn"):
+        return repo.record_tool_attempt(S, message_uid="req", call_id="call-1", call_uid=uid,
+                                        attempt_uid=attempt, turn_lease_holder=holder)
+
+    with pytest.raises(TurnLeaseLost):
+        start(holder="stale")
+    assert not start(uid="other")
+    assert not start(holder="")
+    assert repo.tool_attempt_counts(S, "req") == {}
+    assert start() and not start()
+    assert start("second")
+    assert repo.tool_attempt_counts(S, "req") == {"uid": 2}
+    assert repo.tool_attempt_counts(OTHER, "req") == {}
+    assert repo.tool_attempt_counts(S, "different") == {}
+    assert len(repo.read_transcript(S)) == 1
+    repo.clear_transcript(S)
+    assert not start("third")
+    assert repo.tool_attempt_counts(S, "req") == {}
+
+
 def test_append_completion_note_refuses_a_new_note_under_a_live_turn(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "transactional_claims")
@@ -341,7 +371,8 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     repo.append(S, msg("out", 7, "tool", tool_call_id="call-1", tool_name="terminal"))
     repo.append(S, msg("plain", 8, "assistant"))
     payloads = list(repo.terminal_tool_call_payloads(since_ts=ts(5)))
-    assert [[call["id"] for call in json.loads(p)] for p in payloads] == [["call-1"], ["other"]]
+    # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
+    assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
 
 
@@ -352,16 +383,17 @@ def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backe
     store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
     repo = store_a.messages
     repo.append(S, msg("BLOCKED: User denied", 0, "tool", tool_call_id="old"))
-    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied"))
+    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied", tool_name="terminal"))
     repo.append(OTHER, msg("approval_required", 6, "tool", tool_call_id="pending"))
     repo.append(S, msg("blocked, in lower case", 7, "tool", tool_call_id="lower"))
     repo.append(S, msg("ok: done", 8, "tool", tool_call_id="ran"))
     repo.append(S, msg("BLOCKED without a call id", 9, "tool"))
     repo.append(S, msg("BLOCKED in an assistant reply", 10, "assistant"))
     repo.append(S, msg([{"type": "text", "text": "BLOCKED: structured"}], 11, "tool", tool_call_id="structured"))
-    # CONTRACT: the rows come in no defined order, so they compare as a set.
+    # CONTRACT: the rows come in no defined order, so they compare as a set; each names its session and tool.
     assert set(repo.blocked_tool_result_payloads(since_ts=ts(5))) == {
-        ("denied", "BLOCKED: User denied"), ("pending", "approval_required"), ("lower", "blocked, in lower case")}
+        (S, "denied", "terminal", "BLOCKED: User denied"), (OTHER, "pending", None, "approval_required"),
+        (S, "lower", None, "blocked, in lower case")}
     assert list(store_b.messages.blocked_tool_result_payloads(since_ts=0.0)) == []
 
 

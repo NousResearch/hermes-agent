@@ -13,14 +13,9 @@ logger = logging.getLogger(__name__)
 _REPREPARE_DELAYS = (0, 0.5, 2, 5)
 
 
-def _route_snapshot(store, route):
-    entry = store._entries.get(route)
-    return None if entry is None else (entry.session_id, entry.origin.to_dict() if entry.origin else None)
-
-
 def _prepare(authority, schedule):
     from gateway.session_local_recovery import (
-        _CatchUpPending, _ReceiptRefused, _stray_route_target, local_receipt_ids, prepare_local_session,
+        _CatchUpPending, _ReceiptRefused, local_receipt_ids, prepare_local_session, prove_route,
     )
     from gateway.session_viewer_close import persisted_closes, startup_orphan_delays
     store, prepared, pending, retry = authority.runner.session_store, {}, {}, []
@@ -28,11 +23,7 @@ def _prepare(authority, schedule):
         try:
             item = prepare_local_session(authority, sid, catch_up=False)
             receipt, _, route, _, _ = item
-            with store._lock:
-                store._ensure_loaded_locked()
-                snapshot = _route_snapshot(store, route)
-                stray = snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
-            prepared[sid] = item, (snapshot, stray)
+            prepared[sid] = item, prove_route(authority, store, route, receipt)
             pending[sid] = authority_persistence(authority).admissions.list(session_id=sid)
         except _CatchUpPending:
             retry.append(sid)
@@ -78,7 +69,7 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
     from gateway.session_history_mount import is_history_mount
     from gateway.session_runtime_workers import track_mutation
     from gateway.session_viewer_close import (
-        _PendingClose, arm_orphan_close, forget_persisted_close, settle_viewer_close,
+        _PendingClose, arm_orphan_close, forget_persisted_close, resume_stored_close,
     )
     for sid in published:
         rows = pending[sid]
@@ -95,9 +86,7 @@ def _publish_closes(authority, published, pending, closes, delays, previous_clos
                 track_mutation(authority, asyncio.to_thread(forget_persisted_close, authority, sid, record))
             elif authority.pending_closes.get(sid) is previous_closes.get(sid):
                 authority.pending_closes.setdefault(sid, _PendingClose.from_record(record))
-                authority._schedule(SessionRef(authority.profile_id, sid))
-                if unknown:
-                    track_mutation(authority, settle_viewer_close(authority, sid))
+                resume_stored_close(authority, sid, rows)
         if sid in delays and sid not in authority.pending_closes and sid not in authority.orphan_closes:
             arm_orphan_close(authority, sid, 'startup_orphan_reap', delays[sid])
 
@@ -109,6 +98,7 @@ def _publish(authority, bundle, before, adapter, previous_closes, viewers, sched
             or (adapter is not None and current_adapter is not adapter)
             or (current_adapter is not None and getattr(current_adapter, 'authority', None) is not authority)):
         return True
+    from gateway.session_local_recovery import _route_snapshot
     prepared, pending, closes, delays, _ = bundle
     store = authority.runner.session_store
     if not store._lock.acquire(blocking=False):
@@ -127,8 +117,15 @@ def _publish(authority, bundle, before, adapter, previous_closes, viewers, sched
 async def _prepare_operation(authority, schedule, initial):
     from gateway.session_local_adoption import adopt_before_restore, adopt_local_compressions
     # This whole operation is tracked (or joined before an unpublished build can unwind).
+    if initial:
+        from gateway.session_detached_workers import read_hold_slots, read_resume_slots
+        # The authority is still private. Guard each FIFO before a restored route can schedule it.
+        authority.detached_resume_slots.update(await asyncio.to_thread(read_resume_slots, authority))
+        authority.detached_hold_slots.update(await asyncio.to_thread(read_hold_slots, authority))
     # Compression adoption retains the expected-receipt and owner-epoch fences.
     await adopt_local_compressions(authority, tracked=not initial)
+    from gateway.session_viewer_close import forget_finished_closes
+    await asyncio.to_thread(forget_finished_closes, authority)
     failed = set()
     while not _stopping(authority):
         bundle = await asyncio.to_thread(_prepare, authority, schedule)

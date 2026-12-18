@@ -96,6 +96,8 @@ export interface ConnectionTarget {
   alias?: null | string
   /** Toolkit metadata on connector targets; empty on an MCP target. */
   tools: string[]
+  /** True when an MCP install updates an existing plain `mcp_servers` entry. */
+  update?: boolean
   /** Credentials an MCP install is still waiting for; empty on every other target. */
   requiredEnv: SetupField[]
   /** What an MCP row runs or contacts, already scrubbed by the backend; absent on other kinds and older backends. */
@@ -191,7 +193,15 @@ const TARGET_STATES: readonly ConnectionTargetState[] = [
 ]
 
 const KINDS: readonly ConnectionTargetKind[] = ['connector', 'mcp', 'plugin', 'skill']
-const ACTIONS: readonly ConnectionTargetAction[] = ['authorize', 'connect', 'enable', 'install', 'reconnect']
+const ACTIONS: readonly ConnectionTargetAction[] = [
+  'authorize',
+  'connect',
+  'disable',
+  'enable',
+  'install',
+  'reconnect',
+  'remove'
+]
 const SETTLE_REASONS: readonly ConnectionSettleReason[] = ['all_resolved', 'continue', 'deadline', 'interrupt']
 
 // The wire carries these as typed literals already; the lookups defend against a backend a version ahead.
@@ -266,6 +276,7 @@ export function parseConnectionTarget(entry: ConnectionOperationTarget): Connect
     name,
     state: targetState(entry.state) ?? 'pending',
     tools: entry.tools ?? [],
+    update: Boolean(entry.update),
     connectionId: entry.connection_id ?? '',
     alias: entry.alias ?? null,
     requiredEnv: envFields(entry.required_env),
@@ -350,6 +361,7 @@ function mergeLiveTarget(target: ConnectionTarget, live: ConnectionOperationTarg
     detail: live.detail ?? target.detail,
     state: live.state,
     tools: live.tools ?? target.tools,
+    update: live.update ?? target.update,
     connectionId: live.connection_id ?? target.connectionId,
     alias: live.alias === undefined ? target.alias : live.alias,
     requiredEnv: live.required_env ? envFields(live.required_env) : target.requiredEnv,
@@ -364,6 +376,7 @@ function mergeLiveTarget(target: ConnectionTarget, live: ConnectionOperationTarg
 const sameLaunch = (a: ConnectionTargetLaunch | null | undefined, b: ConnectionTargetLaunch | null | undefined) =>
   a?.kind === b?.kind &&
   a?.target === b?.target &&
+  a?.previous_target === b?.previous_target &&
   a?.cwd === b?.cwd &&
   (a?.env ?? []).join('\n') === (b?.env ?? []).join('\n')
 
@@ -376,6 +389,7 @@ const sameTarget = (next: ConnectionTarget, target: ConnectionTarget): boolean =
   next.detail === target.detail &&
   next.instructions === target.instructions &&
   next.discoveryError === target.discoveryError &&
+  next.update === target.update &&
   next.state === target.state &&
   next.tools.length === target.tools.length &&
   next.tools.every((tool, index) => tool === target.tools[index]) &&

@@ -452,9 +452,8 @@ class HostRuntime:
         module = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
-        router = getattr(module, "router", None)
-        if router is None:
-            raise AttributeError(f"dashboard api {api_path.name} has no 'router'")
+        from hermes_cli.plugin_events import dashboard_router
+        router = dashboard_router(module, str(params["plugin"]))
         app = FastAPI()
         app.include_router(router)
         return app

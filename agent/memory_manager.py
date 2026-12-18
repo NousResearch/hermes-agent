@@ -27,7 +27,7 @@ from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
-from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
+from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, SessionMemory, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config, spill_if_oversized
@@ -224,6 +224,30 @@ class _StuckCallGate:
                 state.pop(key, None)
 
 
+class _History:
+    def __init__(self, session_id: str, home: str) -> None:
+        self.session_id = session_id
+        self._scope = bound_scope(home, None)
+
+    def read(self, limit: int) -> tuple[tuple[str, str], ...]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Memory history limit must be between 1 and 100")
+        session_id = self.session_id
+        if not session_id or caller_scope(self._scope, "memory history") is None:
+            return ()
+        from persistence.conversation.messages import TranscriptRead
+        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+        scope = profile_scope()
+        if not store_exists(scope):
+            return ()
+        with open_persistence_reader(scope.profile_dir) as reader:
+            rows = reader.messages.read_transcript(session_id, TranscriptRead(limit=limit, latest=True))
+            texts = [(row.role, row.content) for row in rows if row.role in ("user", "assistant")
+                     and isinstance(row.content, str) and not row.display_kind]
+        return tuple(_redact_for_provider(texts))
+
+
 class MemoryManager:
     """Builtin provider (always first) plus at most one external provider.
 
@@ -267,6 +291,7 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
+        self._history: _History | None = None
         self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
@@ -726,6 +751,8 @@ class MemoryManager:
         (``/undo``): same id, truncated transcript."""
         if not new_session_id or not self._owner_allows("on_session_switch"):
             return
+        if self._history is not None:
+            self._history.session_id = new_session_id
         if rewound:  # forward only when set so it never pollutes providers' **kwargs
             kwargs["rewound"] = True
         self._each_provider(
@@ -919,6 +946,9 @@ class MemoryManager:
     def shutdown_all(self) -> None:
         """Drain the background executor (bounded), then shut providers down in reverse order."""
         self._drain_sync_executor()
+        if self._history is not None:
+            self._history.session_id = ""
+            self._history = None
         self._each_provider("shutdown failed", lambda p: p.shutdown(), level=logging.WARNING,
                             providers=self._providers[::-1])
 
@@ -990,5 +1020,13 @@ class MemoryManager:
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["hermes_home"], manager=self):
                 self._drop_provider(provider)
+        if self._history is not None:
+            self._history.session_id = ""
+        self._history = _History(session_id, kwargs["hermes_home"]) if self._agent_context == "primary" else None
+        if self._history is not None:
+            store = SessionMemory(self._history.read)
+            observers = [p for p in self._providers if issubclass(type(p), MemoryProvider)
+                         and type(p).bind_store is not MemoryProvider.bind_store]
+            self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

@@ -221,3 +221,10 @@
   --portal-raw-accent-ink-light: var(--portal-raw-cyan-ink-light);
   --portal-raw-accent-ink-dark: var(--portal-raw-cyan);
 }
+
+:root[data-shell='portal'][data-portal-accent='custom'] {
+  --portal-raw-accent: var(--portal-custom-fill);
+  --portal-raw-accent-on: var(--portal-custom-on);
+  --portal-raw-accent-ink-light: var(--portal-custom-light);
+  --portal-raw-accent-ink-dark: var(--portal-custom-dark);
+}

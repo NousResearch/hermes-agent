@@ -71,6 +71,23 @@ describe('the redesign’s accent', () => {
     expect(isSharedPreferenceKey('hermes-desktop-mode-v1')).toBe(true)
   })
 
+  it('previews locally, persists a custom pick and clears the custom ink on a preset', async () => {
+    const first = await load()
+    const root = document.documentElement
+    const stop = first.installPortalAccentAttribute()
+    first.$accentPreview.set('#ae77ff')
+    expect(root.style.getPropertyValue('--portal-custom-fill')).toBe('#ae77ff')
+    expect(first.$portalAccent.get()).toBe('blue')
+    first.$accentPreview.set(null)
+    expect(root.dataset.portalAccent).toBeUndefined()
+
+    first.pickPortalAccent('#ae77ff')
+    expect((await load()).$portalAccent.get()).toBe('#ae77ff')
+    first.pickPortalAccent('orange')
+    expect(root.style.getPropertyValue('--portal-custom-fill')).toBe('')
+    stop()
+  })
+
   it('reads a damaged stored value as the blue', async () => {
     window.localStorage.setItem('hermes.desktop.portalAccent.v1', 'chartreuse')
 

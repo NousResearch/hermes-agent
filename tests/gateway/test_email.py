@@ -1437,52 +1437,35 @@ class TestSenderAuthentication(unittest.TestCase):
         )
         self.assertTrue(ok, reason)
 
-    def test_dkim_does_not_trust_visible_header_from(self):
-        """A dkim clause that names no signing identity must not fall back to the
-        visible From header: header.from mirrors the attacker-controlled From,
-        not a signing identity (GHSA-rxqh-5572-8m77 residual)."""
+    def test_spf_aliases_require_alignment(self):
+        for name in ("smtp.mail", "mailfrom", "return-path"):
+            for domain, expected in (("example.com", True), ("other.test", False)):
+                with self.subTest(name=name, domain=domain):
+                    ok, reason = self._verify(
+                        "user@example.com", [f"mx.ourserver.com; spf=pass {name}=bounce@{domain}"],
+                    )
+                    self.assertEqual(ok, expected, reason)
+
+    def test_spf_alias_cannot_override_misaligned_mailfrom(self):
         ok, reason = self._verify(
-            "admin@example.com",
-            ["mx.ourserver.com; dkim=pass header.from=example.com"],
+            "user@example.com",
+            ["mx.ourserver.com; spf=pass smtp.mailfrom=other.test smtp.mail=user@example.com"],
         )
         self.assertFalse(ok, reason)
 
-    def test_provider_aliases_authenticate(self):
-        """NetEase/163 stamps SPF as smtp.mail and DKIM as header.i; the property
-        set must read the aliases real providers use, or they fail closed."""
-        ok, reason = self._verify(
-            "user@163.com",
-            ["mx.ourserver.com; spf=pass smtp.mail=user@163.com; dkim=pass header.i=@163.com"],
-        )
-        self.assertTrue(ok, reason)
-
-    def test_provider_alias_misaligned_rejected(self):
-        ok, reason = self._verify(
-            "user@outlook.com",
-            ["mx.ourserver.com; spf=pass smtp.mail=fake@163.com; dkim=pass header.i=@163.com"],
-        )
-        self.assertFalse(ok, reason)
-
-    def test_spf_return_path_alias_authenticates(self):
-        ok, reason = self._verify(
-            "u@example.com",
-            ["mx.ourserver.com; spf=pass return-path=u@example.com"],
-        )
-        self.assertTrue(ok, reason)
-
-    def test_dkim_header_i_alias_authenticates(self):
-        ok, reason = self._verify(
-            "a@gmail.com",
-            ["mx.ourserver.com; dkim=pass header.i=@gmail.com"],
-        )
-        self.assertTrue(ok, reason)
-
-    def test_spf_mailfrom_alias_authenticates(self):
-        ok, reason = self._verify(
-            "u@example.com",
-            ["mx.ourserver.com; spf=pass mailfrom=u@example.com"],
-        )
-        self.assertTrue(ok, reason)
+    def test_dkim_identity_precedence(self):
+        for props, expected in (
+            ("header.i=@example.com", True),
+            ("header.i=@other.test", False),
+            ("header.d=other.test header.i=@example.com", False),
+            ("header.i=@other.test header.d=example.com", True),
+            ("header.i=@example.com header.i=@other.test", False),
+            ("header.from=example.com", False),
+            ("", False),
+        ):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
+                self.assertEqual(ok, expected, reason)
 
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():

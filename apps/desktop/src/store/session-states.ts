@@ -2185,9 +2185,9 @@ export function openSessionTile(
   }
 
   // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
-  // shows must front its pane instead of opening beside it as a second copy. Classic leaves
-  // Bot tabs independent (the guard above stays the sessions-mode-only one it always was).
-  if (portalMainCopyIsOpen(aliases, tileOfLineage)) {
+  // shows must front its pane instead of opening beside it as a second copy (except an unscoped
+  // anchored workspace drop, where session-drag vacates main once the destination tile exists).
+  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
     frontMainIfSelected(storedSessionId)
 
     return

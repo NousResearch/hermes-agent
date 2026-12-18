@@ -138,14 +138,26 @@ export function frontMainIfSelected(storedSessionId: string): boolean {
 
 /** Portal shares ONE visible canvas between the workspace chat and its tiles: opening a Bot Chat
  *  that MAIN already shows would render the same transcript twice (two runtimes, two competing
- *  streams). Classic keeps a Bot tab independent, so it never dedupes. */
-export function portalMainCopyIsOpen(aliases: readonly string[], existing: boolean): boolean {
+ *  streams). An unscoped anchored drop transfers the exact selected chat (`session-drag` vacates
+ *  main only after the destination tile exists), so that handoff stays exempt. Classic keeps a Bot
+ *  tab independent, so it never dedupes. */
+export function portalMainCopyIsOpen(
+  aliases: readonly string[],
+  existing: boolean,
+  transfer?: { anchor?: string; rememberedBot: boolean; storedSessionId: string }
+): boolean {
+  const selected = $selectedStoredSessionId.get() ?? ''
+
+  if (transfer?.rememberedBot && transfer.anchor && transfer.storedSessionId === selected) {
+    return false
+  }
+
   const tree = $layoutTree.get()
 
   return (
     !existing &&
     Boolean($portalShell.get()) &&
-    aliases.includes($selectedStoredSessionId.get() ?? '') &&
+    aliases.includes(selected) &&
     Boolean(tree && findGroupOfPane(tree, 'workspace'))
   )
 }

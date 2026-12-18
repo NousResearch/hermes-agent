@@ -288,11 +288,9 @@ def pause_notice(authority, ref, reason):
     ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
     now = time.monotonic()
-    if live.pause_notified:
-        last = live.pause_notified_at
-        if reason in _TRANSIENT_PAUSE_REASONS or last is None or now - last < _PAUSE_RENOTIFY_INTERVAL_SECONDS:
-            return None
-    live.pause_notified = True
+    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
+                                or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
+        return None
     live.pause_notified_at = now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.

@@ -128,12 +128,14 @@ struct TurnCheckpointState<'a> {
 #[derive(Default)]
 struct SessionActivity {
     active_turns: HashMap<SessionId, usize>,
+    completed_histories: HashMap<SessionId, Vec<Option<Vec<Message>>>>,
     rolling_back: HashSet<SessionId>,
 }
 
 struct SessionTurnGuard {
     activity: Arc<Mutex<SessionActivity>>,
     sessions: Vec<SessionId>,
+    history_session: Option<SessionId>,
 }
 
 impl SessionTurnGuard {
@@ -159,7 +161,21 @@ impl SessionTurnGuard {
         Ok(Self {
             activity: Arc::clone(activity),
             sessions,
+            history_session: None,
         })
+    }
+
+    fn record_completed_history(&mut self, session_id: &SessionId, history: Option<Vec<Message>>) {
+        self.history_session = Some(session_id.clone());
+        let mut state = match self.activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state
+            .completed_histories
+            .entry(session_id.clone())
+            .or_default()
+            .push(history);
     }
 }
 
@@ -169,6 +185,14 @@ impl Drop for SessionTurnGuard {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if let Some(session_id) = &self.history_session
+            && let Some(histories) = state.completed_histories.get_mut(session_id)
+        {
+            let _ = histories.pop();
+            if histories.is_empty() {
+                state.completed_histories.remove(session_id);
+            }
+        }
         for id in &self.sessions {
             if let Some(count) = state.active_turns.get_mut(id) {
                 *count = count.saturating_sub(1);
@@ -759,34 +783,58 @@ impl AIAgent {
         Ok(outcome)
     }
 
-    /// Copy a session and its complete transcript into a new root session.
+    /// Copy a session into a new root session.
     ///
-    /// Active turns do not prevent forking because the store copies a consistent
-    /// transactional snapshot. A concurrent workspace rollback is rejected.
+    /// An active turn does not prevent forking. Its completed-history boundary is captured before
+    /// the new prompt is persisted, so later appends and compression cannot widen the child. A
+    /// concurrent workspace rollback is rejected.
     ///
     /// # Errors
     ///
-    /// Returns [`HermesError::Conflict`] during a checkpoint rollback, or the
+    /// Returns [`HermesError::Conflict`] during a checkpoint rollback, while an active turn is
+    /// initializing without a completed history, or before any turn has completed; also returns the
     /// store's [`HermesError::NotFound`] and storage errors.
     pub fn fork_session(
         &self,
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
-        let rolling_back = {
+        let history = {
             let state = match self.session_activity.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            state.rolling_back.contains(source_id)
+            if state.rolling_back.contains(source_id) {
+                return Err(HermesError::Conflict(
+                    "cannot fork session while a checkpoint rollback is active for this session"
+                        .to_owned(),
+                ));
+            }
+            if state.active_turns.contains_key(source_id) {
+                Some(
+                    state
+                        .completed_histories
+                        .get(source_id)
+                        .and_then(|histories| histories.last())
+                        .cloned()
+                        .flatten()
+                        .ok_or_else(|| {
+                            HermesError::Conflict(
+                                "cannot fork session until its latest completed history is available"
+                                    .to_owned(),
+                            )
+                        })?,
+                )
+            } else {
+                None
+            }
         };
-        if rolling_back {
-            return Err(HermesError::Conflict(
-                "cannot fork session while a checkpoint rollback is active for this session"
-                    .to_owned(),
-            ));
+        if let Some(history) = history {
+            self.store
+                .fork_session_from_history(source_id, title, &history)
+        } else {
+            self.store.fork_session(source_id, title)
         }
-        self.store.fork_session(source_id, title)
     }
 
     /// Restore an optional checkpoint and delete transcript messages after a sequence number.
@@ -1519,7 +1567,7 @@ impl AIAgent {
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
         let lineage = self.session_lineage(session_id, delegation_depth > 0)?;
-        let _turn_guard = SessionTurnGuard::acquire(&self.session_activity, lineage)?;
+        let mut turn_guard = SessionTurnGuard::acquire(&self.session_activity, lineage)?;
         if let Some(entry_gate) = entry_gate {
             // A new explicit turn opens fresh delegation admission only when no
             // stop raced between turn entry and initialization. Older tokens
@@ -1540,6 +1588,11 @@ impl AIAgent {
             .get_session(session_id)?
             .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")))?;
         let mut messages = self.load_or_init_messages(session_id)?;
+        let completed_history = messages
+            .iter()
+            .rposition(|message| message.role == Role::Assistant && message.tool_calls.is_empty())
+            .map(|completed_through| messages[..=completed_through].to_vec());
+        turn_guard.record_completed_history(session_id, completed_history);
         if let Some(trace) = &trace {
             trace.session_loaded(session_load_started, messages.len());
         }

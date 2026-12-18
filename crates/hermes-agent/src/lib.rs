@@ -558,6 +558,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fork_active_session_copies_last_completed_history_only() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate_tool = Arc::new(GateTool {
+            name: "fork_gate_tool",
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "fork-gate",
+                    "fork_gate_tool",
+                    serde_json::json!({}),
+                )),
+                final_response("turn finished"),
+            ],
+            vec![gate_tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Active fork", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 1);
+        let completed = harness.store.load_messages(&session.id).unwrap();
+        let agent = Arc::clone(&harness.agent);
+        let session_id = session.id.clone();
+        let turn_task = tokio::spawn(async move {
+            agent
+                .run_turn(
+                    &session_id,
+                    "unfinished active turn",
+                    watch::channel(false).1,
+                )
+                .await
+        });
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert!(
+            harness
+                .store
+                .load_messages(&session.id)
+                .unwrap()
+                .iter()
+                .any(|message| message.content == "unfinished active turn")
+        );
+
+        let forked = harness
+            .agent
+            .fork_session(&session.id, Some("Completed branch"))
+            .unwrap();
+
+        assert_eq!(forked.message_count, completed.len());
+        assert_eq!(harness.store.load_messages(&forked.id).unwrap(), completed);
+        release.notify_one();
+        timeout(Duration::from_secs(5), turn_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(harness.store.load_messages(&forked.id).unwrap(), completed);
+    }
+
+    #[tokio::test]
     async fn rewind_to_turn_deletes_messages_after_sequence_and_rejects_negative() {
         let harness = TestHarness::new(
             base_config(),

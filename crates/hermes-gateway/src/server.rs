@@ -698,6 +698,15 @@ pub(crate) trait GatewayAgent: Send + Sync {
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<TurnOutput>;
 
+    fn fork_session(
+        &self,
+        store: &StateStore,
+        source_id: &SessionId,
+        title: Option<&str>,
+    ) -> HermesResult<SessionMetadata> {
+        store.fork_session(source_id, title)
+    }
+
     /// Ensure a transport-generated session exists with its real system prompt.
     async fn create_session(&self, _session_id: &SessionId, _platform: &str) -> HermesResult<()> {
         Ok(())
@@ -802,6 +811,15 @@ pub(crate) trait GatewayAgent: Send + Sync {
 
 #[async_trait]
 impl GatewayAgent for AIAgent {
+    fn fork_session(
+        &self,
+        _store: &StateStore,
+        source_id: &SessionId,
+        title: Option<&str>,
+    ) -> HermesResult<SessionMetadata> {
+        AIAgent::fork_session(self, source_id, title)
+    }
+
     async fn execute_turn(
         &self,
         session_id: &SessionId,

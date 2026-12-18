@@ -1370,9 +1370,10 @@ async fn fork_session(
             }
         }
     };
+    let agent = Arc::clone(&state.agent);
     let store = Arc::clone(&state.store);
     let forked = crate::server::run_blocking_storage(&state.storage_permits, move || {
-        store.fork_session(&source_id, title.as_deref())
+        agent.fork_session(store.as_ref(), &source_id, title.as_deref())
     })
     .await;
     match forked {

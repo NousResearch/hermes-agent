@@ -561,6 +561,34 @@ impl StateStore {
         source_id: &SessionId,
         title: Option<&str>,
     ) -> HermesResult<SessionMetadata> {
+        self.fork_session_inner(source_id, title, None)
+    }
+
+    /// Copy a session using a supplied completed-history snapshot instead of its live transcript.
+    ///
+    /// The caller owns selecting the completed boundary before a turn starts. Snapshot insertion
+    /// and new-session creation are atomic, so subsequent source-turn appends or compression cannot
+    /// leak into the branch.
+    pub fn fork_session_from_history(
+        &self,
+        source_id: &SessionId,
+        title: Option<&str>,
+        history: &[Message],
+    ) -> HermesResult<SessionMetadata> {
+        if history.is_empty() {
+            return Err(HermesError::Conflict(
+                "cannot fork session before any turn has completed".to_owned(),
+            ));
+        }
+        self.fork_session_inner(source_id, title, Some(history))
+    }
+
+    fn fork_session_inner(
+        &self,
+        source_id: &SessionId,
+        title: Option<&str>,
+        history: Option<&[Message]>,
+    ) -> HermesResult<SessionMetadata> {
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -571,14 +599,18 @@ impl StateStore {
             .optional()
             .storage()?
             .ok_or_else(|| HermesError::NotFound(format!("session {source_id}")))?;
-        let source_message_count: i64 = transaction
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
-                params![source_id.as_str()],
-                |row| row.get(0),
-            )
-            .storage()?;
-        let message_count = count_to_usize(source_message_count)?;
+        let message_count = if let Some(history) = history {
+            history.len()
+        } else {
+            let source_message_count: i64 = transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                    params![source_id.as_str()],
+                    |row| row.get(0),
+                )
+                .storage()?;
+            count_to_usize(source_message_count)?
+        };
         let title = fork_title(&source.title, title);
         let now = Utc::now();
         let forked = SessionMetadata {
@@ -590,25 +622,31 @@ impl StateStore {
             cwd: source.cwd,
             parent_session_id: None,
             usage: TokenUsage::default(),
-            message_count,
+            message_count: if history.is_some() { 0 } else { message_count },
             created_at: now,
             updated_at: now,
         };
         insert_session_row(&transaction, &forked, false)?;
-        transaction
-            .execute(
-                "INSERT INTO messages (
-                    session_id, seq, role, content, reasoning, tool_calls_json,
-                    tool_call_id, tool_name, created_at
+        if let Some(history) = history {
+            for message in history {
+                let _ = insert_message_in_tx(&transaction, &forked.id, message)?;
+            }
+        } else {
+            transaction
+                .execute(
+                    "INSERT INTO messages (
+                        session_id, seq, role, content, reasoning, tool_calls_json,
+                        tool_call_id, tool_name, created_at
+                    )
+                    SELECT ?1, seq, role, content, reasoning, tool_calls_json,
+                           tool_call_id, tool_name, created_at
+                    FROM messages
+                    WHERE session_id = ?2
+                    ORDER BY seq ASC, id ASC",
+                    params![forked.id.as_str(), source_id.as_str()],
                 )
-                SELECT ?1, seq, role, content, reasoning, tool_calls_json,
-                       tool_call_id, tool_name, created_at
-                FROM messages
-                WHERE session_id = ?2
-                ORDER BY seq ASC, id ASC",
-                params![forked.id.as_str(), source_id.as_str()],
-            )
-            .storage()?;
+                .storage()?;
+        }
         // `messages_fts_after_insert` indexes the copied rows atomically.
         let query = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
         let stored = transaction

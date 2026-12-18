@@ -35,7 +35,19 @@ function applyFormatJson(view: EditorView, onError?: (error: string) => void): F
 export interface CodeEditorApi {
   focus: () => void
   formatJson: () => FormatOutcome
+  /** The primary selection with 1-based line/column ends, or null when it is empty. */
+  getSelection: () => EditorSelectionRange | null
+  /** Select exactly `from`..`to` (buffer offsets) and scroll it into view. */
+  selectRange: (from: number, to: number) => void
   setCursor: (pos: number) => void
+}
+
+export interface EditorSelectionRange {
+  from: { col: number; line: number }
+  fromOffset: number
+  text: string
+  to: { col: number; line: number }
+  toOffset: number
 }
 
 interface CodeEditorProps {
@@ -300,6 +312,34 @@ export function CodeEditor({
           }
 
           return applyFormatJson(view)
+        },
+        getSelection: () => {
+          const current = viewRef.current
+
+          if (!current) {
+            return null
+          }
+
+          const { from, to } = current.state.selection.main
+
+          if (from === to) {
+            return null
+          }
+
+          const point = (pos: number) => {
+            const line = current.state.doc.lineAt(pos)
+
+            return { col: pos - line.from + 1, line: line.number }
+          }
+
+          return { from: point(from), fromOffset: from, text: current.state.sliceDoc(from, to), to: point(to), toOffset: to }
+        },
+        selectRange: (from, to) => {
+          const length = view.state.doc.length
+          const anchor = Math.max(0, Math.min(from, length))
+          const head = Math.max(anchor, Math.min(to, length))
+          view.dispatch({ scrollIntoView: true, selection: { anchor, head } })
+          view.focus()
         },
         setCursor: pos => {
           const clamped = Math.max(0, Math.min(pos, view.state.doc.length))

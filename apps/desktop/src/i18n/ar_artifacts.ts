@@ -93,6 +93,11 @@ export const arArtifacts = {
     diskChangedBody: 'تغيّر هذا الملف منذ أن فتحته. هل تريد الكتابة فوقه بنسختك، أم تجاهل تعديلاتك وإعادة التحميل؟',
     overwrite: 'الكتابة فوقه',
     discardReload: 'تجاهل وإعادة التحميل',
+    sendSelection: 'إرسال التحديد',
+    selectionSent: 'تم إرسال التحديد',
+    selectionDenied: 'هذا الملف مستبعد: لم يتم إرسال نصه',
+    revealSelection: 'عرض التحديد المرسل',
+    selectionStale: 'التحديد المرسل قديم: تغيّر النص منذ إرساله',
     console: {
       deselect: 'إلغاء تحديد الإدخال',
       select: 'تحديد الإدخال',

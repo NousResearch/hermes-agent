@@ -5181,6 +5181,11 @@ export const frOverrides = {
       "Ce fichier a changé depuis que vous l'avez ouvert. L'écraser avec votre version, ou abandonner vos modifications et recharger ?",
     overwrite: 'Écraser',
     discardReload: 'Abandonner et recharger',
+    sendSelection: 'Envoyer la sélection',
+    selectionSent: 'Sélection envoyée',
+    selectionDenied: 'Ce fichier est exclu : son texte n\'a pas été envoyé',
+    revealSelection: 'Afficher la sélection envoyée',
+    selectionStale: 'Sélection envoyée obsolète : le texte a changé depuis l\'envoi',
     console: {
       deselect: "Désélectionner l'entrée",
       select: "Sélectionner l'entrée",

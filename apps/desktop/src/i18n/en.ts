@@ -4697,6 +4697,11 @@ export const en: Translations = {
       'This file changed since you opened it. Overwrite it with your version, or discard your edits and reload?',
     overwrite: 'Overwrite',
     discardReload: 'Discard & reload',
+    sendSelection: 'Send selection',
+    selectionSent: 'Selection sent',
+    selectionDenied: 'This file is excluded: its text was not sent',
+    revealSelection: 'Show sent selection',
+    selectionStale: 'Sent selection is out of date: the text there has changed since you sent it',
     console: {
       deselect: 'Deselect entry',
       select: 'Select entry',

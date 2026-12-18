@@ -4068,6 +4068,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     diskChangedBody: string
     overwrite: string
     discardReload: string
+    sendSelection: string
+    selectionSent: string
+    selectionDenied: string
+    revealSelection: string
+    selectionStale: string
     console: {
       deselect: string
       select: string

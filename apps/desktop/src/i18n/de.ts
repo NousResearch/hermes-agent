@@ -5173,6 +5173,11 @@ export const deOverrides = {
       'Diese Datei wurde geändert, seit Sie sie geöffnet haben. Mit Ihrer Version überschreiben oder Ihre Änderungen verwerfen und neu laden?',
     overwrite: 'Überschreiben',
     discardReload: 'Verwerfen & neu laden',
+    sendSelection: 'Auswahl senden',
+    selectionSent: 'Auswahl gesendet',
+    selectionDenied: 'Diese Datei ist ausgeschlossen: Ihr Text wurde nicht gesendet',
+    revealSelection: 'Gesendete Auswahl zeigen',
+    selectionStale: 'Gesendete Auswahl ist veraltet: Der Text dort hat sich seit dem Senden geändert',
     console: {
       deselect: 'Eintrag abwählen',
       select: 'Eintrag auswählen',

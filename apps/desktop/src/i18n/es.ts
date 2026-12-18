@@ -5156,6 +5156,11 @@ export const esOverrides = {
       'Este archivo cambió desde que lo abriste. ¿Quieres sobrescribirlo con tu versión o descartar tus cambios y recargar?',
     overwrite: 'Sobrescribir',
     discardReload: 'Descartar y recargar',
+    sendSelection: 'Enviar selección',
+    selectionSent: 'Selección enviada',
+    selectionDenied: 'Este archivo está excluido: su texto no se envió',
+    revealSelection: 'Mostrar selección enviada',
+    selectionStale: 'La selección enviada está desactualizada: el texto cambió desde que la enviaste',
     console: {
       deselect: 'Deseleccionar entrada',
       select: 'Seleccionar entrada',

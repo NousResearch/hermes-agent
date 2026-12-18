@@ -95,6 +95,11 @@ export const zhHantArtifacts = {
     diskChangedBody: '此檔案自開啟以來已變更。用你的版本覆寫，還是放棄你的編輯並重新載入？',
     overwrite: '覆寫',
     discardReload: '放棄並重新載入',
+    sendSelection: '傳送選取範圍',
+    selectionSent: '已傳送選取範圍',
+    selectionDenied: '此檔案已排除：其文字未傳送',
+    revealSelection: '顯示已傳送的選取範圍',
+    selectionStale: '已傳送的選取範圍已過期：傳送後該處文字已變更',
     console: {
       deselect: '取消選取項目',
       select: '選取項目',

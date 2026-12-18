@@ -606,6 +606,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # FTS row and deduped per session so the payload can disclose the hiding instead of
     # returning 0 results with no signal.
     hidden_rows, hidden_sessions = 0, {}
+    # Scanned rows repeat session ids: walk each id's parent chain once per call.
+    roots: dict[str, str] = {}
     # Dedupe by lineage (lineage_root -> first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
     # Current-lineage hits are skipped UNLESS the transcript left live context
@@ -614,7 +616,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     for r in raw_results:
         if len(seen_sessions) >= limit:
             break
-        raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
+        raw_sid = r.session_id
+        if raw_sid not in roots:
+            roots[raw_sid] = _resolve_lineage(persistence, raw_sid)
+        resolved_sid = roots[raw_sid]
         if raw_sid in excluded_roots or resolved_sid in excluded_roots:
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
@@ -627,8 +632,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         # compaction: the FTS hit lives on the SAME session_id as the current session, but the matched
         # message row is an archived (active=0, compacted=1) row. The live-context load filters active=1, so
         # that content is no longer in context — let it through.
-        is_compacted_hit = _is_compacted_message(persistence, r.message_id)
-        if current_lineage_root and resolved_sid == current_lineage_root and not (
+        in_own_lineage = bool(current_lineage_root) and resolved_sid == current_lineage_root
+        # Only consulted for the asking lineage: skip the per-row storage-state read elsewhere.
+        is_compacted_hit = in_own_lineage and _is_compacted_message(persistence, r.message_id)
+        if in_own_lineage and not (
                 _session_left_live_context(persistence, raw_sid) or is_compacted_hit):
             # An unended same-lineage row (e.g. a gateway predecessor whose end-write was
             # lost across a restart) is dropped here with no signal, so the agent

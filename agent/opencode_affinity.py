@@ -28,6 +28,14 @@ import uuid
 from typing import Any, Optional
 
 OPENCODE_SESSION_HEADER = "x-opencode-session"
+COMMANDCODE_SESSION_HEADER = "CommandCode-Session-Id"
+_COMMANDCODE_PROVIDERS = frozenset({
+    "commandcode",
+    "commandcode-chat",
+    "commandcode-anthropic",
+    "commandcode-claude",
+})
+_COMMANDCODE_MAX_SESSION_ID_LEN = 256
 
 
 def opencode_transport(provider: Optional[str], model: Optional[str], base_url: Optional[str]) -> tuple[Optional[str], str]:
@@ -111,6 +119,50 @@ def opencode_session_headers(
     return {OPENCODE_SESSION_HEADER: key}
 
 
+def is_commandcode_target(provider: Optional[str], base_url: Optional[str]) -> bool:
+    """True when *provider* or *base_url* addresses CommandCode's API.
+
+    Matches the built-in ``commandcode`` / ``commandcode-anthropic`` profiles (and
+    their aliases) as well as any base_url hosted on ``commandcode.ai``.
+    """
+    normalized_provider = str(provider or "").strip().lower()
+    if normalized_provider in _COMMANDCODE_PROVIDERS:
+        return True
+    try:
+        from agent.anthropic_endpoints import _is_commandcode_endpoint
+
+        return _is_commandcode_endpoint(str(base_url or ""))
+    except Exception:
+        return False
+
+
+def _sanitize_commandcode_session_id(raw: str) -> str:
+    """CommandCode accepts any printable ASCII string up to 256 characters."""
+    cleaned = "".join(ch for ch in raw if 0x20 <= ord(ch) <= 0x7E).strip()
+    return cleaned[:_COMMANDCODE_MAX_SESSION_ID_LEN]
+
+
+def commandcode_session_headers(
+    provider: Optional[str],
+    base_url: Optional[str],
+    session_id: Optional[str] = None,
+) -> dict[str, str]:
+    """Return ``{"CommandCode-Session-Id": <key>}`` for CommandCode targets, else ``{}``.
+
+    CommandCode's Provider API requires ``CommandCode-Session-Id`` on every
+    ``/v1/chat/completions``, ``/v1/responses``, and ``/v1/messages`` request
+    (HTTP 400 ``session_id_required`` if omitted, #172231). When no ambient
+    conversation/session key resolves, fall back to an ephemeral ``oneshot-<hex>``
+    value so stateless auxiliary calls also succeed.
+    """
+    if not is_commandcode_target(provider, base_url):
+        return {}
+    key = _sanitize_commandcode_session_id(resolve_affinity_key(session_id))
+    if not key:
+        key = f"oneshot-{uuid.uuid4().hex[:16]}"
+    return {COMMANDCODE_SESSION_HEADER: key}
+
+
 def custom_provider_session_affinity_headers(
     base_url: Optional[str],
     session_id: Optional[str] = None,
@@ -140,11 +192,15 @@ def merge_session_affinity_headers(
     Targets with neither source configured are left untouched.
     """
     headers = opencode_session_headers(provider, base_url, session_id)
+    headers.update(commandcode_session_headers(provider, base_url, session_id))
     headers.update(custom_provider_session_affinity_headers(base_url, session_id))
     if headers:
         existing = kwargs.get("extra_headers")
         merged = dict(existing) if isinstance(existing, dict) else {}
+        existing_lower = {str(k).lower() for k in merged}
         for key, value in headers.items():
-            merged.setdefault(key, value)
+            if key.lower() not in existing_lower:
+                merged[key] = value
+                existing_lower.add(key.lower())
         kwargs["extra_headers"] = merged
     return kwargs

@@ -7,7 +7,9 @@ import time
 from typing import Literal
 
 from persistence.core.errors import AuthorityRefusal
-from persistence.workers.executions import DetachedHoldVerdict, DetachedWorkerHold, DetachedWorkerReservation
+from persistence.workers.executions import (
+    UNVERIFIED_CHECK_OFFSETS_S, DetachedHoldVerdict, DetachedWorkerHold, DetachedWorkerReservation,
+)
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 from ..authority._runtime import _epoch, _execution_rows
@@ -15,8 +17,6 @@ from ..authority._runtime import _epoch, _execution_rows
 
 DETACHED_RECORD_PREFIX = 'gateway.detached_worker.v1.'
 DETACHED_HOLD_PREFIX = 'gateway.detached_worker_hold.v1.'
-# Bounded automatic verification pilot schedule (D3): stops checking at expiry, never releases the hold.
-UNVERIFIED_CHECK_OFFSETS_S = (0.0, 1.0, 3.0, 7.0, 15.0, 30.0)
 UNVERIFIED_CHECK_WINDOW_S = UNVERIFIED_CHECK_OFFSETS_S[-1]
 
 _DETACHED_RECORD_KEYS = frozenset({

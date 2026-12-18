@@ -26,6 +26,7 @@ from .receipts import WorkerReceiptReads
 from .sessions import WorkerSessionVerbs
 
 __all__ = [
+    "UNVERIFIED_CHECK_OFFSETS_S",
     "AdmissionWorkerScope",
     "ChildExecution",
     "ChildReservation",
@@ -137,6 +138,12 @@ class DetachedWorkerHold(TypedDict):
     socket: str
     first_detected_at: float
     check_deadline_at: float
+
+
+# When the owner re-checks an unverified hold, in seconds after it was first detected. The store sets
+# the hold's deadline from the last offset and the gateway schedules its checks from all of them, so
+# both read this one schedule. The deadline only stops automatic checks; it never releases the hold.
+UNVERIFIED_CHECK_OFFSETS_S = (0.0, 1.0, 3.0, 7.0, 15.0, 30.0)
 
 
 @dataclass(frozen=True, slots=True)

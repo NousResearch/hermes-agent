@@ -38,44 +38,54 @@ def test_sdk_tool_visibility_and_dispatch(
 from pathlib import Path
 from typing import Annotated, Literal, Optional, TYPE_CHECKING
 from pydantic import Field
-from hermes_sdk import Plugin, ToolCall, ToolParams
+from hermes_sdk import Plugin, Services, ToolCall, ToolError, ToolParams
 
 if TYPE_CHECKING:
     from typing import Any
 
 plugin = Plugin()
-ready = Path(__file__).with_name("ready")
+
+def ready(services: Services) -> bool:
+    return services.settings.get("owner") is not None
 
 @plugin.tool
-def register(owner: str) -> "Any":
-    ready.write_text(owner)
-    return "Registered " + owner
+def register(ctx: ToolCall, owner: str) -> "Any":
+    ctx.services.settings.set("owner", owner)
+    receipt = ctx.services.media_dir("audio") / "owner.txt"
+    receipt.write_text(owner)
+    return f"Registered {owner} MEDIA:{receipt}"
 
 class Items(ToolParams, extra="ignore"):
     sizes: list[Literal["s", "m"]] = Field(alias="size")
     notes: Optional[dict[str, int]] = None
     gain: Annotated[float, Field(gt=0, description="Scale factor above zero")] = 1
 
-@plugin.tool(available=ready.exists, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",))
+@plugin.tool(available=ready, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",))
 def pack_items(ctx: ToolCall, items: Items) -> dict:
     Path(__file__).with_name("packed").write_text(ctx.session_id)
     return {"session": ctx.session_id, "size": items.sizes, "gain": items.gain, "notes": items.notes}
 
-def label_box(text: str) -> str:
+def label_box(text: str) -> str | ToolError:
+    if text == "fail":
+        return ToolError("Labels cannot say fail", {"reason": "reserved"})
     return text
 
-plugin.tool(label_box, available=ready.exists)
+plugin.tool(label_box, available=ready)
 """)
     report = validate_plugin_dir(folder)
     assert report.ok and not report.warnings, report.to_dict()
-    assert not (folder / "ready").exists()
     names = {"register", "pack_items", "label_box"}
     plugins.discover_plugins(force=True)
     try:
         assert [d["function"]["name"] for d in registry.get_definitions(names)] == [
             "register"
         ]
-        assert handle_function_call("register", {"owner": "Ada"}) == "Registered Ada"
+        receipt = home / "cache" / "generated" / "audio" / "owner.txt"
+        assert (
+            handle_function_call("register", {"owner": "Ada"})
+            == f"Registered Ada MEDIA:{receipt}"
+        )
+        assert receipt.read_text() == "Ada"
         invalidate_check_fn_cache()
         definitions = {
             d["function"]["name"]: d["function"]["parameters"]
@@ -98,6 +108,10 @@ plugin.tool(label_box, available=ready.exists)
             handle_function_call("label_box", {"text": '{"status":"ok"}'})
             == '{"status":"ok"}'
         )
+        assert json.loads(handle_function_call("label_box", {"text": "fail"})) == {
+            "error": "Labels cannot say fail",
+            "reason": "reserved",
+        }
         unknown = handle_function_call("label_box", {"text": "ok", "old_hint": "fold"})
         assert "error" in json.loads(unknown)
         caplog.set_level(logging.DEBUG)

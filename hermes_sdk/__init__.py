@@ -20,7 +20,7 @@ from .hooks import (
     transcription,
     turn,
 )
-from .plugin import Plugin, ToolParams
+from .plugin import Plugin, ToolError, ToolParams
 from .services import (
     LlmService,
     RedactionService,
@@ -47,6 +47,7 @@ __all__ = [
     "SettingsService",
     "SetupContext",
     "ToolCall",
+    "ToolError",
     "ToolParams",
     "approval",
     "command",

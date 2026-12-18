@@ -271,9 +271,11 @@ name to preserve user selections. The display icon and environment names describ
 the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
 
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
-Plugin.tool(*, available: Callable[[], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, available: Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
+Plugin.tool(*, available: Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
 ```
+
+See [`Services`](./plugin.md#services).
 
 ### Plugin.on [#plugin-on]
 
@@ -377,6 +379,16 @@ The plugin's existing profile-local data path. Create it before writing.
 Services.data_dir: Path
 ```
 
+### Services.media_dir [#services-media-dir]
+
+The profile's directory for generated files of this kind, created if needed.
+
+Put `MEDIA:<path>` on its own line in a reply to deliver a file from it.
+
+```python
+Services.media_dir(kind: MediaKind) -> Path
+```
+
 ## SessionService [#session-service]
 
 Session identity and access to the current turn's working directory and client.
@@ -477,6 +489,16 @@ ToolCall.session: SessionService
 ```
 
 See [`SessionService`](./plugin.md#session-service).
+
+## ToolError [#tool-error]
+
+Report an expected failure to the model. `details` adds JSON fields beside `error`.
+
+`from hermes_sdk import ToolError`
+
+```python
+ToolError(message: str, details: Mapping[str, str | int | float | bool | None] = MappingProxyType({}))
+```
 
 ## ToolParams [#tool-params]
 

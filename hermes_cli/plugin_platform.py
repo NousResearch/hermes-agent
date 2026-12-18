@@ -18,15 +18,17 @@ if TYPE_CHECKING:
     from gateway.config import PlatformConfig
     from gateway.platforms.base import BasePlatformAdapter
     from hermes_cli.plugin_sdk import _Registrar
-    from hermes_sdk import Plugin
+    from hermes_sdk import Plugin, Services
 
 
 Payload = dict[str, str | None]
 
 
-def bind_platforms(ctx: "_Registrar", declaration: "Plugin") -> None:
+def bind_platforms(
+    ctx: "_Registrar", declaration: "Plugin", services: "Services"
+) -> None:
     for platform in declaration.platforms:
-        bind_platform(ctx, platform)
+        bind_platform(ctx, platform, services)
     for handler in declaration.platform_handlers:
         ctx.register_sdk_platform_handler(handler.action, _message_callback(handler))
 
@@ -116,7 +118,7 @@ class DirectMessageFactory:
         native.add_listener(received, "on_message")
 
 
-def bind_platform(ctx: "_Registrar", platform: Platform) -> None:
+def bind_platform(ctx: "_Registrar", platform: Platform, services: "Services") -> None:
     """Run these callbacks beside the plugin, including in a separate host."""
 
     async def send(payload: Payload) -> Payload:
@@ -136,7 +138,7 @@ def bind_platform(ctx: "_Registrar", platform: Platform) -> None:
     ctx.register_sdk_platform(
         platform.name,
         platform.label,
-        available=lambda: platform.available() is True,
+        available=lambda: platform.available(services) is True,
         connect=connect,
         disconnect=disconnect,
         send=send,

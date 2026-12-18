@@ -95,8 +95,16 @@ def run(leg):
         time.sleep(1.0)
     time.sleep(2.0)
     frame(2)
-    # Show the copy beside the original in the list.
-    leg.wait_text("(test copy)", 30)
+    # The original's own page: still paused, same destination, no run in its history.
+    frame(2)
+    # Back to the list through the breadcrumb: the copy sits beside the original, paused.
+    leg.eval("""(() => { const b = [...document.querySelectorAll('main a, main button, nav[aria-label] a')]
+        .find(e => e.innerText?.trim() === 'Routines' && e.getBoundingClientRect().width > 0); b?.click() })()""")
+    try:
+        leg.wait_text("(test copy)", 20)
+        leg.record("copy_listed", True)
+    except TimeoutError:
+        leg.record("copy_listed", False)
     frame(3)
     after = next(j for j in _jobs(leg, token) if j["id"] == job_id)
     leg.record("original_after", after)

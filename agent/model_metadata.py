@@ -2289,16 +2289,17 @@ def estimate_messages_tokens_rough(messages: list[dict[str, Any]], *, charge_sta
     walk (``context_compressor._estimate_msg_budget_tokens``): on non-echo routes stale reasoning
     rides the wire only for the NEWEST assistant turn, so excluding it keeps the compaction TRIGGER
     in the same size class as the walk — otherwise reasoning-heavy sessions fire preflight forever."""
-    from agent.image_token_cost import current_image_token_cost
-
-    image_cost = current_image_token_cost()
     if not charge_stale_thinking:
         messages = _strip_stale_thinking_for_estimate(messages)
-    # Provider plugins can change which replay fields the wire shadow excludes.
-    # Resolve the bound home and registry generation once per history walk.
+    return sum(message_token_weights(messages))
+
+
+def message_token_weights(messages: list[dict[str, Any]]):
+    """Price each row with one image cost and provider registry scope per walk."""
+    from agent.image_token_cost import current_image_token_cost
     from providers import bound_registry_key
-    scope = bound_registry_key()
-    return sum(_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)
+    image_cost, scope = current_image_token_cost(), bound_registry_key()
+    return (_estimate_message_tokens_cached(msg, image_cost, scope) for msg in messages)
 
 
 def estimate_native_anthropic_messages_tokens_rough(messages: list[dict[str, Any]]) -> int:
@@ -2346,8 +2347,7 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str,
     replay = codex_reasoning_replay_tokens(msg)  # stamp lives in display_metadata, outside the memo key
     try:
         pins = MemoPins()
-        # Persistence-only fields (identity, timestamps, display metadata) never reach the estimate: keep them
-        # out of the key so stamping them neither costs a walk nor misses the memo.
+        # Persistence-only fields must not change the memo key.
         key = message_fingerprint(
             without_persistence_fields(msg) if type(msg) is dict else msg, pins)
         if scope is None:

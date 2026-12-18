@@ -55,6 +55,12 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
 # overflow (request ≈ window) never lands below half.
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
+# A request at/over the window whose MESSAGES are under this share of it has no history worth
+# compressing: the incompressible prompt floor (system prompt + tool schemas + output runway) is the
+# whole overflow. Compression can only no-op, so name the floor instead of blaming the conversation.
+# The two figures come from the same estimator, so a genuinely large transcript can never land here.
+_INCOMPRESSIBLE_TRANSCRIPT_FRACTION = 0.1
+
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
 
 
@@ -581,6 +587,40 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # Hermes assumes, and "wait and /retry" would fail identically forever; compress instead.
     window = agent.context_compressor.context_length
     request_tokens = st.request_tokens() + max(0, int(getattr(agent, "max_tokens", 0) or 0))
+
+    # The transcript cannot explain an overflow no compression pass can fix: the messages are a
+    # sliver of the window while the assembled request still meets it. That is the incompressible
+    # prompt floor (system prompt + tool schemas + output runway) — a setup problem, not a growing
+    # conversation. Compressing would no-op every turn and end with "the conversation is too long
+    # (150 tokens)", which blames the wrong thing (observed on a 65,536-token llama-swap model whose
+    # tool schemas alone were ~130K). Name the floor, keep the session (no compression_exhausted),
+    # and let the user fix the window or the tool surface instead of auto-resetting in a loop.
+    # The request is checked BEFORE the estimator runs: an under-window request never reaches the
+    # floor branch, so this adds no estimate the normal compress path did not already need.
+    if isinstance(window, int) and window > 0 and request_tokens >= window:
+        from agent.model_metadata import estimate_messages_tokens_rough
+
+        messages_tokens = estimate_messages_tokens_rough(st.messages)
+        if messages_tokens < window * _INCOMPRESSIBLE_TRANSCRIPT_FRACTION:
+            overhead = request_tokens - messages_tokens
+            return st.fail_turn(
+                site_copy("prompt_overhead_exceeds_window", model=agent.model, window=window,
+                          overhead=overhead, tokens=messages_tokens),
+                notices=(
+                    f"❌ The transcript is only ~{messages_tokens:,} tokens, but the assembled request is "
+                    f"~{request_tokens:,} — over the {window:,}-token window before any history is added.",
+                    "   💡 The system prompt + tool schemas are the overflow. Reduce the enabled tools/toolsets, "
+                    "raise model.context_length (or the server's context size), or pick a model with a bigger window.",
+                ),
+                log=(
+                    "%sOverflow with a negligible transcript (~%s of %s tokens, ~%s prompt overhead): "
+                    "the incompressible prompt floor exceeds the window; not compressing: %s",
+                    agent.log_prefix, f"{messages_tokens:,}", f"{window:,}", f"{overhead:,}", error_msg[:200],
+                ),
+                # A setup rejection, not a full conversation: the gateway keeps the turn (#134261 pattern).
+                reason=FailoverReason.format_error.value,
+            )
+
     if (
         is_local_server(agent.base_url, agent.provider)
         and not re.search(r"\d{4,}", error_msg)

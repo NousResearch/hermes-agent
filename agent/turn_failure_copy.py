@@ -403,6 +403,15 @@ _ONE_OFF_COPY: dict[str, str] = {
         "capacity, or the server runs {model} with a smaller window than Hermes assumes. Wait a "
         "moment and send /retry; if it keeps happening, check the server's context setting."
     ),
+    # The transcript is a sliver of the window yet the assembled request still meets it: the system
+    # prompt + tool schemas are the overflow, so there is nothing to compress.
+    # Rides failure_reason="format_error", so the gateway keeps the turn instead of auto-resetting.
+    "prompt_overhead_exceeds_window": (
+        "This request is about {overhead:,} tokens before Hermes adds any conversation: the system "
+        "prompt and enabled tool schemas alone exceed {model}'s {window:,}-token window, so there is "
+        "nothing to compress. Reduce the enabled tools/toolsets, raise model.context_length (or the "
+        "server's context size), or switch to a model with a bigger window. Your conversation is kept."
+    ),
     # Rides failure_reason="truncated": args were cut mid-JSON but the model never reported
     # an output-length stop, so don't claim it hit one (#91717).
     "truncated_unreported": (

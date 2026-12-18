@@ -1569,7 +1569,6 @@ class TestGetNextProbeTier:
 
 class TestParseContextLimitFromError:
 
-
     @pytest.mark.parametrize("msg,expected", [
         ("max_model_len 32768", 32768),
         ("max_model_len: 32768", 32768),
@@ -1595,6 +1594,7 @@ class TestParseContextLimitFromError:
          "and try again.", 32768),
         ("input token count is 140000 but model only supports up to 131072", 131072),
         ("model supports up to 65536 tokens", 65536),
+        ("The input (1347344 tokens) is longer than the model's context length (1048576 tokens).", 1048576),
     ])
     def test_google_supports_up_to_variants(self, msg, expected):
         """Google's overflow error was previously unparseable — recovery kept

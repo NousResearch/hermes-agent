@@ -63,7 +63,7 @@ def parse_idle_timeout_seconds(cfg_value: Any,
     instant dormancy; never NaN/inf: silently never idle)."""
     try:
         seconds = float(cfg_value) * 60.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: YAML int too big for float
         seconds = 0.0
     return seconds if 0 < seconds < math.inf else float(default_minutes) * 60.0
 

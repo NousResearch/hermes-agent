@@ -413,7 +413,6 @@ describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-5
   })
 })
 
-
 // A keep-alive tab stays MOUNTED while hidden, so an open composer menu must
 // not outlive its pane: the portal would sit over the newly fronted tab and,
 // once the trigger loses layout under a cover, anchor at the viewport corner.

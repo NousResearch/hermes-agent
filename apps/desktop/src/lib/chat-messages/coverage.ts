@@ -68,13 +68,19 @@ function storedTailCoversPart(storedTail: ChatMessagePart[], part: ChatMessagePa
   if (part.type === 'text') {
     const text = normalizedText(part.text)
 
-    return Boolean(text) && storedTail.some(candidate => candidate.type === 'text' && normalizedText(candidate.text).startsWith(text))
+    return (
+      Boolean(text) &&
+      storedTail.some(candidate => candidate.type === 'text' && normalizedText(candidate.text).startsWith(text))
+    )
   }
 
   if (part.type === 'reasoning') {
     const text = normalizedText(part.text)
 
-    return Boolean(text) && storedTail.some(candidate => candidate.type === 'reasoning' && normalizedText(candidate.text) === text)
+    return (
+      Boolean(text) &&
+      storedTail.some(candidate => candidate.type === 'reasoning' && normalizedText(candidate.text) === text)
+    )
   }
 
   return false

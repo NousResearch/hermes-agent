@@ -3,7 +3,10 @@ import { beforeEach, expect, it, vi } from 'vitest'
 const ctxFor = (ui: Record<string, unknown>) => {
   const rpc = vi.fn(async (_method: string, params: any) => ({ key: params?.key, value: params?.value }))
 
-  return { ctx: { gateway: { gw: { isCanonical: true }, rpc }, sid: 'owner', transcript: { sys: vi.fn() }, ui } as any, rpc }
+  return {
+    ctx: { gateway: { gw: { isCanonical: true }, rpc }, sid: 'owner', transcript: { sys: vi.fn() }, ui } as any,
+    rpc
+  }
 }
 
 beforeEach(() => vi.resetModules())

@@ -813,8 +813,12 @@ class AuthorityConnection:
             row = store.sessions.get(ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
-            # after list_sessions projects the tip (#139306).
+            # after list_sessions projects the tip (#139306). A hosted-room member (``bot_room``)
+            # or a cron job runs on a local session whose row carries that label instead of
+            # ``local`` (#148581), so the row's local owner ``chat_id`` decides, as in authorize().
+            local_session = row is not None and str(row.chat_id or '').startswith('local-')
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
+                        or local_session
                         or adopts_client_history(self.authority, self.actor, row)):
                 ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
             elif row:

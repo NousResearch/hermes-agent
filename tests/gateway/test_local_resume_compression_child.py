@@ -90,6 +90,52 @@ async def test_resume_by_a_compression_segment_opens_the_logical_owner(tmp_path,
     assert [m['content'] for m in reply['result']['messages']] == ['retained', 'history']
 
 
+def _stamp_source(db, sid, label):
+    """A hosted-room member (``bot_room``) or a cron job runs on a local session whose row carries that
+    label, never ``local`` (gateway/session_hosted_rpc.py stamps the policy's source)."""
+    from tests.fixtures.storage_holder import raw_holder
+    raw_holder(db)._execute_write(lambda conn: conn.execute("UPDATE sessions SET source=? WHERE id=?", (label, sid)))
+
+
+async def _reset(tmp_path, monkeypatch, label):
+    """A local conversation of a hosted room / cron job, rotated once by a reset: the creation receipt
+    stays on the owner, the route and the session list move to the fresh segment (#148581)."""
+    from gateway import run
+    from gateway.session import SessionEntry
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_contract import SessionActor
+    from gateway.session_local import create_local_session
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    authority = await initialize_session_authority(_runner(tmp_path), profile_id='fixture', instance_id='first')
+    actor = SessionActor('owner', 'fixture', frozenset({'session:create', 'session:read'}), 'socket')
+    ref = create_local_session(authority, actor, dict(request_id='room', source='gui', cwd=str(tmp_path),
+                                                      model='frozen', toolsets=[]))
+    store = authority.runner.session_store
+    db = authority.persistence
+    live = authority.sessions[ref.session_id]
+    store._record_gateway_session_peer(ref.session_id, live.route, live.source)
+    _stamp_source(db, ref.session_id, label)
+    old = SessionEntry.from_dict(db.bindings.receipt(ref.session_id).entry)
+    segment = '20261217_161843_cebd12f5'
+    entry = SessionEntry(old.session_key, segment, old.created_at, old.updated_at, origin=old.origin,
+                         platform=old.platform, chat_type=old.chat_type, is_fresh_reset=True)
+    db.bindings.reset_target(epoch=authority.epoch, parent_session_id=ref.session_id, entry=entry.to_dict())
+    _stamp_source(db, segment, label)
+    return SimpleNamespace(tmp_path=tmp_path, owner=ref.session_id, segment=segment, warm=authority)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cold', [False, True])
+@pytest.mark.parametrize('label', ['bot_room', 'cron'])
+async def test_resume_by_the_segment_of_a_room_or_cron_chat_opens_the_logical_owner(tmp_path, monkeypatch, cold, label):
+    reset = await _reset(tmp_path, monkeypatch, label)
+    authority = await _cold(reset) if cold else reset.warm
+    reply = await _resume(authority, 'owner', reset.segment)
+    assert 'result' in reply, reply
+    assert reply['result']['session_id'] == reset.owner
+
+
 @pytest.mark.asyncio
 async def test_a_segment_of_another_owner_stays_refused(tmp_path, monkeypatch):
     compressed = await _compressed(tmp_path, monkeypatch)

@@ -479,6 +479,8 @@ gateway:
     state_yes: "Sì ⚡"
     state_no: "No"
     queued: "**Follow-up in coda:** {count}"
+    network_wait: "**Attesa di rete registrata:** {since}; scadenza originaria: {deadline}."
+    network_wait_interrupted: "**Turno irrisolto:** attesa di rete registrata alle {since}."
     platforms: "**Piattaforme connesse:** {platforms}"
   discard:
     nothing: "Niente da scartare: questa chat non ha turni persi in un riavvio."

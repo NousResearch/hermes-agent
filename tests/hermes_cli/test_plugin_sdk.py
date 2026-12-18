@@ -1,6 +1,7 @@
 """SDK plugins use the same discovery, visibility checks and tool dispatch as native plugins."""
 
 import json
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ from tools.registry import invalidate_check_fn_cache, registry
 
 @pytest.mark.parametrize("mode", ["in_process", "host"])
 def test_sdk_tool_visibility_and_dispatch(
-    tmp_path: Path, monkeypatch, mode: str
+    tmp_path: Path, monkeypatch, caplog, mode: str
 ) -> None:
     home = tmp_path / "home"
     folder = home / "plugins" / "packing"
@@ -53,10 +54,11 @@ def register(owner: str) -> "Any":
 class Items(ToolParams, extra="ignore"):
     sizes: list[Literal["s", "m"]] = Field(alias="size")
     notes: Optional[dict[str, int]] = None
-    gain: Annotated[float, Field(gt=0)] = 1
+    gain: Annotated[float, Field(gt=0, description="Scale factor above zero")] = 1
 
 @plugin.tool(available=ready.exists, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",))
 def pack_items(ctx: ToolCall, items: Items) -> dict:
+    Path(__file__).with_name("packed").write_text(ctx.session_id)
     return {"session": ctx.session_id, "size": items.sizes, "gain": items.gain, "notes": items.notes}
 
 def label_box(text: str) -> str:
@@ -98,15 +100,36 @@ plugin.tool(label_box, available=ready.exists)
         )
         unknown = handle_function_call("label_box", {"text": "ok", "old_hint": "fold"})
         assert "error" in json.loads(unknown)
-        for bad in (
-            {"gain": "0.5"},
-            {"gain": 0},
-            {"notes": {"a": True}},
-            {"size": ["xl"]},
-            {"ctx": "spoof"},
+        caplog.set_level(logging.DEBUG)
+        for bad, problem in (
+            (
+                {"gain": "0.5"},
+                "gain: Input should be a valid number (Scale factor above zero); got str '0.5'",
+            ),
+            (
+                {"gain": 0},
+                "gain: Input should be greater than 0 (Scale factor above zero); got int 0",
+            ),
+            (
+                {"notes": {"a": True}},
+                "notes.a: Input should be a valid integer; got bool True",
+            ),
+            ({"size": ["xl"]}, "size.0: Input should be 's' or 'm'; got str 'xl'"),
+            ({"ctx": "spoof"}, "ctx: supplied by Hermes"),
         ):
-            failed = handle_function_call("pack_items", {"size": ["m"], **bad})
-            assert "error" in json.loads(failed), failed
+            failed = json.loads(
+                handle_function_call("pack_items", {"size": ["m"], **bad})
+            )
+            assert failed == {
+                "error": f"pack_items: invalid arguments. {problem}. The tool was NOT invoked.",
+                "error_type": "invalid_arguments",
+            }
+        assert not (folder / "packed").exists()
+        assert not [
+            r
+            for r in caplog.records
+            if r.exc_info or "dispatch error" in r.getMessage()
+        ]
         packed = handle_function_call(
             "pack_items", {"size": ["m"], "old_hint": "fold"}, session_id="a"
         )

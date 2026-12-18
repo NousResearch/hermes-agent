@@ -405,7 +405,7 @@ def verdict(results: dict, summary: dict) -> dict:
 
 
 def report(paths: list[str]) -> dict:
-    results = merge_results([json.loads(Path(p).read_text(encoding="utf-8")) for p in paths])
+    results = merge_results([json.loads(Path(p).read_text(encoding="utf-8-sig")) for p in paths])
     summary = summarize(results)
     return {"label": results.get("label", ""), "host": results["host"], "matched": results["matched"],
             "baseline": results["baseline"], "summary": summary, "verdict": verdict(results, summary)}
@@ -429,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report(args.results), indent=2))
             return 0
         spec_path = Path(args.spec)
-        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
         validate_spec(spec)
         if args.cmd == "plan" or not args.run:
             per_backend = len(spec["cases"]) * (int(spec["runs"]["cold"]) + int(spec["runs"]["warm"]))

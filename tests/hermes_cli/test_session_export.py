@@ -173,3 +173,34 @@ def test_sessions_export_reply_shares_only_the_chosen_answer(monkeypatch, capsys
     assert exited.value.code == 1
     assert "this session has 3 turns" in capsys.readouterr().out
     assert not missing.exists()
+
+
+def test_sessions_export_publish_reply_previews_scope_and_cancel_sends_nothing(monkeypatch, capsys, tmp_path):
+    """--publish shows the destination, who can read it and the exact redacted reply; a "no" leaves the
+    recipient folder empty, a "yes" delivers only the middle reply."""
+    import builtins
+    import hermes_cli.main as main_mod
+    home_dir = str(tmp_path / "userhome")
+    monkeypatch.setenv("HOME", home_dir)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    key = _seed_three_turns(tmp_path, home_dir)
+    recipient = tmp_path / "recipient-share"
+    recipient.mkdir()
+    argv = ["hermes", "sessions", "export", "--session-id", "share-1", "--reply", "2", "--format", "md",
+            "--publish", f"folder:{recipient}"]
+    for answer, published in (("n", False), ("y", True)):
+        monkeypatch.setattr(builtins, "input", lambda _prompt, a=answer: a)
+        monkeypatch.setattr(sys, "argv", argv)
+        try:
+            main_mod.main()
+        except SystemExit as exited:
+            assert exited.value.code in (0, None)
+        out = capsys.readouterr().out
+        assert "Who can read:" in out and "Summary of ~/notes.md" in out and "the other 2 turns" in out
+        files = list(recipient.iterdir())
+        assert len(files) == (1 if published else 0), out
+    assert "Cancelled: nothing was published." not in out
+    shared = files[0].read_text(encoding="utf-8")
+    assert shared.startswith("# Reply from Hermes") and "Summary of ~/notes.md" in shared
+    for leaked in ("NEIGHBOUR", "HIDDEN", key, home_dir, "base64", "share-1"):
+        assert leaked not in shared

@@ -15,7 +15,7 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Commands and RPC](./commands.md)
 
-[`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context), [`CommandContext`](./commands.md#command-context), [`RpcContext`](./commands.md#rpc-context)
+[`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context), [`CliResult`](./commands.md#cli-result), [`CommandContext`](./commands.md#command-context), [`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context)
 
 ## [Hook targets](./hooks.md)
 

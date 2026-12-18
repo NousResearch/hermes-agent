@@ -8,7 +8,14 @@ from typing import Literal
 from .events import CommandContext
 from .services import Services
 
-__all__ = ["CliArgument", "CliContext", "CommandContext", "RpcContext"]
+__all__ = [
+    "CliArgument",
+    "CliContext",
+    "CliResult",
+    "CliValue",
+    "CommandContext",
+    "RpcContext",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,13 +44,27 @@ class AuxiliaryTask:
     inherit_from: str | None
 
 
+CliScalar = str | int | float | bool
+CliValue = CliScalar | tuple[CliScalar, ...] | None
+
+
 @dataclass(frozen=True, slots=True)
 class CliArgument:
-    """One positional name or long option. Flags are false when omitted."""
+    """One declared positional or long option.
+
+    A flag is `False` unless supplied. `kind` converts each value. `choices` and
+    `default` use converted values. `optional` applies only to a positional.
+    `repeat` collects every option occurrence into a list.
+    """
 
     name: str
     help: str = ""
     flag: bool = False
+    kind: type[str] | type[int] | type[float] = str
+    choices: tuple[CliScalar, ...] = ()
+    default: CliValue = None
+    optional: bool = False
+    repeat: bool = False
 
     def __post_init__(self) -> None:
         key = self.name.removeprefix("--").replace("-", "_")
@@ -55,6 +76,33 @@ class CliArgument:
             raise ValueError(f"Invalid CLI argument: {self.name}")
         if self.flag and not self.name.startswith("--"):
             raise ValueError("Boolean flags must start with --")
+        if self.kind not in (str, int, float):
+            raise TypeError("CLI kind must be str, int or float")
+        if self.flag and (
+            self.choices or self.default is not None or self.kind is not str
+        ):
+            raise ValueError("Flags cannot declare values")
+        if self.optional and self.name.startswith("--"):
+            raise ValueError("Use optional only on a positional")
+        if self.repeat and not self.name.startswith("--"):
+            raise ValueError("Repeat an option, not a positional")
+        values = self.default if isinstance(self.default, tuple) else (self.default,)
+        if any(value is not None and type(value) is not self.kind for value in values):
+            raise TypeError("CLI defaults must match kind")
+        if any(type(value) is not self.kind for value in self.choices):
+            raise TypeError("CLI choices must match kind")
+
+
+@dataclass(frozen=True, slots=True)
+class CliResult:
+    """Text to print and the process status for the CLI action."""
+
+    text: str = ""
+    status: int = 0
+
+    def __post_init__(self) -> None:
+        if type(self.status) is not int or not 0 <= self.status <= 255:
+            raise ValueError("CLI status must be between 0 and 255")
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +114,7 @@ class CliContext:
 
 
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
-CliHandler = Callable[[CliContext, Mapping[str, str | bool | None]], str | None]
+CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
 
 
 @dataclass(frozen=True, slots=True)

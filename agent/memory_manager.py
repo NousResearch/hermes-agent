@@ -1027,7 +1027,9 @@ class MemoryManager:
         self._history = _History(session_id, kwargs["hermes_home"]) if self._agent_context == "primary" else None
         if self._history is not None:
             store = SessionMemory(self._history.read)
-            observers = [p for p in self._providers if type(p).bind_store is not MemoryProvider.bind_store]
+            observers: list[MemoryProvider] = [
+                p for p in self._providers if type(p).bind_store is not MemoryProvider.bind_store
+            ]
             self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

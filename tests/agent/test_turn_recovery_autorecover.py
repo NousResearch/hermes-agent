@@ -786,7 +786,7 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     assert not any("Network back" in s for s in late.statuses)
 
 
-def test_a_later_batch_gets_future_slots_in_the_same_release_window(monkeypatch):
+def test_a_later_arrival_continues_the_slot_count_of_its_release_window(monkeypatch):
     from agent import turn_recovery_autorecover as ar
     hop = ("api.example.test", 443)
     monkeypatch.setattr(ar, "_RELEASES", {})

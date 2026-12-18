@@ -389,20 +389,24 @@ _SCP_URL_RE = re.compile(r"^(?:[^@/\s]+@)?([^:/\s]+):(?!//)(.+)$")  # git@host:o
 def _normalize_repo(url: str) -> str:
     """Canonical ``host/path`` for a repo URL: scheme, user, ``www.``, ``.git`` and trailing slashes are
     spelling, not identity — the kill list must match ``git@github.com:Evil/Bad.git`` when it names
-    ``https://github.com/evil/bad``."""
-    from urllib.parse import urlsplit
+    ``https://github.com/evil/bad``. So are the spellings a git host resolves to the same repository:
+    a root-dot host, ``//`` and dot segments, percent-escapes, a query or a fragment."""
+    import posixpath
+    from urllib.parse import unquote, urlsplit
     text = url.strip()
     scp = _SCP_URL_RE.match(text)
     if scp:
-        host, path = scp.group(1), scp.group(2)
+        host, path = scp.group(1), re.split(r"[?#]", scp.group(2), maxsplit=1)[0]
     else:
         try:
             parts = urlsplit(text) if "://" in text else None
         except ValueError:  # a malformed URL (``https://[bad``) is compared as plain text
             parts = None
         host, path = (parts.hostname or "", parts.path) if parts else ("", text)
-    host = host.lower().removeprefix("www.")
-    path = path.strip("/").removesuffix(".git").rstrip("/").lower()
+    host = host.lower().rstrip(".").removeprefix("www.")
+    path = posixpath.normpath("/" + unquote(path)).strip("/").lower()
+    while path.endswith(".git"):
+        path = path.removesuffix(".git").rstrip("/")
     return f"{host}/{path}" if host else path
 
 
@@ -437,13 +441,14 @@ def cached_removed_entries() -> list[RemovedEntry]:
 def match_removed(
     candidate: str, entries: list[RemovedEntry]
 ) -> Optional[RemovedEntry]:
-    """One candidate against a pre-resolved kill list: exact name or normalized repo URL match."""
+    """One candidate against a pre-resolved kill list: name or normalized repo URL match. Names fold
+    case: ``Evil`` and ``evil`` are one plugin folder on a case-insensitive filesystem."""
     if not candidate:
         return None
     text = candidate.strip()
     text_repo = _normalize_repo(text)
     for entry in entries:
-        if text == entry.name or (
+        if text.casefold() == entry.name.casefold() or (
             entry.repo and text_repo == _normalize_repo(entry.repo)
         ):
             return entry

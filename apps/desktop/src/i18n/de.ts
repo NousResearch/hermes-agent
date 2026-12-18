@@ -2506,6 +2506,7 @@ export const deOverrides = {
       allowAccessTitle: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
       allowAccessHelp: 'Du bist bei Nous Portal angemeldet. Erlaube diesem Hermes einmal, deine Hermes-Cloud-Maschinen zu öffnen, dann erscheinen sie hier.',
       allowAccess: 'Zugriff auf deine Hermes-Cloud-Maschinen erlauben',
+      machinesNotListed: 'Deine Cloud-Maschinen konnten noch nicht aufgelistet werden.',
       newAgentTitle: 'Neue Cloud-Maschine',
       pitchTitle: 'Warum zu Hermes Cloud wechseln?',
       pitchPoints: [

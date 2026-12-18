@@ -36,4 +36,19 @@ describe('installLogin', () => {
 
     expect(await installLogin(bridge)).toEqual({ agents: [], kind: 'machines' })
   })
+
+  it('treats a listing still loading after the refresh as unresolved, not as no machines', async () => {
+    const loading = snapshot({ state: 'loading' })
+    const bridge = { refresh: async () => loading, snapshot: async () => loading } as unknown as CloudMachinesBridge
+
+    expect(await installLogin(bridge)).toEqual({ kind: 'error', message: '' })
+  })
+
+  it('treats a failed read of the listing as an error to retry, and only a 404 as no install login', async () => {
+    const failing = (message: string) =>
+      ({ snapshot: async () => Promise.reject(new Error(message)) }) as unknown as CloudMachinesBridge
+
+    expect(await installLogin(failing('502: gateway restarting'))).toEqual({ kind: 'error', message: '502: gateway restarting' })
+    expect(await installLogin(failing('404: not found'))).toEqual({ kind: 'none' })
+  })
 })

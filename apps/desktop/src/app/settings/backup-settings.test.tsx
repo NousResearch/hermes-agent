@@ -51,8 +51,14 @@ const mocks = vi.hoisted(() => ({
   machines: undefined as unknown,
   pending: false,
   signedIn: true,
+  ensureGatewayAgent: vi.fn(async () => undefined),
   transferAgents: vi.fn(),
   undoAgentsTransfer: vi.fn(async () => undefined)
+}))
+
+vi.mock('@/store/profile', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  ensureGatewayAgent: mocks.ensureGatewayAgent
 }))
 
 vi.mock('./cloud-machines-state', () => ({ cloudMachinesBridge: () => mocks.machines }))
@@ -271,6 +277,40 @@ describe('Transfer to Hermes Cloud', () => {
     expect(await screen.findByText('Nous Portal is unreachable')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
     expect(screen.queryByText('No cloud machines yet')).toBeNull()
+  })
+
+  it('leaves the error behind once Retry lists the machines', async () => {
+    const failed = {
+      accounts: [{ account: { id: 'acct' }, error: 'Nous Portal is unreachable', errorCode: 'portal_unreachable',
+                   listedAt: null, machines: [], state: 'error' }],
+      portalBaseUrl: '',
+      self: { machineId: null }
+    }
+    const listed = {
+      ...failed,
+      accounts: [{ ...failed.accounts[0], error: null, errorCode: null, listedAt: 1, state: 'ready',
+                   machines: [{ ...AGENT, accountId: 'acct', connectionId: 'cloud-conn', disconnected: false,
+                                health: 'HEALTHY', isSleeping: false, missing: false, self: false }] }]
+    }
+    let current: unknown = failed
+    mocks.machines = { refresh: async () => current, snapshot: async () => current }
+    renderPage()
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    current = listed
+    fireEvent.click(retry)
+
+    expect(await screen.findByRole('button', { name: /Agent One/ })).toBeTruthy()
+    expect(screen.queryByText('Nous Portal is unreachable')).toBeNull()
+  })
+
+  it('opens the one agent a copy added, not the machine\'s own default', async () => {
+    mocks.transferAgents.mockImplementationOnce(async () => ({ ...RESULT, created: ['beta'] }))
+    renderPage()
+    await openPick()
+    fireEvent.click(copyButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Open agent' }))
+
+    await waitFor(() => expect(mocks.ensureGatewayAgent).toHaveBeenCalledWith('cloud-conn', 'beta'))
   })
 
   it('refuses a cloud agent too old to receive agents side by side, never replacing it', async () => {

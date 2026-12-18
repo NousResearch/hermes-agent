@@ -1764,6 +1764,7 @@ export const zhHantSettings = {
       allowAccessTitle: '允許存取你的 Hermes Cloud 機器',
       allowAccessHelp: '你已登入 Nous Portal。允許此 Hermes 開啟你的 Hermes Cloud 機器一次，它們就會顯示在這裡。',
       allowAccess: '允許存取你的 Hermes Cloud 機器',
+      machinesNotListed: '暫時無法列出你的雲端機器。',
       newAgentTitle: '新的雲端機器',
       pitchTitle: '為什麼移到 Hermes Cloud？',
       pitchPoints: [

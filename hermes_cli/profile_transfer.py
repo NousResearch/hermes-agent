@@ -9,7 +9,8 @@ plus two files an export leaves out, added after the scrub:
 - ``state.db``, the profile's chats, taken with SQLite's online backup API (a raw copy of a live
   WAL database can be torn);
 - ``.env``, the profile's API keys, unscrubbed: the archive goes to the user's own cloud machine
-  over an authenticated channel, and is deleted here once sent.
+  over an authenticated channel, and is deleted here once sent. The names that machine provisions
+  itself (:func:`without_host_env`) are left out.
 
 Never: ``auth.json`` and other sign-in stores (a refresh token is single use, so a copy would break
 the sign-in here; the manifest names those providers so the user can sign in again there), logs,
@@ -51,6 +52,14 @@ class LocalProfile:
     @property
     def label(self) -> str:
         return self.display_name or self.name
+
+
+def without_host_env(text: str) -> str:
+    """*text* (a ``.env``) without the names the receiving machine provisions itself (the Nous
+    sign-in, Tool Gateway, Hermes' own switches: ``backup_keep_host.messaging.host_env_key``). The
+    pack leaves them out and the receiver drops them again, by this one rule."""
+    from hermes_cli.backup_keep_host.messaging import merge_env
+    return merge_env(text, "")  # an empty host side: every host-owned line is dropped
 
 
 def run_id_for(request_key: str) -> str:
@@ -157,8 +166,8 @@ def stage_profile(name: str, staged: Path) -> Path:
     env = profile_dir / ".env"
     if env.is_file():
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "wb") as out, env.open("rb") as src:
-            shutil.copyfileobj(src, out)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(without_host_env(env.read_text(encoding="utf-8-sig")))
     for db in _DBS:
         if (profile_dir / db).is_file():
             backup_database(profile_dir / db, staged / db)

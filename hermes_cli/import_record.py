@@ -201,10 +201,23 @@ def _begin(home: Path, keep_host: bool) -> bool:
                 return False
             entry = ImportEntry(None, pid, get_process_start_time(pid), keep_host)
             _write(home, [*read_record(home), entry])
+    except TimeoutError:
+        # The record is busy (a dashboard import holds its lock): never proceed beside it.
+        print("This agent's import record is busy (another import is starting); nothing was restored.",
+              file=sys.stderr)
+        return False
     except OSError as exc:
         _warn(exc)
-        return not action_id  # only direct CLI imports may proceed without a record
+        # Only a record store that is missing or cannot be locked here at all lets a direct CLI
+        # import go ahead without a record; any other failure refuses, as contention does.
+        return not action_id and _store_unavailable(exc)
     return True
+
+
+def _store_unavailable(exc: OSError) -> bool:
+    import errno
+    return exc.errno in {errno.ENOENT, errno.ENOTDIR, errno.EROFS, errno.ENOSYS, errno.ENOLCK,
+                         getattr(errno, "EOPNOTSUPP", errno.ENOTSUP), errno.ENOTSUP}
 
 
 def _update_own(change: dict[str, Any]) -> None:

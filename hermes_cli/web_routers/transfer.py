@@ -309,6 +309,9 @@ async def receive_transfer_profiles(request: Request, profile: Optional[str] = N
     action_id = import_ops._action_id("default", request_key)
     with import_record.record_lock(home):
         if request_key and import_record.find(home, action_id) is not None:
+            # A retry of a start whose reply was lost: its run already has its own copy; this
+            # upload is redundant and holds the agents' API keys, so it goes now.
+            path.unlink(missing_ok=True)
             return {"ok": True, "name": _PROFILES_KIND, "action_id": action_id, "replayed": True}
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Unknown upload")

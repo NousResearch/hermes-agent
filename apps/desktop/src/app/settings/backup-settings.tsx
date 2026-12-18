@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { PROFILES_ROUTE } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import type { DesktopCloudAgent, DesktopCloudOrg } from '@/global'
 import { useI18n } from '@/i18n'
@@ -156,7 +157,9 @@ interface DiscoveryToken {
 function useCloudAgents(
   selection: Selection | null,
   onSignedOut: () => void,
-  onError: (message: string, retry: () => void) => void,
+  /** A listing failed: show *message*; Retry lists *org*'s machines again (from the list view, so a
+   *  listing that then succeeds leaves the error behind). */
+  onError: (message: string, org?: string) => void,
   onConsent: () => void
 ) {
   const [agents, setAgents] = useState<DesktopCloudAgent[] | null>(null)
@@ -202,7 +205,7 @@ function useCloudAgents(
         if (typeof install === 'string') {
           // A listing that failed is not an empty account: say so, and Retry lists again.
           if (token.view === 'list') {
-            onError(install, () => void discover(orgId))
+            onError(install, orgId)
           }
           return
         }
@@ -241,7 +244,7 @@ function useCloudAgents(
         setOrg(nextOrg)
       } catch (error) {
         if (token === generation.current && token.view === 'list') {
-          onError(transferErrorMessage(error), () => void discover(orgId))
+          onError(transferErrorMessage(error), orgId)
         }
       } finally {
         token.pending = false
@@ -356,8 +359,13 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const [selection, setSelection] = useState<Selection>({ kind: 'agents' })
   const signedOut = useCallback(() => setSelection({ kind: 'signin' }), [])
   const failed = useCallback(
-    (message: string, retry: () => void) => setSelection({ kind: 'error', message, retry }),
-    []
+    (message: string, org?: string) =>
+      setSelection({
+        kind: 'error',
+        message: message || copy.machinesNotListed,
+        retry: () => setSelection({ kind: 'agents', org })
+      }),
+    [copy.machinesNotListed]
   )
   const consent = useCallback(() => setSelection({ kind: 'consent' }), [])
   const cloud = useCloudAgents(operation ? null : selection, signedOut, failed, consent)
@@ -500,8 +508,14 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
             },
             {
               label: copy.openAgent,
-              onClick: () =>
-                void ensureGatewayAgent(phase.target.connectionId, phase.target.profile).then(() => navigate('/')),
+              // One agent copied: open it. Several: the machine's agents, where they now sit together.
+              onClick: () => {
+                const [only, ...more] = phase.result.created
+                const single = only !== undefined && more.length === 0
+                void ensureGatewayAgent(phase.target.connectionId, single ? only : phase.target.profile).then(() =>
+                  navigate(single ? '/' : PROFILES_ROUTE)
+                )
+              },
               primary: true
             }
           ]}

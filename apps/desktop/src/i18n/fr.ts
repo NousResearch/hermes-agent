@@ -2509,6 +2509,7 @@ export const frOverrides = {
       allowAccessTitle: 'Autoriser l’accès à vos machines Hermes Cloud',
       allowAccessHelp: 'Vous êtes connecté à Nous Portal. Autorisez une fois ce Hermes à ouvrir vos machines Hermes Cloud, et elles apparaîtront ici.',
       allowAccess: 'Autoriser l’accès à vos machines Hermes Cloud',
+      machinesNotListed: 'Impossible de lister vos machines cloud pour le moment.',
       newAgentTitle: 'Nouvelle machine cloud',
       pitchTitle: 'Pourquoi passer à Hermes Cloud ?',
       pitchPoints: [

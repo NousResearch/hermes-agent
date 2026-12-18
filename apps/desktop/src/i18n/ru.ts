@@ -1568,6 +1568,7 @@ export const ruOverrides = {
       allowAccessTitle: 'Разрешить доступ к вашим машинам Hermes Cloud',
       allowAccessHelp: 'Вы уже вошли в Nous Portal. Один раз разрешите этому Hermes открывать ваши машины Hermes Cloud, и они появятся здесь.',
       allowAccess: 'Разрешить доступ к вашим машинам Hermes Cloud',
+      machinesNotListed: 'Пока не удалось получить список ваших облачных машин.',
       newAgentTitle: 'Новая облачная машина',
       pitchTitle: 'Зачем переходить в Hermes Cloud?',
       pitchPoints: [

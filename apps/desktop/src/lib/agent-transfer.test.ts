@@ -347,12 +347,22 @@ it('keeps the request key of a start whose replies were all lost: Undo knows the
     await vi.runAllTimersAsync()
     expect(current().status.kind).toBe('failed')
     expect(current().points.get(agent.id)?.pendingKey).toBe(keys[0]) // Undo resolves it: runIdFor
+    const sentBefore = backend.calls.length
     // The cloud machine's own id for key 'k': sha256("default\0k")[:32] (import_ops._action_id).
     expect(await runIdFor('k')).toBe('f1482505dc5d8e7e4141f1de1170bce2')
     lost = false
     retryTransfer(current())
-    await vi.runAllTimersAsync()
+    // The run id is a real SHA-256 (off the timer queue): let it land, then the polls run.
+    await vi.waitFor(async () => {
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('done')
+    })
     expect(new Set(keys)).toEqual(new Set([keys[0]]))
+    // The machine has that run: Retry follows it to its end, never packing or uploading again.
+    const retried = backend.calls.slice(sentBefore).map(({ req }) => req.path.split('?')[0])
+    expect(retried).not.toContain('/api/ops/transfer/pack')
+    expect(retried).not.toContain('/api/ops/transfer/chunk')
+    expect(current().status.kind).toBe('done')
   } finally {
     vi.unstubAllGlobals()
     vi.useRealTimers()

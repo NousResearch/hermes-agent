@@ -197,6 +197,9 @@ _PACK_PREFIX = "transfer-profiles-"
 _PROFILES_KIND = "profiles"
 # What each in-process profile import printed, by action id (the record holds its outcome).
 _PROFILE_LINES: dict[str, list[str]] = {}
+# The upload each run reads, by action id: a replayed start never deletes it. (After a restart the
+# run's worker is gone and its upload with it, so this process's memory is enough.)
+_RUN_UPLOADS: dict[str, str] = {}
 
 
 def _machine_home() -> Path:
@@ -309,15 +312,18 @@ async def receive_transfer_profiles(request: Request, profile: Optional[str] = N
     action_id = import_ops._action_id("default", request_key)
     with import_record.record_lock(home):
         if request_key and import_record.find(home, action_id) is not None:
-            # A retry of a start whose reply was lost: its run already has its own copy; this
-            # upload is redundant and holds the agents' API keys, so it goes now.
-            path.unlink(missing_ok=True)
+            # A retry of a start whose reply was lost: its run already has its own copy. A NEW upload
+            # sent with the retry is redundant (and holds the agents' API keys), so it goes now; the
+            # run's own upload (the same id resent) is never touched.
+            if _RUN_UPLOADS.get(action_id) != path.name:
+                path.unlink(missing_ok=True)
             return {"ok": True, "name": _PROFILES_KIND, "action_id": action_id, "replayed": True}
         if not path.is_file():
             raise HTTPException(status_code=404, detail="Unknown upload")
         if not isinstance(size, int) or path.stat().st_size != size:
             raise HTTPException(status_code=409, detail=f"The upload holds {path.stat().st_size} bytes, not {size}")
         import_ops._refuse_while_running(home)
+        _RUN_UPLOADS[action_id] = path.name  # before the run is on record: a replay must see it
         import_record.register_in_process(home, action_id, _PROFILES_KIND)
     thread = threading.Thread(target=contextvars.copy_context().run, args=(_run_receive, home, action_id, path, wanted),
                               name=f"transfer-profiles-{action_id[:8]}", daemon=True)

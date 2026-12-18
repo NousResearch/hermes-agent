@@ -62,6 +62,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
+    from .adapter_slash import command_prefix, native_slash_pattern, rewrite_bang_command
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
@@ -84,6 +85,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
+    from adapter_slash import command_prefix, native_slash_pattern, rewrite_bang_command  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
@@ -94,10 +96,6 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
-try:
-    from .adapter_slash import _rewrite_known_bang_command
-except ImportError:  # pragma: no cover - plugin loaded outside package context
-    from adapter_slash import _rewrite_known_bang_command  # type: ignore
 
 
 logger = logging.getLogger(__name__)
@@ -415,6 +413,14 @@ def _slack_mention_detection_text(event: dict) -> str:
     blocks = event.get("blocks")
     extra = [m for m in _collect_slack_block_mentions(blocks) if m not in flat] if blocks else []
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
+
+
+def _rewrite_known_bang_command(text: str, prefix: str = "") -> str:
+    if not text.startswith("!"):
+        return text
+    from hermes_cli.commands import is_command_on_input
+
+    return rewrite_bang_command(text, prefix, is_command_on_input)
 
 
 def _slack_permalink_path(channel_id: str | None, message_ts: str | None) -> str:
@@ -996,9 +1002,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     splits_long_messages = True  # send() chunks via truncate_message(MAX_MESSAGE_LENGTH)
     # Slack rejects slash commands inside threads; "!" is rewritten to "/" for known commands.
     typed_command_prefix = "!"
-    # Class-level default for the optional slash-command namespace prefix (resolved per instance
-    # in __init__). Kept here so the receive paths that read it stay safe on adapters built
-    # without __init__ — object.__new__ partial instances are the standard fixture shape.
     _command_prefix: str = ""
     # ``reply_in_thread: false`` gives both a flat outbound reply and a whole-channel
     # session bucket, so a flat continuable cron continues on a plain reply.
@@ -1118,12 +1121,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self._socket_watchdog_task: Optional[asyncio.Task] = None
         self._socket_reconnect_lock = asyncio.Lock()
         self._socket_handler_started_monotonic: Optional[float] = None
-        # Optional slash-command namespace prefix (e.g. "myorg-") so multiple gateway apps can
-        # share one Slack workspace without their global, non-namespaced slash commands colliding.
-        # Resolved once from platforms.slack.extra.command_prefix; "" (the default) leaves every
-        # name unchanged. Baked into the routing regex, stripped again in _handle_slash_command.
-        from hermes_cli.commands_platforms import slack_command_prefix
-        self._command_prefix = slack_command_prefix(self.config.extra)
+        self._command_prefix = command_prefix(self.config.extra)
+        self.typed_command_prefix = f"!{self._command_prefix}"
 
     async def _close_workspace_clients(self) -> None:
         """Close any Slack SDK clients that may own aiohttp sessions."""
@@ -1607,22 +1606,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "`hermes slack manifest`)",
                 (event or {}).get("type", (body or {}).get("event", {}).get("type", "unknown")))
 
-        # Every COMMAND_REGISTRY command is a native slash via one regex matcher. Commands must
-        # ALSO be declared in the app manifest (`hermes slack manifest`): Socket Mode won't
-        # deliver undeclared commands at all.
+        # Socket Mode delivers only commands also declared in the app manifest.
         from hermes_cli.commands_platforms import slack_native_slashes
-        # The optional namespace prefix (e.g. "myorg-") is baked into the matcher so /myorg-model
-        # reaches this handler; _handle_slash_command strips it again before dispatch. An empty
-        # prefix matches the bare command names unchanged.
-        _prefix = re.escape(self._command_prefix)
-        _slash_names = [name for name, _d, _h in slack_native_slashes(self._command_prefix)]
-        if _slash_names:
-            _slash_pattern = re.compile(
-                r"^/" + _prefix + r"(?:" + "|".join(re.escape(n) for n in _slash_names) + r")$")
-        else:  # pragma: no cover - registry always non-empty
-            _slash_pattern = re.compile(r"^/" + _prefix + r"hermes$")
 
-        self._app.command(_slash_pattern)(self._handle_hermes_command)
+        names = (name for name, _, _ in slack_native_slashes(self._command_prefix))
+        pattern = native_slash_pattern(self._command_prefix, names)
+        self._app.command(pattern)(self._handle_hermes_command)
 
         # Approval buttons, slash-confirm buttons (approval/slash_confirm.py), feedback.
         for _action_id in self._APPROVAL_CHOICES:
@@ -4657,9 +4646,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return
         event, dedup_team_id, channel_id = accepted
         original_text = event.get("text", "")
-        # Slack rejects slash commands inside threads, so a leading ``!`` is rewritten to ``/``
-        # — only for known gateway commands, so "!nice work" passes through. The namespace
-        # prefix rides along: with one configured only ``!myorg-stop`` rewrites, never ``!stop``.
+        # Slack rejects slash commands inside threads; only rewrite known commands for this bot.
         command_probe_text = _rewrite_known_bang_command(original_text.lstrip(), self._command_prefix)
         if command_probe_text != original_text.lstrip():
             original_text = command_probe_text
@@ -4776,7 +4763,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.
         context_channel_id = agent_context.get("context_channel_id", "")
-        if context_channel_id and context_channel_id != channel_id and not is_command_text:
+        # Confirmation replies are plain text, but the gateway must see the exact choice.
+        prefix = self.typed_command_prefix
+        if (
+            context_channel_id
+            and context_channel_id != channel_id
+            and not is_command_text
+            and msg_event.text.strip().lower() not in (f"{prefix}always", f"{prefix}cancel")
+        ):
             msg_event.text = (
                 f"[Slack app context: user is viewing channel {context_channel_id}]\n\n"
                 f"{msg_event.text}")

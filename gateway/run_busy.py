@@ -1856,7 +1856,7 @@ class GatewayBusySessionMixin:
                 choice, command, execute, session_key
             )
 
-        _p = self._typed_command_prefix_for(event.source.platform)
+        _p = self._typed_command_prefix_for(event.source)
         prompt_message = t("gateway.confirm.destructive_prompt", command=command, detail=detail, prefix=_p)
         return await self._request_slash_confirm(
             event=event, command=command, title=title, message=prompt_message, handler=_on_confirm

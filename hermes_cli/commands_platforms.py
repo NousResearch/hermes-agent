@@ -494,17 +494,12 @@ def _slack_command_prefix_from_config() -> str | None:
     return None
 
 
-def slack_command_prefix(extra: dict | None = None) -> str:
+def slack_command_prefix() -> str:
     """Resolve the Slack slash-command namespace prefix; ``""`` (unprefixed) is the default.
 
-    Read from ``platforms.slack.extra.command_prefix`` — passed in as *extra* by the adapter (which
-    already loaded config; never touch disk then), or from config.yaml when generating the manifest.
-    The prefix is prepended to every generated slash name and stripped again on the receive side, so
-    the two always agree; that is what lets two gateway apps share one Slack workspace despite Slack
-    slash commands being workspace-global and un-namespaced.
-
-    Pure: no side effects beyond the warning, so a future shared projection builder can reuse it."""
-    raw = extra.get("command_prefix") if extra is not None else _slack_command_prefix_from_config()
+    The Slack plugin normalizes its own platform settings independently; the manifest and
+    adapter must agree on the namespace even when the configured prefix needs sanitizing."""
+    raw = _slack_command_prefix_from_config()
     if not raw:
         return ""
     prefix = _sanitize_slack_prefix(str(raw))

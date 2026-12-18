@@ -57,6 +57,36 @@ class TestSlackCommandPrefix:
         a.handle_message = AsyncMock()
         return a
 
+    @pytest.mark.parametrize(
+        "extra, expected_prefix", [({}, "!"), ({"command_prefix": "/MyOrg-"}, "!myorg-")]
+    )
+    @pytest.mark.parametrize("command", ["autoprune on", "approve"])
+    def test_typed_command_hint_round_trip(self, extra, expected_prefix, command):
+        from plugins.platforms.slack.adapter import _rewrite_known_bang_command
+
+        adapter = self._make(extra)
+        assert adapter.typed_command_prefix == expected_prefix
+        hint = f"{adapter.typed_command_prefix}{command}"
+        assert _rewrite_known_bang_command(hint, adapter._command_prefix) == f"/{command}"
+
+    @pytest.mark.parametrize("raw", ["", "/MyOrg-", "__A b_", "@@@", "x" * 33])
+    def test_namespace_matches_manifest(self, raw, monkeypatch):
+        from hermes_cli.commands_platforms import slack_command_prefix
+
+        monkeypatch.setattr("hermes_cli.config.read_raw_config", lambda: _config_with_prefix(raw))
+        assert self._make({"command_prefix": raw})._command_prefix == slack_command_prefix()
+
+    @pytest.mark.parametrize("prefix", ["", "myorg-"])
+    def test_native_matcher_accepts_only_registered_namespace(self, prefix):
+        from plugins.platforms.slack.adapter_slash import native_slash_pattern
+
+        pattern = native_slash_pattern(prefix, ["hermes", "model"])
+        assert pattern.fullmatch(f"/{prefix}hermes")
+        assert pattern.fullmatch(f"/{prefix}model")
+        assert not pattern.fullmatch("/other-model")
+        if prefix:
+            assert not pattern.fullmatch("/model")
+
     @pytest.mark.asyncio
     async def test_prefixed_native_slash_is_stripped_and_routed(self):
         adapter = self._make({"command_prefix": "myorg-"})
@@ -203,11 +233,12 @@ class TestSlackCommandPrefix:
         assert "<subcommand>" not in message
         assert "shorter command_prefix" in message
 
-    def test_all_invalid_prefix_warns_and_disables_namespacing(self, caplog):
+    def test_all_invalid_prefix_warns_and_disables_namespacing(self, caplog, monkeypatch):
         from hermes_cli.commands_platforms import slack_command_prefix
 
+        monkeypatch.setattr("hermes_cli.config.read_raw_config", lambda: _config_with_prefix("@@@"))
         with caplog.at_level(logging.WARNING, logger="hermes_cli.commands"):
-            prefix = slack_command_prefix({"command_prefix": "@@@"})
+            prefix = slack_command_prefix()
 
         assert prefix == ""
         warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
@@ -233,6 +264,26 @@ class TestSlackCommandPrefix:
         msg_event = adapter.handle_message.call_args[0][0]
         assert msg_event.text.startswith("/model opus")
         assert msg_event.message_type == MessageType.COMMAND
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reply, keep_context", [
+        ("!myorg-always", False), ("!myorg-cancel", False),
+        ("!other-always", True), ("please !myorg-cancel", True),
+    ])
+    async def test_agent_view_preserves_exact_confirmation_replies(self, reply, keep_context):
+        adapter = self._make({"command_prefix": "myorg-"})
+        adapter._app.client.users_info.return_value = {"user": {"is_bot": False, "name": "tester"}}
+        await adapter._handle_slack_message({
+            "text": reply, "user": "U_USER", "channel": "D123", "channel_type": "im",
+            "ts": "1234567890.000001", "thread_ts": "1111111111.000001",
+            "app_context": {"entities": [{"type": "slack#/types/channel_id", "value": "C_ACTIVE"}]},
+        })
+        event = adapter.handle_message.await_args.args[0]
+        assert event.message_type != MessageType.COMMAND
+        if keep_context:
+            assert event.text.startswith("[Slack app context:")
+        else:
+            assert event.text == reply
 
     @pytest.mark.asyncio
     async def test_bang_unprefixed_stays_text_when_prefix_set(self):
@@ -306,6 +357,6 @@ class TestSlackCommandPrefix:
     ],
 )
 def test_bang_rewrite_contract(text, prefix, expected):
-    from plugins.platforms.slack.adapter_slash import _rewrite_known_bang_command
+    from plugins.platforms.slack.adapter import _rewrite_known_bang_command
 
     assert _rewrite_known_bang_command(text, prefix) == expected

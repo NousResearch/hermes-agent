@@ -126,6 +126,9 @@ def install_desktop_plugin(identifier: str, *, ref: Optional[str], catalog_name:
                 return _failure("This package ships no desktop plugin to install here.")
             package_name = _checked_name(found["agent_name"]) if found["agent"] else None
             folder = package_name or _checked_name(_desktop_folder_name(git_url, subdir))
+            # _resolve_source checked the URL; the name the package gives itself is known only now.
+            from hermes_cli.plugins_cmd_catalog import raise_if_removed
+            raise_if_removed(folder)
             source_dir = _desktop_tree(plugin_root)
             target = root / folder
             # A package's half keeps the marker Electron writes (the Plugins page pairs it to the agent

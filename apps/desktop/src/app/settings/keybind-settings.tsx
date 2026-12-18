@@ -37,6 +37,7 @@ import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
 import { ScreenshotSettings } from './screenshot-settings'
 import { SettingsCard, SettingsDisclosure, SettingsFooter, SettingsGroup, SettingsOverview } from './settings-card'
 import { SETTING_IDS, settingSearchTargets } from './settings-manifest'
+import { ComposerSendSettings } from './composer-send-settings'
 import { SettingsPageSearchEmpty, SettingsPageSearchField } from './settings-page-search'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -179,6 +180,12 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
         )}
 
         {isSearching && !searchState.pageHasMatches && <SettingsPageSearchEmpty query={query} />}
+
+        {/* Sending is a property of the keyboard: the controls sit with the keys
+            they change, on a page the Settings rail actually shows. */}
+        <SettingsDisclosure title={t.keybinds.composerSend.title}>
+          <ComposerSendSettings />
+        </SettingsDisclosure>
 
         {/* The desktop gestures Figma does not draw (HUD, screenshot) fold under Advanced so the page
             is one destination; classic keeps them as their own subpages. A live query opens the card

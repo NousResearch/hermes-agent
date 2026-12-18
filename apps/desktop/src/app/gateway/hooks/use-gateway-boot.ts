@@ -14,6 +14,7 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
 import { routeSessionId } from '@/app/routes'
+import { notifyDesktopBootFailure } from '@/components/boot-failure-proxy-signin'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
@@ -84,7 +85,7 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import { notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { notify, RECOVERY_ACTIONS } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
 import {
   $activeGatewayProfile,
@@ -1091,7 +1092,7 @@ export function useGatewayBoot({
           // that cleanup did not preserve a recursively-started newer switch.
           setSessionsLoading(false)
 
-          notifyError(err, translateNow('boot.errors.desktopBootFailed'))
+          await notifyDesktopBootFailure(err)
         }
       } finally {
         // beginGatewaySwitch cleans up internally when setup throws before
@@ -1881,8 +1882,8 @@ export function useGatewayBoot({
 
           bootFailed = true
           failDesktopBoot(message, sshGatewayAttachErrorKind(err))
-          notifyError(err, translateNow('boot.errors.desktopBootFailed'))
           setSessionsLoading(false)
+          await notifyDesktopBootFailure(err)
         }
       }
     }

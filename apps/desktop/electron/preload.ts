@@ -300,6 +300,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   getBootProgress: () => ipcRenderer.invoke('hermes:boot-progress:get'),
   getConnectionConfig: profile => ipcRenderer.invoke('hermes:connection-config:get', profile),
+  // The window's ACTIVE route config (registry-scoped rows included), not the
+  // legacy v1 connection.json the profile getter reads.
+  getWindowConnectionConfig: () => ipcRenderer.invoke('hermes:connection-config:window'),
   transferSource: profile => ipcRenderer.invoke('hermes:transfer-source', profile),
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),

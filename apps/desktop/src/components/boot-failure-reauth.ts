@@ -1,4 +1,4 @@
-import type { DesktopAuthProvider, DesktopConnectionConfig } from '@/global'
+import type { DesktopAuthProvider, DesktopConnectionConfig, DesktopConnectionKind } from '@/global'
 import { deriveRemoteAuthProviderShape } from '@/lib/desktop-remote-auth'
 import { shellCopy } from '@/lib/shell-copy'
 
@@ -18,6 +18,12 @@ export interface RemoteReauth {
   providerLabel: string
   // Auth-proxy sign-in opens the proxy's login page directly; no provider probe applies.
   proxy?: boolean
+  // Registry connection identity carried into the proxy login/logout calls so
+  // the connection keeps its own cookie partition even when the URL matches
+  // more than one saved row.
+  connectionId?: null | string
+  label?: string
+  kind?: DesktopConnectionKind
 }
 
 interface SignInCopy {

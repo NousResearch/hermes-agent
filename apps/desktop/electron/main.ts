@@ -173,7 +173,6 @@ import {
   pathForRegistryBackendRequest,
   pathWithGlobalRemoteProfile,
   profileHasRemoteConnection,
-  profileLauncher,
   profileRemoteOverride,
   type ProfileRouteOptions,
   profileSshOverride,
@@ -190,6 +189,7 @@ import {
   tokenPreview
 } from './connection-config'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
+import { sanitizeConnectionConfig } from './connection-config-view'
 import { sanitizeConnectionProfiles } from './connection-profiles'
 import {
   adoptSshOwnerToken,
@@ -323,7 +323,6 @@ import {
   readFileDataUrlForIpc,
   resolvePersistedRemoteToken,
   resolveReadableFileForIpc,
-  resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
   resolveTimeoutMs,
   SAFE_STORAGE_ENCODING,
@@ -728,6 +727,7 @@ import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from 
 import { type WindowChromeKind } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 import { bindWindowChromeEvents } from './window-chrome-events'
+import { registryWindowConnectionConfig } from './window-connection-config'
 import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
@@ -8034,73 +8034,14 @@ async function remoteOauthConnectedFor(authMode, remoteUrl): Promise<boolean> {
   }
 }
 
-// Sanitize a connection config into the renderer-facing shape. With no
-// `profile` this describes the global/default connection (the existing
-// behavior); with a `profile` it describes that profile's per-profile remote
-// override (or an empty "local/inherit" view when the profile has none).
-async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null) {
-  const key = connectionScopeKey(profile)
-  const scoped = key ? config.profiles?.[key] || null : null
-  const block = key ? scoped || {} : config.remote || {}
-
-  const envOverride = key ? false : Boolean(process.env.HERMES_DESKTOP_REMOTE_URL)
-  const savedMode = key ? scoped?.mode : config.mode
-  const ssh = savedMode === 'ssh' ? normalizeSshConfig(block) : null
-
-  const savedSsh = savedMode === 'local' ? (key ? savedProfileSsh(config, key) : normalizeSshConfig(block)) : null
-
-  const remoteToken = decryptDesktopSecret(block.token)
-  const authMode = normAuthMode(block.authMode)
-  const remoteUrl = envOverride ? String(process.env.HERMES_DESKTOP_REMOTE_URL || '') : String(block.url || '')
-  const mode = envOverride ? 'remote' : savedMode === 'ssh' ? 'ssh' : modeIsRemoteLike(savedMode) ? savedMode : 'local'
-
-  // Whether the OS keyring (safeStorage) can encrypt the saved token. When
-  // false the renderer knows to offer the plain-text opt-in in Settings →
-  // Gateway. With keychain encryption opted out (the default) this reports
-  // true WITHOUT touching safeStorage — probing is itself a keychain touch
-  // that raises the macOS password dialog (see probeSecureTokenStorage).
-  const secureTokenStorage = probeSecureTokenStorage()
-
-  // Whether the renderer should warn that the saved token sits in plain text.
-  // resolveRemoteTokenPlainText keeps this silent while keychain encryption is
-  // opted out (the default) — plain text is the chosen mode there, not a
-  // degraded state — and fires only when the token is plain AND the machine
-  // cannot secure it (see probeSecureTokenStorage). The env override supplies
-  // its token from the environment, so it never reports as plain text here.
-  const remoteTokenPlainText = resolveRemoteTokenPlainText({ envOverride, secureTokenStorage, token: block.token })
-
-  const remoteOauthConnected = await remoteOauthConnectedFor(authMode, remoteUrl)
-
-  return {
-    mode,
-    // Echo the scope back so the UI knows which profile (if any) this reflects.
-    profile: key,
-    remoteAuthMode: authMode,
-    remoteOauthConnected,
-    remoteUrl,
-    // The persisted Hermes Cloud org (slug/id) for a cloud connection, or '' for
-    // remote/local. Lets Settings → Gateway reopen into the same org.
-    cloudOrg: mode === 'cloud' ? String(block.org || '') : '',
-    remoteTokenPreview: tokenPreview(remoteToken),
-    remoteTokenSet: Boolean(remoteToken),
-    // Whether the OS keyring can encrypt a token; drives the plain-text opt-in
-    // affordance in Settings → Gateway on keyring-less Linux.
-    secureTokenStorage,
-    // Whether the saved token is persisted in plain text while this machine
-    // cannot secure it (drives the warning banner in Settings → Gateway).
-    remoteTokenPlainText,
-    sshHost: (ssh || savedSsh)?.host || '',
-    sshUser: (ssh || savedSsh)?.user || '',
-    sshPort: (ssh || savedSsh)?.port || null,
-    sshKeyPath: (ssh || savedSsh)?.keyPath || '',
-    sshRemoteHermesPath: (ssh || savedSsh)?.remoteHermesPath || '',
-    sshRemoteProfile: (ssh || savedSsh)?.remoteProfile || '',
-    // The env override only forces the global/primary connection; a per-profile
-    // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
-    envOverride,
-    launcher: profileLauncher(config, key)
-  }
+const connectionConfigViewDeps = {
+  decryptSecret: decryptDesktopSecret,
+  probeSecureTokenStorage,
+  remoteOauthConnected: remoteOauthConnectedFor
 }
+
+const sanitizeDesktopConnectionConfig = (config = readDesktopConnectionConfig(), profile: null | string = null) =>
+  sanitizeConnectionConfig(config, profile, connectionConfigViewDeps)
 
 function existingTokenForCoerce(authMode, existingBlock, remoteUrl): unknown {
   if (authMode !== 'proxy') {
@@ -13548,6 +13489,18 @@ ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
 )
 // Bot-relay identity of THIS installation (scoped hash, never the raw id); see host.relayOwnerId.
 ipcMain.handle('hermes:relay-owner-id', () => sshOwnershipId(desktopInstallationId, '\0bot_relay'))
+ipcMain.handle('hermes:connection-config:window', async event => {
+  const route = windowConnectionRoutes.get(event.sender.id) ?? null
+  const registryConfig = route
+    ? await registryWindowConnectionConfig(route, readDesktopConnectionsRegistry(), {
+        decryptSecret: decryptDesktopSecret,
+        probeSecureTokenStorage,
+        remoteOauthConnected: remoteOauthConnectedFor
+      })
+    : null
+
+  return registryConfig ?? sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), route?.profile ?? null)
+})
 ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, connectionId) => {
   const fallbackProfileNames = Array.isArray(rawProfileNames)
     ? rawProfileNames

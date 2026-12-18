@@ -286,8 +286,71 @@ describe('BootFailureOverlay', () => {
       render(<BootFailureOverlay />)
       fireEvent.click(await screen.findByRole('button', { name: /sign out & sign in/i }))
 
-      await waitFor(() => expect(login).toHaveBeenCalledWith(gatewayUrl, { authMode: 'proxy' }))
-      expect(logout).toHaveBeenCalledExactlyOnceWith(gatewayUrl, { authMode: 'proxy' })
+      const options = { connectionId: null, kind: 'remote', authMode: 'proxy' }
+
+      await waitFor(() => expect(login).toHaveBeenCalledWith(gatewayUrl, options))
+      expect(logout).toHaveBeenCalledExactlyOnceWith(gatewayUrl, options)
+      expect(probeConnectionConfig).not.toHaveBeenCalled()
+    } finally {
+      restore()
+    }
+  })
+
+  it('detects a registry-scoped active proxy connection from the window route and signs in with its identity', async () => {
+    const gatewayUrl = 'https://ks-infra.example/hermes'
+    const logout = vi.fn().mockResolvedValue({ ok: true, connected: false })
+    const login = vi.fn().mockResolvedValue({ ok: true, connected: false })
+    const probeConnectionConfig = vi.fn()
+    const legacyLocal = {
+      envOverride: false,
+      mode: 'local',
+      profile: null,
+      remoteAuthMode: 'token',
+      remoteOauthConnected: false,
+      remoteTokenPreview: null,
+      remoteTokenSet: false,
+      remoteUrl: '',
+      cloudOrg: '',
+      sshHost: '',
+      sshUser: '',
+      sshPort: null,
+      sshKeyPath: '',
+      sshRemoteHermesPath: '',
+      sshRemoteProfile: ''
+    }
+
+    const windowProxy = {
+      ...legacyLocal,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteOauthConnected: true,
+      remoteUrl: gatewayUrl,
+      connectionId: 'ks-infra',
+      connectionLabel: 'ks-infra'
+    }
+
+    const restore = stubDesktop(legacyLocal, {
+      getWindowConnectionConfig: vi.fn().mockResolvedValue(windowProxy),
+      oauthLoginConnectionConfig: login,
+      oauthLogoutConnectionConfig: logout,
+      probeConnectionConfig
+    })
+    $desktopBoot.set({
+      ...$desktopBoot.get(),
+      error:
+        "Error invoking remote method 'hermes:connection': Error: Your remote gateway session has expired. Open Settings → Machines and click \"Sign in\" again.",
+      running: false,
+      visible: true
+    })
+
+    try {
+      render(<BootFailureOverlay />)
+      fireEvent.click(await screen.findByRole('button', { name: /sign out & sign in/i }))
+
+      const options = { connectionId: 'ks-infra', kind: 'remote', label: 'ks-infra', authMode: 'proxy' }
+
+      await waitFor(() => expect(login).toHaveBeenCalledWith(gatewayUrl, options))
+      expect(logout).toHaveBeenCalledExactlyOnceWith(gatewayUrl, options)
       expect(probeConnectionConfig).not.toHaveBeenCalled()
     } finally {
       restore()

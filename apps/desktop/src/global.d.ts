@@ -251,6 +251,9 @@ declare global {
       }
       getBootProgress: () => Promise<DesktopBootProgress>
       getConnectionConfig: (profile?: null | string) => Promise<DesktopConnectionConfig>
+      // This window's active connection config: a registry-scoped remote/cloud/
+      // ssh row when one owns the window route, else the legacy v1 config.
+      getWindowConnectionConfig?: () => Promise<DesktopConnectionConfig>
       // What a source without a saved connection resolves to now: 'local', its URL, or its SSH target.
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
@@ -1377,6 +1380,10 @@ export interface DesktopConnectionConfig {
   sshRemoteProfile: string
   // Per-profile scope only: the plugin that runs this profile's backend, or null.
   launcher?: null | { plugin: string }
+  // Registry-scoped active connection identity, when this config describes a
+  // registry row (v2 connections). Absent on the legacy v1 fallback.
+  connectionId?: null | string
+  connectionLabel?: string
 }
 
 export interface DesktopProfileBackendTarget {

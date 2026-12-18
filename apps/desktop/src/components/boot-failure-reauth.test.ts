@@ -117,6 +117,29 @@ describe('isRemoteReauthFailure', () => {
     ).toBe(false)
   })
 
+  it('treats a registry-scoped Auth proxy row with the generic expired-session message as reauth', () => {
+    const proxy = config({
+      connectionId: 'ks-infra',
+      connectionLabel: 'ks-infra',
+      remoteAuthMode: 'proxy',
+      remoteOauthConnected: true,
+      remoteUrl: 'https://ks-infra.example/hermes'
+    })
+
+    expect(
+      isRemoteReauthFailure(
+        proxy,
+        "Error invoking remote method 'hermes:connection': Error: Your remote gateway session has expired. Open Settings → Machines and click \"Sign in\" again."
+      )
+    ).toBe(true)
+    expect(
+      isRemoteReauthFailure(
+        { ...proxy, mode: 'cloud' },
+        'Your remote gateway session has expired. Open Settings → Machines and click "Sign in" again.'
+      )
+    ).toBe(true)
+  })
+
   it('keeps non-proxy OAuth errors that mention a proxy or unauthorized out of proxy reauth', () => {
     for (const error of [
       'Authentication required',

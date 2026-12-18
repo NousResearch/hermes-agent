@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -304,10 +304,14 @@ def record_response_usage(
     _cache_event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
-    cost_result = estimate_usage_cost(
-        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
-        base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
-    )
+    try:
+        cost_result = estimate_usage_cost(
+            _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
+            base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
+        )
+    except Exception:  # pricing is optional: a failed lookup books the call at unknown cost, never drops it
+        logger.warning("Cost estimation failed for %s; recording unknown cost", _agg_cost_model, exc_info=True)
+        cost_result = CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
     # token counts.

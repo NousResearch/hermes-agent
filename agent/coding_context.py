@@ -425,10 +425,20 @@ def coding_system_prompt_parts(
 
 
 def coding_compact_skill_categories(*, platform: Optional[str] = None, cwd: Optional[str | Path] = None, config: Optional[dict[str, Any]] = None) -> frozenset[str]:
-    """Skill categories the active posture demotes to names-only (empty outside ``focus``)."""
+    """Skill categories the active posture demotes to names-only.
+
+    Outside ``focus`` the posture compaction is empty, but
+    ``agent.compact_skill_categories`` from config still applies (regardless of
+    mode) so users can permanently compact low-value categories without
+    changing the coding posture.
+    """
+    extra = _agent_config_value(config, "compact_skill_categories", [])
     if _coding_mode(config) != "focus":  # checked every turn: skip the workspace probe when it cannot apply
-        return frozenset()
-    return resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()
+        return frozenset(str(x) for x in extra)
+    result = resolve_runtime_mode(platform=platform, cwd=cwd, config=config).compact_skill_categories()
+    if extra:
+        result = frozenset(result) | frozenset(str(x) for x in extra)
+    return result
 
 
 # ── git/workspace probe ─────────────────────────────────────────────────────

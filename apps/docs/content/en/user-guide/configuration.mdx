@@ -1390,6 +1390,18 @@ gateway in the middle of its drain. launchd caps its stop timeout at 60 s, so on
 is limited to what fits inside that.
 :::
 
+## Skill Index Compaction
+
+`agent.compact_skill_categories` (default: `[]`, merge with the coding posture) lists
+skill categories that render as names-only in the skills index, with descriptions
+omitted to reduce prompt tokens. The agent can still browse a category with
+`skills_list(category=...)` before deciding relevance.
+
+```yaml
+agent:
+  compact_skill_categories: ["media", "gaming"]
+```
+
 ## Session Stall Watchdog
 
 The gateway runs a notify-only stall watchdog (`agent.session_stall_timeout`, default `300` seconds, `0` = disabled). When a busy session has a **pending inbound follow-up** and the agent's shared activity clock has been idle for at least this long, the gateway logs a WARNING and sends the user a one-shot notification:

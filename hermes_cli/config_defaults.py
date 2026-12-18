@@ -275,6 +275,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # timeout_s <= 0 disables; poll_s = sampling interval. Invalid values (NaN, Inf,
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
         "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
+        # Categories of skills to always compact (names-only, descriptions omitted) in the
+        # skills index - reduces prompt tokens. Merges with the coding posture compaction.
+        # Safe: skill names stay visible; the agent can browse via skills_list(category=...).
+        "compact_skill_categories": [],
     },
     "terminal": {
         "backend": "local",

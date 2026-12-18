@@ -46,10 +46,16 @@ def _sequence(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
     return type(value) in (list, tuple)
 
 
+class UnrepresentableValue(ValueError):
+    """An optional edit cannot represent this native value on the hook wire."""
+
+
 def freeze(value: object, depth: int = 0) -> Json:
     """Validate and detach values before a hook observes them."""
     if depth > 64:
-        raise ValueError("hook payload exceeds nesting bound")
+        raise UnrepresentableValue("hook payload exceeds nesting bound")
+    if type(value) is float and not isfinite(value):
+        raise UnrepresentableValue("not finite JSON data")
     if _scalar(value):
         return value
     if isinstance(value, Mapping):

@@ -25,13 +25,14 @@ from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
 from .platform import DirectHandler, GraphHandler, Platform, PlatformHandler
-from .services import Services, SetupContext
+from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
-    from .providers import MemoryProvider, Provider, TranscriptionProvider, TTSProvider
+    from .providers import MemoryProvider, Provider, ProviderProfile, TranscriptionProvider, TTSProvider
 
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
+ModelFactory = Callable[[ModelServices], "ProviderProfile"]
 SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
@@ -68,6 +69,7 @@ class Plugin:
         self._surfaces: list[surface.Surface] = []
         self._extensions: dict[tuple[type, str], Extension] = {}
         self._providers: dict[tuple[type, str], Provider] = {}
+        self._models: list[ModelFactory] = []
         self._speech: list[SpeechFactory] = []
         self._memory: Callable[[], MemoryProvider] | None = None
 
@@ -96,6 +98,7 @@ class Plugin:
         self._platforms.update(group._platforms)
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
+        self._models.extend(group._models)
         self._speech.extend(group._speech)
         self._memory = self._memory or group._memory
         self._extensions.update(group._extensions)
@@ -115,6 +118,15 @@ class Plugin:
     @property
     def providers(self) -> tuple["Provider", ...]:
         return tuple(self._providers.values())
+
+    def model_provider(self, factory: ModelFactory) -> None:
+        """Build a model profile with package storage in a model-provider plugin."""
+        signature(factory).bind(None)
+        self._models.append(factory)
+
+    @property
+    def model_factories(self) -> tuple[ModelFactory, ...]:
+        return tuple(self._models)
 
     def speech(self, factory: SpeechFactory) -> None:
         """Build a TTSProvider or TranscriptionProvider with this activation's Services."""

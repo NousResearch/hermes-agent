@@ -75,3 +75,21 @@ def test_a_copy_committed_after_the_precheck_is_still_found_inside_the_writer(tm
     finally:
         other.close()
         db.close()
+
+
+def test_without_a_pooled_reader_the_precheck_never_reads_on_the_writer(tmp_path, monkeypatch):
+    """A plain read degrades to the writer connection under the writer mutex when no pooled reader is free;
+    the pre-check must not, or the whole-lineage read is back under the mutex (it is then left to the writer
+    transaction alone, as before)."""
+    path = tmp_path / "state.db"
+    _seed_lineage(path)
+    db = StoreHolder(path)
+    writer_reads = []
+    monkeypatch.setattr(db, "_checkout_read_conn", lambda: None)  # every pooled reader busy or unopenable
+    monkeypatch.setattr(db._read_budget, "note_writer_read", lambda: writer_reads.append(1))
+    try:
+        first = append_completion_note(db, "child", "adm-1", "job finished", "completion_note", {})
+        assert append_completion_note(db, "child", "adm-1", "replay", "completion_note", {}) == first
+        assert writer_reads == []
+    finally:
+        db.close()

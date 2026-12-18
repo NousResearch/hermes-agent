@@ -54,11 +54,15 @@ def _precheck_lineage(holder: StoreHolder, session_id: str, match_sql: str, para
 
     A miss reads every row of every lineage session, so it must not run under the writer mutex (#157132). The
     horizon is read first: ``messages.id`` is AUTOINCREMENT, so a row committed after it has a larger id and
-    the writer transaction only has to re-check those. A read-only handle cannot write anyway: no pre-check."""
+    the writer transaction only has to re-check those. Only a pooled reader is used: a plain read would fall back
+    to the writer connection under the writer mutex. Without one (rollback-journal store, read-only handle, every
+    reader busy past the pool wait) nothing is pre-read and the writer transaction checks the whole lineage."""
     if holder.read_only:
         return None, 0, frozenset()
     walked: list[str] = []
-    with holder._read_ctx() as conn:
+    with holder._read_ctx(pooled_only=True, pooled_wait=True) as conn:
+        if conn is None:
+            return None, 0, frozenset()
         horizon = conn.execute("SELECT coalesce(max(id), 0) FROM messages").fetchone()[0]
         row = _first_lineage_match(conn, session_id, match_sql, params, walked=walked)
     return (None if row is None else row[0]), horizon, frozenset(walked)

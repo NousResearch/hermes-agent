@@ -155,6 +155,7 @@ class TestQuarantinedHandleStopsTouchingTheFile:
             assert retired == [recorder]  # ...and no implicit one either: pinned, not closed
             assert db._conn is None
             assert db._connection_pinned is True
+            assert real_conn.execute("SELECT 1").fetchone()[0] == 1  # retired open, never closed
         finally:
             real_conn.close()
 

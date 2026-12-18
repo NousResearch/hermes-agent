@@ -130,6 +130,8 @@ class SessionCreateParams(ProfileParams):
     reasoning_effort: str | None = None
     fast: bool | None = None  # presence is the contract: omitted inherits, true pins priority, false pins normal
     service_tier: str | None = None
+    # A configured route (``model_aliases`` name) every subagent of this new chat runs on; refused when missing.
+    worker: str | None = None
     close_on_disconnect: bool = False
     hidden: bool = False
     room_plumbing: bool = False

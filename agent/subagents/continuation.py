@@ -8,12 +8,16 @@ appends, like ``--resume``), and runs as a new one-task call through the normal 
 the stale monitor and restart recovery are the spawn path's. After a restart or crash the registry is empty and the
 durable record (``resumable``) is the source: the route is re-resolved from the task's own routing
 request and must land on the same endpoint. Either way the child resumes in the cwd and worktree it stopped in.
-A continue is a normal dispatch: closed-chat refusal, capacity, depth and the spawn pause all apply."""
+A continue is a normal dispatch: closed-chat refusal, capacity, depth and the spawn pause all apply. A peer wake
+(``peer_wake``) has no turn to join a result into, so it is admitted only as detached work (refused, never run inline)
+and an owner stop recorded on its claim before admission refuses it (``_detached_admission``)."""
 
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -118,12 +122,13 @@ def _durable_spec(sid: str, record: dict[str, Any], parent_agent: Any) -> tuple[
     return {**record, "route": routes[0], "endpoint": tuple(record.get("endpoint") or ()) or None}, None
 
 
-def _claim(sid: str, parent_agent: Any, auto: bool = False,
+def _claim(sid: str, parent_agent: Any, auto: bool = False, only: Optional[str] = None,
            ) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]], Optional[str]]:
     """``(spec, durable_record, error)``: the in-process record while it is retained, else the durable one. The
     durable claim is the single gate for both: a refusal there refuses the continue even when this caller holds the
     in-process spec (a second continue that fell through to the row, or one from another process, owns it). *auto*:
-    the scheduler already claimed the row (``auto_resume._claim``); this takes that claim over."""
+    the scheduler already claimed the row (``auto_resume._claim``); this takes that claim over. *only* (a peer
+    wake): the durable row must exist and be claimed from exactly that state (``resumable.claim``)."""
     from agent.subagents.resumable import claim as claim_durable
     spec, err = _claim_resume(sid, parent_agent)
     if spec is None and err != _NOT_FOUND.format(sid=sid):
@@ -134,7 +139,10 @@ def _claim(sid: str, parent_agent: Any, auto: bool = False,
         record = take_claim(_db_path_for(parent_agent), sid)
         durable_err = None if record is not None else CANCELLED
     else:
-        record, durable_err = claim_durable(parent_agent, sid)
+        # The owner's own continue keeps its two-argument claim; only a peer wake narrows the accepted state.
+        record, durable_err = claim_durable(parent_agent, sid, only=only) if only else claim_durable(parent_agent, sid)
+        if only is not None and record is None and durable_err is None:  # no durable row: nothing proves `only`
+            durable_err = _NOT_FOUND.format(sid=sid)
     if durable_err:  # the durable row is the one gate: another continue holds it (here or in another process)
         if spec is not None:
             _release_resume(sid, spec)
@@ -149,6 +157,58 @@ def _claim(sid: str, parent_agent: Any, auto: bool = False,
     return (spec, record, None) if spec else (None, None, err)
 
 
+def _peer_cancel(parent_agent: Any, sid: str) -> Optional[dict[str, Any]]:
+    """A peer wake's claim as the ledger holds it now: None while it is still this process's, uncancelled ``claimed``
+    (or ``running``) row; else ``{state, note}``: the owner's stop or close recorded on it since the claim
+    (``$.auto_cancel``), or the row moved. Read once before admission and once after it."""
+    from agent.subagents.resumable import _db_path_for, _write
+    row = _write(_db_path_for(parent_agent), lambda ledger: ledger.get_subagent(subagent_id=sid))
+    if row is None or row.state.value not in ("claimed", "running") or row.owner_pid != os.getpid():
+        return {"state": None, "note": "its record moved before the wake started"}
+    cancel = row.document.get("auto_cancel")
+    return dict(cancel) if isinstance(cancel, dict) and cancel.get("state") else None
+
+
+def _release_peer(parent_agent: Any, sid: str, record: dict[str, Any]) -> None:
+    """Hand a peer wake's unstarted claim back: to the state an owner stop or close recorded on it (so the target
+    stays closed to peers), else to the state it was claimed from. Only this process's claim moves."""
+    from agent.subagents.resumable import _db_path_for, _hand_back, _write
+
+    def do(ledger):
+        # The ledger applies any racing stop in the same transaction as the release.
+        _hand_back(ledger, sid, record["state"], promised=False, owner_pid=os.getpid())
+    _write(_db_path_for(parent_agent), do)
+
+
+def _parsed(result: Any) -> dict[str, Any]:
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _error_of(result: Any) -> str:
+    return str(_parsed(result).get("error") or result)[:500]
+
+
+def _detached_admission(batch: Any, parent_agent: Any, sid: str, child: Any) -> tuple[Optional[str], Optional[str]]:
+    """Admit a peer wake as detached background work only: the async pool's capacity and closed-session fence
+    refuse it (never an inline run on the drain thread). A stop recorded on the claim before admission refuses it;
+    one recorded in the window between that check and the run's start record stops the admitted child."""
+    from agent.subagents.batch import _refuse_detached_only, _run_batch
+    if cancelled := _peer_cancel(parent_agent, sid):
+        return None, _error_of(_refuse_detached_only(batch, f"stopped before it started: {cancelled['note']}"))
+    result = _run_batch(batch, True)
+    if _parsed(result).get("status") != "dispatched":
+        return None, _error_of(result)  # refused (and its child released) by the detached-only admission
+    if (late := _peer_cancel(parent_agent, sid)) and late.get("state"):
+        from agent.subagents.child_run import _signal_child_stop
+        child._delegate_stop_requested = True  # the owner's stop, as it would have reached the live child
+        _signal_child_stop(child, "Stopped by its owner before the peer wake started")
+    return result, None
+
+
 def _segment_tip(db: Any, sid: str, session_id: str) -> str:
     """The newest segment of the child's conversation: with ``compression.in_place: false`` a rotation after the
     record was written moved the child on from *session_id* (``get_compression_tip`` skips delegate children)."""
@@ -160,7 +220,7 @@ def _segment_tip(db: Any, sid: str, session_id: str) -> str:
 
 def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
-    record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
+    record: Optional[dict[str, Any]] = None, run_origin: str = "continue", peer_hops: int = 0, peer: bool = False,
 ) -> tuple[Optional[str], Optional[str]]:
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
     it was refused before anything ran."""
@@ -171,7 +231,7 @@ def _start(
     from agent.subagents.live_log import create_live_transcripts
 
     route = spec["route"]
-    if run_origin == "auto":  # the scheduler has no turn to join a result into: it only ever detaches
+    if run_origin == "auto" or peer:  # no turn to join a result into (scheduler, peer drain): it only ever detaches
         from agent.subagents.batch import _resolve_async_wake_sid
         origin = _capture_origin()
         if _resolve_async_wake_sid(origin[0], origin[4]) is None:
@@ -207,6 +267,7 @@ def _start(
             children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
+        children[0][2]._peer_wake_hops = peer_hops  # a peer-woken run's chain position (peer_wake.max_hops)
         from agent.subagents.resumable import hold_claim, last_workspace
         children[0][2]._delegate_continue_workspace = last_workspace(parent_agent, sid)
         if record is not None:  # a run that fails before it records itself hands the claim back
@@ -223,17 +284,21 @@ def _start(
     batch = _Batch(
         task_list, [(0, task_list[0], children[0][2])], parent_agent, route.creds, None, "leaf",
         _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
-        detached_only=run_origin == "auto",
+        detached_only=run_origin == "auto" or peer,
     )
+    if peer:
+        return _detached_admission(batch, parent_agent, sid, children[0][2])
     return _run_batch(batch, background), None
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,
-                      auto: bool = False) -> str:
+                      auto: bool = False, peer_hops: int = 0, only: Optional[str] = None) -> str:
     """delegate_task(action='continue'): validate ownership and finished state, then run ``message`` as the
     child's next turn. Returns the usual dispatch handle (new delegation_id, same subagent_id) or, where the
     session joins children inline, the joined result. ``auto``: the ``delegation.auto_resume`` scheduler's
-    continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent."""
+    continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent. ``peer_hops``: a peer
+    wake (``peer_wake``) run as this owner; the continued child carries it so its own peer asks stay capped.
+    ``only``: the durable state the claim must take the row from (a peer wake passes ``completed``)."""
     sid, text = (subagent_id or "").strip(), (message or "").strip()
     if not sid or not text:
         return tool_error("action='continue' requires subagent_id (a finished child of yours) and a non-empty "
@@ -241,17 +306,20 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
     refusal = _refusal(parent_agent)
     if refusal:
         return tool_error(refusal)
-    spec, record, err = _claim(sid, parent_agent, auto)
+    spec, record, err = _claim(sid, parent_agent, auto, only)
     if spec is None:
         return tool_error(err or _NOT_FOUND.format(sid=sid))
     try:
-        result, err = _start(sid, text, spec, parent_agent, background, record, "auto" if auto else "continue")
+        result, err = _start(sid, text, spec, parent_agent, background, record, "auto" if auto else "continue",
+                             peer_hops, peer=only is not None)
     except Exception as exc:
         logger.warning("delegate_task continue of %s failed before dispatch", sid, exc_info=True)
         result, err = None, f"Could not continue subagent '{sid}': {exc}"
     if result is None:
         _release_resume(sid, spec)
-        if record is not None and not auto:
+        if record is not None and only is not None:
+            _release_peer(parent_agent, sid, record)
+        elif record is not None and not auto:
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
         return tool_error(err)

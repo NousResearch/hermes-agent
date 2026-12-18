@@ -596,6 +596,23 @@ With `delegation.auto_resume: true` the gateway continues stopped background chi
 - **Bounded:** at most 2 automatic attempts per child, counted before each attempt runs, so a child whose resume crashes the gateway every time stops after two boots; the record says why. A resume that hits the limit again goes back to waiting with its attempt counted. Resumes stay within the agent's own `delegation.max_concurrent_children` (counting that agent's running background units only), wait while delegation spawning is paused, run on the parent conversation's own model route (its `/model` choice, channel override or launch policy), and children waiting on the same reset are started one per provider endpoint per pass (15 s apart) rather than all at once.
 - **Cost:** a resumed child spends tokens with nobody watching, and so does the parent turn its result starts. Leave it off where unattended spend is not wanted.
 
+### Peer follow-ups between children (`approve_peer` / `ask_peer`)
+
+One child can ask a **finished** sibling a follow-up question, but only through their shared parent and only after the parent allows it. A peer never resumes its sibling directly.
+
+1. **The parent approves the edge.** `{"action": "approve_peer", "subagent_id": "<sibling to be asked>", "message": "<asker id>,<asker id>"}`. Both sides must be the parent's own children.
+2. **A child asks.** `{"action": "ask_peer", "subagent_id": "<sibling>", "message": "<question>"}`. If the sibling is running again, the question is steered into it (`status: steered`). Otherwise the question is queued (`status: queued`) with a `receipt_id`, and the result names how many questions it was coalesced with.
+3. **The parent runs one follow-up.** Questions that arrive within `delegation.peer_wake.coalesce_seconds` (default 2) go into a single follow-up turn on the sibling's own conversation. Each question is numbered and names its asker. The follow-up is an ordinary `action='continue'` run as the parent, so ownership, the closed-chat refusal, the spawn pause, depth, capacity and the durable claim all apply. The answer reaches the parent as a normal completion, not the asker.
+
+Bounds:
+
+- **Finished normally only.** Only a child whose durable record is `completed` and has not expired can be woken. A child that you or the parent stopped, or one that was dismissed, superseded or expired, stays closed: only its parent may continue it. This check is enforced by the durable claim itself, so it also holds when a stop or a parent continue lands between the ask and the follow-up.
+- **No chains.** A child woken by peers carries its hop count. It can ask further peers only while that count is below `delegation.peer_wake.max_hops` (default 1, so a woken child cannot wake anyone).
+- **Budget.** At most `delegation.peer_wake.max_wakes_per_target` (default 3) peer follow-ups per sibling per parent.
+- **Receipts.** When the queue drains, every asker that is still running is told the outcome with its `receipt_id`: `woken` (with the follow-up's `delegation_id`), `steered`, or `refused` (with the reason). The parent's `{"action": "list"}` shows the last 20 under `peer_wake_receipts`, so a queued question that was later refused is never dropped silently.
+
+Children can only call `delegate_task` when they are orchestrators (`role: "orchestrator"` with `delegation.max_spawn_depth` of 2 or more). Leaf children cannot ask peers. The tool lists both actions when nested delegation is enabled. Give the asking child the target's ID after approving the pair. A one-shot run joins children inside the call and does not offer live controls.
+
 ### From the TUI / gateway (session-facing)
 
 `steer_subagent(subagent_id, text)` in `agent/subagents/registry.py` is the redirection-side mirror of `interrupt_subagent()`: it queues text into a live child through the same mechanism as [`/steer`](../../reference/slash-commands.md) — the text is delivered as a user message after the child's current tool batch, the in-flight tool call is never cut, and the child sees it as an out-of-band user message. Programmatic hosts reach it through the session-scoped `subagent.steer` gateway RPC, which sits beside `subagent.interrupt`:

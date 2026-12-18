@@ -96,6 +96,13 @@ def _build_dynamic_schema_overrides() -> dict:
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
     tasks = overrides_params["properties"]["tasks"]
     tasks["maxItems"] = _get_max_concurrent_children()
+    if _get_max_spawn_depth() >= 2 and _get_orchestrator_enabled():
+        action = overrides_params["properties"]["action"]
+        action["enum"] = [*action["enum"], "approve_peer", "ask_peer"]
+        action["description"] += (
+            " For peer questions, subagent_id is the target. Parent: 'approve_peer' with comma-separated asker IDs"
+            " in message. Approved child: 'ask_peer' with the question in message. Check 'list' for receipts."
+        )
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:

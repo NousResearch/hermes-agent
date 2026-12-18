@@ -254,7 +254,7 @@ class SubagentLedger(Protocol):
         ...
 
     def hand_back_subagent(self, *, subagent_id: str, state: SubagentState, promised: Optional[bool] = None, owner_pid: Optional[int] = None) -> None:
-        """Return a ``claimed`` row (of ``owner_pid`` when given) no run started to ``state``, ``auto_claim`` and ``auto_cancel`` removed. A cancel recorded during the claim (``auto_cancel``) wins: no debt, and a hand-back to ``resumable`` takes the cancel's state and note instead (unpinned when that is ``stopped``). ``promised``, when given and not overridden, is stored as ``auto_promised``. ``updated_at`` does not move; another row is left alone."""
+        """Return a ``claimed`` row (of ``owner_pid`` when given) no run started to ``state``, ``auto_claim`` and ``auto_cancel`` removed. A cancel recorded during the claim (``auto_cancel``) wins: no debt, and a hand-back to ``resumable`` or ``completed`` takes the cancel's state and note instead (unpinned when that is ``stopped``). ``promised``, when given and not overridden, is stored as ``auto_promised``. ``updated_at`` does not move; another row is left alone."""
         ...
 
     # ── automatic resume ──

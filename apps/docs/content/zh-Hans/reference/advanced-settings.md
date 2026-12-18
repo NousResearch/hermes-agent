@@ -45,6 +45,9 @@ hermes config set cron.output_retention 100
 | `cron.session_db_timeout_seconds` | `10` | 每次运行后清理操作的超时秒数。0 取消限制。 |
 | `delegation.inherit_mcp_toolsets` | `true` | 集成缩小子智能体的工具范围时仍保留父智能体的 MCP 工具集。 |
 | `delegation.max_summary_chars` | `24000` | 返回摘要的固定字符上限。0 仅取消此上限，仍受父智能体上下文预算限制。 |
+| `delegation.peer_wake.coalesce_seconds` | `2.0` | 在此时间窗口内，发给同一已完成任务的子智能体的问题会合并为一轮追问。 |
+| `delegation.peer_wake.max_hops` | `1` | 允许连续唤醒的层数。设为 1 时，被同级唤醒的子智能体不能再唤醒其他子智能体。 |
+| `delegation.peer_wake.max_wakes_per_target` | `3` | 每个父智能体可对同一子智能体发起的追问次数上限。 |
 | `delegation.subagent_auto_approve` | `false` | 让非交互式工作线程自动批准命令。处理不可信任务时请保持关闭。 |
 | `kanban.notify_in_gateway` | `true` | 轮询并投递看板订阅，与任务分派相互独立。 |
 | `kanban.worker_log_backup_count` | `1` | 每个工作线程保留的旧日志份数。0 不保留旧副本。 |

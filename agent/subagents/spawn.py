@@ -37,6 +37,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.peer_wake import handle_peer_action
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -640,6 +641,8 @@ def delegate_task(
     if normalized_action == "continue":
         from agent.subagents.continuation import continue_subagent
         return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
+    if normalized_action in ("ask_peer", "approve_peer"):
+        return handle_peer_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action and normalized_action != "spawn":

@@ -395,7 +395,7 @@ class SubagentLedgerVerbs:
             record_json, params, unpin = "record_json", [], ""
             if got[0]:  # the parent cancelled it during the claim: no automatic resume, no report
                 hand_promised = False
-                if target == "resumable":
+                if target in ("resumable", "completed"):
                     target, record_json, params = got[0], "json_set(record_json, '$.auto_note', ?)", [got[1]]
                     unpin = ", pinned=0" if target == "stopped" else ""
             if hand_promised is not None:

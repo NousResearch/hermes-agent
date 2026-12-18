@@ -1319,8 +1319,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
-        # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
-        "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
+        "peer_wake": {"coalesce_seconds": 2.0, "max_hops": 1, "max_wakes_per_target": 3},
+        "max_spawn_depth": 1,  # 1 = flat (minimum), 2 = orchestrator→leaf; each level multiplies cost
         "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
         # Total subagents a finite one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited.
         # Each child re-pays a cold system prompt and re-explores the repo, and one-shot spawns are mostly

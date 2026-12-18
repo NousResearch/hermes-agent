@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.subagents.peer_wake import cancel_peer_wakes, peer_wake_receipts
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -281,6 +282,14 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     tips = {parent_sid, _resolve_session_lineage(parent_sid, parent_agent)}
     return any(_resolve_session_lineage(owner_sid, parent_agent) in tips for owner_sid in owners)
 
+def _directly_owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
+    """:func:`_owns_subagent_record` narrowed to the IMMEDIATE owner: the child's own parent ref is *parent_agent*,
+    or its ``owner_agent_session_id`` (never the retained ancestor owners) matches it. A grandchild never matches."""
+    ref = getattr(record.get("agent"), "_delegate_parent_ref", None)
+    if parent_agent is not None and callable(ref) and ref() is parent_agent:
+        return True
+    return _owns_subagent_record({"owner_agent_session_id": record.get("owner_agent_session_id")}, parent_agent)
+
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())
@@ -303,6 +312,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     live = {e["subagent_id"] for e in entries}
     entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
+    if receipts := peer_wake_receipts(parent_agent):  # drained peer asks: woken, steered or refused (and why)
+        payload["peer_wake_receipts"] = receipts
     if not entries:
         payload["note"] = (
             "No live subagents right now. Children that already finished "
@@ -325,7 +336,11 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         record = _active_subagents.get(sid)
     if record is None and action == "stop":
         from agent.subagents.auto_resume import dismiss
+        cancelled = cancel_peer_wakes(owner=parent_agent, target=sid)
         dismissed = dismiss(parent_agent, sid)
+        if cancelled and not dismissed:
+            return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
+                               "note": "The queued peer follow-up was stopped."})
         if dismissed == "dismissed":  # not running, waiting to resume: it never resumes, its pin is released
             return json.dumps({"action": "stop", "subagent_id": sid, "status": "dismissed",
                                "note": "It will not resume automatically; its worktree is no longer kept."})

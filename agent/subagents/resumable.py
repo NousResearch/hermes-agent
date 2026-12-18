@@ -609,9 +609,25 @@ def _reclaim_dead_owner(path: Any, sid: str, record: dict[str, Any]) -> Optional
 
 
 # ── continue ───────────────────────────────────────────────────────────────
-def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+def finished_state(parent_agent: Any, sid: str) -> Optional[str]:
+    """The durable state of *parent_agent*'s finished child *sid* after the TTL/cap limits apply, without claiming
+    it; None when the row is gone (expired, evicted, unknown) or not this parent's."""
+    from agent.subagents.registry import _owns_subagent_record
+    path = _db_path_for(parent_agent)
+    if path is None:
+        return None
+    record = _write(path, lambda ledger: _as_record(ledger.apply_subagent_limits(limits=_limits(), subagent_id=sid)))
+    if record is None or not _owns_subagent_record(
+            {"owner_agent_session_id": None, "ancestor_owner_session_ids": record.get("owners") or ()}, parent_agent):
+        return None
+    return str(record.get("state") or "") or None
+
+
+def claim(parent_agent: Any, sid: str, only: Optional[str] = None) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Take a finished child's durable record for ``continue`` (``(record, None)``, or ``(None, error)``). The
-    state flip to ``claimed`` is one guarded UPDATE, so two continues never run one conversation twice."""
+    state flip to ``claimed`` is one guarded UPDATE, so two continues never run one conversation twice. *only*
+    (a peer wake: ``completed``): the row must be in that state, and the guarded UPDATE expects it, so a stop or
+    owner continue that lands after any earlier read refuses here instead of being woken past."""
     from agent.subagents.registry import _owns_subagent_record
     path = _db_path_for(parent_agent)
     record = _write(path, lambda ledger: _as_record(ledger.apply_subagent_limits(limits=_limits(), subagent_id=sid)))
@@ -625,6 +641,8 @@ def claim(parent_agent: Any, sid: str) -> tuple[Optional[dict[str, Any]], Option
     if record.get("state") not in _FINISHED:
         return None, (f"Subagent '{sid}' is still running or being continued. Try again shortly; if this persists, "
                       "spawn a new task.") if record.get("state") in ("running", "claimed") else None
+    if only is not None and record.get("state") != only:
+        return None, f"Subagent '{sid}' is {record.get('state')}, not {only}; only its owner can continue it."
     owner = _owner_identity()  # boot recovery must not reclaim a continue this live process is starting
     from persistence.authority.subagents import SubagentState  # the parent took it over: no automatic report owed
     claimed = _write(path, lambda ledger: ledger.claim_subagent(

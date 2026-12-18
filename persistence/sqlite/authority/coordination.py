@@ -36,7 +36,7 @@ from .._backend import SQLiteStore, register_repository, translated
 from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
-from .subagents import KEEP_WAITING_UNITS_SQL, SubagentLedgerVerbs, recover_subagents
+from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository"]
 
@@ -486,10 +486,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             self._ledger_write(_do)
 
     def prune_delegation_ledger(self) -> None:
-        """Bound terminal history, preferring delivered records for deletion. A unit a waiting child reports on is
-        kept out of the retention and the terminal cap (``KEEP_WAITING_UNITS_SQL``), not the pending cap."""
+        """Bound terminal history, preferring delivered records for deletion. A unit a claimed child, or a resumable
+        or expired child owed a report, routes through is kept out of the retention and the terminal cap
+        (``KEEP_PROTECTED_ROUTES_SQL``), not the pending cap."""
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
-        keep = KEEP_WAITING_UNITS_SQL
+        keep = KEEP_PROTECTED_ROUTES_SQL
         def _do(conn):
             conn.execute(
                 "DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at < ?" + keep, (cutoff,))

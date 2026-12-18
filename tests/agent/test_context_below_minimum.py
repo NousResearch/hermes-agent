@@ -57,7 +57,7 @@ class TestExplicitOptIn:
     def test_bool_true_admits_explicit_window_and_warns(self, caplog):
         import logging
 
-        from agent.agent_init import _BELOW_FLOOR_WARNED
+        from agent.agent_init_ollama import _BELOW_FLOOR_WARNED
 
         _BELOW_FLOOR_WARNED.clear()  # module-level dedupe: don't let an earlier test swallow the warning
         caplog.set_level(logging.WARNING)

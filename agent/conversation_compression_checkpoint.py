@@ -174,3 +174,36 @@ def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
     except Exception:
         logger.debug("would_proactively_prune() failed; counting the withheld prune", exc_info=True)
         return True
+
+
+def _check_below_floor_aux_window(agent: Any, aux_model: str, aux_base_url: str, aux_context: int) -> None:
+    """Refuse an aux compression window below MINIMUM_CONTEXT_LENGTH, unless the opt-in covers it.
+
+    Exception (#53347): when model.allow_context_below_minimum opts the *main* model below the
+    floor, the aux model that inherits that same route shares the same window — refusing it would
+    make the opt-in unusable.  A separately configured aux model still has to meet the floor.
+    """
+    from agent.conversation_compression import _aux_inherits_main_route
+    from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
+
+    if not aux_context or aux_context >= MINIMUM_CONTEXT_LENGTH:
+        return
+    if bool(getattr(agent, "_allow_context_below_minimum", False)) and _aux_inherits_main_route(
+        agent, aux_model, aux_base_url
+    ):
+        logger.warning(
+            "Compression model %s shares a %s-token window, below the %s-token minimum; "
+            "continuing because model.allow_context_below_minimum is on (#53347).",
+            aux_model, f"{aux_context:,}", f"{MINIMUM_CONTEXT_LENGTH:,}",
+        )
+        return
+    raise ValueError(
+        f"Auxiliary compression model {aux_model} has a context "
+        f"window of {aux_context:,} tokens, which is below the "
+        f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
+        f"Agent.  Choose a compression model with at least "
+        f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
+        f"auxiliary.compression.model in config.yaml), or set "
+        f"auxiliary.compression.context_length to override the "
+        f"detected value if it is wrong."
+    )

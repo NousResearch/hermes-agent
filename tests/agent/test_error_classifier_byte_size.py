@@ -182,6 +182,8 @@ def test_explicit_token_cap_400_is_context_overflow(message):
 @pytest.mark.parametrize("status", [400, None])
 @pytest.mark.parametrize("message", [
     "Response payload too large",
+    "Response size exceeds the limit of 8000 bytes",
+    "Response body is larger than the maximum allowed size",
     "Response: body size exceeds 50331648 bytes",
     "Response content-length exceeds 50331648 bytes",
     "Response content-length exceeds the limit of 50331648 bytes",
@@ -195,6 +197,17 @@ def test_response_size_does_not_trigger_request_compression(message, status):
     assert classify_api_error(_APIError(token, status_code=status)).reason == FailoverReason.context_overflow
     mixed = message + "; request body too large"
     assert classify_api_error(_APIError(mixed, status_code=status)).reason == FailoverReason.payload_too_large
+
+
+@pytest.mark.parametrize("message", [
+    "MCP tool response payload too large",
+    "function response size exceeds the limit",
+    "function_response.response payload exceeds the limit of 1048576 bytes",
+    "The request/response size exceeds the limit",
+    "request and response size exceeds the limit",
+])
+def test_request_history_response_caps_still_compress(message):
+    assert classify_api_error(_APIError(message, status_code=400), num_messages=1).should_compress
 
 
 def test_max_tokens_maximum_size_400_stays_context_overflow():

@@ -216,9 +216,10 @@ _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request exceeds the maximum size",
 )
 
-# Mask response-size complaints, not separate request/token evidence in the same error.
+# Mask response caps, except tool/function history and shared request/response limits.
 _RESPONSE_SIZE = re.compile(
-    r"\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:body|payload|content[- ]length)\b"
+    r"(?<!tool )(?<!function )(?<!function_response\.)(?<!request/)(?<!request and )(?<!request or )"
+    r"\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:size|body|payload|content[- ]length)\b"
     r"(?:(?:\s+size)?(?:\s+is)?\s+(?:too (?:large|big)|exceeds?(?: the limit)?)\b)?")
 _BYTE_SIZE_SUBJECT = re.compile(
     # The overflow verb must follow "... size" directly, so a parameter named there ("request size
@@ -1621,7 +1622,8 @@ def _classify_400(c: _Ctx) -> Verdict:
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    if is_generic and (size_text == msg or not _BYTE_SIZE_OVERFLOW.search(msg)) and c.large_session(0.4, 80000, 80):
+    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
+    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR
 

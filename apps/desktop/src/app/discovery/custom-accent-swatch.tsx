@@ -4,6 +4,7 @@ import { HexColorPicker } from 'react-colorful'
 
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { $accentPreview, $visibleAccent, isCustomAccent, pickPortalAccent } from '@/store/portal-accent'
 
@@ -48,18 +49,19 @@ export function CustomAccentSwatch() {
 
   return (
     <Popover onOpenChange={onOpenChange} open={open}>
-      <PopoverTrigger asChild>
-        <button
-          aria-label={label}
-          aria-pressed={isCustomAccent(accent)}
-          className="discovery-theme-color"
-          data-accent="custom"
-          title={label}
-          type="button"
-        >
-          <span aria-hidden className="discovery-theme-swatch" />
-        </button>
-      </PopoverTrigger>
+      <Tip label={label}>
+        <PopoverTrigger asChild>
+          <button
+            aria-label={label}
+            aria-pressed={isCustomAccent(accent)}
+            className="discovery-theme-color"
+            data-accent="custom"
+            type="button"
+          >
+            <span aria-hidden className="discovery-theme-swatch" />
+          </button>
+        </PopoverTrigger>
+      </Tip>
       <PopoverContent
         aria-label={label}
         className="discovery-color-picker flex w-60 flex-col gap-3 p-3"

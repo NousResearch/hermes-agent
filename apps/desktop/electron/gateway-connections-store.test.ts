@@ -249,7 +249,8 @@ oauth._store_tokens('hand', '${url}', ${JSON.stringify({ ...tokenSet(name), logi
   assert.equal(result.remoteConfirmed, true)
   const expected = mode.startsWith('failed save') ? 'older' : mode === 'rotation' ? undefined : 'B'
   assert.equal(disk(), expected)
-  assert.equal(result.connected, Boolean(expected))
+  assert.equal(result.replaced, Boolean(expected))
+  assert.equal(result.connected, false)
   desktop.forgetMemory()
   assert.throws(id)
   desktop.store(url, { ...tokenSet('fresh'), loginId: 'native:fresh' })

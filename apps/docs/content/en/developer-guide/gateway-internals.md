@@ -93,10 +93,13 @@ row is refused with `stale_generation`. Desktop shows such a row in the queue pa
 discard closes it with a Hermes notice (like a failed turn), so it is never merged into the
 follower's model request.
 
-A messaging user (Telegram, Discord, ...) whose session is paused this way is told once per
-pause episode, through the adapter's ordinary reply path, that the conversation is paused and
-that `/reset` starts a fresh one; later messages onto the same pause are admitted silently and
-stay queued. Their delivery waiters are released with the pause reason instead of parking the
+A messaging user (Telegram, Discord, ...) whose session is paused this way is told, through
+the adapter's ordinary reply path, that the conversation is paused and how to get it moving
+again (`/discard` the lost turn, or `/reset` to start a fresh conversation). Because only the user can lift this pause, a later message is
+told again once 15 minutes have passed since the last notice; messages in between are admitted
+silently and stay queued. A transient pause (a restart drain, a head blocked behind running
+work) lifts on its own and is announced once per episode. The notice clock resets when the FIFO
+moves again. Their delivery waiters are released with the pause reason instead of parking the
 adapter loop. `/reset` rotates the route to a new session (the lost turn and its followers stay
 on the old one); the operator can alternatively resolve the unknown row from Desktop or the CLI.
 

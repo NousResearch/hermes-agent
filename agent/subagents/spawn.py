@@ -58,6 +58,7 @@ from agent.subagents.toolsets import (
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
 )
+from tools.desktop_ui import preview_lane_scope
 from tools.registry import tool_error
 
 _ROLES = frozenset({"leaf", "orchestrator"})
@@ -204,7 +205,6 @@ def _lane_bound(callback, lane: str):
     """``callback`` run as Browser lane ``lane`` (None stays None: no fallback to the parent's)."""
     if callback is None:
         return None
-    from tools.desktop_ui import preview_lane_scope
 
     def bound(*args, **kwargs):
         with preview_lane_scope(lane):

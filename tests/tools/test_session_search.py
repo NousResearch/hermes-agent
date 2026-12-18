@@ -25,6 +25,7 @@ from tools.session_search_tool import (
     _is_compacted_message,
     _resolve_to_parent,
     _session_link,
+    _shape_message,
     session_search,
 )
 
@@ -1889,3 +1890,155 @@ class TestOwnEchoRetryEdges:
         result = json.loads(session_search(query=query, db=db, persistence=persistence, current_session_id="s_cur"))
         assert [r["session_id"] for r in result["results"]] == ["s_past"], result
         assert "hidden_same_lineage" not in result, result
+
+# =========================================================================
+# display_metadata emit — read-path for per-message attribution
+# =========================================================================
+
+class TestDisplayMetadataEmit:
+    """`_shape_message` must surface stored per-message attribution.
+
+    The persist path (agent/turn_context.py) writes ``display_metadata`` onto
+    every user message when pre_llm_call metadata is available. Without the
+    emit below, session_search returns the words but not who/where — the
+    attribution blindness post-compaction. Complements PR #96081 (write path).
+    """
+
+    def _row(self, **kw):
+        """Attribute-style row mirroring the dataclass contract upstream's
+        _shape_message now expects (every field present, optional ones None)."""
+        base = {"id": 0, "role": "user", "content": "", "timestamp": "t",
+                "tool_name": None, "tool_calls": None, "tool_call_id": None,
+                "display_metadata": None}
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_emits_dict_metadata_when_present(self):
+        meta = {
+            "platform": "telegram",
+            "chat_id": "-1001234567890",
+            "chat_type": "group",
+            "user_id": "555000111",
+            "user_name": "synthetic_user",
+            "chat_name": "Synthetic Room",
+            "origin": "text",
+        }
+        row = self._row(id=1, content="hello", display_metadata=meta)
+        shaped = _shape_message(row)
+        assert shaped["display_metadata"] == meta
+        # Core shape unchanged
+        assert shaped["id"] == 1
+        assert shaped["role"] == "user"
+        assert shaped["content"] == "hello"
+
+    def test_omits_metadata_when_absent(self):
+        row = self._row(id=3, role="assistant", content="reply")
+        shaped = _shape_message(row)
+        assert "display_metadata" not in shaped
+
+    def test_search_round_trips_metadata_in_result(self, db, persistence):
+        seed_session(db, "s_meta", "telegram")
+        meta = {
+            "platform": "telegram",
+            "chat_id": "-100999888777",
+            "chat_type": "group",
+            "user_id": "777666555",
+            "user_name": "synthetic_user",
+            "chat_name": "Synthetic Room",
+            "origin": "text",
+        }
+        seed_messages(db, "s_meta", {
+            "role": "user", "content": "attributed needle", "display_metadata": meta,
+        })
+        result = json.loads(session_search(query="attributed", db=db, persistence=persistence, limit=1))
+        assert result["success"] is True
+        assert result["results"]
+        hit = result["results"][0]
+        # Discovery wraps messages in bookend/messages; find the attributed one.
+        found = False
+        for m in hit.get("messages", []):
+            if m.get("content") == "attributed needle":
+                assert m.get("display_metadata") == meta
+                found = True
+        assert found, "attributed message not present in discovery output"
+
+    def test_sealed_keys_never_emit(self):
+        """Sealed text in ``display_metadata`` must not leave ``_shape_message``.
+
+        ``withheld_prompt`` is what the user typed on a turn a ``pre_llm_call``
+        hook vetoed — the store keeps it in metadata precisely so model-facing
+        readers only ever see the placeholder row content (session_rules/turns.py).
+        ``typed_ask`` is the sibling sealed key. Recall output is model-facing, so
+        both drop while the attribution keys ride along untouched.
+        """
+        meta = {
+            "platform": "telegram",
+            "chat_id": "-1001234567890",
+            "chat_type": "group",
+            "user_id": "555000111",
+            "user_name": "synthetic_user",
+            "chat_name": "Synthetic Room",
+            "origin": "text",
+            "withheld_prompt": "synthetic vetoed ask body",
+            "typed_ask": "synthetic typed ask body",
+        }
+        row = self._row(id=2, content="[Message withheld]", display_metadata=meta)
+        shaped = _shape_message(row)
+        emitted = shaped["display_metadata"]
+        assert "withheld_prompt" not in emitted
+        assert "typed_ask" not in emitted
+        assert emitted["platform"] == "telegram"
+        assert emitted["chat_id"] == "-1001234567890"
+        assert emitted["chat_type"] == "group"
+        assert emitted["user_name"] == "synthetic_user"
+        assert emitted["chat_name"] == "Synthetic Room"
+        assert emitted["origin"] == "text"
+
+    def test_search_withholds_sealed_keys_and_redacts_the_rest(self, db, persistence):
+        """A stored row's sealed text never reaches search output, and the keys
+        that do emit get the same strict redaction as content/tool_calls."""
+        secret = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"  # split: push protection
+        withheld = "synthetic vetoed ask never to be surfaced"
+        typed_ask = "synthetic typed ask never to be surfaced"
+        seed_session(db, "s_sealed", "telegram")
+        meta = {
+            "platform": "telegram",
+            "chat_id": "-100999888777",
+            "chat_type": "group",
+            "user_id": "777666555",
+            "user_name": "synthetic_user",
+            "chat_name": "Synthetic Room",
+            "origin": "text",
+            "withheld_prompt": withheld,
+            "typed_ask": typed_ask,
+            "reply_to": f"deploy token {secret}",
+        }
+        seed_messages(db, "s_sealed", {
+            "role": "user",
+            "content": "sealedneedle [Message withheld: a pre_llm_call policy hook blocked it.]",
+            "display_metadata": meta,
+        })
+        raw = session_search(query="sealedneedle", db=db, persistence=persistence, limit=1)
+        result = json.loads(raw)
+        assert result["success"] is True
+        assert result["results"]
+        # Neither the vetoed text nor the typed ask may appear anywhere in output.
+        assert withheld not in raw
+        assert typed_ask not in raw
+        assert "withheld_prompt" not in raw
+        assert "typed_ask" not in raw
+        # The redaction-tripping value in a non-sealed key is scrubbed.
+        assert secret not in raw
+        hit = result["results"][0]
+        emitted = next(
+            m["display_metadata"] for m in hit.get("messages", [])
+            if (m.get("display_metadata") or {}).get("chat_id") == "-100999888777"
+        )
+        assert emitted["platform"] == "telegram"
+        assert emitted["chat_id"] == "-100999888777"
+        assert emitted["chat_type"] == "group"
+        assert emitted["user_id"] == "777666555"
+        assert emitted["user_name"] == "synthetic_user"
+        assert emitted["chat_name"] == "Synthetic Room"
+        assert emitted["origin"] == "text"
+        assert "reply_to" in emitted and secret not in emitted["reply_to"]

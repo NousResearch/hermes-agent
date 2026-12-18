@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
+from session_rules.turns import TYPED_ASK, WITHHELD_PROMPT
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
@@ -342,6 +343,25 @@ def _redact_derived_value(value: Any) -> Any:
     return value
 
 
+# ``display_metadata`` keys holding text the store sealed away from model-facing readers.
+# ``withheld_prompt`` is what the user typed on a turn a pre_llm_call hook vetoed: the row's
+# ``content`` is only the placeholder, and the typed text lives in metadata precisely so every
+# reader that hands transcript text to a model never sees it (session_rules/turns.py:341-344).
+# ``typed_ask`` is its sibling — the ask of a multimodal turn, kept beside an injected content
+# string (session_rules/turns.py:346-349). Recall output is model-facing: sealed keys never emit.
+_SEALED_DISPLAY_METADATA_KEYS = frozenset({WITHHELD_PROMPT, TYPED_ASK})
+
+
+def _emitted_display_metadata(meta: Any) -> Any:
+    """Stored ``display_metadata`` as search output may carry it: sealed keys dropped, everything
+    that does emit strictly redacted (the same ``_redact_derived_value`` pass ``content`` and
+    ``tool_calls`` get — this column is derived from stored transcript, so its secrets must not
+    reach a model either). Non-dict forms (an unparseable JSON string) are redacted whole."""
+    if isinstance(meta, dict):
+        meta = {k: v for k, v in meta.items() if k not in _SEALED_DISPLAY_METADATA_KEYS}
+    return _redact_derived_value(meta)
+
+
 def _content_text(content: Any) -> str:
     """Searchable text of a message body: str as-is, a multimodal part list's text parts joined."""
     if isinstance(content, list):
@@ -387,6 +407,26 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
         entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])
+
+    # Surface per-message attribution when present (written by the persist path in
+    # agent/turn_context.py for every user message). Without this, session_search
+    # returns the words but not who/where — attribution blindness post-compaction.
+    # Guard is `is not None` (not truthiness): empty metadata still means "was
+    # annotated, is empty", which callers may distinguish from "never annotated".
+    # Privacy-gated: this column also holds sealed text (a vetoed turn's typed
+    # prompt lives in ``withheld_prompt``), so the emit drops the sealed keys and
+    # strictly redacts what remains — see ``_emitted_display_metadata``.
+    meta = getattr(m, "display_metadata", None)
+    if meta is not None:
+        # The store hands back a decoded dict; a TEXT-column form (JSON string)
+        # is still normalized here so downstream consumers see exactly one
+        # shape. Unparseable strings pass through unchanged, never dropped.
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except (json.JSONDecodeError, ValueError):
+                pass
+        entry["display_metadata"] = _emitted_display_metadata(meta)
     is_anchor = anchor_id is not None and m.id == anchor_id
     if entry.get("tool_calls"):
         cap = anchor_args_max if is_anchor else _TOOL_ARGS_PREVIEW

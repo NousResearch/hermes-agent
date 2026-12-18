@@ -1107,7 +1107,8 @@ class GatewayTurnProgressMixin:
         if local_viewer_turn(self):
             from gateway import local_viewer_events
             payload.update(local_viewer_events.complete_fields(self, call_id, tool_name, args, result, is_error=is_error))
-        if owner is not None and (view := _mcp_app_view_ref(getattr(self._ctx, "session_key", ""), call_id)):
+        session_key = getattr(self._ctx, "session_key", "")  # ty: ignore[missing-attribute]
+        if owner is not None and (view := _mcp_app_view_ref(session_key, call_id)):
             payload["mcp_app"] = view  # the view's token: only this session's viewers see it (gateway/session_mcp_apps.py)
         self._publish_execution("tool.complete", payload)
         if local_viewer_turn(self) and isinstance(payload.get("todos"), list):

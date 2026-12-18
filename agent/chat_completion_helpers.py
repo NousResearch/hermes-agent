@@ -2630,6 +2630,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # Keep the latest cumulative trailer until the attempt is returned or discarded.
         self._receipt_lock = threading.Lock()
         self._owned_receipts: dict[int, tuple[Any, float]] = {}
+        self._trailer_attempts: set[int] = set()  # attempts that sent a choiceless usage trailer
         self._booked_attempts: set[int] = set()
         self._ledger_closed = False
         # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
@@ -2661,6 +2662,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 logger.info("Dropping usage receipt of attempt %s: request already finished.", attempt_id)
                 return
             self._owned_receipts[attempt_id] = (trailer, duration)
+
+    def _refresh_held_receipt(self, attempt_id: int, chunk: Any) -> None:
+        """After the attempt's trailer, a metered choice (explicit zero too) supersedes it."""
+        if attempt_id in self._trailer_attempts:
+            self._hold_receipt(attempt_id, chunk)
 
     def _book_owned_receipts(self) -> None:
         """Owner side (caller thread): book every held receipt exactly once, priced and queued
@@ -2880,12 +2886,11 @@ class _StreamingCall(StreamingWaitMonitor):
         return usage, finish_reason
 
     def _take_choiceless_chunk(self, diag, chunk, finish_reason, stream_attempt_id):
-        """``(usage, finish_reason)`` after a choiceless chunk. A metered ``choices=[]`` chunk is
-        held at once as the attempt's latest cumulative receipt: the next read (even ``[DONE]``)
-        can fail or outlive this request."""
+        """``(usage, finish_reason)``; holds a metered ``choices=[]`` trailer now: the next read can fail."""
         usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
         self._mark_finish_seen(diag, finish_reason)
         if usage and chunk.choices == []:
+            self._trailer_attempts.add(stream_attempt_id)
             self._hold_receipt(stream_attempt_id, chunk)
         return usage, finish_reason
 
@@ -3058,6 +3063,7 @@ class _StreamingCall(StreamingWaitMonitor):
             self._mark_finish_seen(_diag, finish_reason)
             if hasattr(chunk, "usage") and chunk.usage:
                 usage_obj = chunk.usage
+                self._refresh_held_receipt(stream_attempt_id, chunk)
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream
@@ -3776,12 +3782,9 @@ class _StreamingCall(StreamingWaitMonitor):
         drive the heartbeat/stale/interrupt monitor, then translate the outcome."""
         response = None
         try:
-            response = self._drive_stream()
-            return response
+            return (response := self._drive_stream())
         finally:
-            # Close the ledger: a late abandoned worker can no longer add receipts. A returned
-            # reply belongs to the conversation loop, including a partial stub (which would
-            # otherwise count as another call); every other held attempt is booked here once.
+            # Close the ledger to late workers; the loop books a returned reply (stubs too), we book the rest.
             with self._receipt_lock:
                 self._ledger_closed = True
                 if response is not None:

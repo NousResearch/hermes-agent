@@ -59,10 +59,10 @@ def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
         media = ""
     if runtime_copy_withheld(source, result, text):
         return "", "" if result.get("failed") else media
-    if media and not automatic_notices_allowed(source):
+    if media:
         from gateway.response_filters import is_intentional_silence_agent_result
 
-        # A bare silence marker stays silent for a bot peer when only the runtime added the files;
+        # The files are the reply when the only words are a bare silence marker;
         # a marker the model wrote beside its own tags carries no suffix and is left as authored.
         if is_intentional_silence_agent_result(result, text):
             return "", media

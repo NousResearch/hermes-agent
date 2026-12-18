@@ -159,6 +159,28 @@ async def test_a_question_survives_two_restarts_and_its_one_answer_is_admitted_o
 
 
 @pytest.mark.asyncio
+async def test_a_restarted_owner_cannot_answer_a_previous_dispatch(owner, tmp_path, monkeypatch):
+    from approval.notify_lease import acquire
+    _runner, authority, ref = await owner()
+    generation = await _running_turn(authority, ref)
+    live = authority.sessions[ref.session_id]
+    entry = _ApprovalEntry({'command': 'probe', 'request_id': 'child'})
+    entry.owner = acquire(live.route)
+    approval._gateway_queues.setdefault(live.route, []).append(entry)
+    try:
+        live.controls.register(ref.session_id, live.route, generation, entry.data, dispatch=(entry.owner, authority.epoch))
+        [shown] = (await authority.attach(ACTOR, ref, history=False)).prompts
+        assert shown['lifetime'] == 'dispatch' and _record(authority, ref, 'child') is None
+        _runner, successor = await _restart(tmp_path, monkeypatch, authority)
+        assert not (await successor.attach(ACTOR, ref, history=False)).prompts
+        with pytest.raises(AuthorityRefusal) as refused:
+            await successor.respond(ACTOR, ref, generation, 'child', {'choice': 'once'})
+        assert refused.value.reason == 'stale_generation' and entry.result is None
+    finally:
+        entry.owner.release()
+
+
+@pytest.mark.asyncio
 async def test_an_approval_answered_natively_is_settled_before_the_agent_acts(owner):
     from gateway import session_prompt_ledger as ledger
     _runner, authority, ref = await owner()

@@ -666,7 +666,7 @@ export const en: Translations = {
       'composer.reasoningDown': 'Reasoning level down',
       'view.toggleSidebar': 'Toggle sessions sidebar',
       'view.cycleSidebarGrouping': 'Cycle session grouping',
-      'view.toggleRightSidebar': 'Toggle file browser',
+      'view.toggleRightSidebar': 'Toggle right sidebar',
       'view.toggleReview': 'Toggle review pane',
       'view.toggleStatusbar': 'Toggle status bar',
       'view.toggleTabStrip': 'Toggle tabs',

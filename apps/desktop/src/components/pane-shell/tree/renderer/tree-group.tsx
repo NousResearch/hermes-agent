@@ -14,6 +14,7 @@ import {
   type ComponentProps,
   type CSSProperties,
   Fragment,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -125,6 +126,7 @@ function ZoneMenu({
   allowOpen,
   children,
   closable,
+  gapMenu,
   includeAppActions = false,
   minimizable = true,
   minimizeLabel,
@@ -156,6 +158,10 @@ function ZoneMenu({
    *  is the zone's own, so no tab's verbs (its domain rows, Reload, Close,
    *  Close others / to the right) ride along. */
   onStripGap?: () => boolean
+  /** The shell's own rows for an empty-area right-click (the redesign's side
+   *  panel serves its ⋮ menu here). When set, a gap press opens exactly these
+   *  rows — the header outside the strip opens them too (see TreeGroup). */
+  gapMenu?: (kit: MenuKit) => ReactNode
   /** Whether the strip is on screen — the Hide/Show row toggles against what
    *  the user can see, not against the stored mode (a zone on auto has none). */
   stripVisible?: boolean
@@ -202,11 +208,16 @@ function ZoneMenu({
   const hasRows = () => {
     const { closeRows, gap, hideOnly } = plan()
 
-    return !gap || closeRows || hideOnly.length > 0 || !stripless || minimizable || includeAppActions
+    return !gap || (gap && gapMenu) || closeRows || hideOnly.length > 0 || !stripless || minimizable || includeAppActions
   }
 
   const items = (kit: MenuKit) => {
     const { closeRows, counts, gap, hideOnly, paneId, targetId } = plan()
+
+    // The shell's own menu owns the empty header: exactly its rows, nothing else.
+    if (gap && gapMenu) {
+      return <>{gapMenu(kit)}</>
+    }
 
     const prefix = gap ? null : tabMenuPrefix?.(kit)
 
@@ -481,6 +492,30 @@ function topHeaderHeightCss(portal: boolean, topHeaderHeight: number): number | 
  *  region. styles.css carves the controls of a marked header out. */
 function portalDragRegion(portal: boolean) {
   return portal ? ({ 'data-window-drag': '' } as const) : undefined
+}
+
+/** The shell's rows on the header's EMPTY areas — the pixels the strip's zone menu does not
+ *  claim: the header's padding and spacers. Right-clicks DO arrive on a window-drag band on macOS
+ *  (verified with real input on the live app: the contextmenu fires while the left-button drag
+ *  stays native), so the band keeps `[-webkit-app-region:drag]` and window dragging is untouched.
+ *  The strip's zone menu sits INSIDE this trigger and claims tab and gap presses first, so the
+ *  two never race; where the shell supplies no gap menu this is a pass-through. */
+function HeaderContextMenu({
+  children,
+  gapMenu
+}: {
+  children: ReactNode
+  gapMenu?: (kit: MenuKit) => ReactNode
+}) {
+  if (!gapMenu) {
+    return <>{children}</>
+  }
+
+  return (
+    <ActionsContextMenu contentClassName="w-max min-w-40" items={kit => gapMenu(kit)}>
+      {children}
+    </ActionsContextMenu>
+  )
 }
 
 function shouldRenderPanelHeader(opts: {
@@ -914,11 +949,35 @@ export function TreeGroup({
 
   const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
 
+  // The shell's menu for the header's EMPTY areas (the redesign's side panel ⋮ rows).
+  // One items function, served by the strip's zone menu on a gap press AND by the
+  // header's own trigger below, so both open the exact same rows.
+  const { gapMenu } = zoneHeader
+
+  // Double-click the header's EMPTY area → the same collapse the chevron performs, but
+  // only where that is safe: native drag regions never deliver a double-click to the
+  // renderer (the OS takes the press as a window drag and the pair as maximize, which
+  // this must never disturb), and interactive children — tabs, the strip's "+" and
+  // chevron, the panel tools — are skipped by the target check.
+  const collapseOnHeaderDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!minimizable || node.minimized || event.defaultPrevented) {
+      return
+    }
+
+    if ((event.target as HTMLElement).closest('button,[role=tab],[data-tree-tab],a,input,select,textarea')) {
+      return
+    }
+
+    event.preventDefault()
+    toggleCollapse()
+  }
+
   // Same menu on the header strip and the edit veil — one prop bag.
   const minimizeLabel = paneChrome(active).lifecycleKeepAlive ? t.preview.hide : t.zones.minimize
 
   const zoneMenu = {
     closable,
+    gapMenu,
     minimizable,
     minimizeLabel,
     minimized: node.minimized,
@@ -985,6 +1044,7 @@ export function TreeGroup({
       {/* Keep the header INSIDE its zone: titlebar drops use the same panel
           bounds, strip refs, focus ownership and split geometry as the body. */}
       {shouldRenderPanelHeader({ headerVisible, portal, topEdge, verticalCollapse }) && (
+        <HeaderContextMenu gapMenu={gapMenu}>
         <div
           className={cn(
             'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
@@ -992,6 +1052,7 @@ export function TreeGroup({
           )}
           data-panel-header="" {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
+          onDoubleClick={collapseOnHeaderDoubleClick}
           style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >
           {topEdge && !portal && (
@@ -999,7 +1060,13 @@ export function TreeGroup({
           )}
           {headerLeading}
           {pageHeader && headerVisible ? (
-            <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
+            <ZoneMenu {...zoneMenu}>
+              {/* A plain DOM node for Radix's asChild trigger: ZonePageHeader is a
+                  component that does not forward the ref/props the trigger needs. */}
+              <div className="contents">
+                <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
+              </div>
+            </ZoneMenu>
           ) : headerVisible && stripShown && compactTabs ? (
             <CompactZoneTabs
               activeId={activeId}
@@ -1208,6 +1275,7 @@ export function TreeGroup({
             />
           )}
         </div>
+        </HeaderContextMenu>
       )}
 
       {/* Default mode: one floating control over the stage's top-end corner, no bar. */}

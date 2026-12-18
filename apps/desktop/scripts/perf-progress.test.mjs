@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
+import { waitForComposerReady } from './perf/lib/composer-ready.mjs'
 import { progressTimeline } from './perf/lib/progress.mjs'
 import { brokenState, missingLoad } from './perf/scenarios/busy-workspace.mjs'
 import { generationDoneAt } from './perf/scenarios/first-progress.mjs'
@@ -100,5 +101,52 @@ describe('busy workspace run validity', () => {
       'busy: draft changed after Review (3 chars lost)',
       'busy: transcript scroll pin lost after Review'
     ])
+  })
+})
+
+// A page that answers the readiness probe from a script of states and records the keys it receives.
+const scriptedPage = states => {
+  let i = 0
+  const keys = []
+
+  return {
+    keys,
+    eval: async () => states[Math.min(i++, states.length - 1)],
+    send: async (method, params) => {
+      if (method === 'Input.dispatchKeyEvent' && params.type === 'keyDown') {
+        keys.push(params.key)
+      }
+    }
+  }
+}
+
+const readyState = { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
+const fakeClock = () => {
+  let t = 0
+
+  return { now: () => t, pause: async ms => void (t += ms) }
+}
+
+describe('composer readiness gate', () => {
+  it('closes a Discovery splash and waits for real composer focus before typing', async () => {
+    const page = scriptedPage([
+      { ...readyState, connected: false, focused: false },
+      { ...readyState, splash: 'first-time', inert: true, focused: false },
+      readyState,
+      readyState
+    ])
+
+    const result = await waitForComposerReady(page, { timeoutMs: 5000, ...fakeClock() })
+
+    expect(page.keys).toEqual(['Escape'])
+    expect(result.splashes_closed).toEqual(['first-time'])
+  })
+
+  it('fails within its bound and names what was missing', async () => {
+    const page = scriptedPage([{ ...readyState, focused: false }])
+
+    await expect(waitForComposerReady(page, { timeoutMs: 1000, ...fakeClock() })).rejects.toThrow(
+      /composer not ready after 1000 ms: .*"focused":false/
+    )
   })
 })

@@ -27,6 +27,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 
 import { SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
+import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
 import { progressTimeline } from '../lib/progress.mjs'
 import { summarize } from '../lib/stats.mjs'
 
@@ -145,9 +146,12 @@ async function redial(cdp, { holdMs = 0, holdFrom = '' } = {}) {
   })()`)
 }
 
-async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs }, turnId) {
+async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, readyTimeoutMs }, turnId) {
+  const readiness = await waitForComposerReady(cdp, { timeoutMs: readyTimeoutMs })
   const baseTurns = await cdp.eval(`document.querySelectorAll(${JSON.stringify(SELECTORS.turnPair)}).length`)
-  await typeIntoComposer(cdp, `[turn:${turnId}] ${prompt}`, { cps: 120 })
+  const text = `[turn:${turnId}] ${prompt}`
+  await typeIntoComposer(cdp, text, { cps: 120 })
+  await assertComposerHolds(cdp, text)
   await cdp.eval(recorder(baseTurns, { evidence, answer }))
   await cdp.eval('window.__FIRST_PROGRESS__.armed = true')
   const submitAt = Date.now()
@@ -176,7 +180,12 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs }, t
 
   const frames = await cdp.eval('(() => { window.__FIRST_PROGRESS__.stop(); return window.__FIRST_PROGRESS__.frames })()')
 
-  return { turn: turnId, ...progressTimeline(frames, { submitAt, generationDoneAt: generationDoneAt(providerLog, turnId) }) }
+  return {
+    turn: turnId,
+    ready_wait_ms: readiness.waited_ms,
+    splashes_closed: readiness.splashes_closed,
+    ...progressTimeline(frames, { submitAt, generationDoneAt: generationDoneAt(providerLog, turnId) })
+  }
 }
 
 const p50 = (timelines, key) => {
@@ -195,7 +204,7 @@ export default {
     const evidence = String(opts.evidence ?? REPLAY.evidence).split('|')
     const prompt = opts.prompt ?? REPLAY.prompt
     const answer = opts.answer ?? REPLAY.answer
-    const turnOpts = { prompt, evidence, answer, providerLog: opts['provider-log'], timeoutMs: Number(opts.timeoutMs ?? 60000) }
+    const turnOpts = { prompt, evidence, answer, providerLog: opts['provider-log'], timeoutMs: Number(opts.timeoutMs ?? 60000), readyTimeoutMs: Number(opts['ready-timeout-ms'] ?? 30000) }
 
     if (fixtures[0] !== 'cold') {
       throw new Error('fixtures must start with cold: each round opens a new chat first')

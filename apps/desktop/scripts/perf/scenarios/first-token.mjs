@@ -6,6 +6,7 @@
 //   node scripts/perf/run.mjs first-token --spawn --prompt "hi"
 
 import { SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
+import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
 import { summarize } from '../lib/stats.mjs'
 
 import { newChat } from './first-progress.mjs'
@@ -28,15 +29,21 @@ export default {
     }
 
     const firstTokens = []
+    const readyWaits = []
+    const readyTimeoutMs = Number(opts['ready-timeout-ms'] ?? 30000)
 
     for (let i = 0; i < rounds; i++) {
       const baseText = await cdp.eval(`(() => {
         const a = document.querySelectorAll(${JSON.stringify(SELECTORS.assistantMessage)})
         return a.length ? a[a.length - 1].textContent.length : 0
       })()`)
-      const baseCount = await cdp.eval(`document.querySelectorAll(${JSON.stringify(SELECTORS.assistantMessage)}).length`)
+      const baseCount = await cdp.eval(
+        `document.querySelectorAll(${JSON.stringify(SELECTORS.assistantMessage)}).length`
+      )
 
+      readyWaits.push((await waitForComposerReady(cdp, { timeoutMs: readyTimeoutMs })).waited_ms)
       await typeIntoComposer(cdp, `${prompt} (${i})`, { cps: 60 })
+      await assertComposerHolds(cdp, `${prompt} (${i})`)
       const submitAt = Date.now()
       await cdp.eval(`(() => {
         const el = document.querySelector(${JSON.stringify(SELECTORS.composer)})
@@ -80,14 +87,18 @@ export default {
 
     if (!firstTokens.length) {
       const composer = await cdp.eval(`!!document.querySelector(${JSON.stringify(SELECTORS.composer)})`)
-      throw new Error(composer ? 'no first token observed — is a backend with credits connected?' : 'no first token observed — no chat composer on the page')
+      throw new Error(
+        composer
+          ? 'no first token observed — is a backend with credits connected?'
+          : 'no first token observed — no chat composer on the page'
+      )
     }
 
     const s = summarize(firstTokens)
 
     return {
       metrics: { first_token_p50_ms: s.p50, first_token_p95_ms: s.p95 },
-      detail: { rounds, samples: firstTokens, summary: s }
+      detail: { rounds, samples: firstTokens, ready_wait_ms: readyWaits, summary: s }
     }
   }
 }

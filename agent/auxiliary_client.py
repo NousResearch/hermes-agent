@@ -3499,8 +3499,8 @@ def _prepare_same_provider_retry(
     max_tokens: Optional[int], tools: Optional[list], effective_timeout: float,
     effective_extra_body: dict, reasoning_config: Optional[dict], async_mode: bool,
     extra_headers: Optional[dict[str, str]] = None, repairs: tuple = (),
-) -> tuple[Any, dict[str, Any]]:
-    """Rebuild (client, request kwargs) for a same-provider retry after credential recovery. ``repairs``: the
+) -> tuple[Any, dict[str, Any], str]:
+    """Rebuild (client, request kwargs, provider) for a same-provider retry after credential recovery. ``repairs``: the
     parameter rungs' strips the failed request already carried, re-applied so a stripped field stays stripped."""
     if task == "vision":
         effective_provider, retry_client, retry_model = resolve_vision_provider_client(
@@ -3518,8 +3518,9 @@ def _prepare_same_provider_retry(
             f"Auxiliary {task or 'call'}: provider {resolved_provider} could not be rebuilt after recovery"
         )
     retry_base = str(getattr(retry_client, "base_url", "") or "")
+    request_provider = effective_provider or resolved_provider
     retry_kwargs = _build_call_kwargs(
-        effective_provider or resolved_provider, retry_model or final_model, messages,
+        request_provider, retry_model or final_model, messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=effective_timeout,
         extra_body=effective_extra_body, reasoning_config=reasoning_config,
         base_url=retry_base or resolved_base_url, task=task,
@@ -3531,7 +3532,7 @@ def _prepare_same_provider_retry(
     retry_kwargs = reapply_repairs(retry_kwargs, repairs)  # a stripped field stays stripped
     if _is_anthropic_compat_endpoint(resolved_provider, retry_base):
         retry_kwargs["messages"] = _convert_openai_images_to_anthropic(retry_kwargs["messages"])
-    return retry_client, retry_kwargs
+    return retry_client, retry_kwargs, request_provider
 
 
 class _ClassifiedAttempt(Exception):
@@ -3545,11 +3546,10 @@ class _ClassifiedAttempt(Exception):
 
 
 def _retry_same_provider_sync(*, resolved_provider: str, resolved_api_mode: Optional[str], task: Optional[str], **prep) -> Any:
-    retry_client, retry_kwargs = _prepare_same_provider_retry(
-        task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=False, **prep,
-    )
+    retry_client, retry_kwargs, provider = _prepare_same_provider_retry(
+        task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=False, **prep)
     resp, exc = _outcome(lambda: _validate_llm_response(_relay_sync_completion(
-        retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode), task))
+        retry_client, retry_kwargs, provider=provider, api_mode=resolved_api_mode), task))
     if exc is not None:
         raise _ClassifiedAttempt(_classify_failure(exc, resolved_provider, retry_client, retry_kwargs.get("model")))
     return resp
@@ -3557,11 +3557,11 @@ def _retry_same_provider_sync(*, resolved_provider: str, resolved_api_mode: Opti
 
 async def _retry_same_provider_async(*, resolved_provider: str, resolved_api_mode: Optional[str], task: Optional[str], **prep) -> Any:
     import asyncio
-    retry_client, retry_kwargs = _prepare_same_provider_retry(
+    retry_client, retry_kwargs, provider = _prepare_same_provider_retry(
         task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=True, **prep,
     )
     async def _send() -> Any:
-        resp = await _relay_async_completion(retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode)
+        resp = await _relay_async_completion(retry_client, retry_kwargs, provider=provider, api_mode=resolved_api_mode)
         return await asyncio.to_thread(_validate_llm_response, resp, task)
     resp, exc = await _aoutcome(_send())
     if exc is not None:

@@ -44,6 +44,25 @@ def test_auxiliary_retry_uses_the_attempt_provider_for_both_signatures():
             assert "reasoning_details" not in wire
 
 
+def test_auto_retry_replays_on_the_rebuilt_client_provider(monkeypatch):
+    from agent import auxiliary_client as aux
+
+    signature = {"google": {"thought_signature": "SIG"}}
+    history = [{"role": "assistant", "content": "ok", "extra_content": signature}]
+    with OpenAI(api_key="k", base_url="https://proxy.example/v1") as client:
+        monkeypatch.setattr(client, "_hermes_aux_effective_provider", "vertex", raising=False)
+        monkeypatch.setattr(aux, "_get_cached_client", lambda *a, **k: (client, "alias"))
+        monkeypatch.setattr(aux, "_create_with_progress", lambda client, request, *a, **k: request)
+        monkeypatch.setattr(aux, "_validate_llm_response", lambda response, task: response)
+        wire = aux._retry_same_provider_sync(
+            resolved_provider="auto", resolved_api_mode=None, task=None, resolved_model="alias",
+            resolved_base_url=None, resolved_api_key=None, main_runtime=None, final_model="alias",
+            messages=history, temperature=None, max_tokens=None, tools=None, effective_timeout=10,
+            effective_extra_body={}, reasoning_config=None,
+        )
+    assert wire["messages"][0]["extra_content"] == signature
+
+
 def test_openrouter_format_gateways_keep_and_strict_hosts_strip_reasoning_details():
     transport = get_transport("chat_completions")
     for url in ("https://openrouter.ai/api/v1", "https://inference-api.nousresearch.com/v1",

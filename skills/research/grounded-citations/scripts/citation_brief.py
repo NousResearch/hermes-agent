@@ -211,8 +211,10 @@ def sync_session(store: Path, manifest: dict[str, Any]) -> tuple[dict[str, Any] 
     ``(None, [])``.  A draft or cancelled session brief changes nothing here (see ``session_review``).
     """
     brief = manifest.get("brief") or {}
-    bound = brief.get("session")
-    data = read_session_brief(bound["id"]) if bound else None
+    bound: dict[str, Any] | None = brief.get("session")
+    if bound is None:
+        return None, []
+    data = read_session_brief(bound["id"])
     if not data or data.get("status") != "approved" or int(data.get("revision") or 0) <= bound["revision"]:
         return None, []
     revision = int(data["revision"])

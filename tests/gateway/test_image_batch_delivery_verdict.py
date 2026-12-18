@@ -15,7 +15,8 @@ from plugins.platforms.slack.adapter import SlackAdapter
 @pytest.mark.asyncio
 @pytest.mark.parametrize("platform", ["slack", "mattermost"])
 @pytest.mark.parametrize("with_image", [False, True])
-async def test_batch_success_requires_image_delivery(platform, with_image, monkeypatch, tmp_path):
+@pytest.mark.parametrize("link_ok", [True, False])
+async def test_batch_success_requires_image_delivery(platform, with_image, link_ok, monkeypatch, tmp_path):
     from utils import url_safety
 
     monkeypatch.setattr(url_safety, "is_safe_url", lambda _url: False)
@@ -34,7 +35,7 @@ async def test_batch_success_requires_image_delivery(platform, with_image, monke
         upload = AsyncMock(return_value="image-id")
         adapter._upload_file = upload
         adapter._post_message = AsyncMock(return_value={"id": "image-post"})
-    adapter.send = AsyncMock(return_value=SendResult(success=True, message_id="link"))
+    adapter.send = AsyncMock(return_value=SendResult(success=link_ok, message_id="link"))
     url = "http://169.254.169.254/latest/meta-data/"
 
     images = [(url, "metadata")]
@@ -52,6 +53,7 @@ async def test_batch_success_requires_image_delivery(platform, with_image, monke
         upload.assert_not_awaited()
     assert result.success is with_image
     assert result.error == (None if with_image else "all images failed to send")
+    assert result.link_fallback is (link_ok and not with_image)  # a refused link send reached no one
 
 
 class _LinkOnlyAdapter(BasePlatformAdapter):
@@ -133,3 +135,19 @@ async def test_failed_image_batch_tells_the_user_once(image_url, link_shown):
     notices = [t for t in adapter.texts if "Couldn't deliver the image" in t]
     assert (adapter.texts == [image_url]) is link_shown
     assert len(notices) == (0 if link_shown else 1)
+
+
+@pytest.mark.asyncio
+async def test_telegram_gif_only_batch_reports_its_link_fallback(monkeypatch):
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    monkeypatch.setitem(sys.modules, "telegram", types.SimpleNamespace(InputMediaPhoto=object))
+    adapter = types.SimpleNamespace(
+        name="telegram", _bot=object(), _is_animation_url=lambda url: url.endswith(".gif"),
+        send_animation=AsyncMock(return_value=SendResult(success=True, message_id="text", link_fallback=True)))
+
+    result = await TelegramAdapter.send_multiple_images(adapter, "chat", [("https://example.com/cat.gif", "")])
+
+    # The GIF went out as its URL in text: not delivered, but no "couldn't deliver" notice either.
+    assert result.success is False
+    assert result.link_fallback is True

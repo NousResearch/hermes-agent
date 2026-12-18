@@ -36,18 +36,22 @@ implementation. Callers reach a store only through `persistence_assembly.py`.
 
 ## Changing the schema
 
-- Tables, triggers and columns come from `SCHEMA_SQL` and `SCHEMA_VERSION` in
-  `persistence/sqlite/_schema_ddl.py`, applied by the backend; no other code creates or alters them.
+- Only the backend creates or alters tables, triggers and columns: the core schema in `SCHEMA_SQL` and
+  `SCHEMA_VERSION` (`persistence/sqlite/_schema_ddl.py`), and the initializer of the module that owns a
+  feature's tables (for example `persistence/sqlite/gateway/_hosted_rooms_schema.py`). Change a table
+  where it is already declared.
 - Before merging a schema change, open a store from the previous release with the new code, read-only
   and read-write.
 - A table whose `CREATE` statement builds its name at run time goes in `_RUNTIME_TABLES` in
-  `scripts/ci/check_backend_imports.py`; `tests/scripts/test_check_backend_imports.py` names it when
-  it is missing.
+  `scripts/ci/check_backend_imports.py`. `tests/scripts/test_check_backend_imports.py` names any table a
+  fresh store ends up with that the set misses; a table that exists only during a migration (a rename
+  target) never reaches that store, so add its name by hand.
 
 ## The guard
 
-`scripts/check --only backend-imports` (also in CI) fails code outside this folder and
-`persistence_assembly.py` that imports `persistence.sqlite`, opens state.db with `sqlite3`,
-`connect_tracked` or `open_db`, or runs SQL on its tables. `scripts/ci/state_db_access_allowlist.tsv`
-lists the files still moving onto the interface; a new line needs a persistence owner's review, and a
+`scripts/check --only backend-imports` (also in CI) checks Python files outside this folder,
+`persistence_assembly.py` and `tests`. It fails one that imports `persistence.sqlite`, and, outside
+`evals/` and `scripts/desktop_rig/` (harnesses that inspect stores from outside on purpose), one that
+opens state.db with `sqlite3`, `connect_tracked` or `open_db` or runs SQL on its tables.
+`scripts/ci/state_db_access_allowlist.tsv` lists the files still moving onto the interface; a new line needs a persistence owner's review, and a
 listed file that stops offending fails the run until its line is removed.

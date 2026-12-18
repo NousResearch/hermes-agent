@@ -367,10 +367,10 @@ class Plugin:
     def _add(self, item: Extension) -> None:
         key = type(item), item.name
         token = item.name.replace(".", "_") if isinstance(item, Rpc) else item.name
-        if (
-            not token
-            or not token.replace("-", "_").isidentifier()
-            or token.startswith("-")
+        words = token.split(" ") if isinstance(item, CliCommand) else [token]
+        if not all(
+            word.replace("-", "_").isidentifier() and not word.startswith("-")
+            for word in words
         ):
             raise ValueError(f"Invalid extension name: {item.name}")
         if key in self._extensions:
@@ -411,7 +411,12 @@ class Plugin:
         *,
         arguments: tuple[CliArgument, ...] = (),
     ) -> Callable[[CliHandler], CliHandler]:
-        """Declare a local CLI action. Hermes parses only the declared arguments before dispatch."""
+        """Declare a local CLI action. Hermes parses only the declared arguments before dispatch.
+
+        A name with spaces declares a subcommand: `"fish speak"` runs as
+        `hermes fish speak`. The handler receives the options declared on each
+        parent command as well. A command with subcommands takes only options.
+        """
 
         def declare(fn: CliHandler) -> CliHandler:
             signature(fn).bind(None, {})

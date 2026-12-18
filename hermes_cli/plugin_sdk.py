@@ -291,14 +291,18 @@ class _Activation:
 
         def invoke(
             values: Mapping[str, "CliScalar | list[CliScalar] | None"],
+            *,
+            cli_echo: Callable[[str], object],
+            cli_wait: Callable[[float | None], object],
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
                 for key, value in values.items()
             }
-            result = command.callback(
-                CliContext(self.ctx.plugin_id, self.services), frozen
+            context = CliContext(
+                self.ctx.plugin_id, self.services, _echo=cli_echo, _wait=cli_wait
             )
+            result = command.callback(context, frozen)
             if result is None:
                 return None
             if isinstance(result, str):
@@ -322,6 +326,7 @@ class _Activation:
     def bind_extensions(self, declaration: "Plugin") -> None:
         from hermes_sdk.commands import AuxiliaryTask, CliCommand, Rpc, SlashCommand
 
+        cli: dict[str, list[dict[str, object]]] = {}
         for item in declaration.extensions:
             if isinstance(item, SlashCommand):
                 registered = self.ctx.register_command(
@@ -345,6 +350,7 @@ class _Activation:
             elif isinstance(item, Rpc):
                 self.ctx.register_rpc(item.name, self.rpc_handler(item))
             elif isinstance(item, CliCommand):
+                command, *path = item.name.split(" ")
                 fields = [
                     {
                         "name": arg.name,
@@ -355,11 +361,17 @@ class _Activation:
                         "default": arg.default,
                         "optional": arg.optional,
                         "repeat": arg.repeat,
+                        "negatable": arg.negatable,
                     }
                     for arg in item.arguments
                 ]
-                self.ctx.register_cli_action(
-                    item.name, item.description, fields, self.cli_handler(item)
+                cli.setdefault(command, []).append(
+                    {
+                        "path": path,
+                        "description": item.description,
+                        "fields": fields,
+                        "handler": self.cli_handler(item),
+                    }
                 )
             else:
                 root = self.ctx.manifest.path
@@ -368,6 +380,8 @@ class _Activation:
                 self.ctx.register_skill(
                     item.name, item.resolve(Path(root)), description=item.description
                 )
+        for command, actions in cli.items():
+            self.ctx.register_cli_action(command, actions)
 
     def bind_provider(self, provider: "Provider") -> None:
         from hermes_sdk import providers as spi

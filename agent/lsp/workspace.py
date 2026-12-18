@@ -136,8 +136,25 @@ def nearest_root(
 
 
 def _at_or_above_home(root: str) -> bool:
-    """True when ``root`` is ``$HOME`` or one of its ancestors: a dotfiles repo, not a project."""
-    return is_inside_workspace(normalize_path("~"), root)
+    """True when ``root`` is ``$HOME`` or one of its ancestors: a dotfiles repo, not a project.
+    Checked as typed and resolved, so a symlink or letter case in either spelling cannot slip past."""
+    home = normalize_path("~")
+    return is_inside_workspace(home, root) or is_inside_workspace(_resolved(home), _resolved(root))
+
+
+def _resolved(path: str) -> str:
+    """``path`` with symlinks resolved and case folded where the filesystem ignores it, for refusals only."""
+    try:
+        return os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return os.path.normcase(normalize_path(path))
+
+
+def _same_directory(a: str, b: str) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except (OSError, ValueError):  # one side does not exist (yet)
+        return _resolved(a) == _resolved(b)
 
 
 def _project_root(root: Optional[str]) -> Optional[str]:
@@ -146,13 +163,14 @@ def _project_root(root: Optional[str]) -> Optional[str]:
     A worktree at or above ``$HOME`` (a dotfiles repo) or exactly the Hermes root (a git-tracked
     config directory) is configuration, not a project: anchored there, pyright indexes the whole
     tree.  Repos below either one, ``~/src/app`` or a plugin checkout under the Hermes root, are
-    unaffected.
+    unaffected.  Both checks see through symlinks (``/opt/alias`` for ``/opt/data``, macOS
+    ``/tmp`` for ``/private/tmp``); the root that is returned keeps the spelling the user typed.
     """
     if root is None or _at_or_above_home(root):
         return None
     from hermes_constants import get_default_hermes_root
 
-    if root == normalize_path(str(get_default_hermes_root())):
+    if _same_directory(root, str(get_default_hermes_root())):
         return None
     return root
 

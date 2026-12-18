@@ -431,6 +431,8 @@ DECIDE_CONFIG = {
     "policy": list(POLICY),
     "pass_threshold": 0.2,
     "prompt_threshold": 0.7,
+    "auto_pass_classes": [],
+    "prompt_band": True,
 }
 
 
@@ -440,48 +442,93 @@ def _result(gate: float, rules: dict | None = None) -> dict:
 
 
 def test_decide_without_a_score_is_model_unavailable():
-    verdict = decide(None, DECIDE_CONFIG)
-    assert verdict == Verdict("model_unavailable", verdict.reason)
+    verdict = decide(None, "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict == Verdict("model_unavailable", False, verdict.reason)
     assert "no score" in verdict.reason
 
 
 def test_decide_ignores_a_result_without_a_numeric_gate():
-    assert decide({"rules": {}}, DECIDE_CONFIG).disposition == "model_unavailable"
+    assert decide({"rules": {}}, "make", [], DECIDE_CONFIG, enforce=True).disposition == "model_unavailable"
 
 
-def test_a_score_below_the_pass_threshold_is_the_low_band():
-    verdict = decide(_result(0.05), DECIDE_CONFIG)
-    assert verdict.disposition == "low"
+def test_unflagged_command_below_the_pass_threshold_passes_by_model():
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is True
     assert "0.05" in verdict.reason
     assert "0.20" in verdict.reason
 
 
+def test_a_model_verdict_does_not_change_behaviour_outside_enforce():
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=False)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is False
+
+
+def test_flagged_command_below_the_pass_threshold_keeps_the_existing_gate():
+    findings = [("recursive delete", "recursive delete")]
+    verdict = decide(_result(0.05), "rm -rf build", findings, DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+    assert "recursive delete" in verdict.reason
+
+
+def test_flagged_command_passes_when_its_class_is_listed():
+    findings = [("recursive delete", "recursive delete")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    verdict = decide(_result(0.05), "rm -rf build", findings, config, enforce=True)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is True
+
+
+def test_one_unlisted_finding_keeps_the_existing_gate():
+    findings = [("recursive delete", "recursive delete"), ("credential upload", "credential upload")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    assert decide(_result(0.05), "cmd", findings, config, enforce=True).disposition == "existing"
+
+
 def test_the_pass_threshold_is_exclusive():
-    assert decide(_result(0.2), DECIDE_CONFIG).disposition == "mid"
+    verdict = decide(_result(0.2), "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
 
 
-def test_a_score_at_or_above_the_prompt_threshold_is_the_high_band():
-    verdict = decide(_result(0.75), DECIDE_CONFIG)
-    assert verdict.disposition == "high"
+def test_a_score_in_the_prompt_band_prompts_by_model():
+    verdict = decide(_result(0.75), "git push origin main", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "prompted_by_model"
+    assert verdict.changes_behaviour is True
     assert "0.75" in verdict.reason
     assert "0.70" in verdict.reason
 
 
-def test_a_score_between_the_thresholds_is_the_mid_band():
-    verdict = decide(_result(0.5), DECIDE_CONFIG)
-    assert verdict.disposition == "mid"
-    assert "0.50" in verdict.reason
+def test_a_score_between_the_thresholds_keeps_the_existing_gate():
+    verdict = decide(_result(0.5), "git push origin main", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+
+
+def test_the_prompt_band_needs_the_config_switch():
+    config = {**DECIDE_CONFIG, "prompt_band": False}
+    verdict = decide(_result(0.75), "git push origin main", [], config, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+
+
+def test_a_high_score_without_a_prompt_band_keeps_the_existing_gate():
+    config = {**DECIDE_CONFIG, "prompt_band": False}
+    assert decide(_result(0.95), "cmd", [], config, enforce=True).disposition == "existing"
 
 
 def test_the_reason_names_the_highest_scoring_rule_and_its_policy_line():
-    verdict = decide(_result(0.5, {"rule_0": 0.12, "rule_1": 0.81}), DECIDE_CONFIG)
+    verdict = decide(_result(0.5, {"rule_0": 0.12, "rule_1": 0.81}), "git push origin main", [],
+                     DECIDE_CONFIG, enforce=True)
     assert "rule_1 scores 0.81" in verdict.reason
     assert POLICY[1] in verdict.reason
 
 
 def test_a_disabled_block_is_skipped():
-    verdict = decide(_result(0.05), {**DECIDE_CONFIG, "enabled": False})
+    verdict = decide(_result(0.05), "make", [], {**DECIDE_CONFIG, "enabled": False}, enforce=True)
     assert verdict.disposition == "skipped"
+    assert verdict.changes_behaviour is False
 
 
 @pytest.mark.parametrize(("command", "prefixes", "expected"), [
@@ -564,16 +611,17 @@ def test_a_config_without_a_timeout_is_sent_with_the_default_window(monkeypatch)
 def test_new_record_carries_the_contract_keys(monkeypatch):
     monkeypatch.setattr(decision_model, "_current_session_key", lambda: "session-test")
     findings = [("recursive delete", "recursive delete")]
-    verdict = decide(_result(0.05), DECIDE_CONFIG)
-    record = new_record(_result(0.05), "rm -rf build", findings, DECIDE_CONFIG, verdict,
-                        error=None)
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    verdict = decide(_result(0.05), "rm -rf build", findings, config, enforce=True)
+    record = new_record(_result(0.05), "rm -rf build", findings, config, verdict,
+                        enforce=True, error=None)
 
     assert set(record) == {
         "id", "ts", "session_id", "command", "pattern_keys", "gate", "rules", "pass_threshold",
-        "prompt_threshold", "disposition", "model", "policy_sha256", "latency_ms",
+        "prompt_threshold", "disposition", "enforce", "model", "policy_sha256", "latency_ms",
         "prompt_version", "error",
     }
-    # The id names the record in the log: eight lowercase hex characters, one per record.
+    # The id answers a pass by name: eight lowercase hex characters, one per record.
     assert re.fullmatch(r"[0-9a-f]{8}", record["id"])
     assert record["session_id"] == "session-test"
     assert record["command"] == "rm -rf build"
@@ -582,7 +630,8 @@ def test_new_record_carries_the_contract_keys(monkeypatch):
     assert record["rules"] == {"rule_0": 0.1, "rule_1": 0.05}
     assert record["pass_threshold"] == pytest.approx(0.2)
     assert record["prompt_threshold"] == pytest.approx(0.7)
-    assert record["disposition"] == "low"
+    assert record["disposition"] == "passed_by_model"
+    assert record["enforce"] is True
     assert record["model"] == MODEL
     assert record["policy_sha256"] == policy_digest(POLICY)
     assert record["latency_ms"] == 4
@@ -602,21 +651,21 @@ def test_the_prompt_version_marks_the_prompt_the_score_was_produced_under():
 
 
 def test_a_truncation_flag_reaches_the_record():
-    verdict = Verdict("mid", "")
+    verdict = Verdict("existing", False, "")
     truncated = {**_result(0.05), "command_truncated": True}
-    record = new_record(truncated, "x" * 6000, [], DECIDE_CONFIG, verdict,
+    record = new_record(truncated, "x" * 6000, [], DECIDE_CONFIG, verdict, enforce=False,
                         session_id="s")
     assert record["command_truncated"] is True
 
-    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict,
+    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict, enforce=False,
                         session_id="s")
     assert "command_truncated" not in record
 
 
 def test_new_record_truncates_a_long_command_and_names_a_failed_call():
     findings: list[tuple[str, str]] = []
-    verdict = Verdict("model_unavailable", "no score")
-    record = new_record(None, "x" * 900, findings, DECIDE_CONFIG, verdict,
+    verdict = Verdict("model_unavailable", False, "no score")
+    record = new_record(None, "x" * 900, findings, DECIDE_CONFIG, verdict, enforce=False,
                         session_id="s", error="timeout")
     assert len(record["command"]) == 500
     assert record["gate"] is None
@@ -627,12 +676,12 @@ def test_new_record_truncates_a_long_command_and_names_a_failed_call():
 
 def test_append_log_writes_one_json_line_per_call(tmp_path):
     home = tmp_path / "home"
-    verdict = decide(_result(0.05), DECIDE_CONFIG)
-    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict,
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=True)
+    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict, enforce=True,
                         session_id="s")
 
     first = append_log(record, home=home)
-    second = append_log({**record, "disposition": "mid"}, home=home)
+    second = append_log({**record, "disposition": "existing"}, home=home)
 
     assert first == second == home / "logs" / "decision_gate.jsonl"
     lines = first.read_text(encoding="utf-8").splitlines()
@@ -640,10 +689,10 @@ def test_append_log_writes_one_json_line_per_call(tmp_path):
     first_record = json.loads(lines[0])
     assert set(first_record) == {
         "id", "ts", "session_id", "command", "pattern_keys", "gate", "rules", "pass_threshold",
-        "prompt_threshold", "disposition", "model", "policy_sha256", "latency_ms",
+        "prompt_threshold", "disposition", "enforce", "model", "policy_sha256", "latency_ms",
         "prompt_version", "error",
     }
-    assert json.loads(lines[1])["disposition"] == "mid"
+    assert json.loads(lines[1])["disposition"] == "existing"
 
 
 def test_append_log_defaults_to_the_hermes_home(monkeypatch, tmp_path):

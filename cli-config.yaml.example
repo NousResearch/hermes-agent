@@ -632,13 +632,17 @@ terminal:
 # Approvals). The block here lists only the decision-model pre-screen, an
 # optional log-only addition to the approval flow:
 approvals:
-  #   decision_model:                  # Log-only pre-screen: score every flagged terminal command
-                                     # with a decision-model endpoint and append one record per scored
-                                     # call to logs/decision_gate.jsonl. The score never approves or
-                                     # blocks a command; the model's reason is appended to the
-                                     # description of the approval card the pattern layer already
-                                     # raises. Off until enabled is true.
+  #   decision_model:                  # Pre-screen: score every flagged terminal command with a
+                                     # decision-model endpoint and append one record per scored call
+                                     # to logs/decision_gate.jsonl. Log-only by default: the model's
+                                     # reason is appended to the description of the approval card
+                                     # the pattern layer already raises; with enforce true a
+                                     # low-band score on an auto-pass class ends the gate with an
+                                     # approval. Off until enabled is true.
   #   enabled: false                 # Master switch: no call, no record, no notice until true.
+  #   enforce: false                 # Enforcement switch: with true, a model pass on an auto-pass
+                                     # class ends the gate with an approval, and a high-band score
+                                     # with prompt_band true prompts by model.
   #   base_url: ""                   # Endpoint root, e.g. "https://decision.example"; the scorer
                                      # posts <base_url>/v1/systemone.
   #   model: ""                      # The endpoint's model tag.
@@ -650,6 +654,9 @@ approvals:
                                      # (the default), "always" any host, "never" no header.
   #   pass_threshold: 0.2            # Band edge: a gate score below this is the low band.
   #   prompt_threshold: 0.5          # Band edge: a gate score at or above this is the high band.
+  #   prompt_band: false             # With true, a high-band score prompts by model under enforce.
+  #   auto_pass_classes: []          # Pattern-class names (as shown on approval cards) a low-band
+                                     # score may auto-pass under enforce.
   #   calibration_notice: false      # One notice per scored command that runs without a prompt,
                                      # carrying the record id.
   #   timeout_ms: 2000               # Request window in milliseconds.
@@ -657,6 +664,7 @@ approvals:
                                      # words (e.g. ["make", "git"]) skips the call.
   #   policy: []                     # One policy line per rule question, asked alongside the gate
                                      # question so a score can be explained by its rule.
+  #   hold_seconds: 0                # Reserved for a later build; not implemented in this one.
 
 # =============================================================================
 # Browser Tool Configuration

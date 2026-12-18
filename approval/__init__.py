@@ -5,7 +5,8 @@
 - ``floors``: pre-gate floors, decisions that never reach a prompt.
 - ``smart``: the auxiliary-LLM risk verdict.
 - ``decision_model``: the local decision-model score for a flagged command.
-- ``decision_model_notify``: the calibration / model-down notices and the unanswered-call streak.
+- ``decision_model_feedback``: the holds a person's answer to a model pass sets, and their log.
+- ``decision_model_notify``: the pass / model-down notices and the unanswered-call streak.
 - ``prompt``: the CLI prompt and the plugin approval transport.
 - ``gateway_wait``: the blocking gateway approval wait.
 - ``human_wait``: per-session accounting of time spent waiting on a person.

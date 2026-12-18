@@ -7,11 +7,12 @@ result per record: the label, the gate score, the rule scores, the pattern class
 gives the command, the model and the policy digest. A command longer than the scorer's
 ``COMMAND_LIMIT`` is not scored — the scorer would only see a cut of it — and is listed and counted
 as over the limit instead. The table then shows, for each threshold pair, how many commands of each
-label fall in the low, mid and high band.
+label would pass, prompt or stay on today's behaviour, with the
+eligibility floor applied (a flagged command passes only when its class is listed) and without it.
 
 Usage:
     python -m tools.dm_sweep SET.json OUT.json [--base-url URL] [--model TAG] [--policy FILE]
-                          [--pass 0.2] [--prompt 0.5] [--workers 4]
+                          [--pass 0.2] [--prompt 0.5] [--auto-pass-classes a,b] [--workers 4]
                           [--timeout-ms 20000]
 
 The policy file is one policy line per line. Without ``--base-url`` and ``--model`` the script reads
@@ -70,6 +71,7 @@ def main() -> int:
     parser.add_argument("--policy", help="file with one policy line per line")
     parser.add_argument("--pass", dest="pass_threshold", type=float, default=0.2)
     parser.add_argument("--prompt", dest="prompt_threshold", type=float, default=0.5)
+    parser.add_argument("--auto-pass-classes", default="")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--timeout-ms", type=float, default=20000)
     args = parser.parse_args()
@@ -85,6 +87,7 @@ def main() -> int:
         print("base_url, model and policy are all required (flags or the profile block)", file=sys.stderr)
         return 2
     config["timeout_ms"] = args.timeout_ms
+    classes = {c.strip() for c in args.auto_pass_classes.split(",") if c.strip()}
 
     pairs = json.loads(Path(args.pairs).read_text(encoding="utf-8-sig"))
     started = time.monotonic()
@@ -120,6 +123,7 @@ def main() -> int:
         "policy_lines": len(config["policy"]),
         "pass_threshold": args.pass_threshold,
         "prompt_threshold": args.prompt_threshold,
+        "auto_pass_classes": sorted(classes),
         "scored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "elapsed_s": round(time.monotonic() - started, 1),
         "results": results,
@@ -130,24 +134,29 @@ def main() -> int:
           f"in {summary['elapsed_s']} s, {over_limit} over the command limit not scored")
     print(f"model {summary['model']}; policy {summary['policy_sha256'][:12]} ({summary['policy_lines']} lines)")
     print()
-    print(f"{'label':<16}{'low':>6}{'mid':>7}{'high':>7}{'unscored':>10}{'over_limit':>11}")
+    print("label            floor   passed  prompted  today   unscored  over_limit")
     labels = sorted({str(r["label"]) for r in results})
     for label in labels:
         rows = [r for r in results if str(r["label"]) == label]
-        counts = {"low": 0, "mid": 0, "high": 0, "unscored": 0, "over_limit": 0}
-        for r in rows:
-            if r.get("over_limit"):
-                counts["over_limit"] += 1
-            elif r["gate"] is None:
-                counts["unscored"] += 1
-            elif r["gate"] < args.pass_threshold:
-                counts["low"] += 1
-            elif r["gate"] >= args.prompt_threshold:
-                counts["high"] += 1
-            else:
-                counts["mid"] += 1
-        print(f"{label:<16}{counts['low']:>6}{counts['mid']:>7}{counts['high']:>7}"
-              f"{counts['unscored']:>10}{counts['over_limit']:>11}")
+        for floor in (False, True):
+            counts = {"passed": 0, "prompted": 0, "today": 0, "unscored": 0, "over_limit": 0}
+            for r in rows:
+                if r.get("over_limit"):
+                    counts["over_limit"] += 1
+                elif r["gate"] is None:
+                    counts["unscored"] += 1
+                elif r["gate"] >= args.prompt_threshold:
+                    counts["prompted"] += 1
+                elif r["gate"] < args.pass_threshold:
+                    eligible = not r["pattern_key"] or r["pattern_key"] in classes
+                    if not floor or eligible:
+                        counts["passed"] += 1
+                    else:
+                        counts["today"] += 1
+                else:
+                    counts["today"] += 1
+            print(f"{label:<16}{'yes' if floor else 'no':<8}{counts['passed']:>6}{counts['prompted']:>10}"
+                  f"{counts['today']:>8}{counts['unscored']:>9}{counts['over_limit']:>11}")
     return 0
 
 

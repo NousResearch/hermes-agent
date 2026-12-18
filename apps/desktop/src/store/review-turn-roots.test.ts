@@ -40,10 +40,12 @@ const project = (over: Partial<SidebarProjectTree>): SidebarProjectTree => ({
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
-function stubGit(listByRoot: Record<string, () => Promise<{ files: HermesReviewFile[] }>>) {
+type ListResult = { base: null | string; files: HermesReviewFile[] }
+
+function stubGit(listByRoot: Record<string, () => Promise<ListResult>>) {
   const review = {
     diff: vi.fn(async () => ''),
-    list: vi.fn(async (root: string) => (listByRoot[root] ?? (async () => ({ files: [] })))()),
+    list: vi.fn(async (root: string) => (listByRoot[root] ?? (async () => ({ base: 'b', files: [] })))()),
     revParse: vi.fn(async (root: string) => `base-${root.split('/').pop()}`),
     shipInfo: vi.fn(async () => ({ ghReady: false, pr: null })),
     stage: vi.fn(async () => undefined)
@@ -72,8 +74,8 @@ afterEach(() => {
 describe('last turn across attached project folders', () => {
   it('captures a baseline in every attached folder and keeps same-named files apart per folder', async () => {
     const git = stubGit({
-      [CLIENT]: async () => ({ files: [indexTs(3, 1)] }),
-      [SERVER]: async () => ({ files: [indexTs(5, 2)] })
+      [CLIENT]: async () => ({ base: 'base-client', files: [indexTs(3, 1)] }),
+      [SERVER]: async () => ({ base: 'base-server', files: [indexTs(5, 2)] })
     })
 
     $sessionStates.set({ rt: { busy: true, cwd: CLIENT } as ClientSessionState })
@@ -97,7 +99,7 @@ describe('last turn across attached project folders', () => {
 
   it('keeps the healthy folder diff when another folder disconnects, and says which has no baseline', async () => {
     stubGit({
-      [CLIENT]: async () => ({ files: [indexTs(3, 1)] }),
+      [CLIENT]: async () => ({ base: 'base-client', files: [indexTs(3, 1)] }),
       [SERVER]: async () => {
         throw new Error('folder unavailable')
       }
@@ -117,6 +119,24 @@ describe('last turn across attached project folders', () => {
     await flush()
 
     expect($reviewTurnRoots.get().map(root => root.status)).toEqual(['ok', 'noBaseline'])
+  })
+
+  it('marks an unmounted folder unavailable, never "no changes"', async () => {
+    stubGit({
+      [CLIENT]: async () => ({ base: 'base-client', files: [indexTs(3, 1)] }),
+      // What the backend answers for a folder that no longer exists.
+      [SERVER]: async () => ({ base: null, files: [] })
+    })
+
+    $reviewTurnBase.set({ [CLIENT]: 'base-client', [SERVER]: 'base-server' })
+    $reviewOpen.set(true)
+    await refreshReview()
+    await flush()
+
+    expect($reviewTurnRoots.get().map(root => `${root.label}:${root.status}:${root.files.length}`)).toEqual([
+      'client:ok:1',
+      'server:unavailable:0'
+    ])
   })
 
   it('writes only in the folder the pane selected, never the sibling folder', async () => {

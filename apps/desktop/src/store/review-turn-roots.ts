@@ -92,12 +92,15 @@ export async function refreshReviewTurnRoots(
       const outcome = settled[index]
       const base = { added: 0, files: [], label: rootLabel(root), removed: 0, root }
 
-      if (outcome.status === 'rejected') {
-        return { ...base, status: 'unavailable' as const }
+      if (outcome.status === 'fulfilled' && !outcome.value) {
+        return { ...base, status: 'noBaseline' as const }
       }
 
-      if (!outcome.value) {
-        return { ...base, status: 'noBaseline' as const }
+      // A read that failed, or that came back without the baseline it was given (the backend
+      // answers a missing folder or a non-repo with an empty, base-less list), is unavailable:
+      // never shown as "no changes".
+      if (outcome.status === 'rejected' || !outcome.value?.base) {
+        return { ...base, status: 'unavailable' as const }
       }
 
       const files = outcome.value.files.filter(file => !isExcludedPath(file.path))

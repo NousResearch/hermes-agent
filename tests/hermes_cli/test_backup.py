@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 import pytest
 import hermes_cli.gateway_setup_service as service_setup
+from hermes_cli import backup_sqlite
+from tests.module_clock import install_tick_clock
 
 
 # ---------------------------------------------------------------------------
@@ -1346,8 +1348,6 @@ class TestSafeCopyDb:
         src.touch()
         dst.write_bytes(b"partial")
 
-        clock = iter((100.0, 100.5, 101.1))
-
         class FakeSourceConnection:
             def backup(self, _destination, *, pages, progress, sleep):
                 assert pages > 0
@@ -1378,7 +1378,7 @@ class TestSafeCopyDb:
             return next(connections)
 
         monkeypatch.setattr(sqlite3, "connect", fake_connect)
-        monkeypatch.setattr(backup_mod.time, "monotonic", lambda: next(clock))
+        install_tick_clock(monkeypatch, backup_sqlite, (100.0, 100.5, 101.1))
         monkeypatch.setattr(Path, "unlink", assert_closed_before_unlink)
 
         assert backup_mod._safe_copy_db(src, dst, timeout_seconds=1.0) is False

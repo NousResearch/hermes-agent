@@ -1,9 +1,10 @@
-// Full and Lite may share userData, but a legacy Ask or Always is not consent in Lite.
+// Desktop and Light may share userData, but never their device ids or consent.
+// Older per-agent Ask / Always settings are not answers to Desktop's first-use question.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import type { UserDeviceMode } from '../../../shared/src/user-device'
+import { savedUserDeviceMode, type UserDeviceMode, type UserDevicePolicy } from '../../../shared/src/user-device'
 import type { RegistryConnection } from '../connection-registry'
 
 import { userDeviceTargetKey } from './target'
@@ -48,20 +49,22 @@ function isAgentKey(key: string): boolean {
   }
 }
 
-function readAgents(raw: unknown, defaultMode: UserDeviceMode): Record<string, UserDeviceMode> {
+function readAgents(raw: unknown, defaultMode: UserDevicePolicy['defaultMode']): Record<string, UserDeviceMode> {
   if (!raw || typeof raw !== 'object') {
     return {}
   }
 
-  const override = defaultMode === 'on' ? 'off' : 'on'
-
   return Object.fromEntries(
-    Object.entries(raw).flatMap(([key, value]) => (value === override && isAgentKey(key) ? [[key, override]] : []))
+    Object.entries(raw).flatMap(([key, value]) => {
+      const mode = savedUserDeviceMode(value)
+
+      return isAgentKey(key) && mode && mode !== defaultMode ? [[key, mode]] : []
+    })
   )
 }
 
 /** The saved settings; mints and saves a device id the first time one is missing. */
-export function readUserDeviceSettings(file: string, defaultMode: UserDeviceMode): UserDeviceSettings {
+export function readUserDeviceSettings(file: string, defaultMode: UserDevicePolicy['defaultMode']): UserDeviceSettings {
   const raw = readRaw(file)
   const saved = typeof raw.deviceId === 'string' && /^[a-z0-9-]{8,64}$/.test(raw.deviceId) ? raw.deviceId : ''
 

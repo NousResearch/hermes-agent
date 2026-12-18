@@ -88,7 +88,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
     vi.stubGlobal('WebSocket', FakeWebSocket)
-    $userDevice.set({ agents: {}, defaultMode: 'on', descriptor })
+    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor })
 
     const bridge: Partial<UserDeviceBridge> = {
       onChanged: () => () => undefined,
@@ -104,7 +104,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('declares the descriptor on a remote connection: on by default for every agent there', async () => {
+  it('declares the descriptor on a remote connection before the first-use question', async () => {
     const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(socket)).toHaveLength(1))
@@ -117,7 +117,7 @@ describe('HermesGateway offers this computer only to another machine', () => {
         [userDeviceAgentKey({ connectionId: 'cloud-reviews', profile: 'default' })]: 'off',
         [userDeviceAgentKey({ connectionId: 'spark', profile: 'scratch' })]: 'off'
       },
-      defaultMode: 'on',
+      defaultMode: 'unset',
       descriptor
     })
 

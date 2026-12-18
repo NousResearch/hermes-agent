@@ -1196,9 +1196,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // event it fires is recognised as ours below and cannot cancel the restore.
     let ownScrollTop: number | null = null
 
+    /** Apply the restore target; returns the top it applied, or null when the hold kept it back. */
     const applyTarget = (node: HTMLElement, metrics?: { clientHeight: number; scrollHeight: number }) => {
       if (hold.active && target.kind === 'bottom') {
-        return
+        return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }
       const top = threadScrollTargetTop(target, box)
@@ -1212,13 +1213,20 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       }
 
       ownScrollTop = top
+
+      return top
     }
+
+    // One geometry read for the initial glue, reused as the post-settle resize baseline. Reading
+    // it again after holdSessionSwitching would lay out the styles that hold just invalidated, and
+    // the baseline must describe the frame before the switch mask (HADESK-1008).
+    const initialMetrics = readThreadScrollResizeMetrics(el, clearanceRef.current)
+    applyTarget(el, initialMetrics)
 
     applyRestoreRef.current = () => {
       applyTarget(el)
     }
 
-    applyRestoreRef.current()
     loadSettledRef.current = false
     // The rows are in and about to be glued to their target: theme CSS may
     // hide this phase (data-session-switching) so the jump never paints.
@@ -1289,7 +1297,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           // anchorBeforePrepend skips while unsettled, so the parked offset
           // can't be overwritten by a mid-load anchor measurement. The restore
           // effect flips settled once it consumes the parked value.
-          restoreFromBottomRef.current = target.fromBottom + node.clientHeight
+          restoreFromBottomRef.current = target.fromBottom + clientHeight
           anchorHeightRef.current = height
           // Wake paging even when the current render budget has stopped growing.
           autoGrowPagesRef.current = 0
@@ -1313,7 +1321,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // but a switch in this frame would otherwise persist the temporary gap.
     const restoreResizeMetrics = () => readThreadScrollResizeMetrics(el, clearanceRef.current)
 
-    let lastRestoreMetrics = restoreResizeMetrics()
+    let lastRestoreMetrics = initialMetrics
 
     const resizeObserver = new ResizeObserver(() => {
       const next = restoreResizeMetrics()
@@ -1333,8 +1341,14 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // bottom target too: a composer-only resize (every keystroke) used to
       // yank a view the user had moved away from the bottom back down.
       if (!loadSettledRef.current || shouldReapplyFrozenThreadScrollOffset(target, true, previous, next)) {
-        applyTarget(el)
-        liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+        // Hand `next` to applyTarget so it does not re-read the box, and classify the state from
+        // the same metrics. ThreadScrollStateFromMetrics(el) re-read clientHeight/scrollHeight
+        // right after scrollTop was written — a third layout per resize (HADESK-1008).
+        const appliedTop = applyTarget(el, next)
+        liveScrollStateRef.current = threadScrollStateFromMetrics(
+          { ...next, scrollTop: appliedTop ?? el.scrollTop },
+          hold.active ? 1 : undefined
+        )
       }
     })
 

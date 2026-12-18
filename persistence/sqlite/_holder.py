@@ -17,6 +17,7 @@ import queue
 import random
 import sqlite3
 import stat
+import struct
 import sys
 import threading
 import time
@@ -212,6 +213,39 @@ def _close_time_checkpoint_configurable() -> bool:
     """Whether this runtime can switch off SQLite's close-time checkpoint (Python 3.12+ ``setconfig``)."""
     return (getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None) is not None
             and hasattr(sqlite3.Connection, "setconfig"))
+
+
+def _wal_header_damage(db_path: Path) -> Optional[str]:
+    """Why the -wal header is not one SQLite wrote, or None (absent or empty WAL is fine).
+
+    A handle that never read the damage still trusts its -shm index, so a checkpoint copies whatever
+    now sits at those -wal offsets over the main file (#146297 scenario B). O(1): magic, version,
+    page size and header checksum. SQLite holds no POSIX locks on -wal (they live on the main file
+    and -shm), so this plain open/close cancels none of the process's locks."""
+    wal_path = os.fspath(db_path) + "-wal"
+    try:
+        with open(wal_path, "rb") as fh:
+            head = fh.read(32)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"an unreadable WAL header ({exc})"
+    if not head:
+        return None
+    if len(head) < 32:
+        return f"a truncated WAL header ({len(head)} bytes)"
+    magic, version, page_size = struct.unpack(">III", head[:12])
+    if (magic not in (0x377F0682, 0x377F0683) or version != 3007000
+            or page_size & (page_size - 1) or not 512 <= page_size <= 65536):
+        return "a WAL header SQLite did not write"
+    words = struct.unpack(("<", ">")[magic & 1] + "6I", head[:24])
+    s0 = s1 = 0
+    for i in range(0, 6, 2):
+        s0 = (s0 + words[i] + s1) & 0xFFFFFFFF
+        s1 = (s1 + words[i + 1] + s0) & 0xFFFFFFFF
+    if (s0, s1) != struct.unpack(">II", head[24:32]):
+        return "a WAL header with a bad checksum"
+    return None
 
 
 # Process-wide holder registry: long-lived in-process callers share ONE writer connection per resolved
@@ -724,12 +758,15 @@ class StoreHolder:
         return None
 
     @overload
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False) -> AbstractContextManager[sqlite3.Connection]: ...
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False,
+                  pooled_wait: bool = False) -> AbstractContextManager[sqlite3.Connection]: ...
 
     @overload
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True]) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True],
+                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
 
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False,
+                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
         """Yield a connection for read-only statements: a pooled read-only
         connection with NO lock under WAL; otherwise (non-WAL, open failure,
         ceiling reached) the writer connection under self._lock — deliberate
@@ -737,8 +774,9 @@ class StoreHolder:
         ``reopen=False``: a read after ``close()`` raises instead of reopening the
         writer (an optional reader must not hold a home that is being deleted). Inside this thread's
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
-        ``pooled_only``: None instead of the writer connection when no pooled reader is available."""
-        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only)
+        ``pooled_only``: None instead of the writer connection when no pooled reader is available; with
+        ``pooled_wait`` it first waits for a returned slot like a plain read does."""
+        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
 
     def _release_thread_read_conn(self) -> None:
         depth = getattr(self._thread_read_conn, "depth", 0) - 1
@@ -767,7 +805,8 @@ class StoreHolder:
             self._close_read_conn(conn)
 
     @contextmanager
-    def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
+    def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False,
+                      pooled_wait: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
         check_storage_io("read")
         pinned = self._pinned_read_conn()
         if pinned is not None:
@@ -784,7 +823,7 @@ class StoreHolder:
                 self._release_thread_read_conn()
             return
         self._log_reopen_notice("read")
-        if pooled_only:
+        if pooled_only and not pooled_wait:
             self._thread_read_conn.no_wait = True
             try:
                 conn = self._checkout_read_conn()
@@ -1451,6 +1490,10 @@ class StoreHolder:
                 return  # closed underneath the timer: nothing to checkpoint, nothing to re-guard
             if self._wal_lock_guard:
                 _lockguard.hold(self.db_path, self._wal_lock_guard)  # a -shm minted after open
+            damage = _wal_header_damage(self.db_path)
+            if damage is not None:
+                logger.warning("WAL checkpoint (PASSIVE) skipped for %s: %s", self.db_path, damage)
+                return
             result = self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
             if result and result[1] > 0:
                 logger.debug("WAL checkpoint: %d/%d pages checkpointed", result[2], result[1])
@@ -1513,6 +1556,22 @@ class StoreHolder:
                 # last descriptor (the capture raises and the handle stays open when it fails).
                 retire_without_close = generation_lost and self._settle_lost_generation_locked()
                 quarantine_reason = None if generation_lost else self._quarantine_reason()
+                if quarantine_reason is None and not generation_lost and not self.read_only:
+                    # A WAL damaged behind this handle's back: neither checkpoint may run (#146297 B).
+                    quarantine_reason = _wal_header_damage(self.db_path)
+                    if quarantine_reason is not None:
+                        self._disable_close_time_checkpoint()
+                # Same close-time-checkpoint hazard the lost-generation path retires for, same
+                # remedy: without setconfig (Python < 3.12) sqlite3's own last-connection checkpoint
+                # runs with no SQL of ours, writing the retained frames under the quarantine's stale
+                # page map. Skipping the explicit PRAGMA is not enough there -- retire unclosed
+                # instead (#146297).
+                if (
+                    quarantine_reason is not None
+                    and not _close_time_checkpoint_configurable()
+                    and self._retire_connection is not None
+                ):
+                    retire_without_close = True
                 if quarantine_reason is not None:
                     logger.warning(
                         "Skipping the close-time WAL checkpoint for %s: this "

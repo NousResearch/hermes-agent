@@ -4672,6 +4672,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

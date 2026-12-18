@@ -18,7 +18,9 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
-from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
+from agent.model_metadata_cache import (
+    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+)
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
@@ -1187,31 +1189,6 @@ def _invalidate_cached_context_length(model: str, base_url: str) -> None:
 def get_next_probe_tier(current_length: int) -> Optional[int]:
     """Next lower probe tier, or None if already at minimum."""
     return next((tier for tier in CONTEXT_PROBE_TIERS if tier < current_length), None)
-
-
-def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    """Context limit quoted in a provider error ("maximum context length is 32768 tokens"), if any.
-    Bails out on output-cap or TPM wording without "context" so neither is cached as the window."""
-    error_lower = error_msg.lower()
-    if any(p in error_lower for p in ("output limit", "output tokens", "output token", "tokens per minute", "(tpm)", "tokens/min")) and "context" not in error_lower:
-        return None
-    patterns = (
-        r'max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM: "max_model_len 32768", "=32768", ": 32768", "(32768)", "is 32768"
-        r'maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM alt: "maximum model length 131072", "... is 131072"
-        r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
-        r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
-        r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
-        r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
-        r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
-        # Gemini: "input token count is 32825 but model only supports up to
-        # 32768" — anchor on the phrase so the input count isn't captured.
-        r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
-    )
-    for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
-        limit = int(match.group(1))
-        if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window
-            return limit
-    return None
 
 
 def get_context_length_from_provider_error(error_msg: str, current_context_length: int) -> Optional[int]:

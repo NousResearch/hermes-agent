@@ -50,13 +50,20 @@ function shellName(state: UserDeviceState): string {
 /** What this computer offers: OS + shell, the Git Bash fix when Windows has none, computer use.
  *  The redesign sets the environment line (OS, shell, computer use) in mono under the description,
  *  on the card's own footer line; classic keeps its caption text. */
-function UserDeviceStatus({ state }: { state: UserDeviceState }) {
+function UserDeviceStatus({ notAsked, state }: { notAsked: boolean; state: UserDeviceState }) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
   const redesign = usePortalShell()
   const { descriptor } = state
   const missingShell = !descriptor.shell_available
   const shell = missingShell ? '—' : shellName(state)
+  const asked = (className: string) =>
+    notAsked && (
+      <p className={className} data-slot="user-device-not-asked">
+        {copy.notAsked}
+      </p>
+    )
+
   const warning = missingShell && (
     <p className="m-0 flex items-start gap-1.5 text-warning" data-slot="user-device-warning" role="alert">
       <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
@@ -72,6 +79,7 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
           {' · '}
           {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
         </p>
+        {asked('m-0 text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)')}
         {warning}
       </div>
     )
@@ -84,6 +92,7 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
         {' · '}
         {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
       </p>
+      {asked('m-0 text-(--ui-text-secondary)')}
       {warning}
     </div>
   )
@@ -113,11 +122,12 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
   // An unregistered remote can change between launches without evicting a saved connection's grants.
   const savedRemote = registry?.connections.find(row => row.id === owner.connectionId && row.kind !== 'local')
 
-  if (!available || !state || (state.defaultMode !== 'on' && !savedRemote)) {
+  if (!available || !state || (state.defaultMode !== 'unset' && !savedRemote)) {
     return null
   }
 
-  const gateway = state.defaultMode === 'on' ? undefined : savedRemote
+  const mode = agentUserDeviceMode(state, agent)
+  const gateway = state.defaultMode === 'unset' ? undefined : savedRemote
   const targetKey = gateway && userDeviceTargetKey(gateway)
   const targetName = gateway && [gateway.label, connectionAddress(gateway), agent.profile].filter(Boolean).join(' · ')
   const failed = (error: unknown) => {
@@ -132,7 +142,9 @@ export function useAgentUserDevice(owner: AgentRouteOwner) {
   return {
     targetName,
     describe: (text: string) => (targetName ? `${targetName} · ${text}` : text),
-    on: agentUserDeviceMode(state, agent) === 'on',
+    /** Not answered yet: reads Off (nothing runs here), and the agent's first reach asks. */
+    notAsked: mode === 'unset' && agent.profile !== null,
+    on: mode === 'on',
     pending: agent.profile === null,
     setOn: (on: boolean) => void setUserDeviceMode(agent, on ? 'on' : 'off', on ? targetKey : undefined).catch(failed),
     state
@@ -161,8 +173,8 @@ export function UserDeviceSwitch({
 
 /**
  * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
- * Hermes Cloud), may act on this computer. Each agent has its own setting, and its
- * commands go through the agent's own command approvals like any other. Electron only, and only for an
+ * Hermes Cloud), may act on this computer. Desktop asks on first use; Light requires an explicit opt-in
+ * here. Once On, the agent's own command approvals still apply. Electron only, and only for an
  * agent on another machine: one on this computer already acts here, and the Webapp has no bridge.
  */
 export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
@@ -180,7 +192,7 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
       <SettingsCard>
         <ListRow
           action={<UserDeviceSwitch device={device} label={copy.title} />}
-          below={<UserDeviceStatus state={device.state} />}
+          below={<UserDeviceStatus notAsked={device.notAsked} state={device.state} />}
           description={device.describe(copy.description)}
           title={copy.title}
           wide={redesign}

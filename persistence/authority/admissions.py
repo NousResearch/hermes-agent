@@ -23,6 +23,7 @@ __all__ = [
     "ANY_HEAD",
     "ActiveReplace",
     "AdmissionGate",
+    "AdmissionHold",
     "AdmissionId",
     "AdmissionIntent",
     "AdmissionOutcome",
@@ -202,6 +203,14 @@ class QueuedReplacement:
     admission_id: str
 
 
+@dataclass(slots=True)
+class AdmissionHold:
+    """The queue-hold outcome of the ``admit`` write that creates the row, stamped inside that write (an exact replay leaves both False): ``held`` when the session's hold names this request id after it (a held row it replaces, folds or moves from), ``kept`` when an ``unknown`` turn or worker fencing the FIFO kept its ``resumes_hold`` from releasing the hold (whether or not a hold was stored: a Stop whose write failed holds only in its owner's view). The caller reads it only once ``admit`` returned: no second read can interleave a later write."""
+
+    held: bool = False
+    kept: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class QueuedFold:
     """``admit`` folds the still-queued completion ``admission_id`` into this batch: it must be the FIFO tail but for ``skip_ids`` (the finishing process's ticks, withdrawn right after)."""
@@ -273,8 +282,10 @@ class AdmissionRepository(Protocol):
 
     # Writes
 
-    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, resumes_hold: bool = False, inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
         """Admit one input; the bool is ``created``.
+
+        The session's queue hold (:meth:`hold_queue`) changes only in the write that creates the row: a ``replaces``, ``supersedes`` or ``fold`` of a held request holds this request too, as does ``inherits_hold_from`` (a session whose queue hold names this request id: a route wake moved here), and ``resumes_hold`` (a person's new input) releases the hold unless an ``unknown`` admission is pending on the session or an ``unknown`` worker on its runtime lineage. An exact replay changes neither. ``hold_result`` (:class:`AdmissionHold`) receives that write's hold outcome.
 
         The digest covers the target, the payload without the owner's ``surface_v1.client`` stamp (``vocabulary.retry_input``) and the intent; the stored payload keeps the stamp.
 
@@ -286,7 +297,7 @@ class AdmissionRepository(Protocol):
         """Start a redirect alone before ordinary FIFO input and its ``batch`` siblings.
 
         ``batch`` is the exact ordered ids of the queued admissions right after ``head`` that this execution takes too; a non-empty ``batch`` needs ``head`` to name an admission, distinct ids and no ``head`` among them, else ``invalid_params`` (checked before the epoch).
-        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; the queued rows after it must begin with exactly ``batch`` in order (a cancelled, steered or missing sibling) else ``False``, claiming nothing; an empty queue is ``None``. The claim bumps ``runtime_generation`` once and starts the head and every sibling under ``epoch`` at that generation.
+        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; the queued rows after it must begin with exactly ``batch`` in order (a cancelled, steered or missing sibling) else ``False``, claiming nothing; an empty queue is ``None``; a head or sibling whose request id the session's queue hold names refuses ``queue_held``, claiming nothing. The claim bumps ``runtime_generation`` once and starts the head and every sibling under ``epoch`` at that generation.
         """
         ...
 
@@ -305,7 +316,15 @@ class AdmissionRepository(Protocol):
         ...
 
     def cancel(self, *, epoch: int, admission_id: str) -> AdmissionRecord:
-        """Cancel a queued admission: ``unknown`` refuses ``unknown_execution``; ``started`` or an in-flight steer refuses ``stale_generation``; a queued row goes terminal ``cancelled``; a terminal row is returned unchanged."""
+        """Cancel a queued admission: ``unknown`` refuses ``unknown_execution``; ``started`` or an in-flight steer refuses ``stale_generation``; a queued row goes terminal ``cancelled``; a terminal row is returned unchanged. The session's queue hold is unchanged: the other held rows stay held."""
+        ...
+
+    def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
+        """Add ``request_ids`` to the session's durable queue hold (a person's Stop): :meth:`claim` refuses ``queue_held`` for a head or sibling it names, across owner restarts, until :meth:`release_queue_hold` or an ``admit`` with ``resumes_hold``. Order: each id (``invalid_params``), epoch, session (``not_found``). Returns the whole hold."""
+        ...
+
+    def release_queue_hold(self, *, epoch: int, session_id: str) -> bool:
+        """Clear the session's queue hold (a person's Resume); epoch first. True when a hold was cleared."""
         ...
 
     def steer(self, *, epoch: int, admission_id: str, generation: int) -> tuple[AdmissionRecord, bool]:
@@ -321,7 +340,7 @@ class AdmissionRepository(Protocol):
         ...
 
     def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
-        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
+        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; a moved row in the old session's queue hold (:meth:`queue_hold`) joins the new session's hold in the same write; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
         ...
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> builtins.list[str]:
@@ -371,6 +390,10 @@ class AdmissionRepository(Protocol):
 
     def get(self, *, admission_id: str) -> AdmissionRecord | None:
         """The live row, else its terminal tombstone, else ``None``."""
+        ...
+
+    def queue_hold(self, *, session_id: str) -> frozenset[str]:
+        """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
         ...
 
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:

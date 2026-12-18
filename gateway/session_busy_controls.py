@@ -6,12 +6,19 @@ from pathlib import Path
 from persistence.core.errors import AuthorityRefusal
 
 
-async def accept_person_input(authority, actor, request):
-    """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload."""
+async def accept_person_input(authority, actor, request, *, stops, kept):
+    """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload. The
+    view follows the commit's own decision: ``kept`` when the store kept its hold (an ``unknown`` turn
+    or worker fences the FIFO, ``resumes_hold``). ``stops`` is the view's Stop count when the write
+    was enqueued: a Stop since then is newer than this input, so its hold stands (its own write
+    stores it after this commit)."""
     from gateway.session_queue_hold import lift
     ref = request.ref
     live = authority.sessions[ref.session_id]
-    lift(live)
+    # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
+    # Otherwise even an empty view counts the lift, so a read in flight is discarded.
+    if not kept and live.hold_stops == stops:
+        lift(live)
     if not request.interrupt_admission_id or authority.runner._draining:
         return
     from gateway.session_managed_worker import interrupt_managed

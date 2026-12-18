@@ -37,8 +37,15 @@ export interface UserDeviceBridge {
   setMode: (agent: UserDeviceAgent, mode: UserDeviceMode, displayedTarget?: string) => Promise<UserDeviceState>
   /** The agent was deleted (its setting goes) or renamed to *renamedTo* (its setting follows it). */
   forgetAgent: (agent: UserDeviceAgent, renamedTo?: string) => Promise<UserDeviceState>
-  /** Judged for the agent the backend named on the request (`params.profile`), on *agent*'s connection. */
-  authorize: (params: DeviceAuthorizeRequestParams, agent: UserDeviceAgent) => Promise<UserDeviceAuthorizeAnswer>
+  /**
+   * Judged for the agent the backend named on the request (`params.profile`), on *agent*'s connection.
+   * *consented*: the user just allowed it on the first-use card (an agent not asked yet is denied without).
+   */
+  authorize: (
+    params: DeviceAuthorizeRequestParams,
+    agent: UserDeviceAgent,
+    consented?: boolean
+  ) => Promise<UserDeviceAuthorizeAnswer>
   exec: (params: DeviceExecRequestParams, agent: UserDeviceAgent) => Promise<UserDeviceAnswer<DeviceExecResult>>
   cancel: (params: DeviceCancelRequestParams, agent: UserDeviceAgent) => Promise<UserDeviceAnswer<DeviceCancelResult>>
   release: (

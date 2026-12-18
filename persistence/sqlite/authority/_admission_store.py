@@ -21,6 +21,7 @@ from persistence.authority.admissions import check_batch, check_return_batch, ra
 from persistence.core.errors import AuthorityRefusal
 
 from ._admission_owner import authorize_admission, close_discarded_turn
+from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
 from ._runtime import (
     _CANCEL_QUEUED,
     _admission,
@@ -51,10 +52,13 @@ __all__ = [
     "claim_session_input",
     "find_session_admission",
     "get_session_admission",
+    "hold_session_queue",
     "latest_session_admission",
     "list_session_admissions",
+    "queue_hold",
     "recover_session_inputs",
     "rehome_queued_inputs",
+    "release_session_queue_hold",
     "resolve_unknown_session_input",
     "retarget_local_automation",
     "return_session_claim",
@@ -70,21 +74,29 @@ logger = logging.getLogger("hermes_state")
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
-                        hosted=None, fold=None) -> tuple[dict, bool]:
+                        hosted=None, fold=None, resumes_hold=False, inherits_hold_from=None,
+                        hold_result=None) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
-    existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay."""
+    existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay. Only the
+    write creating the row touches the queue hold: a held request this one replaces (``replaces``, ``supersedes``,
+    ``fold``) or moves from (``inherits_hold_from``) holds this one, ``resumes_hold`` releases it; ``hold_result``
+    receives that outcome from the same transaction."""
     for value in (principal_id, session_id, request_id):
         _text(value)
     if intent not in ('queue', 'steer', 'redirect'):
         raise AuthorityRefusal('invalid_params')
     stored_payload = _sqlite_payload_json(payload)
+    if hold_result is not None:  # stamped only by the write that creates the row
+        hold_result.held = hold_result.kept = False
     retired = retry_terminal_admission(holder, epoch=epoch, principal_id=principal_id, session_id=session_id,
         request_id=request_id, payload=payload, intent=intent)
     if retired is not None:
         return retired, False
     digest = admission_fingerprint(canonical_target=session_id, payload={'input': retry_input(json.loads(stored_payload)), 'intent': intent})
     def write(conn):
+        if hold_result is not None:  # this attempt's outcome only: a retried write starts over
+            hold_result.held = hold_result.kept = False
         _epoch(conn, epoch)
         _session(conn, session_id)
         old = conn.execute('''SELECT * FROM session_admissions
@@ -110,6 +122,15 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,
                             request_id=request_id, replaces=replaces, supersedes=supersedes,
                             api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+        # Every way of replacing a held row holds its replacement: the replacement carries its input.
+        for previous in (replaces and replaces.admission_id, supersedes, fold and fold.admission_id):
+            if previous is not None:
+                inherit_hold(conn, session_id, previous, request_id)
+        if inherits_hold_from is not None and request_id in held_requests(conn, inherits_hold_from):
+            add_held(conn, session_id, (request_id,))
+        kept = resumes_hold and resume_hold(conn, session_id)
+        if hold_result is not None:  # ``kept`` is the fence's decision: an empty stored hold says nothing of it
+            hold_result.held, hold_result.kept = request_id in held_requests(conn, session_id), kept
         admission_id = uuid.uuid4().hex
         conn.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
@@ -198,26 +219,53 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
                                     "AND seq>? ORDER BY seq LIMIT ?", (session_id, row['seq'], len(batch))).fetchall()
             if tuple(sibling['admission_id'] for sibling in siblings) != batch:
                 return False
+        # A person's Stop holds these rows until they resume the queue (``hold_session_queue``), across restarts.
+        if held_requests(conn, session_id) & {member['request_id'] for member in (row, *siblings)}:
+            raise AuthorityRefusal('queue_held')
         generation = session['runtime_generation'] + 1
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
         # The transcript high-water mark at the claim (``messages.id`` is AUTOINCREMENT across every
         # session): a row above it on this conversation was written by this turn, so settlement can
-        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
+        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21), and a
+        # branch can stop the child strictly before the running turn's first row.
         mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         started = []
         for member in (row, *siblings):
-            changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=? "
-                                   "WHERE admission_id=? AND status='queued'", (epoch, generation, member['admission_id']))
+            changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
+                                   "transcript_mark=? WHERE admission_id=? AND status='queued'",
+                                   (epoch, generation, mark, member['admission_id']))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
             claimed = _row(_admission(conn, member['admission_id']))
-            claimed['transcript_mark'] = mark
             claimed['queued_owner_epoch'] = member['owner_epoch']
             claimed['batch'] = ()
             started.append(claimed)
         started[0]['batch'] = tuple(started[1:])
         return started[0]
     return holder._execute_write(write)
+
+
+def hold_session_queue(holder, *, epoch: int, session_id: str, request_ids) -> frozenset[str]:
+    request_ids = frozenset(request_ids)
+    for value in request_ids:
+        _text(value)
+    def write(conn):
+        _epoch(conn, epoch)
+        _session(conn, session_id)
+        return add_held(conn, session_id, request_ids)
+    return holder._execute_write(write)
+
+
+def release_session_queue_hold(holder, *, epoch: int, session_id: str) -> bool:
+    def write(conn):
+        _epoch(conn, epoch)
+        return release_hold(conn, session_id)
+    return holder._execute_write(write)
+
+
+def queue_hold(holder, *, session_id: str) -> frozenset[str]:
+    with holder._read_ctx() as conn:
+        return held_requests(conn, session_id)
 
 
 def return_session_claim(holder, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch,
@@ -252,7 +300,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         epochs = {**(batch or {}), admission_id: queued_owner_epoch}
         for member_id in (admission_id, *(member['admission_id'] for member in others)):
             member_epoch = epochs[member_id]
-            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL "
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
                          "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))
@@ -354,8 +402,9 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
     """Re-target the old owner's still-queued ``principal_prefix*`` admissions onto
     ``new_session_id`` in one transaction (the compression-exhaustion auto-reset). Each row keeps
     its admission id, request id and seq, so FIFO order and retry dedupe survive; the digest is
-    re-keyed to the new target. Nothing moves while the old FIFO holds an ``unknown`` row (the
-    operator's to resume). Returns the moved admission ids in FIFO order."""
+    re-keyed to the new target, and a moved row a person's Stop held stays held on the new session.
+    Nothing moves while the old FIFO holds an ``unknown`` row (the operator's to resume). Returns the
+    moved admission ids in FIFO order."""
     for value in (old_session_id, new_session_id, principal_prefix):
         _text(value)
     def write(conn):
@@ -374,6 +423,8 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
                          "WHERE admission_id=? AND status='queued'",
                          (new_session_id, json.dumps([new_session_id]), digest, row['admission_id']))
         if rows:
+            # A held row stays held where it moved: only a Resume or a person's new input releases it.
+            add_held(conn, new_session_id, held_requests(conn, old_session_id) & {row['request_id'] for row in rows})
             for sid in (old_session_id, new_session_id):
                 conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (sid,))
         return [row['admission_id'] for row in rows]
@@ -420,10 +471,11 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
 
 
 def recover_session_inputs(holder, *, epoch: int) -> int:
-    """Never replay started work. Live worker adoption is a separate explicit operation."""
+    """Never replay started work. Spare only the declared surviving worker for the same turn."""
     def write(conn):
         _epoch(conn, epoch)
-        from ..workers._runtime_workers import retire_stale_children
+        from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
+        transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
         conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
@@ -467,8 +519,12 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
             return _row(row)
         if type(generation) is not int or row['status'] != 'unknown' or row['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
-        outcome = 'interrupted'
+        from ..workers._runtime_workers import detached_hold_for_admission
         members = [member for member in _execution_rows(conn, row) if member['status'] == 'unknown']
+        # The hold is keyed on the group's head: a sibling's id must not resolve the held group.
+        if any(detached_hold_for_admission(conn, member['admission_id']) is not None for member in members):
+            raise AuthorityRefusal('unknown_execution', detail='detached_worker_unverified')
+        outcome = 'interrupted'
         if _captured is not None and row['owner_epoch'] == epoch:
             outcome, stored = _captured
             if outcome not in ('completed', 'interrupted', 'failed'):

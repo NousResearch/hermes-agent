@@ -10,6 +10,16 @@ import re
 import unicodedata
 from typing import Any, Optional
 
+from agent.i18n import t
+from agent.turn_explainers import TurnExplainersMixin
+
+# Only these machinery kinds may vanish on a bare silence marker.
+from session_rules.display_kinds import (
+    INTERNAL_NOTIFICATION_DISPLAY_KIND,
+    MACHINERY_DISPLAY_KINDS,
+    PRODUCER_NOTICE_DISPLAY_KINDS,
+)
+
 # Exact whole-response markers meaning "the agent intentionally chose not to
 # reply". Keep small and explicit; arbitrary empty output remains an
 # error/empty-response path, not silence. A lane that does not think in English
@@ -34,13 +44,6 @@ _BRACKETED_SILENCE_MARKERS = tuple(
     sorted(m for m in LIVE_GATEWAY_SILENT_MARKERS if m.startswith("["))
 )
 
-# The persisted user-row kind of a self-injected MessageEvent(internal=True) turn; only these
-# machinery kinds may vanish on a bare silence marker.
-INTERNAL_NOTIFICATION_DISPLAY_KIND = "internal_notification"
-# Async-result cards the in-process TUI persisted: a producer's internal event naming one (with a
-# display_text) persists as that row kind instead of internal_notification.
-PRODUCER_NOTICE_DISPLAY_KINDS = frozenset({"process_complete", "async_delegation_complete"})
-MACHINERY_DISPLAY_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUCER_NOTICE_DISPLAY_KINDS})
 # Loop exit the agent stamps when a machinery turn ends with the model adding nothing
 # (agent/turn_empty_response.py NOTIFICATION_NO_REPLY_EXIT mirrors this; agent/ cannot import gateway/).
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
@@ -51,6 +54,18 @@ PRODUCER_CARD_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUCER_N
 
 # Longer than any marker could plausibly be, even with stray punctuation.
 _MARKER_LENGTH_CAP = 64
+
+
+def storage_failure_reply(result: dict, reason: str, error: str) -> str:
+    """Chat copy for a turn whose session storage failed. Once a tool may have run (the agent's structured
+    ``tools_may_have_run``, never parsed from ``error``) the copy asks the user to check before repeating
+    anything instead of the plain resend advice."""
+    if result.get("tools_may_have_run") is True:
+        return TurnExplainersMixin._format_turn_completion_explanation(
+            "session_persistence_failed", reason.partition(":")[2] or None, tools_may_have_run=True)
+    if reason.endswith(":disk") or "disk" in error:
+        return t("gateway.errors.session_storage_unavailable_disk")
+    return t("gateway.errors.session_storage_unavailable")
 
 
 def _strip_format_characters(text: str) -> str:

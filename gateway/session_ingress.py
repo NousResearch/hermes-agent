@@ -1,12 +1,14 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import time
 from contextvars import ContextVar
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
+from gateway.session_identity import replace_source
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
@@ -272,14 +274,24 @@ async def _release_turn_marker(authority, event):
         await authority.runner._clear_durable_active_turn(event)
 
 
+# A pause only the user can lift (/discard, /reset) is repeated on a later message once this
+# long has passed, so a chat that looks dead says why again (#147820). Transient pauses lift
+# on their own and stay once per episode.
+_PAUSE_RENOTIFY_INTERVAL_SECONDS = 900.0
+_TRANSIENT_PAUSE_REASONS = frozenset({'runtime_draining', 'session_busy'})
+
+
 def pause_notice(authority, ref, reason):
     """The committed input stays queued behind a paused FIFO (a turn lost across an owner
-    restart, or a head the preflight refused). Tell the platform user once per pause episode
-    through the ordinary reply path; later messages onto the same pause are admitted silently."""
+    restart, or a head the preflight refused). Tell the platform user through the ordinary
+    reply path: once per episode for a transient pause, else again on a later message every
+    ``_PAUSE_RENOTIFY_INTERVAL_SECONDS``; messages in between are admitted silently."""
     live = authority.sessions[ref.session_id]
-    if live.pause_notified:
+    now = time.monotonic()
+    if live.pause_notified and (reason in _TRANSIENT_PAUSE_REASONS
+                                or now - live.pause_notified_at < _PAUSE_RENOTIFY_INTERVAL_SECONDS):
         return None
-    live.pause_notified = True
+    live.pause_notified_at = now
     if reason == 'runtime_draining':
         # Transient: the row runs when the restarted owner drains it, so /reset would be wrong advice.
         return '⏳ Hermes is restarting — your message is saved and will be answered when it is back.'
@@ -622,7 +634,7 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
     # the row starts executing, as for a producer's (``producer_turn``), and ``observe`` closes it
     # by its own send's result.
     event._producer_delivery = event._busy_observed = True
-    delivery_event = replace(event, source=replace(event.source))
+    delivery_event = replace(event, source=replace_source(event.source))
     accepted = asyncio.get_running_loop().create_future()
     committed = asyncio.get_running_loop().create_future()
 
@@ -655,7 +667,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
     try:
-        task = asyncio.create_task(observe())
+        # A different sender can flush a held burst. The observer delivers the held
+        # input's reply outside the drain, so inherit that input's adapter scope.
+        delivery_event._admission_raw = event.raw_message
+        with _adapter_turn(adapter, delivery_event):
+            task = asyncio.create_task(observe())
     finally:
         busy_acceptance.reset(token)
         busy_commit.reset(commit_token)

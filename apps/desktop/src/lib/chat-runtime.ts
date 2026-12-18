@@ -227,7 +227,7 @@ export function attachmentDisplayText(attachment: ComposerAttachment): string | 
   if (attachment.kind === 'audio' || attachment.kind === 'video') {
     const id = attachment.path || attachment.detail
 
-    return id ? `@file:${formatRefValue(id)}` : null
+    return id ? `@file:${formatRefValue(id, 'file')}` : null
   }
 
   return null

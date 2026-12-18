@@ -41,6 +41,7 @@ from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -338,6 +339,8 @@ def _filter_secret_env(
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _per_call_secret_env()
+    # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
+    plugin_secrets = plugin_secret_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -354,7 +357,8 @@ def _filter_secret_env(
         if _is_always_strip(key) and not first_party:
             continue
         passthrough = is_env_passthrough(key)
-        if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
+        if ((_is_provider_env_blocklisted(key, registered) or key.upper() in plugin_secrets)
+                and not (passthrough or first_party)):
             continue
         if passthrough and not first_party:
             value = resolve_passthrough_value(key, value)
@@ -1503,7 +1507,7 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders, secret-source bootstrap tokens and plugin strip keys: a key the
+        config-declared key holders, secret-source bootstrap tokens, plugin strip keys and plugin secrets: a key the
         snapshot captured before its declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
         # These names match in any case, and the declared ones and the tokens with a numbered
@@ -1511,7 +1515,7 @@ class LocalEnvironment(BaseEnvironment):
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
         registered = _home_declared_key_env() | _bootstrap_token_env_now()
-        folded = _plugin_terminal_env_strip_folded() | registered
+        folded = _plugin_terminal_env_strip_folded() | registered | plugin_secret_env()
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))

@@ -97,7 +97,7 @@ export interface UserDeviceIpcApi {
 export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi {
   const { rememberLog } = deps
   const light = isLightVariant()
-  const defaultMode = light ? 'off' : 'on'
+  const defaultMode = light ? 'off' : 'unset'
   const settingsFile = path.join(
     app.getPath('userData'),
     light ? LIGHT_USER_DEVICE_SETTINGS_FILE : USER_DEVICE_SETTINGS_FILE
@@ -300,8 +300,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     return requestUserDeviceAgent(connectionOf(rawAgent), params)
   }
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown) =>
-    authority.authorize(params, owner(rawAgent, params))
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
+    authority.authorize(params, owner(rawAgent, params), consented === true)
   )
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
     authority.exec(params, owner(rawAgent, params))

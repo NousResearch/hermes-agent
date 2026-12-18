@@ -20,8 +20,14 @@ const reviews = { connectionId: 'cloud-reviews', profile: 'default' }
 const spark = { connectionId: 'spark', profile: 'coder' }
 
 describe('per-agent execution on this computer', () => {
-  it('is On for an agent nobody set', () => {
-    expect(agentUserDeviceMode({ agents: {}, defaultMode: 'on' }, spark)).toBe('on')
+  it('offers an unanswered Desktop agent the computer but asks on first use', () => {
+    const state: UserDeviceState = { agents: {}, defaultMode: 'unset', descriptor }
+
+    expect(agentUserDeviceMode(state, spark)).toBe('unset')
+    expect(userDeviceDeclaration(state, 'spark')).toMatchObject({ off_profiles: [] })
+    state.agents[userDeviceAgentKey(spark)] = 'on'
+    expect(agentUserDeviceMode(state, spark)).toBe('on')
+    expect(agentUserDeviceMode(state, { ...spark, profile: null })).toBe('unset')
   })
 
   it('offers only opted-in profiles in Lite, with no host facts before consent or on another connection', () => {
@@ -58,7 +64,7 @@ describe('per-agent execution on this computer', () => {
   it("names only that connection's Off agents in its declaration", () => {
     const state: UserDeviceState = {
       agents: { [userDeviceAgentKey(reviews)]: 'off' },
-      defaultMode: 'on',
+      defaultMode: 'unset',
       descriptor
     }
 

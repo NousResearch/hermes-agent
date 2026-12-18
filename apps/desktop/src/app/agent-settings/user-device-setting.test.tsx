@@ -49,7 +49,7 @@ describe('Remote execution for an SSH alias', () => {
   beforeEach(() => {
     setMode.mockReset()
     $fleetRoster.set({ agents: [], sources: [] } as never)
-    $userDevice.set({ agents: {}, defaultMode: 'on', descriptor })
+    $userDevice.set({ agents: {}, defaultMode: 'unset', descriptor })
     ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
       userDevice: { onChanged: () => () => undefined, setMode, state: async () => $userDevice.get() }
     }
@@ -64,23 +64,26 @@ describe('Remote execution for an SSH alias', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it("saves Off under the profile the connection's route serves, not the Desktop name", async () => {
+  it("reads Off until asked, and saves On under the profile the connection's route serves, not the Desktop name", async () => {
     $connectionsRegistry.set(registry)
 
     await act(async () => {
       render(<AgentUserDeviceSetting owner={owner} />)
     })
-    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: 'Remote execution' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByText(/Not asked yet/)).toBeTruthy()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('switch', { name: 'Remote execution' }))
     })
 
-    expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'off')
+    expect(setMode).toHaveBeenCalledWith({ connectionId: 'box', profile: 'default' }, 'on')
+    expect(screen.queryByText(/Not asked yet/)).toBeNull()
     await act(async () => {
       fireEvent.click(screen.getByRole('switch', { name: 'Remote execution' }))
     })
-    expect(setMode).toHaveBeenLastCalledWith({ connectionId: 'box', profile: 'default' }, 'on')
+    expect(setMode).toHaveBeenLastCalledWith({ connectionId: 'box', profile: 'default' }, 'off')
+    expect(await deviceDeclaration('box')).toMatchObject({ off_profiles: ['default'] })
   })
 
   it('starts Off in Lite and opts in only the SSH backend profile', async () => {
@@ -93,6 +96,7 @@ describe('Remote execution for an SSH alias', () => {
     const toggle = screen.getByRole('switch', { name: 'Remote execution' })
 
     expect(toggle.getAttribute('aria-checked')).toBe('false')
+    expect(screen.queryByText(/Not asked yet/)).toBeNull()
     await act(async () => {
       fireEvent.click(toggle)
     })

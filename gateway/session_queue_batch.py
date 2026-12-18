@@ -6,6 +6,7 @@ API requests, etc.) and changes of sender or reply destination are FIFO boundari
 """
 from copy import deepcopy
 
+from gateway import session_queue_hold
 from gateway.config import Platform
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
@@ -81,7 +82,7 @@ async def ready_batch(authority, ref, live, pending):
     size = 0
     for row in queued:
         kind = _kind(live, row)
-        if not kind or row['request_id'] in live.held_requests:
+        if not kind or session_queue_hold.is_held(live, row['request_id']):
             break
         name, key = kind
         if name not in keys and keys:
@@ -177,8 +178,8 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
             except AuthorityRefusal:
                 await authority._return_claim(store, claimed)
                 raise
-            if claimed.request_id in live.held_requests or any(
-                    r['request_id'] in live.held_requests for r in batch):
+            if session_queue_hold.is_held(live, claimed.request_id) or any(
+                    session_queue_hold.is_held(live, r['request_id']) for r in batch):
                 await authority._return_claim(store, claimed)
                 # The Stop's hold may have published this row as started: show it queued (held).
                 authority._publish_pending(ref)

@@ -8,7 +8,13 @@ re-enters the ordinary retry loop. Cycles: ``agent.auto_recovery_cycles`` (defau
 jittered 15/30/60/60/60 s schedule; a provider ``Retry-After`` wins up to 120 s. Non-retryable
 classes (auth, format, content policy, billing, entitlement) never enter, and an interrupt
 cancels the wait cleanly. Overload-class errors use this same schedule — there is no separate
-overload backoff path.
+overload backoff path. With a store, the cycles are charged to the chat's durable outage budget
+(``agent/provider_outage_budget.py``): one hour from the first cycle and the configured attempts,
+shared by the chat's later turns and neither reset nor refilled by a gateway restart; one call
+still runs at most the configured cycles. A failure with no HTTP status that the classifier reads
+as connection-level (such as refused, reset or dropped, DNS, network unreachable) charges only
+the call's own count: it may be this machine's own network, and spending the route's budget on it
+would refuse a real provider outage on that route afterwards.
 """
 
 from __future__ import annotations
@@ -75,20 +81,37 @@ def auto_recover_after_exhaustion(
     when the wait completed (caller zeroes ``retry_count`` and re-enters the retry loop),
     ``{"action": "break"}`` when a steering correction arrived mid-wait, ``{"action": "return",
     "result": …}`` when the user interrupted, and ``None`` when the ladder does not apply or is spent."""
+    from agent import provider_outage_budget as budget
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     if not ladder_eligible(agent, classified):
         return None
     total = auto_recovery_cycles(agent)
-    used = int(getattr(_retry, "auto_recovery_cycles_used", 0) or 0)
-    if used >= total:
-        agent._emit_diagnostic_status(
+    # With a store the chat's durable outage budget caps the cycles too, and the notice counts its
+    # attempts: a restart neither resets its deadline nor refills them. A connection-level failure with
+    # no HTTP status charges nothing durable.
+    connection = ((getattr(classified, "error_context", None) or {}).get("transport") == "connection"
+                  and not classified.status_code)
+    # The per-call counter caps this call's cycles in every mode, checked before a durable charge so a
+    # spent call spends none of the chat's budget. It still gives up an open durable budget with no
+    # attempts left or past its deadline, so a later Stop cannot refill it and its refusal hour runs from now.
+    if _retry.auto_recovery_cycles_used >= total:
+        spent = budget.close_spent_for_agent(agent)
+        agent._emit_diagnostic_status(spent.refusal_notice() if spent is not None else (
             f"⏳ Automatic recovery gave up after {total} cycles — the provider is still unavailable."
-        )
+        ))
         return None
-    cycle = used + 1
-    _retry.auto_recovery_cycles_used = cycle
-    wait_s = ladder_wait_seconds(cycle, api_error)
+    charged = None if connection else budget.charge_for_agent(agent, total)
+    if charged is not None and not charged.allowed:
+        agent._emit_diagnostic_status(charged.refusal_notice())
+        return None
+    _retry.auto_recovery_cycles_used += 1
+    if charged is not None:
+        cycle, total = charged.record.attempt, charged.record.total_attempts
+        wait_s = charged.capped_wait(ladder_wait_seconds(cycle, api_error))
+    else:
+        cycle = _retry.auto_recovery_cycles_used
+        wait_s = ladder_wait_seconds(cycle, api_error)
     notice = ladder_notice(agent, wait_s=wait_s, cycle=cycle, total=total)
     # Durable line on every surface (CLI print, TUI status.update, gateway bubble, api_server SSE)
     # plus the live wait line (spinner / thinking.delta / activity heartbeat).
@@ -109,4 +132,8 @@ def auto_recover_after_exhaustion(
         return {"action": "return", "result": interrupted}
     if _retry.restart_with_redirected_messages:
         return {"action": "break"}
+    # A deadline reached while this process slept refuses the pending retry.
+    if charged is not None and (refused := budget.recheck_for_agent(agent, charged)) is not None:
+        agent._emit_diagnostic_status(refused.refusal_notice())
+        return None
     return {"action": "continue"}

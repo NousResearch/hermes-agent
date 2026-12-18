@@ -27,8 +27,18 @@ export type {
   UserDeviceOff
 }
 
-/** On still goes through the agent's own command approvals. */
+/**
+ * One agent's saved setting. `on`: its actions on this computer go through the same command approvals as
+ * anything else it runs (and skip them only when the user turned approvals off). `off`: refused.
+ */
 export type UserDeviceMode = 'off' | 'on'
+
+/**
+ * An agent's effective setting: its saved mode, or `unset` when the user has not answered yet. An unset
+ * agent is offered this computer like an On one, and its first reach asks the user once (Allow saves On,
+ * Don't allow saves Off).
+ */
+export type UserDeviceSetting = 'unset' | UserDeviceMode
 
 /** Off identifies the device and connection without disclosing host facts. */
 export type UserDeviceDeclaration = UserDeviceDescriptor | UserDeviceOff
@@ -65,6 +75,15 @@ export const requestUserDeviceAgent = (connectionId: null | string | undefined, 
 export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
+/**
+ * A saved answer; null when unreadable or not answered. Builds before the first-use question never saved
+ * an On (it was the default), and an older build's `ask` / `always` are not answers to it either: every
+ * one of those agents is asked once. A saved Off stays Off.
+ */
+export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
+  return isUserDeviceMode(value) ? value : null
+}
+
 /** JSON-RPC error codes the device.* requests answer with (tui_gateway/contracts/server_requests.py). */
 export const DEVICE_REFUSED = 4403
 export const DEVICE_NOT_THIS = 4404
@@ -78,34 +97,35 @@ export type UserDeviceAnswer<T> = { ok: false; code: number; message: string } |
 export type UserDeviceAuthorizeAnswer = UserDeviceAnswer<DeviceAuthorizeResult>
 
 export interface UserDevicePolicy {
-  /** Agents whose setting is not the default, by `userDeviceAgentKey`. */
+  /** Desktop saves both answers; Light saves only explicit opt-ins, by `userDeviceAgentKey`. */
   agents: Record<string, UserDeviceMode>
-  defaultMode: UserDeviceMode
+  defaultMode: 'off' | 'unset'
 }
 
 export interface UserDeviceState extends UserDevicePolicy {
   descriptor: Omit<UserDeviceDescriptor, 'mode' | 'off_profiles' | 'on_profiles' | 'connection_id'>
 }
 
-export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAgent): UserDeviceMode {
-  if (state.defaultMode !== 'on') {
+export function agentUserDeviceMode(state: UserDevicePolicy, agent: UserDeviceAgent): UserDeviceSetting {
+  if (state.defaultMode !== 'unset') {
     return agent.profile && agentMachine(agent) !== 'local' && state.agents[userDeviceAgentKey(agent)] === 'on'
       ? 'on'
       : 'off'
   }
 
   if (agentProfile(agent) !== null) {
-    return state.agents[userDeviceAgentKey(agent)] ?? 'on'
+    return state.agents[userDeviceAgentKey(agent)] ?? 'unset'
   }
 
-  // Owner unknown: Off when any agent on that machine is Off (its strictest setting), else On.
+  // Owner unknown: Off when any agent on that machine is Off (its strictest setting); otherwise the user is
+  // asked, since no saved answer is known to be this agent's.
   const machine = agentMachine(agent)
 
   const anyOff = Object.entries(state.agents).some(
     ([key, mode]) => mode === 'off' && (JSON.parse(key) as [string, string])[0] === machine
   )
 
-  return anyOff ? 'off' : 'on'
+  return anyOff ? 'off' : 'unset'
 }
 
 /** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
@@ -120,12 +140,12 @@ export function withoutUserDeviceMachine(
   return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
-/** *agents* with *agent* set to *mode* (an agent back on the default is dropped). */
+/** Only in Light does turning an agent Off return it to the default. */
 export function withAgentUserDeviceMode(
   agents: Record<string, UserDeviceMode>,
   agent: UserDeviceAgent,
   mode: UserDeviceMode,
-  defaultMode: UserDeviceMode
+  defaultMode: UserDevicePolicy['defaultMode']
 ): Record<string, UserDeviceMode> {
   const key = userDeviceAgentKey(agent)
   const { [key]: _previous, ...others } = agents
@@ -133,11 +153,14 @@ export function withAgentUserDeviceMode(
   return mode === defaultMode ? others : { ...others, [key]: mode }
 }
 
-/** A shared socket can serve profiles we have never seen. Only an explicit allowlist works for Lite. */
+/**
+ * Desktop offers the computer to unanswered agents so they can ask on first use. Light declares only
+ * opted-in profiles: a shared socket can serve agents we have never seen.
+ */
 export function userDeviceDeclaration(state: UserDeviceState, connectionId: null | string): UserDeviceDeclaration {
   const machine = agentMachine({ connectionId })
 
-  const override = state.defaultMode === 'on' ? 'off' : 'on'
+  const override = state.defaultMode === 'unset' ? 'off' : 'on'
   const profiles = Object.entries(state.agents)
     .flatMap(([key, mode]) => {
       const [owner, profile] = JSON.parse(key) as [string, string]
@@ -146,7 +169,7 @@ export function userDeviceDeclaration(state: UserDeviceState, connectionId: null
     })
     .sort()
 
-  if (state.defaultMode === 'on') {
+  if (state.defaultMode === 'unset') {
     return { ...state.descriptor, connection_id: machine, mode: 'always', off_profiles: profiles }
   }
 

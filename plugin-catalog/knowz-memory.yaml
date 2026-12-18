@@ -1,8 +1,8 @@
 name: knowz-memory
 title: Knowz Local Memory
 repo: https://github.com/knowz-io/hermes-knowz-memory
-sha: 6e8171f3d0c04664578e6fc5a5559adef5ef87c3
-version: "0.2.1"
+sha: 8065aa67016b722d4426fe662a2ad3c8f9cb5786
+version: "0.2.2"
 description: "Give Hermes persistent local memory with Knowz. Runs a Node helper using the installed standalone Knowz CLI libraries, writes a local SQLite database in the Hermes profile, and recalls notes into the selected model. Optional migration reads MEMORY.md and USER.md. Setup switches off both native stores after a health check. No automatic cloud sync or telemetry."
 maintainer: knowz-io
 docs_url: https://github.com/knowz-io/hermes-knowz-memory#install

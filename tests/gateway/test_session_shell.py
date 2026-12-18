@@ -106,3 +106,34 @@ async def test_shell_exec_without_a_session_needs_the_control_capability(tmp_pat
         plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
         ran = await plugin.dispatch({'id': 2, 'method': 'shell.exec', 'params': {'command': 'echo ran'}})
         assert ran.get('result', {}).get('stdout', '').strip() == 'ran', ran
+
+
+@pytest.mark.asyncio
+async def test_shell_exec_without_a_session_answers_a_deleted_owner_cwd(tmp_path, monkeypatch):
+    """The gateway's own cwd can be gone by the time a plugin calls (it was launched from a worktree
+    or temp dir since cleaned up): the session-less path answers the ``cwd_unavailable`` refusal
+    ``_run`` already makes instead of letting the cwd read raise out of the dispatch boundary, where
+    the WebSocket answers ``-32603 internal error`` (#143503 review)."""
+    from types import SimpleNamespace
+
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id=str(tmp_path / 'home'),
+                                     instance_id='current', persistence=storage_handle(db.scope.profile_dir), epoch=epoch)
+        authority.sessions['s'] = LiveSession(None, 'route')
+        plugin = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        gone = tmp_path / 'gone'
+        gone.mkdir()
+        monkeypatch.chdir(gone)
+        gone.rmdir()
+        try:
+            reply = await plugin.dispatch({'id': 1, 'method': 'shell.exec', 'params': {'command': 'echo ok'}})
+        finally:
+            monkeypatch.chdir(tmp_path)
+        assert reply.get('error', {}).get('message') == 'cwd_unavailable', reply

@@ -71,12 +71,15 @@ def _session_cwd(authority, ref):
 def _owner_cwd():
     """A plugin's call names no session, so it runs in the owner's cwd, as it did in the TUI
     gateway's own ``shell.exec`` before #106742 routed plugin RPCs here. Host shell only: a profile
-    whose terminal backend is a sandbox meant every command it starts to run there."""
+    whose terminal backend is a sandbox meant every command it starts to run there. ``process_cwd``
+    reads a cwd the process has outlived (a deleted worktree or temp dir) as ``""``, which ``_run``
+    already answers as ``cwd_unavailable`` rather than raising out of the dispatch boundary."""
+    from agent.runtime_cwd import process_cwd
     from terminal_backends.config import _tenv
     from tools.terminal_tool import _ensure_terminal_env_bridged
     _ensure_terminal_env_bridged()
     _require_host_backend(_tenv('TERMINAL_ENV', 'local'))
-    return os.getcwd()
+    return process_cwd()
 
 
 def _require_host_backend(name):

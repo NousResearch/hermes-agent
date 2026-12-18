@@ -82,6 +82,10 @@ _PLUGIN_DIR_STAMP_TTL_SECONDS = 1.0
 _PLUGIN_DIR_MTIME_TICK_NS = 2_000_000_000
 
 
+# ``plugins.disabled`` and ``plugins.enabled`` (None when unset), as the general plugin loader reads them.
+_PluginLists = tuple[frozenset[str], frozenset[str] | None]
+
+
 @dataclass
 class _HomeLayer:
     """The ``$HERMES_HOME/plugins`` providers of ONE profile home.
@@ -96,8 +100,8 @@ class _HomeLayer:
     registry: dict[str, ProviderProfile] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
     stamps: tuple = ()
-    # A config-only disable or re-enable changes no plugin directory stamp.
-    disabled: frozenset | None = None
+    # A config-only disable or re-enable changes no plugin directory stamp: the plugin lists the last scan read.
+    gates: _PluginLists | None = None
     stamp_checked_at: float | None = None
     # name -> when its miss last forced a stamp check (see ``_miss_recheck_due``)
     misses: dict[str, float] = field(default_factory=dict)
@@ -111,6 +115,9 @@ class _HomeLayer:
     # ``providers.plugin_reload`` compares and swaps when a plugin is updated (#153300)
     trees: dict[str, tuple[str, str]] = field(default_factory=dict)
     owner: dict[str, str] = field(default_factory=dict)
+    # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
+    # (removed, disabled, recalled, or its parent plugin is off) disposes of it
+    packages: dict[str, Path] = field(default_factory=dict)
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -496,11 +503,11 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     ):
         return False
     stamps = _plugin_dir_stamps(home)
-    if rescan or stamps != layer.stamps or _disabled_plugins_changed(layer):
+    if rescan or stamps != layer.stamps or _plugin_lists_changed(layer):
         # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
-        layer.disabled = None  # populated only for homes with provider plugins
+        layer.gates = None  # populated only for homes with provider plugins
         _scan_home_layer(layer, key)
         # A stamp still inside its mtime tick may not move for an install landing in that same
         # tick, which would hide the plugin until some later change: keep it unremembered so the
@@ -517,13 +524,16 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     return True
 
 
-def _disabled_plugins_changed(layer: _HomeLayer) -> bool:
-    """Whether the last scan of user providers predates a change to ``plugins.disabled``."""
-    if layer.disabled is None:
-        return False
-    from hermes_cli.plugins_discovery import _get_disabled_plugins
+def _plugin_lists() -> _PluginLists:
+    from hermes_cli.plugins import _get_disabled_plugins, _get_enabled_plugins
 
-    return frozenset(_get_disabled_plugins()) != layer.disabled
+    enabled = _get_enabled_plugins()
+    return frozenset(_get_disabled_plugins()), None if enabled is None else frozenset(enabled)
+
+
+def _plugin_lists_changed(layer: _HomeLayer) -> bool:
+    """Whether the last scan of user providers predates a change to ``plugins.disabled`` or ``plugins.enabled``."""
+    return layer.gates is not None and _plugin_lists() != layer.gates
 
 
 def _plugin_dir_stamps(home: Path) -> tuple:
@@ -611,27 +621,73 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
 
     ``$HERMES_HOME/plugins/model-providers/<name>/`` first, then plugins cloned flat by
     ``hermes plugins install`` into ``$HERMES_HOME/plugins/<name>/`` that declare
-    ``kind: model-provider`` (PluginManager owns every other kind there). Per-home module names
-    let two profiles carry the same plugin without aliasing each other's registrations.
+    ``kind: model-provider`` (PluginManager owns every other kind there), and the packages such a plugin
+    lists under ``provides_model_providers``. Per-home module names let two profiles carry the same plugin
+    without aliasing each other's registrations. A package this scan no longer loads is disposed of.
     """
     token = _REGISTRATION_TARGET.set(layer)
     _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
+    live: set[str] = set()
     try:
         user_dir = _user_plugins_dir()
         if user_dir is not None:
             for child in sorted(user_dir.iterdir()):
                 if child.is_dir() and not child.name.startswith(("_", ".")):
-                    _import_plugin_dir(child, "user", home_key=key)
+                    _scan_package(layer, child, child.name, key, live)
         installed_dir = _installed_plugins_dir()
         if installed_dir is not None:
             for child in sorted(installed_dir.iterdir()):
                 if not child.is_dir() or child.name.startswith(("_", ".")) or child.name == "model-providers":
                     continue
                 if _declares_model_provider_kind(child):
-                    _import_plugin_dir(child, "user", home_key=key)
+                    _scan_package(layer, child, child.name, key, live)
+                    continue
+                for companion in _companion_packages(layer, child):
+                    _scan_package(layer, companion, f"{child.name}/{companion.name}", key, live)
+        for base_name in layer.packages.keys() - live:
+            _dispose_package(layer, base_name)
     finally:
         _REGISTRATION_TARGET.reset(token)
         _SCANNING_HOME.depth -= 1
+
+
+def _scan_package(layer: _HomeLayer, plugin_dir: Path, label: str, home_key: str, live: set[str]) -> None:
+    """Load one ``$HERMES_HOME`` provider package under its *label* and record it in *live* when it may serve."""
+    if _import_plugin_dir(plugin_dir, "user", home_key=home_key, label=label):
+        base_name = _user_module_name(label, home_key)
+        layer.packages[base_name] = plugin_dir
+        live.add(base_name)
+
+
+def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
+    """The ``provides_model_providers`` packages inside an installed plugin, while the general plugin loader
+    would load that plugin: they come and go with it, and are never copied elsewhere."""
+    from hermes_cli.plugins import gate_manifest, parse_manifest_file
+
+    manifest_file = next((f for f in (plugin_dir / "plugin.yaml", plugin_dir / "plugin.yml") if f.is_file()), None)
+    manifest = parse_manifest_file(manifest_file, plugin_dir, "user", "") if manifest_file else None
+    if manifest is None or not manifest.provides_model_providers:
+        return []
+    layer.gates = lists = _plugin_lists()
+    disabled, enabled = lists
+    if gate_manifest(manifest, set(disabled), None if enabled is None else set(enabled)).action == "placeholder":
+        return []
+    return [plugin_dir / name for name in manifest.provides_model_providers]
+
+
+def _dispose_package(layer: _HomeLayer, base_name: str) -> None:
+    """Withdraw a package the bound home no longer loads and forget its plugin-host profile extraction, so
+    turning it back on imports it again like a cold start does in either isolation mode."""
+    from hermes_cli.plugin_host_profiles import forget_hosted_profiles
+    from providers.plugin_reload import withdraw
+
+    plugin_dir = layer.packages.pop(base_name, None)
+    if plugin_dir is None:  # a concurrent scan of this home disposed of it first
+        return
+    withdraw(layer, base_name)
+    forget_hosted_profiles(plugin_dir)
+    if not plugin_dir.exists():
+        layer.errors.pop(plugin_dir.name, None)
 
 
 def _discovery_active() -> bool:
@@ -649,7 +705,7 @@ def _plugin_disabled(plugin_dir: Path) -> bool:
     disabled = _get_disabled_plugins()
     layer = _REGISTRATION_TARGET.get()
     if layer is not None:
-        layer.disabled = frozenset(disabled)
+        layer.gates = _plugin_lists()
     if not disabled:
         return False
     names = {plugin_dir.name, f"model-providers/{plugin_dir.name}", _manifest_field(plugin_dir, "name")}
@@ -675,31 +731,32 @@ def _plugin_recalled(plugin_dir: Path) -> bool:
     return True
 
 
-def _user_module_name(plugin_dir: Path, home_key: str) -> str:
+def _user_module_name(label: str, home_key: str) -> str:
+    """*label*: the package directory name, or ``<plugin>/<dir>`` for a package shipped inside a plugin."""
     digest = hashlib.sha1(home_key.encode("utf-8"), usedforsecurity=False).hexdigest()[:10]
-    return f"_hermes_user_provider_{digest}_{plugin_dir.name.replace('-', '_')}"
+    return f"_hermes_user_provider_{digest}_{label.replace('-', '_').replace('/', '__')}"
 
 
-def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "") -> None:
-    """Import a single plugin directory so it self-registers.
+def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool:
+    """Import a single plugin directory so it self-registers; False when its gates keep it out.
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
     if source != "bundled" and _plugin_disabled(plugin_dir):
         if (layer := _REGISTRATION_TARGET.get()) is not None:
-            from providers.plugin_reload import withdraw
-            withdraw(layer, _user_module_name(plugin_dir, home_key), plugin_dir.name)
-        return
+            layer.errors.pop(plugin_dir.name, None)  # disabling is not a failed import
+        return False
     if not (plugin_dir / "__init__.py").exists():
-        return
+        return False
     if source != "bundled" and _plugin_recalled(plugin_dir):
-        return
+        return False
     if source == "bundled":
         # A stable import path (``plugins.model_providers.<name>``) so relative imports work.
         _exec_plugin_module(plugin_dir, source, f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}")
-        return
+        return True
     # User plugins load under a per-home module name so profiles don't alias each other.
-    _import_user_plugin_dir(plugin_dir, source, _user_module_name(plugin_dir, home_key))
+    _import_user_plugin_dir(plugin_dir, source, _user_module_name(label or plugin_dir.name, home_key))
+    return True
 
 
 def _import_user_plugin_dir(plugin_dir: Path, source: str, module_name: str) -> None:

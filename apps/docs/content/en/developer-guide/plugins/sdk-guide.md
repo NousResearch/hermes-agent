@@ -97,6 +97,10 @@ Import provider base classes from `hermes_sdk.providers`. Pass an instance to `p
 
 `plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. Existing restrictions on in-process-only integrations, including browser vault fills, still apply. A dashboard backend or Desktop component keeps its own entry point.
 
+### Ship a model provider with another plugin
+
+List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory.
+
 ## Add a CLI subcommand
 
 A space in the command name starts a subcommand. `hermes notes watch --seconds 2` runs this handler. A group with no handler requires a subcommand. A group with its own handler can also declare options, which go before the subcommand.

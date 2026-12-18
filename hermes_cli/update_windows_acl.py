@@ -6,8 +6,7 @@ The repair is a whole-home grant, and on a large home it is minutes to half an h
 (#143124). It runs inside the update's completion tail, which every later launch re-enters while
 the tail is owed — so a repair that never finishes used to hold the gateway hostage. It therefore
 runs under a wall-clock budget: what it grants stands (the ACE is idempotent), and a repair that
-cannot finish stops, says what is left, and hands the operator the one command that finishes it,
-instead of keeping the machine unable to start.
+cannot finish stops and says so instead of keeping the machine unable to start.
 """
 import logging
 import sys
@@ -38,15 +37,18 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     *elevated* is the host fact (default: probed; False on every host but an elevated Windows one).
     *budget_s* bounds the whole repair (default :data:`REPAIR_BUDGET_SECONDS`; ``0`` or less runs it
     unbounded). A budget that runs out is not a failure: the grants already written stay, the step
-    reports what is left and the command that finishes it, and the tail completes so the next launch
-    is not made to repeat the same half-hour.
+    says it stopped, and the tail completes so the next launch is not made to repeat the same
+    half-hour.
     """
     from hermes_dir_acl import AclGrantDeferred, grant_tree_user_access, process_is_elevated
     if not (process_is_elevated() if elevated is None else elevated):
         # Only an elevated update leaves Administrators-only entries, and only an elevated token
         # can rewrite them; a recursive grant over the whole home on every update costs minutes.
         return
+    from hermes_cli.update_stage import publish_stage
     from hermes_constants import get_hermes_home
+
+    publish_stage("Restoring your access to the Hermes folder")  # else the UI shows the last build stage
 
     home = get_hermes_home()
     budget = REPAIR_BUDGET_SECONDS if budget_s is None else budget_s
@@ -69,10 +71,10 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         granted, skipped, failed = grant_tree_user_access(
             home, pin_root=True, elevated=True, deadline=deadline, progress=progress)
     except AclGrantDeferred as deferred:
+        # No `icacls /T` advice here: /T follows junctions, the reason this walk exists. A path the
+        # repair did not reach and an unelevated Hermes cannot use is named, with its fix, when hit.
         print(f"  ⚠ Windows ACL repair stopped at its {window} budget after "
-              f"{deferred.granted:,} entries; the rest keeps its current ACLs. Finish it once from an "
-              f"elevated prompt, then the next `hermes update` has nothing to do:\n"
-              f"    icacls \"{home}\" /grant \"%USERNAME%\":(OI)(CI)F /T /C /Q",
+              f"{deferred.granted:,} entries; the rest keeps its current ACLs.",
               file=sys.stderr, flush=True)
         return
     if failed and not granted:

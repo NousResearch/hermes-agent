@@ -28,7 +28,6 @@ either; the icacls fallback passes ``/L``. :func:`grant_tree_user_access` is the
 from __future__ import annotations
 
 import functools
-import importlib
 import logging
 import os
 import stat
@@ -367,7 +366,7 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     entered or granted through.
 
     *deadline* is an absolute :func:`time.monotonic` value for the whole repair. The walk is
-    consumed as it yields where the per-entry writer is available, so a large home never
+    consumed as it yields while the per-entry writer is available, so a large home never
     materialises every entry first — a 562k-entry home cost ~1.6 GB and minutes of silence
     before the first grant (#143124) — and the deadline can stop it between entries. The icacls
     fallback cannot stream (it needs the whole-tree link map first), but it is bounded by the
@@ -383,10 +382,15 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
         return 0, [], []
     root = Path(os.path.realpath(root) if pin_root else os.path.abspath(root))
     skipped: list[Path] = []
-    if _native_writer_importable():
+    real_root = os.path.realpath(root)
+    # ONE walk either way: the streamed grants consume it as it yields, and when the per-entry
+    # writer turns out to be missing (pywin32 absent or its extension fails to load) on the very
+    # first entry, the icacls fallback materialises the rest of the same walk.
+    walk = iter_tree_without_reparse_points(root, skipped)
+    try:
         granted, skipped, failed = _grant_entries_streaming(
-            root, os.path.realpath(root), skipped, deadline=deadline, progress=progress)
-    else:
+            root, real_root, walk, skipped, deadline=deadline, progress=progress)
+    except _NativeWriterMissing as missing:
         # The icacls fallback writes with propagation and refuses a dir holding a link, so it
         # still needs the whole-tree link map one materialised walk provides. That walk is the
         # first thing a large home pays for, so it is bounded like the grants are: running out of
@@ -395,13 +399,12 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
         # -- which is the wedged launch #143124 reported. The grants below are bounded too, so a
         # host whose pywin32 extension does not load owes the caller the same promise as the
         # streaming path rather than an unbounded run.
-        entries: list[tuple[Path, bool]] = []
-        for entry in iter_tree_without_reparse_points(root, skipped):
+        entries: list[tuple[Path, bool]] = [missing.entry]
+        for entry in walk:
             entries.append(entry)
             if deadline is not None and time.monotonic() >= deadline:
-                raise AclGrantDeferred(0, skipped, [])
-        granted, skipped, failed = _grant_entries(
-            root, os.path.realpath(root), entries, skipped, deadline=deadline)
+                raise AclGrantDeferred(0, skipped, []) from None
+        granted, skipped, failed = _grant_entries(root, real_root, entries, skipped, deadline=deadline)
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
                     "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,
@@ -433,43 +436,52 @@ class AclGrantDeferred(RuntimeError):
         self.failed = failed
 
 
-def _native_writer_importable() -> bool:
-    """Whether the per-entry writer is available: it does not propagate, so the walk can be
-    streamed without the whole-tree link map the icacls fallback needs.
+class _NativeWriterMissing(Exception):
+    """The per-entry (pywin32) writer cannot be imported; *entry* is the walked entry it failed on,
+    still ungranted, so the caller can hand it with the rest of the walk to the icacls fallback."""
 
-    Probed by importing rather than by looking for the file: a pywin32 whose extension fails to
-    load has to take the icacls fallback here too, exactly as ``_grant`` does per entry."""
-    try:
-        importlib.import_module("win32security")
-    except ImportError:
-        return False
-    return True
+    def __init__(self, entry: tuple[Path, bool]):
+        super().__init__("pywin32 is unavailable")
+        self.entry = entry
 
 
-def _grant_entries_streaming(root: Path, real_root: str, skipped: list[Path], *,
-                             deadline: float | None = None, progress=None,
+def _grant_native(path: Path, is_dir: bool, expected: str) -> None:
+    """:func:`_grant` with the pywin32 writer only: a missing writer raises ImportError instead of
+    falling back to icacls, whose propagating write needs the link map a streamed walk lacks."""
+    if is_reparse_point(path) or _hard_linked_file(path):
+        raise ReparsePointRefused(f"{path} is a junction, symlink, other reparse point or hard link")
+    _grant_with_pywin32(path, is_dir, expected)
+
+
+def _grant_entries_streaming(root: Path, real_root: str, walk: Iterator[tuple[Path, bool]],
+                             skipped: list[Path], *, deadline: float | None = None, progress=None,
                              ) -> tuple[int, list[Path], list[tuple[Path, str]]]:
-    """Grant each entry as the walk yields it, never materialising the tree first.
+    """Grant each entry of *walk* as it yields, never materialising the tree first.
 
     Same contract as :func:`_grant_entries` for the non-propagating writer, minus the link map
     it only needs for the icacls fallback. Stops between entries at *deadline* and raises
-    :class:`AclGrantDeferred` with the counts it reached.
+    :class:`AclGrantDeferred` with the counts it reached. Raises :class:`_NativeWriterMissing`
+    when the writer cannot be imported on the first entry, before anything was granted.
     """
-    granted, failed, seen = 0, [], 0
-    for path, is_dir in iter_tree_without_reparse_points(root, skipped):
-        seen += 1
+    granted, failed, first = 0, [], True
+    for path, is_dir in walk:
         if deadline is not None and time.monotonic() >= deadline:
             raise AclGrantDeferred(granted, skipped, failed)
         try:
-            _grant(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
+            _grant_native(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
         except ReparsePointRefused:
             skipped.append(path)
+        except ImportError as exc:
+            if first:
+                raise _NativeWriterMissing((path, is_dir)) from exc
+            failed.append((path, str(exc) or type(exc).__name__))
         except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; keep going like /C
             failed.append((path, str(exc) or type(exc).__name__))
         else:
             granted += 1
             if progress is not None and not granted % _TREE_GRANT_PROGRESS_EVERY:
                 progress(granted, skipped, failed)
+        first = False
     return granted, skipped, failed
 
 

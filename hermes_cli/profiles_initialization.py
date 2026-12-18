@@ -108,8 +108,8 @@ def read_recipient_config(config_path: Path) -> dict:
 
 def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
     """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
-    sender's. A shared profile ships hook and plugin definitions; whether to trust them is asked on
-    first use, like a shipped cron job lands paused. *recipient* is the profile's config before the
+    sender's. A shared profile ships hook and plugin definitions, not permission to use them.
+    *recipient* is the profile's config before the
     write (None for a new profile). Raises ValueError when the file cannot be rewritten."""
     from hermes_cli.config import atomic_config_replace, read_user_config_raw
     recipient = recipient or {}

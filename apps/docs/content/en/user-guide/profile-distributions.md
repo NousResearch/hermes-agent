@@ -737,7 +737,7 @@ Agent distributions are unsigned by default. You're trusting:
 - **The git host** (GitHub / GitLab / wherever) to serve the bytes the author pushed.
 - **The author** to not ship a malicious SOUL, skills, or cron jobs.
 
-Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. Likewise, an install never takes the author's approvals: shell hooks, plugin capabilities and `command_allowlist` entries are asked for on first use, and `hermes profile update` (even with `--force-config`) keeps the approvals you gave. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
+Cron jobs from a distribution are **not auto-scheduled** — newly shipped jobs are installed paused. Review them with `hermes -p <name> cron list` and resume only the jobs you trust. A fresh install drops the author’s shell-hook approvals, plugin capability grants and saved `command_allowlist` entries. To review and grant a user plugin’s declared capabilities, run `hermes -p <name> plugins enable <plugin>` interactively. Updates keep your approvals, even with `--force-config`. SOUL.md and skills ARE active as soon as you start chatting with the agent, so read them before your first run if you're installing from someone you don't know.
 
 Rough analogy: installing a distribution is like installing a browser extension or a VS Code extension. Low friction, high power, trust the source. For internal company distributions, use a private repo and your normal git auth — nothing new to configure.
 

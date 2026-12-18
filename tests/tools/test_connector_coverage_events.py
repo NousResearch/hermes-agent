@@ -77,7 +77,7 @@ def home(tmp_path, monkeypatch):
 def test_allowed_read_and_blocked_write_trace_from_policy_to_outcome(home, monkeypatch):
     token = _jwt("fixture-member")
     portal = _seed_tools_cache(home, token)
-    monkeypatch.setattr("tools.connectors.coverage.portal_client", lambda: portal)
+    monkeypatch.setattr("tools.connectors.portal.tools_cache.portal_client", lambda: portal)
     policy = PortalConnectorClient(
         transport=_Transport((200, {"layers": [], "effective": {
             "version": 1, "revision": "rev-7", "issuedAtMs": 1, "mode": "allow", "connectors": ["gmail"],
@@ -120,7 +120,6 @@ def test_agent_off_write_is_recorded_as_a_local_denial_in_this_profile_only(home
     import hermes_yaml as yaml
 
     (home / "config.yaml").write_text(yaml.safe_dump({"tools": {"connectors": {"disabled_connectors": ["gmail"]}}}))
-    monkeypatch.setattr("tools.connectors.coverage.portal_client", lambda: None)
     client = ConnectorClient(transport=_Transport(), endpoint_resolver=lambda: "https://tool-gateway.test",
                              header_provider=lambda url: {"Authorization": "Bearer t"})
     run_remote(partition_calls([{"name": "connectors__gmail__send_email", "arguments": {"body": SECRET_ARG}}]).remote,

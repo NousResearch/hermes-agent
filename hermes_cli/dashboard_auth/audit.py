@@ -101,7 +101,7 @@ def audit_log(event: AuditEvent, **fields: Any) -> None:
     but never raise — auth must not fail because the audit logger broke."""
     try:
         append_audit_line(_resolve_log_path(), event.value, fields)
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- auth must not fail because the audit log broke (unchanged)
         _log.warning("dashboard-auth audit log write failed: %s", e)
 
 

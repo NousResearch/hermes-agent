@@ -27,6 +27,16 @@ mod cli_tests {
         invoke_result(home, args).await.unwrap()
     }
 
+    async fn invoke_human(home: &TempDir, args: &[&str]) -> String {
+        let path = home.path().to_str().unwrap();
+        let mut command_line = vec!["hermes", "--home", path];
+        command_line.extend_from_slice(args);
+        let cli = Cli::try_parse_from(command_line).unwrap();
+        let mut output = Vec::new();
+        commands::execute(&cli, &mut output).await.unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
     fn decoded(output: &str) -> Value {
         serde_json::from_str(output).unwrap()
     }
@@ -665,6 +675,54 @@ mod cli_tests {
         let disabled = decoded(&invoke(&home, &["plugins", "disable", "demo-plugin"]).await);
         assert_eq!(disabled["enabled"], false);
         assert_eq!(disabled["plugin"]["enabled"], false);
+        let installed_at = disabled["plugin"]["installed_at"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let update_dir = tempdir().unwrap();
+        let update_body = b"console.log('hello plugin v2');\n";
+        std::fs::write(update_dir.path().join("index.js"), update_body).unwrap();
+        let update_manifest = serde_json::json!({
+            "name": "demo-plugin",
+            "version": "2.0.0",
+            "description": "Demo capability-guarded plugin",
+            "entry": "index.js",
+            "sha256": hermes_security::Redactor::sha256_hex(update_body),
+            "capabilities": ["tools"]
+        });
+        std::fs::write(
+            update_dir.path().join("plugin.json"),
+            serde_json::to_vec_pretty(&update_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let updated = decoded(
+            &invoke(
+                &home,
+                &["plugins", "install", update_dir.path().to_str().unwrap()],
+            )
+            .await,
+        );
+        assert_eq!(updated["installed"], true);
+        assert_eq!(updated["plugin"]["version"], "2.0.0");
+        assert_eq!(updated["plugin"]["enabled"], false);
+        assert_eq!(
+            updated["plugin"]["installed_at"].as_str(),
+            Some(installed_at.as_str())
+        );
+
+        let human = invoke_human(
+            &home,
+            &["plugins", "install", update_dir.path().to_str().unwrap()],
+        )
+        .await;
+        assert!(
+            human.contains(
+                "Installed plugin demo-plugin v2.0.0 (left disabled; run `hermes plugins enable demo-plugin` to turn it on)."
+            ),
+            "{human}"
+        );
 
         let enabled = decoded(&invoke(&home, &["plugins", "enable", "demo-plugin"]).await);
         assert_eq!(enabled["enabled"], true);

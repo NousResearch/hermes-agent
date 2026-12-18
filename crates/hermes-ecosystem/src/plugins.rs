@@ -456,13 +456,44 @@ impl PluginManager {
     /// symlink, capability, and SHA-256 verification, staging into a sibling directory before
     /// swapping into place and atomically updating `plugins.lock.json` under an exclusive lock.
     ///
-    /// Replacing an already-locked plugin keeps its recorded `enabled` state, so an update never
-    /// turns an inactive plugin back on; activation stays on the explicit [`Self::enable`] path,
-    /// which re-verifies the swapped tree against the updated lock entry.
+    /// Replacing an already-locked plugin keeps its recorded `enabled` state and installation
+    /// timestamp, so an update never turns an inactive plugin back on; activation stays on the
+    /// explicit [`Self::enable`] path, which re-verifies the swapped tree against the updated lock
+    /// entry.
     pub fn install(&self, source_dir: &Path) -> HermesResult<PluginLockEntry> {
+        self.install_inner(source_dir, None)
+    }
+
+    /// Update the already-installed plugin `installed_name` from `source_dir`.
+    ///
+    /// Unlike [`Self::install`], this fails closed when the staged manifest has a different name
+    /// or when `installed_name` has no lock entry. The expected name is checked before creating
+    /// staging directories, and the lock entry is checked before replacing the live plugin.
+    pub fn install_update(
+        &self,
+        installed_name: &str,
+        source_dir: &Path,
+    ) -> HermesResult<PluginLockEntry> {
+        validate_slug(installed_name, "plugin")?;
+        self.install_inner(source_dir, Some(installed_name))
+    }
+
+    fn install_inner(
+        &self,
+        source_dir: &Path,
+        expected_name: Option<&str>,
+    ) -> HermesResult<PluginLockEntry> {
         let mut manifest = load_manifest_from_dir(source_dir)?;
         manifest.sha256 = normalize_sha256_hex(&manifest.sha256)?;
         let _ = self.guard.verify_plugin_dir(source_dir, &manifest)?;
+        if let Some(expected_name) = expected_name
+            && manifest.name != expected_name
+        {
+            return Err(HermesError::Validation(format!(
+                "plugin update expected manifest name '{expected_name}', found '{}'",
+                manifest.name
+            )));
+        }
 
         ensure_private_dir(&self.plugins_root)?;
         let policy = PathPolicy::new(&self.plugins_root)?;
@@ -494,6 +525,13 @@ impl PluginManager {
 
         let _lock_guard = self.acquire_lock()?;
         let mut lock = PluginLockFile::load(&self.lock_path())?;
+        if let Some(expected_name) = expected_name
+            && !lock.plugins.contains_key(expected_name)
+        {
+            return Err(HermesError::NotFound(format!(
+                "plugin '{expected_name}' is not installed"
+            )));
+        }
         let dest_rel = PathBuf::from(&manifest.name);
         let dest_dir = policy.check_write(&dest_rel)?;
         let dest_existed = match std::fs::symlink_metadata(&dest_dir) {
@@ -547,7 +585,10 @@ impl PluginManager {
             sha256: manifest.sha256.clone(),
             capabilities: manifest.capabilities,
             enabled,
-            installed_at: Utc::now(),
+            installed_at: lock
+                .plugins
+                .get(&manifest.name)
+                .map_or_else(Utc::now, |previous| previous.installed_at),
         };
         lock.plugins.insert(manifest.name, lock_entry.clone());
         if let Err(save_err) = lock.save_atomic(&self.lock_path()) {
@@ -989,13 +1030,14 @@ fn copy_directory_confined_with_limits(
 mod tests {
     use std::path::Path;
 
+    use chrono::{TimeDelta, Utc};
     use hermes_core::HermesError;
     use hermes_security::Redactor;
     use tempfile::tempdir;
 
     use super::{
         MAX_PLUGIN_ENTRIES, MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_STAGING_PREFIX,
-        PluginCapability, PluginGuard, PluginManager, PluginManifest,
+        PluginCapability, PluginGuard, PluginLockFile, PluginManager, PluginManifest,
         copy_directory_confined_with_limits, load_manifest_from_dir,
     };
 
@@ -1137,15 +1179,27 @@ mod tests {
         let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
         assert!(mgr.install(&v1).unwrap().enabled);
         assert!(!mgr.disable("demo").unwrap().enabled);
+        let original_installed_at = Utc::now() - TimeDelta::days(7);
+        let mut lock = PluginLockFile::load(&mgr.lock_path()).unwrap();
+        lock.plugins.get_mut("demo").unwrap().installed_at = original_installed_at;
+        lock.save_atomic(&mgr.lock_path()).unwrap();
 
-        // A replacement (the update path) never turns an inactive plugin back on.
-        let updated = mgr.install(&v2).unwrap();
+        // A replacement never turns an inactive plugin back on or resets its install timestamp.
+        let updated = mgr.install_update("demo", &v2).unwrap();
         assert!(!updated.enabled);
         assert_eq!(updated.version, "2.0.0");
+        assert_eq!(updated.installed_at, original_installed_at);
         assert_eq!(
             std::fs::read(mgr.root().join("demo/entry.wasm")).unwrap(),
             b"v2-bytes"
         );
+
+        let verified = mgr.verify("demo").unwrap();
+        assert_eq!(verified.version, "2.0.0");
+        let discovered = mgr.discover().unwrap();
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].manifest.version, "2.0.0");
+        assert!(!discovered[0].enabled);
 
         // The explicit enable path re-verifies the updated tree against the new lock entry.
         let enabled = mgr.enable("demo").unwrap();
@@ -1165,6 +1219,84 @@ mod tests {
         let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
         mgr.install(&v1).unwrap();
         assert!(mgr.install(&v2).unwrap().enabled);
+    }
+
+    #[test]
+    fn install_update_rejects_uninstalled_plugin_without_mutating_state() {
+        let dir = tempdir().unwrap();
+        let installed = dir.path().join("installed");
+        let source = dir.path().join("source");
+        write_valid_plugin(&installed, "foo", "1.0.0", b"foo-bytes");
+        write_valid_plugin(&source, "new-plugin", "1.0.0", b"new-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        mgr.install(&installed).unwrap();
+        let lock_before = std::fs::read(mgr.lock_path()).unwrap();
+
+        let err = mgr.install_update("new-plugin", &source).unwrap_err();
+        assert!(matches!(err, HermesError::NotFound(_)));
+
+        assert_eq!(std::fs::read(mgr.lock_path()).unwrap(), lock_before);
+        assert!(!mgr.root().join("new-plugin").exists());
+        let staging_leftovers: Vec<_> = std::fs::read_dir(mgr.root())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PLUGIN_STAGING_PREFIX)
+            })
+            .collect();
+        assert!(staging_leftovers.is_empty(), "{staging_leftovers:?}");
+    }
+
+    #[test]
+    fn install_update_rejects_renamed_manifest_without_mutating_installed_plugin() {
+        let dir = tempdir().unwrap();
+        let v1 = dir.path().join("v1");
+        let renamed = dir.path().join("renamed");
+        write_valid_plugin(&v1, "foo", "1.0.0", b"v1-bytes");
+        write_valid_plugin(&renamed, "bar", "2.0.0", b"v2-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        mgr.install(&v1).unwrap();
+        assert!(!mgr.disable("foo").unwrap().enabled);
+        let lock_before = std::fs::read(mgr.lock_path()).unwrap();
+        let entry_before = std::fs::read(mgr.root().join("foo/entry.wasm")).unwrap();
+        let manifest_before = std::fs::read(mgr.root().join("foo/plugin.json")).unwrap();
+
+        let err = mgr.install_update("foo", &renamed).unwrap_err();
+        assert!(matches!(
+            err,
+            HermesError::Validation(message)
+                if message.contains("expected manifest name 'foo'") && message.contains("'bar'")
+        ));
+
+        assert_eq!(std::fs::read(mgr.lock_path()).unwrap(), lock_before);
+        assert_eq!(
+            std::fs::read(mgr.root().join("foo/entry.wasm")).unwrap(),
+            entry_before
+        );
+        assert_eq!(
+            std::fs::read(mgr.root().join("foo/plugin.json")).unwrap(),
+            manifest_before
+        );
+        let lock = PluginLockFile::load(&mgr.lock_path()).unwrap();
+        assert!(!lock.plugins["foo"].enabled);
+        assert!(!lock.plugins.contains_key("bar"));
+        assert!(!mgr.root().join("bar").exists());
+        let staging_leftovers: Vec<_> = std::fs::read_dir(mgr.root())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(PLUGIN_STAGING_PREFIX)
+            })
+            .collect();
+        assert!(staging_leftovers.is_empty(), "{staging_leftovers:?}");
     }
 
     #[test]

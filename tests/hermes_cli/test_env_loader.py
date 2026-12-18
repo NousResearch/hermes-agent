@@ -803,6 +803,27 @@ def test_config_yaml_launch_only_warning_is_keyed_by_profile_home(tmp_path, monk
     assert caplog.text.count("config.yaml: ignoring launch-only key HERMES_MANAGED_DIR") == 2
 
 
+@pytest.mark.parametrize("source", ["dotenv", "config_yaml"])
+def test_user_layer_cannot_claim_to_be_the_plugin_host(tmp_path, monkeypatch, source):
+    """``HERMES_PLUGIN_HOST_PROCESS`` is the stamp a plugin host's parent puts on its child. From a
+    user-writable layer it would turn a pinned ``plugins.isolation: host`` back into in-process."""
+    from hermes_cli.env_loader import bridge_config_scalars
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
+
+    home = tmp_path / "hermes"
+    home.mkdir()
+    monkeypatch.delenv("HERMES_PLUGIN_HOST_PROCESS", raising=False)
+
+    if source == "dotenv":
+        (home / ".env").write_text("HERMES_PLUGIN_HOST_PROCESS=1\n", encoding="utf-8")
+        load_hermes_dotenv(hermes_home=home)
+    else:
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        bridge_config_scalars({"HERMES_PLUGIN_HOST_PROCESS": "1"}, os.environ)
+
+    assert isolation_mode({"plugins": {"isolation": "host"}}) == ISOLATION_HOST
+
+
 def test_reload_env_skips_lowercase_launch_only_key(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     home.mkdir()

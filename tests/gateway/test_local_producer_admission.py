@@ -9,6 +9,8 @@ resolved. Regression coverage for #139377 and #139699.
 - A served (non-launch) profile's Bot Chat takes every relayed DM with no client attached, minted by
   the relay door itself, also after a restart over rows that store the launch profile's transport.
 - A served profile's Desktop session admits its own process's watch match and completion.
+- A Desktop chat older than the 90-day route prune keeps admitting its own process notices after a
+  restart pruned its route, and the rebuilt route still refuses a notice that is not its own.
 """
 import asyncio
 from contextlib import closing
@@ -17,6 +19,7 @@ import logging
 import os
 import queue
 import sqlite3
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -33,6 +36,7 @@ from tests.waiting import async_wait_until
 
 AUTHOR = {'id': 'bot:alpha', 'name': 'alpha', 'is_bot': True}
 LEGACY_DESKTOP_ID = '20261015_112020_548787'
+LONG_LIVED_DESKTOP_ID = '20250901_202751_a1b2c3'
 
 
 class _Gateway:
@@ -700,6 +704,89 @@ async def test_detached_process_batch_checks_its_profile_after_a_restart(gateway
     assert notes.count('RESULT_proc_alpha') == notes.count('RESULT_proc_bravo') == 1
     assert not any('RESULT_' in str(row.get('content')) for row in transcript_rows(owner.persistence, current))
     assert not gateway.rows(gateway.primary, gateway.launch.session_id)
+
+
+def _native_desktop(gateway, authority):
+    """The Desktop as it connects on this host: a native interactive grant acting as the OS user."""
+    from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+    return gateway.connect(authority, provider='local', profile_id=authority.profile_id,
+                           instance_id=authority.instance_id, capabilities=sorted(_PURPOSE_CAPABILITIES['interactive']))
+
+
+async def _restart_with_pruned_long_lived_chat(gateway, reopened):
+    """The launch profile's Desktop chat, written before the session authority existed and created
+    long before the 90-day route prune horizon, adopted on resume. The gateway restarts (its local
+    route comes back from the creation receipt, whose ``updated_at`` is the chat's creation) and the
+    route prune drops it before the next turn; ``reopened``: the Desktop then resumes it again."""
+    primary, sid = gateway.primary, LONG_LIVED_DESKTOP_ID
+    route = 'agent:main:local:dm:' + sid
+    # An unrouted Desktop row (adoption writes its route, chat and owner), created long ago.
+    seed_session(primary.persistence, sid, 'desktop', model='desk-model', cwd=str(gateway.tmp_path))
+    created = time.time() - 400 * 86400
+    raw_holder(primary.persistence)._execute_write(lambda conn: conn.execute(
+        'UPDATE sessions SET started_at=? WHERE id=?', (created, sid)))
+    resumed = await _native_desktop(gateway, primary).dispatch(
+        {'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
+    assert 'result' in resumed, resumed
+    await gateway.stop()
+    await gateway.start()
+    assert gateway.runner.session_store.prune_old_entries(90) == 1
+    assert gateway.runner.session_store.lookup_by_session_key(route) is None
+    if reopened:
+        resumed = await _native_desktop(gateway, gateway.primary).dispatch(
+            {'id': 2, 'method': 'session.resume', 'params': {'session_id': sid}})
+        assert 'result' in resumed, resumed
+    return sid, route
+
+
+def _notice(kind, route, pinned, **fields):
+    return {'type': kind, 'session_id': 'proc_job', 'started_at': 1.0, 'session_key': route,
+            'parent_session_id': pinned, 'command': 'make test', 'output': 'tick', **fields}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reopened', [True, False], ids=['desktop-reopened', 'not-reopened'])
+async def test_a_desktop_chat_older_than_the_route_prune_admits_its_own_process_notices(gateway, reopened):
+    sid, route = await _restart_with_pruned_long_lived_chat(gateway, reopened)
+
+    match = _notice('watch_match', route, sid, event_id='match-1', pattern='READY')
+    assert await gateway.drain(match) == [], 'the watch match was refused and requeued'
+    completion = _notice('completion', route, sid, exit_code=0)
+    assert await gateway.runner._deliver_completion_notification('[job finished]', completion) is True
+    await gateway.settled(gateway.primary, sid, 2)
+    assert {row.request_id for row in gateway.rows(gateway.primary, sid)} == {
+        '["watch_match","proc_job","match-1"]', '["completion","proc_job",1.0]'}
+    # With no viewer attached a watch match is only noted; the process exit runs a turn either way.
+    assert gateway.turns and {(turn.chat, turn.policy) for turn in gateway.turns} == {
+        (sid, ('desk-model', str(gateway.tmp_path)))}
+
+
+@pytest.mark.asyncio
+async def test_a_rebuilt_desktop_route_still_refuses_a_notice_that_is_not_its_own(gateway, monkeypatch):
+    sid, route = await _restart_with_pruned_long_lived_chat(gateway, reopened=True)
+    primary, secondary = gateway.primary, gateway.secondary
+    beta_sid = gateway.create(secondary, gateway.connect(secondary), 'desktop', 'gui').session_id
+    beta_route = secondary.sessions[beta_sid].route
+
+    # Another profile's process pinned onto this chat's route, and this chat's onto the other profile's:
+    # each is refused or dropped, never admitted.
+    await gateway.drain(_notice('watch_match', route, beta_sid, event_id='cross-1', pattern='READY'),
+                        _notice('watch_match', beta_route, sid, event_id='cross-2', pattern='READY'))
+    assert gateway.rows(primary, sid) == [] and gateway.rows(secondary, beta_sid) == [], 'a notice crossed profiles'
+    # A notice carrying a copy of the chat's source, not the live session's own source object.
+    from gateway.session_identity import replace_source
+    build = gateway.runner._build_process_event_source
+    monkeypatch.setattr(gateway.runner, '_build_process_event_source', lambda evt: replace_source(build(evt)))
+    assert len(await gateway.drain(_notice('watch_match', route, sid, event_id='copy-1', pattern='READY'))) == 1
+    assert gateway.rows(primary, sid) == [] and gateway.rows(secondary, beta_sid) == []
+
+    # The chat's own notice, on the same rebuilt route, is the only one that lands.
+    monkeypatch.setattr(gateway.runner, '_build_process_event_source', build)
+    assert await gateway.drain(_notice('watch_match', route, sid, event_id='own-1', pattern='READY')) == []
+    await gateway.settled(primary, sid, 1)
+    assert [row.request_id for row in gateway.rows(primary, sid)] == ['["watch_match","proc_job","own-1"]']
+    assert gateway.rows(secondary, beta_sid) == []
+    assert [turn.chat for turn in gateway.turns] == [sid]
 
 
 @pytest.mark.asyncio

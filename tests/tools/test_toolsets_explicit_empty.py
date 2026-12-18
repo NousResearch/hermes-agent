@@ -40,3 +40,36 @@ def test_explicit_empty_list_stays_closed_without_plugins():
     # Control: nothing plugin-related, so the merged set is empty, not the platform default.
     enabled = _get_platform_tools(_config([]), "cli")
     assert enabled == set()
+
+
+def test_explicit_empty_list_on_discord_stays_closed():
+    # Discord is the platform with native (non-configurable) toolsets: an explicit
+    # [] must not gain discord/discord_admin back through native recovery.
+    enabled = _get_platform_tools(
+        {"platform_toolsets": {"discord": []}}, "discord", include_default_mcp_servers=False
+    )
+    assert enabled == set()
+
+
+def test_explicit_empty_list_skips_platform_native_recovery(monkeypatch):
+    # Pin the boundary itself, not just today's platform table: recovery must not
+    # run at all for an explicit empty list, so a future non-configurable native
+    # toolset cannot widen it either.
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "tools.toolsets._recover_platform_native_toolsets",
+        lambda enabled, platform, *, skip: calls.append(platform),
+    )
+    assert _get_platform_tools(_config([]), "cli") == set()
+    assert calls == []
+
+
+def test_nonempty_list_still_runs_platform_native_recovery(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "tools.toolsets._recover_platform_native_toolsets",
+        lambda enabled, platform, *, skip: calls.append(platform),
+    )
+    enabled = _get_platform_tools(_config(["web"]), "cli", include_default_mcp_servers=False)
+    assert "web" in enabled
+    assert calls == ["cli"]

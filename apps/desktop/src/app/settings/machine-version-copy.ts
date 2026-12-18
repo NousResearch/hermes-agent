@@ -289,7 +289,7 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: MachineVersionCopy } & Partial<Record<BundledLocale, MachineVersionCopy>> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

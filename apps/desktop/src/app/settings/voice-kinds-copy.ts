@@ -174,7 +174,7 @@ const copy = {
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
     menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
   }
-} satisfies Record<BundledLocale, VoiceKindsCopy>
+} satisfies { en: VoiceKindsCopy } & Partial<Record<BundledLocale, VoiceKindsCopy>>
 
 export const voiceKindsCopy = redesignCopy('voiceKinds', copy)
 

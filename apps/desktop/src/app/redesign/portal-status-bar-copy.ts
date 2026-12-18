@@ -73,7 +73,7 @@ const copy = {
     reorderInstructions:
       'لنقل هذا العنصر، اضغط على مسافة أو Enter. استخدم مفاتيح الأسهم لنقله، ومسافة أو Enter لإفلاته، أو Escape للإلغاء.'
   }
-} satisfies Record<BundledLocale, StatusBarCopy>
+} satisfies { en: StatusBarCopy } & Partial<Record<BundledLocale, StatusBarCopy>>
 
 export const portalStatusBarCopy = redesignCopy('portalStatusBar', copy)
 

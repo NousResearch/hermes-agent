@@ -326,11 +326,11 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
   tr: {
     title: 'Yeniden tasarlanmış arayüz',
     description:
-      'Yeni gezinmeyi, kenar çubuğunu ve sohbet düzenini kullan. Kapatmak klasik arayüze geri dönmek için.',
+      'Yeni gezinmeyi, kenar çubuğunu ve sohbet düzenini kullanın. Kapatınca klasik arayüze dönülür.',
     chats: 'Sohbetler',
     agents: 'Ajanlar',
     settings: 'Ajan ayarları',
-    library: 'Kütüphane',
+    library: 'Kitaplık',
     hideChats: 'Sohbetleri gizle',
     showChats: 'Sohbetleri göster',
     hidePanel: 'Paneli gizle',
@@ -342,14 +342,14 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     showMoreChats: 'Daha fazla göster',
     switchBackToClassic: 'Klasik görünüme dön',
     showFewerChats: 'Daha az göster',
-    clearSearchToCollapse: 'Sohbetleri katlamak için aramayı temizle',
+    clearSearchToCollapse: 'Sohbetleri daraltmak için aramayı temizleyin',
     feedbackTitle: 'Neden geri döndünüz? (isteğe bağlı)',
     feedbackPlaceholder: 'Bir sebep seçin',
     feedbackThanks: 'Görüşleriniz için teşekkür ederiz.',
     feedbackReasons: {
       missing_chats: 'Sohbetlerimi bulamadım',
       hard_to_navigate: 'Gezinmek daha zor oldu',
-      missing_features: 'Bulduğum bir özellik eksikti',
+      missing_features: 'İhtiyacım olan bir özellik eksikti',
       prefer_classic: 'Klasik arayüzü tercih ediyorum',
       performance: 'Yavaş veya hatalıydı',
       other: 'Başka bir sebep'

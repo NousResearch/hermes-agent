@@ -51,7 +51,7 @@ export interface AgentCapabilityCopy {
   }
 }
 
-const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
+const COPY: { en: AgentCapabilityCopy } & Partial<Record<BundledLocale, AgentCapabilityCopy>> = {
   en: {
     showAll: count => `Show all ${count}`,
     moreTools: count => `+${count} more`,

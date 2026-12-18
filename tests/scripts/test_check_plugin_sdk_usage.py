@@ -97,7 +97,8 @@ def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
     helper.write_text(
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import hermes_cli.plugins_loader\n"
         "from .dashboard import plugin_api\nimport hermes_sdk.plugin\n"
-        "from hermes_sdk import services\nfrom hermes_sdk.providers import Provider\n"
+        "from hermes_sdk import services\nfrom hermes_sdk.providers import Provider, BrowserPageBackend\n"
+        "from hermes_sdk.hooks import E, R, descriptor, lower\n"
         "import importlib as libs\nlibs.import_module('tools.registry')\n"
         "TARGET = 'hermes_constants'\nlibs.import_module(name=TARGET)\n"
         "__import__('gateway.config')\n"
@@ -111,6 +112,11 @@ def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
         "hermes_sdk.plugin",
         "hermes_sdk.services",
         "hermes_sdk.providers.Provider",
+        "hermes_sdk.providers.BrowserPageBackend",
+        "hermes_sdk.hooks.E",
+        "hermes_sdk.hooks.R",
+        "hermes_sdk.hooks.descriptor",
+        "hermes_sdk.hooks.lower",
         "tools.registry",
         "hermes_constants",
         "gateway.config",

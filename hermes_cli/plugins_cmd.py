@@ -1300,7 +1300,7 @@ def _action_auto_update(args):
 
 
 def _action_manifest(args):
-    from hermes_cli.plugin_exports import manifest_command
+    from hermes_cli.plugin_sdk.manifest import manifest_command
     manifest_command(Path(args.path), check=args.check)
 
 

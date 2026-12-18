@@ -25,6 +25,113 @@ ModelOutput(
 )
 ```
 
+## AddContext [#add-context]
+
+`from hermes_sdk.hooks import AddContext`
+
+```python
+AddContext(text: str)
+```
+
+## Admitted [#admitted]
+
+`from hermes_sdk.hooks import Admitted`
+
+```python
+Admitted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_key: SessionKey,
+    platform: str,
+    source_view: Arguments,
+    message_id: str | int | None = None,
+    text: str,
+)
+```
+
+See [`SessionKey`](./hook-types.md#session-key), [`Arguments`](./hook-types.md#arguments).
+
+## Allow [#allow]
+
+`from hermes_sdk.hooks import Allow`
+
+```python
+Allow()
+```
+
+## ApiFailed [#api-failed]
+
+`from hermes_sdk.hooks import ApiFailed`
+
+```python
+ApiFailed(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    ended_at: int | float,
+    api_duration: int | float,
+    status_code: int | None = None,
+    retry_count: int | None = None,
+    max_retries: int | None = None,
+    retryable: bool | None = None,
+    reason: str | None = None,
+    error: Arguments,
+    request_preview: Arguments | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments).
+
+## ApiReceived [#api-received]
+
+`from hermes_sdk.hooks import ApiReceived`
+
+```python
+ApiReceived(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    ended_at: int | float,
+    first_chunk_at: int | float | None = None,
+    api_duration: int | float,
+    finish_reason: str | None = None,
+    message_count: int,
+    response_model: str | None = None,
+    response_preview: Arguments | None = None,
+    usage: Arguments | None = None,
+    context_length: int | None = None,
+    assistant_message: Arguments,
+    assistant_content_chars: int,
+    assistant_tool_call_count: int,
+    moa_references: Json = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`Json`](./hook-types.md#json).
+
 ## ApiRequestId [#api-request-id]
 
 `from hermes_sdk.hooks import ApiRequestId`
@@ -33,124 +140,293 @@ ModelOutput(
 ApiRequestId = NewType('ApiRequestId', str)
 ```
 
-## ConversationId [#conversation-id]
+## ApiSending [#api-sending]
 
-`from hermes_sdk.hooks import ConversationId`
+`from hermes_sdk.hooks import ApiSending`
 
 ```python
-ConversationId = NewType('ConversationId', str)
+ApiSending(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    user_message: Json,
+    conversation_history: tuple[Json, ...],
+    retry_count: int,
+    request_messages: tuple[Json, ...],
+    system_prompt: Json = None,
+    message_count: int,
+    tool_count: int,
+    approx_input_tokens: int,
+    request_char_count: int,
+    max_tokens: int | None = None,
+    middleware_trace: tuple[Arguments, ...] | None = None,
+    request_preview: Arguments | None = None,
+)
 ```
 
-## MemberId [#member-id]
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
 
-`from hermes_sdk.hooks import MemberId`
+## Approval [#approval]
+
+`from hermes_sdk.hooks import Approval`
 
 ```python
-MemberId = NewType('MemberId', str)
+Approval(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_key: SessionKey | None = None,
+    surface: str,
+    command: str,
+    description: str | None = None,
+    pattern_key: str | None = None,
+    pattern_keys: tuple[str, ...] | None = None,
+    session_id: SessionId | None = None,
+    turn_id: TurnId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    coalesced: bool | None = None,
+    request_id: RequestId | None = None,
+)
 ```
 
-## PluginId [#plugin-id]
+See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id).
 
-`from hermes_sdk.hooks import PluginId`
+## ApprovalReported [#approval-reported]
+
+`from hermes_sdk.hooks import ApprovalReported`
 
 ```python
-PluginId = NewType('PluginId', str)
+ApprovalReported(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_key: SessionKey | None = None,
+    surface: str,
+    command: str,
+    description: str | None = None,
+    pattern_key: str | None = None,
+    pattern_keys: tuple[str, ...] | None = None,
+    session_id: SessionId | None = None,
+    turn_id: TurnId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    coalesced: bool | None = None,
+    request_id: RequestId | None = None,
+    choice: str,
+    decided_by: str | None = None,
+    cancelled: Json = None,
+)
 ```
 
-## RequestId [#request-id]
+See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id), [`Json`](./hook-types.md#json).
 
-`from hermes_sdk.hooks import RequestId`
+## ApprovalRequested [#approval-requested]
+
+`from hermes_sdk.hooks import ApprovalRequested`
 
 ```python
-RequestId = NewType('RequestId', str)
+ApprovalRequested(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_key: SessionKey | None = None,
+    surface: str,
+    command: str,
+    description: str | None = None,
+    pattern_key: str | None = None,
+    pattern_keys: tuple[str, ...] | None = None,
+    session_id: SessionId | None = None,
+    turn_id: TurnId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    coalesced: bool | None = None,
+    request_id: RequestId | None = None,
+)
 ```
 
-## RoomId [#room-id]
+See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id).
 
-`from hermes_sdk.hooks import RoomId`
+## Arguments [#arguments]
+
+`from hermes_sdk.hooks import Arguments`
 
 ```python
-RoomId = NewType('RoomId', str)
+Arguments: TypeAlias = Mapping[str, Json]
 ```
 
-## SenderId [#sender-id]
+See [`Json`](./hook-types.md#json).
 
-`from hermes_sdk.hooks import SenderId`
+## Attempt [#attempt]
+
+A model attempt. Only local model routes expose a base URL, without query or fragment.
+
+`from hermes_sdk.hooks import Attempt`
 
 ```python
-SenderId = NewType('SenderId', str)
+Attempt(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+)
 ```
 
-## SessionId [#session-id]
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
 
-`from hermes_sdk.hooks import SessionId`
+## Aux [#aux]
+
+`from hermes_sdk.hooks import Aux`
 
 ```python
-SessionId = NewType('SessionId', str)
+Aux(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    aux_task: str,
+    retry_count: int,
+    streaming: bool,
+    message_count: int,
+    plugin_id: PluginId | None = None,
+)
 ```
 
-## SessionKey [#session-key]
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id).
 
-`from hermes_sdk.hooks import SessionKey`
+## AuxFinished [#aux-finished]
+
+`from hermes_sdk.hooks import AuxFinished`
 
 ```python
-SessionKey = NewType('SessionKey', str)
+AuxFinished(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    aux_task: str,
+    retry_count: int,
+    streaming: bool,
+    message_count: int,
+    plugin_id: PluginId | None = None,
+    ended_at: int | float,
+    api_duration: int | float,
+    error: str | None = None,
+    error_type: str | None = None,
+    finish_reason: str | None = None,
+    response_model: str | None = None,
+    usage: Arguments | None = None,
+    response_preview: Arguments | None = None,
+    assistant_content_chars: int,
+    assistant_tool_call_count: int,
+)
 ```
 
-## SubagentId [#subagent-id]
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments).
 
-`from hermes_sdk.hooks import SubagentId`
+## AuxSending [#aux-sending]
+
+`from hermes_sdk.hooks import AuxSending`
 
 ```python
-SubagentId = NewType('SubagentId', str)
+AuxSending(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    base_url: str | None = None,
+    api_request_id: ApiRequestId | None = None,
+    provider: str,
+    api_mode: str | None = None,
+    api_call_count: int,
+    started_at: int | float,
+    aux_task: str,
+    retry_count: int,
+    streaming: bool,
+    message_count: int,
+    plugin_id: PluginId | None = None,
+    request_messages: tuple[Json, ...],
+    system_prompt: Json = None,
+    tool_count: int,
+    approx_input_tokens: int,
+    request_char_count: int,
+    max_tokens: int | None = None,
+    request_preview: Arguments | None = None,
+)
 ```
 
-## TaskId [#task-id]
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
 
-`from hermes_sdk.hooks import TaskId`
+## BackgroundReview [#background-review]
+
+`from hermes_sdk.hooks import BackgroundReview`
 
 ```python
-TaskId = NewType('TaskId', str)
+BackgroundReview(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    model: str | None,
+    provider: str | None,
+    routed: bool,
+    parent_model: str | None,
+    parent_provider: str | None,
+    review_memory: bool,
+    session_id: SessionId | None = None,
+    platform: str | None = None,
+)
 ```
 
-## ThreadId [#thread-id]
+See [`SessionId`](./hook-types.md#session-id).
 
-`from hermes_sdk.hooks import ThreadId`
+## BlockTurn [#block-turn]
 
-```python
-ThreadId = NewType('ThreadId', str)
-```
-
-## ToolCallId [#tool-call-id]
-
-`from hermes_sdk.hooks import ToolCallId`
+`from hermes_sdk.hooks import BlockTurn`
 
 ```python
-ToolCallId = NewType('ToolCallId', str)
-```
-
-## TurnId [#turn-id]
-
-`from hermes_sdk.hooks import TurnId`
-
-```python
-TurnId = NewType('TurnId', str)
-```
-
-## InputJson [#input-json]
-
-`from hermes_sdk.hooks import InputJson`
-
-```python
-InputJson: TypeAlias = bool | int | float | str | None | list['InputJson'] | tuple['InputJson', ...] | Mapping[str, 'InputJson']
-```
-
-## Event [#event]
-
-`from hermes_sdk.hooks import Event`
-
-```python
-Event(*, present: frozenset[str] = frozenset(), empty_ids: frozenset[str] = frozenset())
+BlockTurn(message: str)
 ```
 
 ## Call [#call]
@@ -175,222 +451,370 @@ Call(
 
 See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
 
-## TracedCall [#traced-call]
+## Child [#child]
 
-`from hermes_sdk.hooks import TracedCall`
+`from hermes_sdk.hooks import Child`
 
 ```python
-TracedCall(
+Child(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
-    tool_name: str,
-    args: Arguments,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    turn_id: TurnId | None = None,
-    api_request_id: ApiRequestId | None = None,
-    conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
-
-## ToolProposed [#tool-proposed]
-
-`from hermes_sdk.hooks import ToolProposed`
-
-```python
-ToolProposed(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    tool_name: str,
-    args: Arguments,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    turn_id: TurnId | None = None,
-    api_request_id: ApiRequestId | None = None,
-    conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
-
-## ToolStarted [#tool-started]
-
-`from hermes_sdk.hooks import ToolStarted`
-
-```python
-ToolStarted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    tool_name: str,
-    args: Arguments,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    turn_id: TurnId | None = None,
-    api_request_id: ApiRequestId | None = None,
-    conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
-
-## ToolFinished [#tool-finished]
-
-`from hermes_sdk.hooks import ToolFinished`
-
-```python
-ToolFinished(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    tool_name: str,
-    args: Arguments,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    turn_id: TurnId | None = None,
-    api_request_id: ApiRequestId | None = None,
-    conversation_id: ConversationId | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
-    result: Json,
-    duration_ms: int | float | None = None,
-    status: str | None = None,
-    error_type: str | None = None,
-    error_message: str | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`Json`](./hook-types.md#json).
-
-## ToolResultReady [#tool-result-ready]
-
-`from hermes_sdk.hooks import ToolResultReady`
-
-```python
-ToolResultReady(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    tool_name: str,
-    args: Arguments,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    turn_id: TurnId | None = None,
-    api_request_id: ApiRequestId | None = None,
-    conversation_id: ConversationId | None = None,
-    result: Json,
-    duration_ms: int | float | None = None,
-    status: str | None = None,
-    error_type: str | None = None,
-    error_message: str | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`Json`](./hook-types.md#json).
-
-## TerminalOutput [#terminal-output]
-
-`from hermes_sdk.hooks import TerminalOutput`
-
-```python
-TerminalOutput(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    command: str,
-    output: str,
-    returncode: int | None = None,
-    env_type: str | None = None,
-    task_id: TaskId | None = None,
-    tool_call_id: ToolCallId | None = None,
-)
-```
-
-See [`TaskId`](./hook-types.md#task-id), [`ToolCallId`](./hook-types.md#tool-call-id).
-
-## Turn [#turn]
-
-`from hermes_sdk.hooks import Turn`
-
-```python
-Turn(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
-
-## TurnInput [#turn-input]
-
-`from hermes_sdk.hooks import TurnInput`
-
-```python
-TurnInput(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    user_message: Json,
-    conversation_history: tuple[Json, ...],
-    is_first_turn: bool,
     parent_session_id: SessionId | None = None,
-    sender_id: SenderId | None = None,
+    parent_turn_id: TurnId | None = None,
+    child_session_id: SessionId | None = None,
+    child_role: str | None = None,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`SenderId`](./hook-types.md#sender-id).
+See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
-## TurnReply [#turn-reply]
+## ChildFinished [#child-finished]
 
-`from hermes_sdk.hooks import TurnReply`
+`from hermes_sdk.hooks import ChildFinished`
 
 ```python
-TurnReply(
+ChildFinished(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    user_message: Json,
-    assistant_response: str,
-    conversation_history: tuple[Json, ...],
-    review_signals: Arguments | None = None,
+    parent_session_id: SessionId | None = None,
+    parent_turn_id: TurnId | None = None,
+    child_session_id: SessionId | None = None,
+    child_role: str | None = None,
+    child_summary: Json = None,
+    child_status: str | None = None,
+    tool_call_history: tuple[Arguments, ...],
+    duration_ms: int | float,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
+See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
 
-## Stream [#stream]
+## ChildRequested [#child-requested]
 
-`from hermes_sdk.hooks import Stream`
+`from hermes_sdk.hooks import ChildRequested`
 
 ```python
-Stream(
+ChildRequested(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    parent_session_id: SessionId | None = None,
+    parent_turn_id: TurnId | None = None,
+    child_session_id: SessionId | None = None,
+    child_role: str | None = None,
+    parent_subagent_id: SubagentId | None = None,
+    child_subagent_id: SubagentId,
+    child_goal: str,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id).
+
+## Classification [#classification]
+
+`from hermes_sdk.hooks import Classification`
+
+```python
+Classification(
+    reason: FailoverReason,
+    retryable: bool | None = None,
+    should_compress: bool | None = None,
+    should_rotate_credential: bool | None = None,
+    should_fallback: bool | None = None,
+    message: str | None = None,
+    error_context: Mapping[str, InputJson] | None = None,
+)
+```
+
+See [`FailoverReason`](./hook-types.md#failover-reason), [`InputJson`](./hook-types.md#input-json).
+
+## ClassifyFailure [#classify-failure]
+
+`from hermes_sdk.hooks import ClassifyFailure`
+
+```python
+ClassifyFailure(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    provider: str,
+    model: str,
+    status_code: int | None = None,
+    error_type: str,
+    error_code: str,
+    message: str,
+    body_preview: Arguments,
+    approx_tokens: int,
+    context_length: int,
+    num_messages: int,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments).
+
+## CommandSeen [#command-seen]
+
+`from hermes_sdk.hooks import CommandSeen`
+
+```python
+CommandSeen(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    surface: str,
+    command: str,
+    alias_used: str,
+    args_raw: str,
+    session_key: SessionKey | None = None,
+    platform: str | None = None,
+)
+```
+
+See [`SessionKey`](./hook-types.md#session-key).
+
+## Compacted [#compacted]
+
+`from hermes_sdk.hooks import Compacted`
+
+```python
+Compacted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    old_session_id: SessionId | None = None,
+    kind: str | None = None,
+    reason: str | None = None,
+    before_tokens: int | None = None,
+    after_tokens: int | None = None,
+    messages_removed: int | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## ContinueTurn [#continue-turn]
+
+`from hermes_sdk.hooks import ContinueTurn`
+
+```python
+ContinueTurn(message: str)
+```
+
+## ConversationId [#conversation-id]
+
+`from hermes_sdk.hooks import ConversationId`
+
+```python
+ConversationId = NewType('ConversationId', str)
+```
+
+## CuratorFinished [#curator-finished]
+
+`from hermes_sdk.hooks import CuratorFinished`
+
+```python
+CuratorFinished(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    dry_run: bool,
+)
+```
+
+## DispatchTick [#dispatch-tick]
+
+`from hermes_sdk.hooks import DispatchTick`
+
+```python
+DispatchTick(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    profile_name: str,
+    board: str | None = None,
+    dry_run: bool,
+    outcome: str,
+    result: Arguments,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments).
+
+## Event [#event]
+
+`from hermes_sdk.hooks import Event`
+
+```python
+Event(*, present: frozenset[str] = frozenset(), empty_ids: frozenset[str] = frozenset())
+```
+
+## FailoverReason [#failover-reason]
+
+`from hermes_sdk.hooks import FailoverReason`
+
+```python
+class FailoverReason(StrEnum):
+    auth = 'auth'
+    auth_permanent = 'auth_permanent'
+    billing = 'billing'
+    rate_limit = 'rate_limit'
+    upstream_rate_limit = 'upstream_rate_limit'
+    upstream_blocked = 'upstream_blocked'
+    region_blocked = 'region_blocked'
+    overloaded = 'overloaded'
+    server_error = 'server_error'
+    timeout = 'timeout'
+    ssl_cert_verification = 'ssl_cert_verification'
+    context_overflow = 'context_overflow'
+    payload_too_large = 'payload_too_large'
+    image_too_large = 'image_too_large'
+    image_corrupt = 'image_corrupt'
+    model_not_found = 'model_not_found'
+    provider_policy_blocked = 'provider_policy_blocked'
+    data_policy_denied = 'data_policy_denied'
+    content_policy_blocked = 'content_policy_blocked'
+    guardrail_blocked = 'guardrail_blocked'
+    model_entitlement = 'model_entitlement'
+    incomplete_response = 'incomplete_response'
+    format_error = 'format_error'
+    role_alternation = 'role_alternation'
+    invalid_encrypted_content = 'invalid_encrypted_content'
+    multimodal_tool_content_unsupported = 'multimodal_tool_content_unsupported'
+    reasoning_mandatory = 'reasoning_mandatory'
+    reasoning_configuration = 'reasoning_configuration'
+    thinking_signature = 'thinking_signature'
+    long_context_tier = 'long_context_tier'
+    oauth_long_context_beta_forbidden = 'oauth_long_context_beta_forbidden'
+    llama_cpp_grammar_pattern = 'llama_cpp_grammar_pattern'
+    unknown = 'unknown'
+```
+
+## GatewayAction [#gateway-action]
+
+`from hermes_sdk.hooks import GatewayAction`
+
+```python
+GatewayAction: TypeAlias = Skip | RewriteText | Allow
+```
+
+See [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow).
+
+## Handled [#handled]
+
+`from hermes_sdk.hooks import Handled`
+
+```python
+Handled(reply: str | None = None)
+```
+
+## Hook [#hook]
+
+A typed subscription target. The native hook name belongs in the published manifest.
+
+`from hermes_sdk.hooks import Hook`
+
+```python
+Hook(
+    name: str,
+    event: type[_E_co],
+    actions: tuple[type, ...] = (),
+    phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
+)
+```
+
+### Hook.snapshot [#hook-snapshot]
+
+```python
+Hook.snapshot(payload: dict[str, object]) -> _E_co
+```
+
+### Hook.restore [#hook-restore]
+
+Rebuild a detached event after transport, preserving absence and empty IDs.
+
+```python
+Hook.restore(data: dict[str, object]) -> _E_co
+```
+
+## HumanWaitEnded [#human-wait-ended]
+
+`from hermes_sdk.hooks import HumanWaitEnded`
+
+```python
+HumanWaitEnded(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    request_id: RequestId,
+    kind: str,
+    session_id: SessionId | None = None,
+    session_key: SessionKey | None = None,
+    platform: str | None = None,
+    prompt: str,
+    outcome: str,
+)
+```
+
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
+
+## HumanWaitStarted [#human-wait-started]
+
+`from hermes_sdk.hooks import HumanWaitStarted`
+
+```python
+HumanWaitStarted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    request_id: RequestId,
+    kind: str,
+    session_id: SessionId | None = None,
+    session_key: SessionKey | None = None,
+    platform: str | None = None,
+    prompt: str,
+)
+```
+
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
+
+## Inbound [#inbound]
+
+`from hermes_sdk.hooks import Inbound`
+
+```python
+Inbound(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    ingress_variant: Literal['messaging', 'producer', 'unknown'],
+    source_view: Arguments,
+    message_id: str | int | None = None,
+    text: str,
+    kind: str | None = None,
+    media_descriptors: tuple[str, ...] | None = None,
+    reply_ref: str | int | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments).
+
+## InputJson [#input-json]
+
+`from hermes_sdk.hooks import InputJson`
+
+```python
+InputJson: TypeAlias = bool | int | float | str | None | list['InputJson'] | tuple['InputJson', ...] | Mapping[str, 'InputJson']
+```
+
+## InterimMessage [#interim-message]
+
+`from hermes_sdk.hooks import InterimMessage`
+
+```python
+InterimMessage(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -400,17 +824,483 @@ Stream(
     model: str | None = None,
     provider: str | None = None,
     surface: str | None = None,
+    text: str,
+    already_streamed: bool,
 )
 ```
 
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
-## StreamStarted [#stream-started]
+## InterruptedCleanup [#interrupted-cleanup]
 
-`from hermes_sdk.hooks import StreamStarted`
+`from hermes_sdk.hooks import InterruptedCleanup`
 
 ```python
-StreamStarted(
+InterruptedCleanup(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    completed: bool | None = None,
+    failed: bool | None = None,
+    interrupted: bool | None = None,
+    turn_exit_reason: str | None = None,
+    reason: str | None = None,
+    failure_class: str | None = None,
+    failure_retryable: bool | None = None,
+    failure_resets_at: int | float | None = None,
+    failure_attempts: int | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
+
+## InvalidResult [#invalid-result]
+
+Invalid SDK result; never include the supplied value in diagnostics.
+
+`from hermes_sdk.hooks import InvalidResult`
+
+```python
+class InvalidResult(TypeError): ...
+```
+
+## Job [#job]
+
+`from hermes_sdk.hooks import Job`
+
+```python
+Job(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    profile_name: str,
+    board: str | None = None,
+    task_id: TaskId,
+    assignee: str | None = None,
+    run_id: int | None = None,
+)
+```
+
+See [`TaskId`](./hook-types.md#task-id).
+
+## Json [#json]
+
+`from hermes_sdk.hooks import Json`
+
+```python
+Json: TypeAlias = bool | int | float | str | None | tuple['Json', ...] | Mapping[str, 'Json']
+```
+
+## LoopStopped [#loop-stopped]
+
+`from hermes_sdk.hooks import LoopStopped`
+
+```python
+LoopStopped(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_key: SessionKey,
+    platform: str,
+    reason: str,
+    invalidation_reason: str,
+)
+```
+
+See [`SessionKey`](./hook-types.md#session-key).
+
+## MemberId [#member-id]
+
+`from hermes_sdk.hooks import MemberId`
+
+```python
+MemberId = NewType('MemberId', str)
+```
+
+## ModifyArgs [#modify-args]
+
+`from hermes_sdk.hooks import ModifyArgs`
+
+```python
+ModifyArgs(patch: Mapping[str, InputJson])
+```
+
+See [`InputJson`](./hook-types.md#input-json).
+
+## Notice [#notice]
+
+`from hermes_sdk.hooks import Notice`
+
+```python
+Notice(text: str)
+```
+
+## OutputHook [#output-hook]
+
+A nonempty reply replaces the text seen by the next subscriber.
+
+`from hermes_sdk.hooks import OutputHook`
+
+```python
+OutputHook(
+    name: str,
+    event: type[_E_co],
+    actions: tuple[type, ...] = (),
+    phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
+)
+```
+
+### OutputHook.snapshot [#output-hook-snapshot]
+
+```python
+OutputHook.snapshot(payload: dict[str, object]) -> _E_co
+```
+
+### OutputHook.restore [#output-hook-restore]
+
+Rebuild a detached event after transport, preserving absence and empty IDs.
+
+```python
+OutputHook.restore(data: dict[str, object]) -> _E_co
+```
+
+## PlatformEvent [#platform-event]
+
+`from hermes_sdk.hooks import PlatformEvent`
+
+```python
+PlatformEvent(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    platform: str,
+    event_type: str,
+    payload_view: Arguments,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments).
+
+## PluginId [#plugin-id]
+
+`from hermes_sdk.hooks import PluginId`
+
+```python
+PluginId = NewType('PluginId', str)
+```
+
+## Prompt [#prompt]
+
+`from hermes_sdk.hooks import Prompt`
+
+```python
+Prompt(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    kind: str,
+    prompt_id: str | int,
+    execution_generation: str | int | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## PromptOpened [#prompt-opened]
+
+`from hermes_sdk.hooks import PromptOpened`
+
+```python
+PromptOpened(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    kind: str,
+    prompt_id: str | int,
+    execution_generation: str | int | None = None,
+    redacted_params: Arguments,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`Arguments`](./hook-types.md#arguments).
+
+## PromptSettled [#prompt-settled]
+
+`from hermes_sdk.hooks import PromptSettled`
+
+```python
+PromptSettled(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    kind: str,
+    prompt_id: str | int,
+    execution_generation: str | int | None = None,
+    reason: str,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## ReplaceOutput [#replace-output]
+
+`from hermes_sdk.hooks import ReplaceOutput`
+
+```python
+ReplaceOutput(text: str)
+```
+
+## ReplaceResult [#replace-result]
+
+`from hermes_sdk.hooks import ReplaceResult`
+
+```python
+ReplaceResult(text: str)
+```
+
+## RequestApproval [#request-approval]
+
+`from hermes_sdk.hooks import RequestApproval`
+
+```python
+RequestApproval(message: str | None = None, rule_key: str | None = None)
+```
+
+## RequestId [#request-id]
+
+`from hermes_sdk.hooks import RequestId`
+
+```python
+RequestId = NewType('RequestId', str)
+```
+
+## RewriteText [#rewrite-text]
+
+`from hermes_sdk.hooks import RewriteText`
+
+```python
+RewriteText(text: str)
+```
+
+## RoomActivity [#room-activity]
+
+`from hermes_sdk.hooks import RoomActivity`
+
+```python
+RoomActivity(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    room_id: RoomId,
+    thread_id: ThreadId,
+    member_id: MemberId,
+    turn_id: TurnId | None = None,
+    task_id: TaskId | None = None,
+    execution_generation: str | int | None = None,
+    kind: str,
+    seq: int | None = None,
+    payload_view: Arguments,
+)
+```
+
+See [`RoomId`](./hook-types.md#room-id), [`ThreadId`](./hook-types.md#thread-id), [`MemberId`](./hook-types.md#member-id), [`TurnId`](./hook-types.md#turn-id), [`TaskId`](./hook-types.md#task-id), [`Arguments`](./hook-types.md#arguments).
+
+## RoomId [#room-id]
+
+`from hermes_sdk.hooks import RoomId`
+
+```python
+RoomId = NewType('RoomId', str)
+```
+
+## SenderId [#sender-id]
+
+`from hermes_sdk.hooks import SenderId`
+
+```python
+SenderId = NewType('SenderId', str)
+```
+
+## SessionClosing [#session-closing]
+
+`from hermes_sdk.hooks import SessionClosing`
+
+```python
+SessionClosing(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    platform: str = '',
+    reason: str | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## SessionId [#session-id]
+
+`from hermes_sdk.hooks import SessionId`
+
+```python
+SessionId = NewType('SessionId', str)
+```
+
+## SessionKey [#session-key]
+
+`from hermes_sdk.hooks import SessionKey`
+
+```python
+SessionKey = NewType('SessionKey', str)
+```
+
+## SessionOpened [#session-opened]
+
+`from hermes_sdk.hooks import SessionOpened`
+
+```python
+SessionOpened(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    platform: str,
+    reason: Literal['create', 'resume'],
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## SessionReset [#session-reset]
+
+`from hermes_sdk.hooks import SessionReset`
+
+```python
+SessionReset(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    platform: str = '',
+    reason: str | None = None,
+    old_session_id: SessionId | None = None,
+    new_session_id: SessionId | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## SessionStarted [#session-started]
+
+`from hermes_sdk.hooks import SessionStarted`
+
+```python
+SessionStarted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    model: str,
+    platform: str,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## SessionsDeleted [#sessions-deleted]
+
+`from hermes_sdk.hooks import SessionsDeleted`
+
+```python
+SessionsDeleted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId,
+    reason: str,
+    profile: str | None = None,
+    deleted_ids: tuple[str, ...] | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## SkillChanged [#skill-changed]
+
+`from hermes_sdk.hooks import SkillChanged`
+
+```python
+SkillChanged(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    action: str,
+    skill_name: str,
+    provenance: Json,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    use_count: int | None = None,
+    reused: bool | None = None,
+    reuse_after_patch: bool | None = None,
+)
+```
+
+See [`Json`](./hook-types.md#json), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id).
+
+## Skip [#skip]
+
+`from hermes_sdk.hooks import Skip`
+
+```python
+Skip(reason: str | None = None)
+```
+
+## SkipSkills [#skip-skills]
+
+Skip automatic skill review without suppressing memory review.
+
+`from hermes_sdk.hooks import SkipSkills`
+
+```python
+SkipSkills()
+```
+
+## StaleClaim [#stale-claim]
+
+`from hermes_sdk.hooks import StaleClaim`
+
+```python
+StaleClaim(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    profile_name: str,
+    board: str | None = None,
+    task_id: TaskId,
+    assignee: str | None = None,
+    run_id: int | None = None,
+    worker_pid: int | None = None,
+    heartbeat_stale: bool,
+    retry_status: str | None = None,
+)
+```
+
+See [`TaskId`](./hook-types.md#task-id).
+
+## Stream [#stream]
+
+`from hermes_sdk.hooks import Stream`
+
+```python
+Stream(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -470,12 +1360,12 @@ StreamEnded(
 
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
-## InterimMessage [#interim-message]
+## StreamStarted [#stream-started]
 
-`from hermes_sdk.hooks import InterimMessage`
+`from hermes_sdk.hooks import StreamStarted`
 
 ```python
-InterimMessage(
+StreamStarted(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -485,827 +1375,25 @@ InterimMessage(
     model: str | None = None,
     provider: str | None = None,
     surface: str | None = None,
-    text: str,
-    already_streamed: bool,
 )
 ```
 
 See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
 
-## VerifyStop [#verify-stop]
+## SubagentId [#subagent-id]
 
-`from hermes_sdk.hooks import VerifyStop`
+`from hermes_sdk.hooks import SubagentId`
 
 ```python
-VerifyStop(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    platform: str | None = None,
-    model: str | None = None,
-    coding: bool,
-    attempt: int,
-    final_response: str,
-    changed_paths: tuple[str, ...],
-)
+SubagentId = NewType('SubagentId', str)
 ```
 
-See [`SessionId`](./hook-types.md#session-id).
+## TaskBlocked [#task-blocked]
 
-## Attempt [#attempt]
-
-A model attempt. Only local model routes expose a base URL, without query or fragment.
-
-`from hermes_sdk.hooks import Attempt`
+`from hermes_sdk.hooks import TaskBlocked`
 
 ```python
-Attempt(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id).
-
-## ApiSending [#api-sending]
-
-`from hermes_sdk.hooks import ApiSending`
-
-```python
-ApiSending(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    user_message: Json,
-    conversation_history: tuple[Json, ...],
-    retry_count: int,
-    request_messages: tuple[Json, ...],
-    system_prompt: Json = None,
-    message_count: int,
-    tool_count: int,
-    approx_input_tokens: int,
-    request_char_count: int,
-    max_tokens: int | None = None,
-    middleware_trace: tuple[Arguments, ...] | None = None,
-    request_preview: Arguments | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
-
-## ApiReceived [#api-received]
-
-`from hermes_sdk.hooks import ApiReceived`
-
-```python
-ApiReceived(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    ended_at: int | float,
-    first_chunk_at: int | float | None = None,
-    api_duration: int | float,
-    finish_reason: str | None = None,
-    message_count: int,
-    response_model: str | None = None,
-    response_preview: Arguments | None = None,
-    usage: Arguments | None = None,
-    context_length: int | None = None,
-    assistant_message: Arguments,
-    assistant_content_chars: int,
-    assistant_tool_call_count: int,
-    moa_references: Json = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments), [`Json`](./hook-types.md#json).
-
-## ApiFailed [#api-failed]
-
-`from hermes_sdk.hooks import ApiFailed`
-
-```python
-ApiFailed(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    ended_at: int | float,
-    api_duration: int | float,
-    status_code: int | None = None,
-    retry_count: int | None = None,
-    max_retries: int | None = None,
-    retryable: bool | None = None,
-    reason: str | None = None,
-    error: Arguments,
-    request_preview: Arguments | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`Arguments`](./hook-types.md#arguments).
-
-## Aux [#aux]
-
-`from hermes_sdk.hooks import Aux`
-
-```python
-Aux(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    aux_task: str,
-    retry_count: int,
-    streaming: bool,
-    message_count: int,
-    plugin_id: PluginId | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id).
-
-## AuxSending [#aux-sending]
-
-`from hermes_sdk.hooks import AuxSending`
-
-```python
-AuxSending(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    aux_task: str,
-    retry_count: int,
-    streaming: bool,
-    message_count: int,
-    plugin_id: PluginId | None = None,
-    request_messages: tuple[Json, ...],
-    system_prompt: Json = None,
-    tool_count: int,
-    approx_input_tokens: int,
-    request_char_count: int,
-    max_tokens: int | None = None,
-    request_preview: Arguments | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
-
-## AuxFinished [#aux-finished]
-
-`from hermes_sdk.hooks import AuxFinished`
-
-```python
-AuxFinished(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    base_url: str | None = None,
-    api_request_id: ApiRequestId | None = None,
-    provider: str,
-    api_mode: str | None = None,
-    api_call_count: int,
-    started_at: int | float,
-    aux_task: str,
-    retry_count: int,
-    streaming: bool,
-    message_count: int,
-    plugin_id: PluginId | None = None,
-    ended_at: int | float,
-    api_duration: int | float,
-    error: str | None = None,
-    error_type: str | None = None,
-    finish_reason: str | None = None,
-    response_model: str | None = None,
-    usage: Arguments | None = None,
-    response_preview: Arguments | None = None,
-    assistant_content_chars: int,
-    assistant_tool_call_count: int,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`PluginId`](./hook-types.md#plugin-id), [`Arguments`](./hook-types.md#arguments).
-
-## ClassifyFailure [#classify-failure]
-
-`from hermes_sdk.hooks import ClassifyFailure`
-
-```python
-ClassifyFailure(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    provider: str,
-    model: str,
-    status_code: int | None = None,
-    error_type: str,
-    error_code: str,
-    message: str,
-    body_preview: Arguments,
-    approx_tokens: int,
-    context_length: int,
-    num_messages: int,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments).
-
-## SessionStarted [#session-started]
-
-`from hermes_sdk.hooks import SessionStarted`
-
-```python
-SessionStarted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    model: str,
-    platform: str,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## TurnEnded [#turn-ended]
-
-`from hermes_sdk.hooks import TurnEnded`
-
-```python
-TurnEnded(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    completed: bool | None = None,
-    failed: bool | None = None,
-    interrupted: bool | None = None,
-    turn_exit_reason: str | None = None,
-    reason: str | None = None,
-    failure_class: str | None = None,
-    failure_retryable: bool | None = None,
-    failure_resets_at: int | float | None = None,
-    failure_attempts: int | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
-
-## InterruptedCleanup [#interrupted-cleanup]
-
-`from hermes_sdk.hooks import InterruptedCleanup`
-
-```python
-InterruptedCleanup(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    task_id: TaskId | None = None,
-    turn_id: TurnId | None = None,
-    model: str | None = None,
-    platform: str | None = None,
-    completed: bool | None = None,
-    failed: bool | None = None,
-    interrupted: bool | None = None,
-    turn_exit_reason: str | None = None,
-    reason: str | None = None,
-    failure_class: str | None = None,
-    failure_retryable: bool | None = None,
-    failure_resets_at: int | float | None = None,
-    failure_attempts: int | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
-
-## SessionClosing [#session-closing]
-
-`from hermes_sdk.hooks import SessionClosing`
-
-```python
-SessionClosing(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    platform: str = '',
-    reason: str | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## SessionReset [#session-reset]
-
-`from hermes_sdk.hooks import SessionReset`
-
-```python
-SessionReset(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId | None = None,
-    platform: str = '',
-    reason: str | None = None,
-    old_session_id: SessionId | None = None,
-    new_session_id: SessionId | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## SessionsDeleted [#sessions-deleted]
-
-`from hermes_sdk.hooks import SessionsDeleted`
-
-```python
-SessionsDeleted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    reason: str,
-    profile: str | None = None,
-    deleted_ids: tuple[str, ...] | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## SessionOpened [#session-opened]
-
-`from hermes_sdk.hooks import SessionOpened`
-
-```python
-SessionOpened(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    platform: str,
-    reason: Literal['create', 'resume'],
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## SkillChanged [#skill-changed]
-
-`from hermes_sdk.hooks import SkillChanged`
-
-```python
-SkillChanged(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    action: str,
-    skill_name: str,
-    provenance: Json,
-    task_id: TaskId | None = None,
-    session_id: SessionId | None = None,
-    use_count: int | None = None,
-    reused: bool | None = None,
-    reuse_after_patch: bool | None = None,
-)
-```
-
-See [`Json`](./hook-types.md#json), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id).
-
-## Child [#child]
-
-`from hermes_sdk.hooks import Child`
-
-```python
-Child(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    parent_session_id: SessionId | None = None,
-    parent_turn_id: TurnId | None = None,
-    child_session_id: SessionId | None = None,
-    child_role: str | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id).
-
-## ChildRequested [#child-requested]
-
-`from hermes_sdk.hooks import ChildRequested`
-
-```python
-ChildRequested(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    parent_session_id: SessionId | None = None,
-    parent_turn_id: TurnId | None = None,
-    child_session_id: SessionId | None = None,
-    child_role: str | None = None,
-    parent_subagent_id: SubagentId | None = None,
-    child_subagent_id: SubagentId,
-    child_goal: str,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`SubagentId`](./hook-types.md#subagent-id).
-
-## ChildFinished [#child-finished]
-
-`from hermes_sdk.hooks import ChildFinished`
-
-```python
-ChildFinished(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    parent_session_id: SessionId | None = None,
-    parent_turn_id: TurnId | None = None,
-    child_session_id: SessionId | None = None,
-    child_role: str | None = None,
-    child_summary: Json = None,
-    child_status: str | None = None,
-    tool_call_history: tuple[Arguments, ...],
-    duration_ms: int | float,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
-
-## Inbound [#inbound]
-
-`from hermes_sdk.hooks import Inbound`
-
-```python
-Inbound(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    ingress_variant: Literal['messaging', 'producer', 'unknown'],
-    source_view: Arguments,
-    message_id: str | int | None = None,
-    text: str,
-    kind: str | None = None,
-    media_descriptors: tuple[str, ...] | None = None,
-    reply_ref: str | int | None = None,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments).
-
-## Admitted [#admitted]
-
-`from hermes_sdk.hooks import Admitted`
-
-```python
-Admitted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_key: SessionKey,
-    platform: str,
-    source_view: Arguments,
-    message_id: str | int | None = None,
-    text: str,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key), [`Arguments`](./hook-types.md#arguments).
-
-## LoopStopped [#loop-stopped]
-
-`from hermes_sdk.hooks import LoopStopped`
-
-```python
-LoopStopped(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_key: SessionKey,
-    platform: str,
-    reason: str,
-    invalidation_reason: str,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key).
-
-## Approval [#approval]
-
-`from hermes_sdk.hooks import Approval`
-
-```python
-Approval(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_key: SessionKey | None = None,
-    surface: str,
-    command: str,
-    description: str | None = None,
-    pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
-    session_id: SessionId | None = None,
-    turn_id: TurnId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    coalesced: bool | None = None,
-    request_id: RequestId | None = None,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id).
-
-## ApprovalRequested [#approval-requested]
-
-`from hermes_sdk.hooks import ApprovalRequested`
-
-```python
-ApprovalRequested(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_key: SessionKey | None = None,
-    surface: str,
-    command: str,
-    description: str | None = None,
-    pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
-    session_id: SessionId | None = None,
-    turn_id: TurnId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    coalesced: bool | None = None,
-    request_id: RequestId | None = None,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id).
-
-## ApprovalReported [#approval-reported]
-
-`from hermes_sdk.hooks import ApprovalReported`
-
-```python
-ApprovalReported(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_key: SessionKey | None = None,
-    surface: str,
-    command: str,
-    description: str | None = None,
-    pattern_key: str | None = None,
-    pattern_keys: tuple[str, ...] | None = None,
-    session_id: SessionId | None = None,
-    turn_id: TurnId | None = None,
-    tool_call_id: ToolCallId | None = None,
-    coalesced: bool | None = None,
-    request_id: RequestId | None = None,
-    choice: str,
-    decided_by: str | None = None,
-    cancelled: Json = None,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key), [`SessionId`](./hook-types.md#session-id), [`TurnId`](./hook-types.md#turn-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`RequestId`](./hook-types.md#request-id), [`Json`](./hook-types.md#json).
-
-## Wait [#wait]
-
-`from hermes_sdk.hooks import Wait`
-
-```python
-Wait(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    request_id: RequestId,
-    kind: str,
-    session_id: SessionId | None = None,
-    session_key: SessionKey | None = None,
-    platform: str | None = None,
-    prompt: str,
-)
-```
-
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
-
-## HumanWaitStarted [#human-wait-started]
-
-`from hermes_sdk.hooks import HumanWaitStarted`
-
-```python
-HumanWaitStarted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    request_id: RequestId,
-    kind: str,
-    session_id: SessionId | None = None,
-    session_key: SessionKey | None = None,
-    platform: str | None = None,
-    prompt: str,
-)
-```
-
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
-
-## HumanWaitEnded [#human-wait-ended]
-
-`from hermes_sdk.hooks import HumanWaitEnded`
-
-```python
-HumanWaitEnded(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    request_id: RequestId,
-    kind: str,
-    session_id: SessionId | None = None,
-    session_key: SessionKey | None = None,
-    platform: str | None = None,
-    prompt: str,
-    outcome: str,
-)
-```
-
-See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
-
-## Prompt [#prompt]
-
-`from hermes_sdk.hooks import Prompt`
-
-```python
-Prompt(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    kind: str,
-    prompt_id: str | int,
-    execution_generation: str | int | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## PromptOpened [#prompt-opened]
-
-`from hermes_sdk.hooks import PromptOpened`
-
-```python
-PromptOpened(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    kind: str,
-    prompt_id: str | int,
-    execution_generation: str | int | None = None,
-    redacted_params: Arguments,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id), [`Arguments`](./hook-types.md#arguments).
-
-## PromptSettled [#prompt-settled]
-
-`from hermes_sdk.hooks import PromptSettled`
-
-```python
-PromptSettled(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    kind: str,
-    prompt_id: str | int,
-    execution_generation: str | int | None = None,
-    reason: str,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## RoomActivity [#room-activity]
-
-`from hermes_sdk.hooks import RoomActivity`
-
-```python
-RoomActivity(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    room_id: RoomId,
-    thread_id: ThreadId,
-    member_id: MemberId,
-    turn_id: TurnId | None = None,
-    task_id: TaskId | None = None,
-    execution_generation: str | int | None = None,
-    kind: str,
-    seq: int | None = None,
-    payload_view: Arguments,
-)
-```
-
-See [`RoomId`](./hook-types.md#room-id), [`ThreadId`](./hook-types.md#thread-id), [`MemberId`](./hook-types.md#member-id), [`TurnId`](./hook-types.md#turn-id), [`TaskId`](./hook-types.md#task-id), [`Arguments`](./hook-types.md#arguments).
-
-## Transcribing [#transcribing]
-
-`from hermes_sdk.hooks import Transcribing`
-
-```python
-Transcribing(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    provider: str,
-    model: str | None = None,
-    language: str | None = None,
-    prompt: str | None = None,
-    source: str | None = None,
-)
-```
-
-## Job [#job]
-
-`from hermes_sdk.hooks import Job`
-
-```python
-Job(
+TaskBlocked(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -1314,6 +1402,7 @@ Job(
     task_id: TaskId,
     assignee: str | None = None,
     run_id: int | None = None,
+    reason: str | None = None,
 )
 ```
 
@@ -1358,12 +1447,20 @@ TaskCompleted(
 
 See [`TaskId`](./hook-types.md#task-id).
 
-## TaskBlocked [#task-blocked]
+## TaskId [#task-id]
 
-`from hermes_sdk.hooks import TaskBlocked`
+`from hermes_sdk.hooks import TaskId`
 
 ```python
-TaskBlocked(
+TaskId = NewType('TaskId', str)
+```
+
+## TaskUpdated [#task-updated]
+
+`from hermes_sdk.hooks import TaskUpdated`
+
+```python
+TaskUpdated(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -1372,31 +1469,367 @@ TaskBlocked(
     task_id: TaskId,
     assignee: str | None = None,
     run_id: int | None = None,
+    changed_fields: tuple[str, ...],
+)
+```
+
+See [`TaskId`](./hook-types.md#task-id).
+
+## TerminalOutput [#terminal-output]
+
+`from hermes_sdk.hooks import TerminalOutput`
+
+```python
+TerminalOutput(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    command: str,
+    output: str,
+    returncode: int | None = None,
+    env_type: str | None = None,
+    task_id: TaskId | None = None,
+    tool_call_id: ToolCallId | None = None,
+)
+```
+
+See [`TaskId`](./hook-types.md#task-id), [`ToolCallId`](./hook-types.md#tool-call-id).
+
+## ThreadId [#thread-id]
+
+`from hermes_sdk.hooks import ThreadId`
+
+```python
+ThreadId = NewType('ThreadId', str)
+```
+
+## ToolBlock [#tool-block]
+
+`from hermes_sdk.hooks import ToolBlock`
+
+```python
+ToolBlock(message: str)
+```
+
+## ToolCallId [#tool-call-id]
+
+`from hermes_sdk.hooks import ToolCallId`
+
+```python
+ToolCallId = NewType('ToolCallId', str)
+```
+
+## ToolDecision [#tool-decision]
+
+`from hermes_sdk.hooks import ToolDecision`
+
+```python
+ToolDecision: TypeAlias = ToolBlock | RequestApproval
+```
+
+See [`ToolBlock`](./hook-types.md#tool-block), [`RequestApproval`](./hook-types.md#request-approval).
+
+## ToolFinished [#tool-finished]
+
+`from hermes_sdk.hooks import ToolFinished`
+
+```python
+ToolFinished(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    tool_name: str,
+    args: Arguments,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    turn_id: TurnId | None = None,
+    api_request_id: ApiRequestId | None = None,
+    conversation_id: ConversationId | None = None,
+    middleware_trace: tuple[Arguments, ...] | None = None,
+    result: Json,
+    duration_ms: int | float | None = None,
+    status: str | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`Json`](./hook-types.md#json).
+
+## ToolProposed [#tool-proposed]
+
+`from hermes_sdk.hooks import ToolProposed`
+
+```python
+ToolProposed(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    tool_name: str,
+    args: Arguments,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    turn_id: TurnId | None = None,
+    api_request_id: ApiRequestId | None = None,
+    conversation_id: ConversationId | None = None,
+    middleware_trace: tuple[Arguments, ...] | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
+
+## ToolResultReady [#tool-result-ready]
+
+`from hermes_sdk.hooks import ToolResultReady`
+
+```python
+ToolResultReady(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    tool_name: str,
+    args: Arguments,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    turn_id: TurnId | None = None,
+    api_request_id: ApiRequestId | None = None,
+    conversation_id: ConversationId | None = None,
+    result: Json,
+    duration_ms: int | float | None = None,
+    status: str | None = None,
+    error_type: str | None = None,
+    error_message: str | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id), [`Json`](./hook-types.md#json).
+
+## ToolStarted [#tool-started]
+
+`from hermes_sdk.hooks import ToolStarted`
+
+```python
+ToolStarted(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    tool_name: str,
+    args: Arguments,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    turn_id: TurnId | None = None,
+    api_request_id: ApiRequestId | None = None,
+    conversation_id: ConversationId | None = None,
+    middleware_trace: tuple[Arguments, ...] | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
+
+## TracedCall [#traced-call]
+
+`from hermes_sdk.hooks import TracedCall`
+
+```python
+TracedCall(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    tool_name: str,
+    args: Arguments,
+    task_id: TaskId | None = None,
+    session_id: SessionId | None = None,
+    tool_call_id: ToolCallId | None = None,
+    turn_id: TurnId | None = None,
+    api_request_id: ApiRequestId | None = None,
+    conversation_id: ConversationId | None = None,
+    middleware_trace: tuple[Arguments, ...] | None = None,
+)
+```
+
+See [`Arguments`](./hook-types.md#arguments), [`TaskId`](./hook-types.md#task-id), [`SessionId`](./hook-types.md#session-id), [`ToolCallId`](./hook-types.md#tool-call-id), [`TurnId`](./hook-types.md#turn-id), [`ApiRequestId`](./hook-types.md#api-request-id), [`ConversationId`](./hook-types.md#conversation-id).
+
+## Transcribing [#transcribing]
+
+`from hermes_sdk.hooks import Transcribing`
+
+```python
+Transcribing(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    provider: str,
+    model: str | None = None,
+    language: str | None = None,
+    prompt: str | None = None,
+    source: str | None = None,
+)
+```
+
+## TranscriptionOverrides [#transcription-overrides]
+
+`from hermes_sdk.hooks import TranscriptionOverrides`
+
+```python
+TranscriptionOverrides(model: str | None = None, language: str | None = None, prompt: str | None = None)
+```
+
+## Turn [#turn]
+
+`from hermes_sdk.hooks import Turn`
+
+```python
+Turn(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
+
+## TurnAction [#turn-action]
+
+`from hermes_sdk.hooks import TurnAction`
+
+```python
+TurnAction: TypeAlias = BlockTurn | AddContext
+```
+
+See [`BlockTurn`](./hook-types.md#block-turn), [`AddContext`](./hook-types.md#add-context).
+
+## TurnEnded [#turn-ended]
+
+`from hermes_sdk.hooks import TurnEnded`
+
+```python
+TurnEnded(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    completed: bool | None = None,
+    failed: bool | None = None,
+    interrupted: bool | None = None,
+    turn_exit_reason: str | None = None,
     reason: str | None = None,
+    failure_class: str | None = None,
+    failure_retryable: bool | None = None,
+    failure_resets_at: int | float | None = None,
+    failure_attempts: int | None = None,
 )
 ```
 
-See [`TaskId`](./hook-types.md#task-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
 
-## WorkerSpawned [#worker-spawned]
+## TurnId [#turn-id]
 
-`from hermes_sdk.hooks import WorkerSpawned`
+`from hermes_sdk.hooks import TurnId`
 
 ```python
-WorkerSpawned(
+TurnId = NewType('TurnId', str)
+```
+
+## TurnInput [#turn-input]
+
+`from hermes_sdk.hooks import TurnInput`
+
+```python
+TurnInput(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
-    profile_name: str,
-    board: str | None = None,
-    task_id: TaskId,
-    assignee: str | None = None,
-    run_id: int | None = None,
-    worker_pid: int | None = None,
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    user_message: Json,
+    conversation_history: tuple[Json, ...],
+    is_first_turn: bool,
+    parent_session_id: SessionId | None = None,
+    sender_id: SenderId | None = None,
 )
 ```
 
-See [`TaskId`](./hook-types.md#task-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`SenderId`](./hook-types.md#sender-id).
+
+## TurnReply [#turn-reply]
+
+`from hermes_sdk.hooks import TurnReply`
+
+```python
+TurnReply(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    task_id: TaskId | None = None,
+    turn_id: TurnId | None = None,
+    model: str | None = None,
+    platform: str | None = None,
+    user_message: Json,
+    assistant_response: str,
+    conversation_history: tuple[Json, ...],
+    review_signals: Arguments | None = None,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`Json`](./hook-types.md#json), [`Arguments`](./hook-types.md#arguments).
+
+## VerifyStop [#verify-stop]
+
+`from hermes_sdk.hooks import VerifyStop`
+
+```python
+VerifyStop(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    session_id: SessionId | None = None,
+    platform: str | None = None,
+    model: str | None = None,
+    coding: bool,
+    attempt: int,
+    final_response: str,
+    changed_paths: tuple[str, ...],
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## Wait [#wait]
+
+`from hermes_sdk.hooks import Wait`
+
+```python
+Wait(
+    *,
+    present: frozenset[str] = frozenset(),
+    empty_ids: frozenset[str] = frozenset(),
+    request_id: RequestId,
+    kind: str,
+    session_id: SessionId | None = None,
+    session_key: SessionKey | None = None,
+    platform: str | None = None,
+    prompt: str,
+)
+```
+
+See [`RequestId`](./hook-types.md#request-id), [`SessionId`](./hook-types.md#session-id), [`SessionKey`](./hook-types.md#session-key).
 
 ## WorkerExited [#worker-exited]
 
@@ -1422,12 +1855,12 @@ WorkerExited(
 
 See [`TaskId`](./hook-types.md#task-id).
 
-## StaleClaim [#stale-claim]
+## WorkerSpawned [#worker-spawned]
 
-`from hermes_sdk.hooks import StaleClaim`
+`from hermes_sdk.hooks import WorkerSpawned`
 
 ```python
-StaleClaim(
+WorkerSpawned(
     *,
     present: frozenset[str] = frozenset(),
     empty_ids: frozenset[str] = frozenset(),
@@ -1437,476 +1870,7 @@ StaleClaim(
     assignee: str | None = None,
     run_id: int | None = None,
     worker_pid: int | None = None,
-    heartbeat_stale: bool,
-    retry_status: str | None = None,
 )
 ```
 
 See [`TaskId`](./hook-types.md#task-id).
-
-## TaskUpdated [#task-updated]
-
-`from hermes_sdk.hooks import TaskUpdated`
-
-```python
-TaskUpdated(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    profile_name: str,
-    board: str | None = None,
-    task_id: TaskId,
-    assignee: str | None = None,
-    run_id: int | None = None,
-    changed_fields: tuple[str, ...],
-)
-```
-
-See [`TaskId`](./hook-types.md#task-id).
-
-## DispatchTick [#dispatch-tick]
-
-`from hermes_sdk.hooks import DispatchTick`
-
-```python
-DispatchTick(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    profile_name: str,
-    board: str | None = None,
-    dry_run: bool,
-    outcome: str,
-    result: Arguments,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments).
-
-## PlatformEvent [#platform-event]
-
-`from hermes_sdk.hooks import PlatformEvent`
-
-```python
-PlatformEvent(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    platform: str,
-    event_type: str,
-    payload_view: Arguments,
-)
-```
-
-See [`Arguments`](./hook-types.md#arguments).
-
-## CommandSeen [#command-seen]
-
-`from hermes_sdk.hooks import CommandSeen`
-
-```python
-CommandSeen(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    surface: str,
-    command: str,
-    alias_used: str,
-    args_raw: str,
-    session_key: SessionKey | None = None,
-    platform: str | None = None,
-)
-```
-
-See [`SessionKey`](./hook-types.md#session-key).
-
-## Compacted [#compacted]
-
-`from hermes_sdk.hooks import Compacted`
-
-```python
-Compacted(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    session_id: SessionId,
-    old_session_id: SessionId | None = None,
-    kind: str | None = None,
-    reason: str | None = None,
-    before_tokens: int | None = None,
-    after_tokens: int | None = None,
-    messages_removed: int | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## CuratorFinished [#curator-finished]
-
-`from hermes_sdk.hooks import CuratorFinished`
-
-```python
-CuratorFinished(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    dry_run: bool,
-)
-```
-
-## FailoverReason [#failover-reason]
-
-`from hermes_sdk.hooks import FailoverReason`
-
-```python
-class FailoverReason(StrEnum):
-    auth = 'auth'
-    auth_permanent = 'auth_permanent'
-    billing = 'billing'
-    rate_limit = 'rate_limit'
-    upstream_rate_limit = 'upstream_rate_limit'
-    upstream_blocked = 'upstream_blocked'
-    region_blocked = 'region_blocked'
-    overloaded = 'overloaded'
-    server_error = 'server_error'
-    timeout = 'timeout'
-    ssl_cert_verification = 'ssl_cert_verification'
-    context_overflow = 'context_overflow'
-    payload_too_large = 'payload_too_large'
-    image_too_large = 'image_too_large'
-    image_corrupt = 'image_corrupt'
-    model_not_found = 'model_not_found'
-    provider_policy_blocked = 'provider_policy_blocked'
-    data_policy_denied = 'data_policy_denied'
-    content_policy_blocked = 'content_policy_blocked'
-    guardrail_blocked = 'guardrail_blocked'
-    model_entitlement = 'model_entitlement'
-    incomplete_response = 'incomplete_response'
-    format_error = 'format_error'
-    role_alternation = 'role_alternation'
-    invalid_encrypted_content = 'invalid_encrypted_content'
-    multimodal_tool_content_unsupported = 'multimodal_tool_content_unsupported'
-    reasoning_mandatory = 'reasoning_mandatory'
-    reasoning_configuration = 'reasoning_configuration'
-    thinking_signature = 'thinking_signature'
-    long_context_tier = 'long_context_tier'
-    oauth_long_context_beta_forbidden = 'oauth_long_context_beta_forbidden'
-    llama_cpp_grammar_pattern = 'llama_cpp_grammar_pattern'
-    unknown = 'unknown'
-```
-
-## ToolBlock [#tool-block]
-
-`from hermes_sdk.hooks import ToolBlock`
-
-```python
-ToolBlock(message: str)
-```
-
-## RequestApproval [#request-approval]
-
-`from hermes_sdk.hooks import RequestApproval`
-
-```python
-RequestApproval(message: str | None = None, rule_key: str | None = None)
-```
-
-## ModifyArgs [#modify-args]
-
-`from hermes_sdk.hooks import ModifyArgs`
-
-```python
-ModifyArgs(patch: Mapping[str, InputJson])
-```
-
-See [`InputJson`](./hook-types.md#input-json).
-
-## ReplaceOutput [#replace-output]
-
-`from hermes_sdk.hooks import ReplaceOutput`
-
-```python
-ReplaceOutput(text: str)
-```
-
-## ReplaceResult [#replace-result]
-
-`from hermes_sdk.hooks import ReplaceResult`
-
-```python
-ReplaceResult(text: str)
-```
-
-## BlockTurn [#block-turn]
-
-`from hermes_sdk.hooks import BlockTurn`
-
-```python
-BlockTurn(message: str)
-```
-
-## AddContext [#add-context]
-
-`from hermes_sdk.hooks import AddContext`
-
-```python
-AddContext(text: str)
-```
-
-## ContinueTurn [#continue-turn]
-
-`from hermes_sdk.hooks import ContinueTurn`
-
-```python
-ContinueTurn(message: str)
-```
-
-## Classification [#classification]
-
-`from hermes_sdk.hooks import Classification`
-
-```python
-Classification(
-    reason: FailoverReason,
-    retryable: bool | None = None,
-    should_compress: bool | None = None,
-    should_rotate_credential: bool | None = None,
-    should_fallback: bool | None = None,
-    message: str | None = None,
-    error_context: Mapping[str, InputJson] | None = None,
-)
-```
-
-See [`FailoverReason`](./hook-types.md#failover-reason), [`InputJson`](./hook-types.md#input-json).
-
-## Notice [#notice]
-
-`from hermes_sdk.hooks import Notice`
-
-```python
-Notice(text: str)
-```
-
-## Skip [#skip]
-
-`from hermes_sdk.hooks import Skip`
-
-```python
-Skip(reason: str | None = None)
-```
-
-## RewriteText [#rewrite-text]
-
-`from hermes_sdk.hooks import RewriteText`
-
-```python
-RewriteText(text: str)
-```
-
-## Allow [#allow]
-
-`from hermes_sdk.hooks import Allow`
-
-```python
-Allow()
-```
-
-## Handled [#handled]
-
-`from hermes_sdk.hooks import Handled`
-
-```python
-Handled(reply: str | None = None)
-```
-
-## TranscriptionOverrides [#transcription-overrides]
-
-`from hermes_sdk.hooks import TranscriptionOverrides`
-
-```python
-TranscriptionOverrides(model: str | None = None, language: str | None = None, prompt: str | None = None)
-```
-
-## ToolDecision [#tool-decision]
-
-`from hermes_sdk.hooks import ToolDecision`
-
-```python
-ToolDecision: TypeAlias = ToolBlock | RequestApproval
-```
-
-See [`ToolBlock`](./hook-types.md#tool-block), [`RequestApproval`](./hook-types.md#request-approval).
-
-## TurnAction [#turn-action]
-
-`from hermes_sdk.hooks import TurnAction`
-
-```python
-TurnAction: TypeAlias = BlockTurn | AddContext
-```
-
-See [`BlockTurn`](./hook-types.md#block-turn), [`AddContext`](./hook-types.md#add-context).
-
-## GatewayAction [#gateway-action]
-
-`from hermes_sdk.hooks import GatewayAction`
-
-```python
-GatewayAction: TypeAlias = Skip | RewriteText | Allow
-```
-
-See [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow).
-
-## BackgroundReview [#background-review]
-
-`from hermes_sdk.hooks import BackgroundReview`
-
-```python
-BackgroundReview(
-    *,
-    present: frozenset[str] = frozenset(),
-    empty_ids: frozenset[str] = frozenset(),
-    model: str | None,
-    provider: str | None,
-    routed: bool,
-    parent_model: str | None,
-    parent_provider: str | None,
-    review_memory: bool,
-    session_id: SessionId | None = None,
-    platform: str | None = None,
-)
-```
-
-See [`SessionId`](./hook-types.md#session-id).
-
-## SkipSkills [#skip-skills]
-
-Skip automatic skill review without suppressing memory review.
-
-`from hermes_sdk.hooks import SkipSkills`
-
-```python
-SkipSkills()
-```
-
-## E [#e]
-
-`from hermes_sdk.hooks import E`
-
-```python
-E = TypeVar('E')
-```
-
-## R [#r]
-
-`from hermes_sdk.hooks import R`
-
-```python
-R = TypeVar('R')
-```
-
-## Hook [#hook]
-
-A typed subscription target. The native hook name belongs in the published manifest.
-
-`from hermes_sdk.hooks import Hook`
-
-```python
-Hook(
-    name: str,
-    event: type[E],
-    actions: tuple[type, ...] = (),
-    phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
-)
-```
-
-### Hook.snapshot [#hook-snapshot]
-
-```python
-Hook.snapshot(payload: dict) -> E
-```
-
-### Hook.restore [#hook-restore]
-
-Rebuild a detached event after transport, preserving absence and empty IDs.
-
-```python
-Hook.restore(data: dict[str, Any]) -> E
-```
-
-## OutputHook [#output-hook]
-
-A nonempty reply replaces the text seen by the next subscriber.
-
-`from hermes_sdk.hooks import OutputHook`
-
-```python
-OutputHook(
-    name: str,
-    event: type[E],
-    actions: tuple[type, ...] = (),
-    phase: Literal['observe', 'transform', 'edit', 'decide'] = 'observe',
-)
-```
-
-### OutputHook.snapshot [#output-hook-snapshot]
-
-```python
-OutputHook.snapshot(payload: dict) -> E
-```
-
-### OutputHook.restore [#output-hook-restore]
-
-Rebuild a detached event after transport, preserving absence and empty IDs.
-
-```python
-OutputHook.restore(data: dict[str, Any]) -> E
-```
-
-## descriptor [#descriptor]
-
-Resolve a registered subscription against the host's own event definitions.
-
-`from hermes_sdk.hooks import descriptor`
-
-```python
-descriptor(name: str, phase: str) -> Hook
-```
-
-See [`Hook`](./hook-types.md#hook).
-
-## InvalidResult [#invalid-result]
-
-Invalid SDK result; never include the supplied value in diagnostics.
-
-`from hermes_sdk.hooks import InvalidResult`
-
-```python
-class InvalidResult(TypeError): ...
-```
-
-## lower [#lower]
-
-`from hermes_sdk.hooks import lower`
-
-```python
-lower(token, result)
-```
-
-## Arguments [#arguments]
-
-`from hermes_sdk.hooks import Arguments`
-
-```python
-Arguments: TypeAlias = Mapping[str, Json]
-```
-
-See [`Json`](./hook-types.md#json).
-
-## Json [#json]
-
-`from hermes_sdk.hooks import Json`
-
-```python
-Json: TypeAlias = bool | int | float | str | None | tuple['Json', ...] | Mapping[str, 'Json']
-```

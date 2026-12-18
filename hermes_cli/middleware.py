@@ -15,7 +15,7 @@ from threading import get_ident
 from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 if TYPE_CHECKING:
-    from hermes_cli.plugin_sdk import _Activation
+    from hermes_cli.plugin_sdk.activation import Activation
     from hermes_sdk.middleware import ModelRequest
     from hermes_sdk.plugin import Wrapper
 
@@ -287,7 +287,7 @@ def _routing_headers(event: ModelRequest, existing: dict[str, str], additions: o
 
 
 def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelRequest | None = None) -> dict:
-    from hermes_sdk._projection import thaw
+    from hermes_sdk.projection import thaw
 
     edits = thaw(replacement)
     if not isinstance(edits, dict):
@@ -303,7 +303,7 @@ def _replace_input(key: str, current: dict, replacement: Any, *, route: ModelReq
 
 
 def _result_view(key: str, result: Any) -> dict:
-    from hermes_sdk._projection import thaw
+    from hermes_sdk.projection import thaw
 
     if key == "request":
         if type(result) is not dict:
@@ -323,7 +323,7 @@ class SdkMiddleware:
     apply: Callable[..., Any]
 
     def __call__(self, **payload: Any) -> Any:
-        from hermes_sdk._projection import project
+        from hermes_sdk.projection import project
         from hermes_sdk.middleware import _TARGETS
 
         target = _TARGETS[self.kind]
@@ -366,14 +366,14 @@ class SdkMiddleware:
         if answer == {"forward": True} and original is not missing:
             return original
         if key == "args" and "return" in answer:
-            from hermes_sdk._projection import thaw
+            from hermes_sdk.projection import thaw
 
             return thaw(answer["return"])
         raise TypeError("Expected this invocation's Forward")
 
 
 def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | None) -> dict:
-    from hermes_sdk._projection import thaw
+    from hermes_sdk.projection import thaw
     from hermes_sdk.middleware import DownstreamFailed, Forward, Return, ToolExecution, Unavailable
 
     owner = get_ident()
@@ -401,8 +401,8 @@ def _invoke_wrapper(fn: Callable, ctx: Any, event: Any, next_call: Callable | No
     raise TypeError("Return the original Forward or substitute a tool result with Return")
 
 
-def _handler(activation: _Activation, wrapper: Wrapper) -> Callable:
-    from hermes_sdk._projection import thaw
+def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
+    from hermes_sdk.projection import thaw
     from hermes_sdk.middleware import MiddlewareContext, ReplaceArgs, ReplaceRequest
 
     def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
@@ -430,7 +430,7 @@ def _handler(activation: _Activation, wrapper: Wrapper) -> Callable:
     return apply
 
 
-def bind_middleware(activation: _Activation, wrappers: tuple[Wrapper, ...]) -> None:
+def bind_middleware(activation: Activation, wrappers: tuple[Wrapper, ...]) -> None:
     """Register local declarations using native ordering and lifetime ownership."""
     for wrapper in wrappers:
         kind = wrapper.target.name

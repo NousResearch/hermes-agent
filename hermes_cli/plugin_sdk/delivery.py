@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable, Iterable, Iterator
 from copy import deepcopy
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -25,11 +26,11 @@ class SdkCallback:
         )
 
 
-_TRANSFORM_FIELDS = {
+_TRANSFORM_FIELDS = MappingProxyType({
     "transform_llm_output": "response_text",
     "transform_tool_result": "result",
     "transform_terminal_output": "output",
-}
+})
 
 
 class Delivery:

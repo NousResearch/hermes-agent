@@ -49,14 +49,3 @@ class CommandContext(_Invocation):
     session_key: str
     platform: str
     source: str
-
-
-@dataclass(frozen=True, slots=True)
-class ModelOutput:
-    """The assistant reply before Hermes stores it for the turn."""
-
-    response_text: str
-    session_id: str
-    model: str
-    platform: str
-    turn_id: str | None

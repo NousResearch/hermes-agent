@@ -1,7 +1,8 @@
 """Public Python declarations for Hermes plugins."""
 
 from .commands import CliArgument, CliContext, CliResult
-from .events import CommandContext, HookContext, ModelOutput, ToolCall
+from .invocation import CommandContext, HookContext, ToolCall
+from .snapshots import ModelOutput
 from .hooks import (
     approval,
     command,
@@ -20,7 +21,8 @@ from .hooks import (
     transcription,
     turn,
 )
-from .plugin import Plugin, ToolError, ToolParams
+from .plugin import Plugin
+from .tools import ToolError, ToolParams
 from .services import (
     LlmService,
     NavigationDecision,

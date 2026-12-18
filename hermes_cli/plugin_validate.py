@@ -704,8 +704,8 @@ def validate_plugin_dir(
 
 
 def _check_sdk(report: ValidationReport, plugin_dir: Path, manifest: dict, recorded: Optional[dict]) -> None:
-    from hermes_cli.plugin_exports import capability_lists, drift
-    from hermes_cli.plugin_validate_sdk import sdk_issues
+    from hermes_cli.plugin_sdk.manifest import capability_lists, drift
+    from hermes_cli.plugin_sdk.admission import sdk_issues
 
     issues = sdk_issues(plugin_dir)
     if recorded is not None:

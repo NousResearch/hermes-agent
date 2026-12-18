@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
-from hermes_cli.plugin_delivery import SdkCallback
+from hermes_cli.plugin_sdk.delivery import SdkCallback
 from hermes_cli.plugins_dispatch import DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
 from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
 from hermes_cli.plugins_ledger import PluginRegistration
@@ -30,8 +30,8 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
     from hermes_cli.plugin_oauth import PluginOAuth
-    from hermes_cli.plugin_platform import Payload
-    from hermes_cli.plugin_sdk import HostPolicy
+    from hermes_cli.plugin_sdk.platform import Payload
+    from hermes_cli.plugin_sdk.services import HostPolicy
     from hermes_cli.plugins import PluginManager
 
 _UNSET = object()
@@ -67,7 +67,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     @cached_property
     def policy(self) -> HostPolicy:
         """Bind policy checks to the profile owning this plugin."""
-        from hermes_cli.plugin_sdk import HostPolicy
+        from hermes_cli.plugin_sdk.services import HostPolicy
         return HostPolicy(lambda: self._manager.owner_home)
 
     def has_provider(self, family: str, name: str) -> bool:
@@ -337,7 +337,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, name: str, callback: Callable[[dict[str, Any]], object],
     ) -> None:
         """Bind a display-only SDK callback. The raw transport remains parent-owned."""
-        from hermes_cli.plugin_surface import approval_presenter
+        from hermes_cli.plugin_sdk.surface import approval_presenter
         self.register_approval_transport(name, approval_presenter(callback))
 
     def register_approval_transport(self, name: str, present_fn: Callable) -> None:
@@ -599,7 +599,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
         import argparse
 
-        from hermes_cli.plugin_cli import add_actions, run_action
+        from hermes_cli.plugin_sdk.cli import add_actions, run_action
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -761,7 +761,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         send: Callable[[Payload], Awaitable[Payload]], chat_info: Callable[[str], Awaitable[Payload]],
     ) -> PluginRegistration | None:
         """Only text callbacks can cross the host boundary. Hermes supplies the native factory."""
-        from hermes_cli.plugin_platform import adapter_factory
+        from hermes_cli.plugin_sdk.platform import adapter_factory
 
         return self.register_platform(
             name, label, adapter_factory(name, connect, disconnect, send, chat_info), available,
@@ -822,7 +822,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_sdk_platform_handler(self, action: str, callback: Callable[[Payload], Awaitable[None]]) -> None:
         """Wire an approved event projection without passing a native client to the plugin."""
-        from hermes_cli.plugin_platform import DirectMessageFactory, GraphFactory
+        from hermes_cli.plugin_sdk.platform import DirectMessageFactory, GraphFactory
 
         if action == "discord.dm":
             key, factory = "discord", DirectMessageFactory(callback)
@@ -990,7 +990,7 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, id: str, content: str | Callable[[Mapping[str, Any]], str], *, max_chars: int,
     ) -> PluginRegistration:
         """Project session facts before a remote prompt renderer sees them."""
-        from hermes_cli.plugin_surface import prompt_projection
+        from hermes_cli.plugin_sdk.surface import prompt_projection
         render = content if isinstance(content, str) else prompt_projection(content)
         return self.register_system_prompt_section(id, render, max_chars=max_chars)
 

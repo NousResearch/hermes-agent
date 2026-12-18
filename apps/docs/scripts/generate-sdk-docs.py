@@ -65,16 +65,6 @@ def exports(sdk: griffe.Module) -> dict[str, dict[str, griffe.Object]]:
     for path in sorted(modules):
         module = sdk if path == sdk.name else sdk[path.removeprefix("hermes_sdk.")]
         names = module.exports
-        if names is None:
-            names = [name for name, item in module.members.items() if item.is_public]
-            # Without __all__, Griffe omits imported aliases such as Json and Arguments.
-            for name, source in module.imports.items():
-                if (
-                    source.startswith("hermes_sdk.")
-                    and name[0].isupper()
-                    and name not in names
-                ):
-                    names.append(name)
         if not names or len(set(names)) != len(names):
             raise ValueError(f"Empty or duplicate exports in {path}")
         result[path] = {name: target(module[name]) for name in names}

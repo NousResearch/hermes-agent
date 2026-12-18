@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
-from hermes_cli.plugin_delivery import Delivery, SdkCallback
+from hermes_cli.plugin_sdk.delivery import Delivery, SdkCallback
 
 logger = logging.getLogger("hermes_cli.plugins")
 

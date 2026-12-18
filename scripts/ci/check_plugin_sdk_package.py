@@ -30,6 +30,11 @@ def check(root: Path) -> None:
     if not (package / "py.typed").is_file():
         raise SystemExit(f"Missing {package / 'py.typed'}")
     sdk.Plugin()
+    bindings = root / "hermes_cli" / "plugin_sdk"
+    for name in ("activation", "admission", "cli", "delivery", "manifest", "platform", "services", "surface"):
+        module = import_module(f"hermes_cli.plugin_sdk.{name}")
+        if not module.__file__ or not (bindings / f"{name}.py").samefile(module.__file__):
+            raise SystemExit(f"Expected {name} in {bindings}, imported {module.__file__}")
     api = json.loads((root / "hermes_cli/data/plugin_api.json").read_bytes())
     for group in api["groups"]:
         for entry in group["entries"]:

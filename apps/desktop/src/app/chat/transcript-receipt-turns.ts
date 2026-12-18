@@ -25,7 +25,7 @@ import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, isLocalSystemNotice } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, isLocalSystemNotice } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
 function receiptPromptIndex(window: ChatMessage[], receipt: PersistedTurn, before: number): number {
@@ -197,7 +197,7 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
     return { window, noticeAnchors }
   }
 
-  const dropped = new Set<number>()
+  const dropped = settledToolCopies(window, page)
   const replyRows = pageReplyRows(page)
 
   window.forEach((message, index) => {
@@ -229,6 +229,120 @@ const toolCallIds = (messages: ChatMessage[]): Set<string> =>
       message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
     )
   )
+
+/**
+ * A missed completion leaves a tool reply with no receipt or stored id. Its
+ * prompt can still be bound. Only retire that live bubble if the page holds
+ * its prompt, every tool call and the reply together. A page can split the
+ * calls and the reply across two folds at the pagination boundary.
+ */
+function settledToolCopies(window: ChatMessage[], page: ChatMessage[]): Set<number> {
+  const dropped = new Set<number>()
+  const turns = new Map<number, ChatMessage[]>()
+  let current: ChatMessage[] | undefined
+
+  for (const row of page) {
+    if (row.role === 'user') {
+      current = []
+      if (row.rowId !== undefined) {
+        turns.set(row.rowId, current)
+      }
+    } else if (row.role === 'assistant') {
+      current?.push(row)
+    }
+  }
+
+  window.forEach((message, index) => {
+    const prompt = window[index - 1]
+
+    if (
+      message.role !== 'assistant' ||
+      message.pending ||
+      message.interim ||
+      message.error ||
+      message.interrupted ||
+      message.persistedTurn ||
+      transcriptRowIds(message).length ||
+      prompt?.role !== 'user' ||
+      prompt.rowId === undefined
+    ) {
+      return
+    }
+
+    const rows = turns.get(prompt.rowId)
+    const calls = toolCallIds([message])
+    const text = chatMessageText(message).trim()
+
+    if (!rows || !calls.size || !text || !rows.some(row => chatMessageText(row).trim() === text)) {
+      return
+    }
+
+    const stored = toolCallIds(rows)
+    if ([...calls].every(id => stored.has(id))) {
+      dropped.add(index)
+    }
+  })
+
+  return dropped
+}
+
+/**
+ * A page starting mid-turn can fold the same answer under a different tool row.
+ * Keep the complete bubble in the page's slot. Its renderer id also retires an
+ * unbound live copy before dropping the next prompt strands it at the tail.
+ * A shared answer row proves identity. Without one, require matching tool
+ * calls and the same reply, never prose alone.
+ */
+export function restoreBoundaryReply(window: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const head = page[0]
+
+  if (head?.role !== 'assistant') {
+    return page
+  }
+
+  const calls = toolCallIds([head])
+  const reply = chatMessageText(head).trim()
+  const targets = pageReplyRows([head])
+
+  const whole = window.find(message => {
+    if (message.role !== 'assistant' || message.pending || message.interim || message.error) {
+      return false
+    }
+
+    const held = toolCallIds([message])
+
+    if (!held.size || ![...calls].every(call => held.has(call))) {
+      return false
+    }
+
+    // A tool-only fold before the page's first prompt has no stored id.
+    if (!reply) {
+      return head.rowId === undefined && calls.size > 0 && !!message.persistedTurn
+    }
+
+    if (chatMessageText(message).trim() !== reply) {
+      return false
+    }
+
+    const rows = transcriptRowIds(message)
+
+    return rows.length ? rows.some(id => targets.has(id)) : calls.size > 0
+  })
+
+  if (!whole) {
+    return page
+  }
+
+  if (!reply) {
+    return page.slice(1)
+  }
+
+  // A receipt can be incomplete or absent. Give an unbound reply its actual
+  // stored text row, never the last tool result in an incomplete receipt.
+  const rowId = whole.rowId ?? [...targets].at(-1)
+
+  return [rowId === whole.rowId ? whole : { ...whole, rowId }, ...page.slice(1)]
+}
 
 /** The window and page with the page's partial copies of boundary-cut turns swapped for the live rows. */
 export interface BoundaryCutSwap {

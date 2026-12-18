@@ -19,6 +19,7 @@ import {
   dropPageFoldsCutByTheBoundary,
   dropPageRowsOfStoppedTurns,
   dropReceiptTurnsThePageHolds,
+  restoreBoundaryReply,
   swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
@@ -465,11 +466,125 @@ interface StoredRowSlot {
  *  everything trailing it from the grafted window so the pending-turn reconcilers every caller
  *  runs next see the same boundary as the short-chat path and re-attach live streams and queued
  *  follow-ups in order. */
-function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+function withoutLiveTurnsThePageStores(
+  trailing: ChatMessage[],
+  page: ChatMessage[],
+  previous: ChatMessage[]
+): ChatMessage[] {
   const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
   const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
 
-  return start < 0 ? trailing : trailing.slice(0, start)
+  if (start >= 0) {
+    return trailing.slice(0, start)
+  }
+
+  if (!trailing.some(isUnboundPrompt)) {
+    return trailing
+  }
+
+  const copies = newPromptsWithoutSendIds(page, previous)
+
+  return copies.size ? withoutPairedPrompts(trailing, copies) : trailing
+}
+
+function withoutPairedPrompts(trailing: ChatMessage[], copies: Map<string, Set<string>[]>): ChatMessage[] {
+  const stream = trailing.findLastIndex(message => message.role === 'assistant' && message.pending)
+  const lastSend = trailing.findLastIndex((message, index) => message.role === 'user' && (stream < 0 || index < stream))
+  // With no stream, the last send may still be waiting for its interrupted
+  // completion to bind the live prompt by id. Leave that pair to the receipt.
+  if (stream < 0 && lastSend === 0) {
+    return trailing
+  }
+
+  // A queued repeat would be mistaken for a stored send by the pending-turn
+  // reconciler. Keep the stream and queue in place in that case (#162028).
+  const queuedRepeat =
+    stream >= 0 &&
+    trailing.some(
+      (message, index) => index > stream && message.role === 'user' && copies.has(chatMessageText(message).trim())
+    )
+  const kept: ChatMessage[] = []
+  let storedReplies: Set<string> | undefined
+
+  for (const [index, message] of trailing.entries()) {
+    if (message.role === 'user') {
+      storedReplies =
+        (index < lastSend || (index === lastSend && stream >= 0)) && isUnboundPrompt(message)
+          ? copies.get(chatMessageText(message).trim())?.pop()
+          : undefined
+
+      if (storedReplies) {
+        if (index === lastSend && stream >= 0 && !queuedRepeat) {
+          return kept
+        }
+
+        continue
+      }
+    }
+
+    // An earlier send may have stopped without a receipt. Only retire its reply
+    // when the page actually shows it, never for a tool-only or different reply.
+    if (message.role === 'assistant' && !message.pending && storedReplies?.has(chatMessageText(message).trim())) {
+      continue
+    }
+
+    kept.push(message)
+  }
+
+  return kept.length === trailing.length ? trailing : kept
+}
+
+function isUnboundPrompt(message: ChatMessage): boolean {
+  return (
+    message.role === 'user' &&
+    !message.hidden &&
+    !heldSubmissionIds(message).length &&
+    !transcriptRowIds(message).length
+  )
+}
+
+/** Some backends store no send id. Only rows newer than the entire held window
+ *  can represent a live send. Stack them newest first so each occurrence pairs
+ *  with one live prompt in send order, even for repeated words (#162028). */
+function newPromptsWithoutSendIds(page: ChatMessage[], previous: ChatMessage[]): Map<string, Set<string>[]> {
+  let newestHeld = 0
+
+  for (const message of previous) {
+    for (const id of transcriptRowIds(message)) {
+      newestHeld = Math.max(newestHeld, id)
+    }
+  }
+
+  const copies = new Map<string, Set<string>[]>()
+  let replies = new Set<string>()
+
+  for (let index = page.length - 1; index >= 0; index -= 1) {
+    const message = page[index]
+
+    if (message.rowId !== undefined && message.rowId <= newestHeld) {
+      break
+    }
+
+    if (message.role === 'assistant') {
+      const reply = chatMessageText(message).trim()
+
+      if (reply) {
+        replies.add(reply)
+      }
+    } else if (message.role === 'user') {
+      const text = chatMessageText(message).trim()
+
+      if (text && message.rowId !== undefined && !message.hidden && !heldSubmissionIds(message).length) {
+        const turns = copies.get(text) ?? []
+        turns.push(replies)
+        copies.set(text, turns)
+      }
+
+      replies = new Set<string>()
+    }
+  }
+
+  return copies
 }
 
 /**
@@ -576,7 +691,11 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     .sort((left, right) => left[0] - right[0])
     .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
 
-  const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
+  const previousTrailing = withoutLiveTurnsThePageStores(
+    rawPreviousTrailing,
+    [...stored, ...refreshedTrailing],
+    previous
+  )
 
   // A notice whose anchor row the page dropped after all still stays on screen.
   const unplaced = [...anchored.entries()].filter(([rowId]) => !byRowId.has(rowId)).flatMap(([, notices]) => notices)
@@ -621,13 +740,13 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     // prefix row keeps travelling in front of the refreshed tail, and so does
     // an unstored row the page has no copy of (it can only have come from an
     // older page).
-    const refreshedIds = new Set(refreshedTail.map(message => message.id))
+    const earlier = previous.slice(0, anchor)
+    const tail = restoreBoundaryReply(earlier, refreshedTail)
+    const refreshedIds = new Set(tail.map(message => message.id))
 
-    const prefix = previous
-      .slice(0, anchor)
-      .filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
+    const prefix = earlier.filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
 
-    return retainCompletedTurnTools(prefix.length ? [...prefix, ...refreshedTail] : refreshedTail, previous)
+    return retainCompletedTurnTools(prefix.length ? [...prefix, ...tail] : tail, previous)
   }
 
   const refreshedIds = new Set(refreshedTail.map(message => message.id))
@@ -639,7 +758,9 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     return retainCompletedTurnTools(refreshedTail, previous)
   }
 
-  return retainCompletedTurnTools(mergeOverlappingTail(previous, refreshedTail), previous)
+  const tail = restoreBoundaryReply(previous, refreshedTail)
+
+  return retainCompletedTurnTools(mergeOverlappingTail(previous, tail), previous)
 }
 
 const REFRESH_OVERLAP_PAGE_LIMIT = 4

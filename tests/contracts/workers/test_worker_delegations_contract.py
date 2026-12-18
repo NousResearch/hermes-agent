@@ -129,6 +129,21 @@ def test_exact_duplicates_replay_and_a_changed_record_conflicts(backend, scope_a
     assert worker.read(sequence=4).state == "completed"
 
 
+def test_refused_split_replays_after_the_occupied_id_is_freed(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch()
+    split = split_record({"delegation_id": DELEGATION, "task": {"task_indexes": [1]}}, first="new", refusal_receipt=True)
+    with refused("admission_conflict"):
+        worker.dispatch(split, probe="worker_not_live")
+    assert worker.dispatch(split, sequence=2) == "admission_conflict"
+    assert worker.row("new") is None
+    worker.call("withdraw_delegation", delegation_id=DELEGATION)
+    assert worker.dispatch(split, sequence=2, probe="worker_not_live") == "admission_conflict"
+    assert worker.row("new") is None and worker.row() is None
+    assert worker.dispatch(split, sequence=4) is None
+    assert worker.owner("new") == worker.owner() == (PID, BIRTH)
+
+
 def test_fences_and_receipts_answer_before_the_record_is_judged(backend, scope_a):
     epoch = seed_delegations(backend, scope_a)
     worker = LedgerWorker(backend, scope_a, epoch)
@@ -178,7 +193,7 @@ def test_dispatch_refuses_foreign_routes_and_existing_ids(backend, scope_a):
     for bad in ({"session_key": ""}, {"parent_session_id": "other"}, {"origin_ui_session_id": "other"}, {"origin_session_id": "other"}):
         with refused("permission_denied"):
             worker.dispatch(dispatch_record(**{"session_key": "key-1"} | bad), sequence=1)
-    for bad in ({"delegation_id": ""}, {"delegation_id": "x" * 513}, {"dispatched_at": -1}, {"dispatched_at": True}, {"task": ["goal"]}, {"task": {"unknown": 1}}):
+    for bad in ({"refusal_receipt": 1}, {"refusal_receipt": False}, {"delegation_id": ""}, {"delegation_id": "x" * 513}, {"dispatched_at": -1}, {"dispatched_at": True}, {"task": ["goal"]}, {"task": {"unknown": 1}}):
         with refused("invalid_params"):
             worker.dispatch(dispatch_record(**{"session_key": "key-1"} | bad), sequence=1)
     worker.dispatch(dispatch_record(session_key="key-1", origin_session_id=str(SESSION)), sequence=1)

@@ -260,6 +260,13 @@ from agent.runtime_session_compression import RuntimeSessionCompressionMixin
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin
 
 
+def _advertises_dispatch_receipts(adopted):
+    """Whether the owner's ``worker.adopt`` answer advertises that it records an occupied-ID dispatch refusal as a
+    replayable receipt; without it a split dispatch is refused locally (``unsupported_producer``) before it is
+    journaled, and a journaled entry that needs the new format is not resent."""
+    return isinstance(adopted, dict) and adopted.get('dispatch_receipts') is True
+
+
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
     """Synchronous durable results with a private byte-bounded retry journal.
 
@@ -279,6 +286,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
+        self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
@@ -390,11 +398,19 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             raise WorkerPersistenceError(self.failure)
         self.retry_pending()
 
+    def _unsupported_dispatch(self, operation, payload):
+        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
+                and ('refusal_receipt' in payload or 'siblings' in payload))
+
     def _apply(self, operation, payload):
         with self.lock:
             self._raise_if_failed()
             if self.journal['pending']:
                 raise WorkerPersistenceError('pending_receipt')
+            if operation == 'delegation.dispatch' and self.dispatch_receipts:
+                payload = dict(payload, refusal_receipt=True)
+            if self._unsupported_dispatch(operation, payload):
+                raise WorkerRPCRefused('unsupported_producer')
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
@@ -415,6 +431,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             try:
                 while self.journal['pending']:
                     entry = self.journal['pending'][0]
+                    if self._unsupported_dispatch(entry['operation'], entry['payload']):
+                        raise WorkerPersistenceError('unsupported_producer')
                     result = self._send_entry(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
@@ -472,13 +490,15 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return isinstance(exc, (TimeoutError, ConnectionError, FileNotFoundError, ConnectionClosed,
                                 WorkerOwnerUnavailable))
 
-    def adopt(self, epoch):
-        """Install only a separately verified worker.adopt result; never self-adopt."""
+    def adopt(self, adopted):
+        """Install only a separately verified worker.adopt result (its epoch and what the owner supports);
+        never self-adopt."""
         with self.lock:
-            candidate = dict(self.journal, scope=dict(self.scope, epoch=epoch))
+            candidate = dict(self.journal, scope=dict(self.scope, epoch=adopted['owner_epoch']))
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
+            self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
             self.failure = None
             self._failure_retryable = False
 

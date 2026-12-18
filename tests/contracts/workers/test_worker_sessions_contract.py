@@ -186,8 +186,29 @@ def test_billing_route_replaces_the_route_and_keeps_the_stored_prompt(backend, s
     assert route.system_prompt == "cached"
 
 
+#: A closed chat's completed prepared summary (``agent/prepared_compaction.py:_saved_row``) — the
+#: text a managed worker writes at chat close. Measured 2026-12-19: it was NOT in SIDECAR_KEYS, so
+#: the owner refused the worker's own write with ``invalid_params``, the worker store went sticky
+#: and every managed worker died at ``store.flush_token_counts()`` on exit (task_runs 227/228).
+_SAVED_SUMMARY_ROW = {
+    "version": 1, "session_id": SESSION, "compress_start": 0, "compress_end": 2,
+    "identities": [["user", None, "d1"], ["assistant", None, "d2"]],
+    "summary": "earlier turns", "body": "earlier turns", "telemetry": {"summary_generation_ms": 12},
+}
+
+
+def test_every_worker_written_sidecar_key_is_admitted():
+    # The worker vocabulary must name every ``model_config`` key code in a managed worker writes,
+    # or the owner refuses that write with invalid_params and the worker store is poisoned.
+    from agent.prepared_compaction import SAVED_SUMMARY_KEY
+    from persistence.workers.vocabulary import SIDECAR_KEYS
+
+    assert SAVED_SUMMARY_KEY in SIDECAR_KEYS
+
+
 @pytest.mark.parametrize("key, value", [("codex_thread_id", "x"),
-                                        ("reasoning_rejected_carriers", [["custom", "host", "m", ["reasoning_content"]]])])
+                                        ("reasoning_rejected_carriers", [["custom", "host", "m", ["reasoning_content"]]]),
+                                        ("_prepared_compaction_summary", _SAVED_SUMMARY_ROW)])
 def test_worker_written_binding_lands_through_session_sidecars_and_clears(backend, scope_a, key, value):
     worker = _Worker(backend, scope_a)
     store = worker.store

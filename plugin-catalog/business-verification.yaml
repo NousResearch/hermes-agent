@@ -1,0 +1,18 @@
+name: business-verification
+title: Business Verification
+repo: https://github.com/FuelMyAgent/business-verification
+sha: faa243b517104cced9dec6adefb7912b36c0cbd8
+version: "1.0.1"
+description: "Verify contractors, licensed professionals and companies from chat: contractor licenses on 16 state boards (Arizona ROC, California CSLB, Florida DBPR, Texas TDLR, Washington L&I, Virginia DPOR and 10 more) with status, bonds, insurance and discipline; professional licenses (NASBA CPAs, FINRA BrokerCheck, California DCA, Illinois, child care, California cannabis, FMCSA motor carriers, HdL city business licenses); company registrations and filings (Florida Sunbiz, New York, Colorado, Connecticut and Oregon registries, SEC EDGAR and Form D, ProPublica nonprofit data, Polish KRS and KRZ, EU Impressum legal notices, Minnesota and Wisconsin franchise registrations); UK HM Treasury sanctions screening and CourtListener court opinions, combined into vendor due-diligence reports. Six workflow skills (contractor license check, professional license check, company records check, sanctions screening, vendor due diligence, cost estimate) drive thirty-seven Actors on Apify's hosted MCP server (Streamable HTTP at https://mcp.apify.com). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — every tool call goes to Apify's hosted MCP server at mcp.apify.com and starts a pay-per-result run of an Actor published by the plugin's author (Apify user muhammadafzal), who is paid for each run; runs are billed to the user's own Apify account (about USD 0.0009 to 0.025 per record, USD 0.134 per Arizona ROC license, plus USD 0.005 to 0.026 per run; lookups that find nothing normally charge only the start fee). License numbers, business or person names, company identifiers and websites are sent to Apify; the Actors read public licensing boards, business registries, SEC and IRS data, open-data portals, company websites and the UK government's sanctions file and never sign in, and the results are kept in the user's Apify datasets. Public records only: the plugin is not a consumer reporting agency, its README and skills refuse employment, tenant, credit or insurance screening of individuals, and the skills never compile a person's addresses, phones or history across sources or look up court records about a private person. The skills name the Actors as the author's paid Actors, show the cost and wait for a yes before the first paid run. Apify sign-in is OAuth, which Hermes runs only for a server in the user's own config, so the README has the user add the same-name server with `hermes mcp add business-records --auth oauth`; that entry replaces the package's own, so the user adds `trust: untrusted` to it to keep Hermes asking before each paid run. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry. Independent tool, not affiliated with any licensing board, registry or agency it reads, or with Apify. Results are informational, not certified verifications or legal advice."
+maintainer: FuelMyAgent
+tier: community
+category: tools
+docs_url: https://github.com/FuelMyAgent/business-verification#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -66,6 +66,56 @@ _BRANCH_COPY_FIELDS = (
     "timestamp")
 
 
+# Stop-gate reasons that stamp an answer the same turn continued past (``_append_interim_answer``,
+# the kanban guard): such a row is an interim reply, not the turn's last one.
+_INTERIM_FINISH_REASONS = frozenset({
+    "incomplete", "verification_required", "background_completion_pending", "verify_hook_continue",
+    "kanban_terminal_required"})
+
+
+def _completed_turn(message: dict) -> bool:
+    """Whether *message* ends a completed turn: an assistant reply nothing continues past, or a
+    standalone compaction summary (``role=user``, hidden, no live merged user turn), which is the whole
+    transcript a freshly compressed continuation starts with. Any other hidden row is model-facing
+    scaffolding (a held or rewritten answer) and never a boundary."""
+    if message.get("display_kind") == "hidden":
+        return message.get("role") == "user" and bool(message.get("_compressed_summary"))
+    return (message.get("role") == "assistant" and not message.get("tool_calls")
+            and message.get("finish_reason") not in _INTERIM_FINISH_REASONS)
+
+
+def _completed_turn_prefix(history: list) -> list:
+    """*history* through its last completed turn, or empty when no turn has completed: an in-flight
+    turn is not part of a whole-session branch."""
+    for index in range(len(history) - 1, -1, -1):
+        if _completed_turn(history[index]):
+            return history[:index + 1]
+    return []
+
+
+def _parent_turn_live(parent_session_id: str, persistence) -> bool:
+    """Whether a branch's parent has a turn in flight: a session this process is running, or a turn
+    lease its store holds (a session another process runs)."""
+    with _sessions_lock:
+        if any(record.get("session_key") == parent_session_id and record.get("running")
+               for record in _sessions.values()):
+            return True
+    if persistence is None:
+        return False
+    try:
+        return parent_session_id in {str(sid) for sid in persistence.coordination.list_active_turn_lease_ids()}
+    except Exception:  # health: allow BLE001 -- a lease read must not fail the branch (the unleased copy is complete)
+        return False
+
+
+def _branch_parent_history(display_history: list, parent_session_id: str, persistence) -> list:
+    """The parent's rows a stored whole-session branch copies. A live parent's turn is still writing, so
+    the child stops at its last completed turn (HADESK-1042), the rollback the canonical branch boundary
+    applies: it never seeds an in-flight prompt, a held answer or an interim answer."""
+    history = _visible_branch_history(display_history)
+    return _completed_turn_prefix(history) if _parent_turn_live(parent_session_id, persistence) else history
+
+
 def _branch_source_history(db, session: dict, old_key: str) -> list:
     """Rows a branch copies: the persisted DISPLAY projection reconciled with live memory (live history is
     the MODEL projection — post-compaction summary + tail — the child would lose every archived turn)."""
@@ -107,6 +157,10 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
             return _db_unavailable_error(rid, code=5008)
         old_key = session["session_key"]
         history = _branch_source_history(db, session, old_key)
+        if params.get("count") is None and session.get("running"):
+            # Whole-session branch of a live turn: copy through the last completed assistant reply,
+            # the same rollback the canonical branch boundary applies (HADESK-1042).
+            history = _completed_turn_prefix(history)
         if not history:
             return _err(rid, 4008, "nothing to branch — send a message first")
         if isinstance(count := params.get("count"), int) and count > 0:

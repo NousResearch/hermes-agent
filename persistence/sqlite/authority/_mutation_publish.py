@@ -12,7 +12,8 @@ from session_rules.route_entries import Platform, SessionEntry, SessionSource, _
 
 from .._schema import TITLE_SOURCE_DERIVED, TITLE_SOURCE_USER
 from ._runtime import _json
-from ._runtime_guards import require_idle, require_target_advanceable
+from ._runtime_guards import (active_turn_transcript_mark, has_active_branch_turn, require_branchable,
+                              require_target_advanceable)
 from ._runtime_picks import validate_prepared
 
 
@@ -57,14 +58,43 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
                    'summary': prepared.get('summary')}
 
 
-def _branch_boundary(conn, target, through):
-    """Highest row id the branch copies. ``through`` must name an active row of the physical
-    target (after compression that is the continuation, whose ids the viewer was shown); rows
-    appended later, even in this same commit window, have larger ids and stay out. The tool
-    results that directly follow an assistant boundary answer its calls, so they belong to it."""
+# A turn in flight without a recorded claim mark (a bare lease: the legacy TUI/CLI path) rolls the
+# branch back to the last row that completed a turn: an assistant reply no longer being written, or a
+# standalone compaction summary (``role='user'``, hidden, no live merged user turn) that IS the whole
+# transcript after a compression. Mid-turn flushes never qualify: hidden/held rows, the interim answers
+# the stop gates stamp with the reason that made them interim, and tool-call rows.
+_ROLLBACK_BOUNDARY_SQL = (
+    "SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1 AND ("
+    "(role='assistant' AND (tool_calls IS NULL OR tool_calls IN ('', '[]')) "
+    "AND COALESCE(display_kind, '') != 'hidden' "
+    "AND COALESCE(finish_reason, '') NOT IN ('incomplete', 'verification_required', "
+    "'background_completion_pending', 'verify_hook_continue', 'kanban_terminal_required')) "
+    "OR (role='user' AND _compressed_summary=1 AND display_kind='hidden'))"
+)
+
+
+def _branch_boundary(conn, target, through, *, rollback_active_turn=False, watermark=None):
+    """Whole-session branch boundary: the highest row id the branch copies, or ``0`` for an empty prefix.
+
+    Without ``through`` the child copies the parent's active transcript; while a turn is in flight
+    (``rollback_active_turn``) it stops before that turn's first row, so its prompt, partial tool
+    calls/results and anything queued behind it stay out of the child. *watermark* is the running
+    turn's claim's ``transcript_mark``: every row the turn writes is above it, so ``MAX(id) <=
+    watermark`` is the pre-turn transcript exactly, including a compaction summary the continuation
+    starts with. Without one (a bare turn lease) the boundary is the last completed reply, a
+    standalone compaction summary included; hidden and interim rows never are one.
+    ``through`` must name an active row of the physical target (after compression that is the
+    continuation, whose ids the viewer was shown); rows appended later, even in this same commit
+    window, have larger ids and stay out. The tool results that directly follow an assistant
+    boundary answer its calls, so they belong to it."""
     if through is None:
-        return conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1',
-                            (target,)).fetchone()[0]
+        if not rollback_active_turn:
+            return conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1',
+                                (target,)).fetchone()[0]
+        if watermark is not None:
+            return conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1 '
+                                'AND id<=?', (target, watermark)).fetchone()[0]
+        return conn.execute(_ROLLBACK_BOUNDARY_SQL, (target,)).fetchone()[0]
     row = conn.execute('SELECT role FROM messages WHERE id=? AND session_id=? AND active=1',
                        (through, target)).fetchone()
     if row is None:
@@ -106,7 +136,10 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         raise AuthorityRefusal('runtime_coordination_required')
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
-    require_idle(holder, conn, list({session_id, target}))
+    session_ids = list({session_id, target})
+    require_branchable(holder, conn, session_ids)
+    rollback_active_turn = has_active_branch_turn(holder, conn, session_ids)
+    watermark = active_turn_transcript_mark(conn, session_ids) if rollback_active_turn else None
     request_id = prepared['request_id'] if prepared else 'branch:' + uuid.uuid4().hex
     child = local_session_id(saved['profile_id'], saved['principal_id'], request_id)
     policy = _child_policy(saved['policy'], child, prepared)
@@ -128,7 +161,8 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
     ids, tools = _tail_rows_after_watermark(holder, conn,
         'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
-        [target, _branch_boundary(conn, target, payload.get('through_message_id'))])
+        [target, _branch_boundary(conn, target, payload.get('through_message_id'),
+                                  rollback_active_turn=rollback_active_turn, watermark=watermark)])
     _clone_message_rows(holder, conn, ids, session_id=child)
     max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
     fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0

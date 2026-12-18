@@ -859,6 +859,10 @@ class GatewayPlatformReconcileMixin:
             # One install at a time, as boot ran them: a lazy install refuses after 10 s on the shared
             # dependency lock, and a refusal would park a platform whose install just had to wait.
             async with self._deferred_install_lock:
+                # Retired (disabled) or shutting down while it waited its turn: no rebuild for nothing.
+                if (self._failed_platforms.get(platform) is not slot  # ty: ignore[missing-attribute]
+                        or self._startup_should_abort()):  # ty: ignore[missing-attribute]
+                    return
                 deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
                     platform_registry.ensure_deps, platform.value)
             while not getattr(self, "_running", False):

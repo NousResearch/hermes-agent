@@ -165,7 +165,7 @@ def webhook_command(args):
     """Entry point for 'hermes webhook' subcommand."""
     sub = getattr(args, "webhook_action", None)
     if not sub:
-        print("Usage: hermes webhook {subscribe|list|remove|test}")
+        print("Usage: hermes webhook {subscribe|list|held|remove|test}")
         print("Run 'hermes webhook --help' for details.")
         return
     if not _is_webhook_enabled():
@@ -216,23 +216,40 @@ def _repair_command(name: str, route: dict) -> str:
     for key, flag in (("events", "--events"), ("skills", "--skills")):
         if isinstance(route.get(key), list) and route[key]:
             parts += [flag, shlex.quote(",".join(map(str, route[key])))]
+    gate = route.get("classify")
+    if isinstance(gate, dict) and gate.get("criteria"):
+        parts += ["--classify", shlex.quote(str(gate["criteria"]))]
+        parts += [part for field in gate.get("fields") or () for part in ("--classify-field", shlex.quote(str(field)))]
+        parts += ["--classify-max-chars", str(gate.get("max_chars", 2000))]
     parts += [flag for key, flag in (("deliver_only", "--deliver-only"), ("mirror_to_session", "--mirror-to-session"))
               if route.get(key) is True]
     return " ".join(parts)
 
 
-def _subscribe_input_error(name: str, deliver: str) -> str | None:
+def _subscribe_input_error(name: str, deliver: str, args=None) -> str | None:
     if not re.match(r'^[a-z0-9][a-z0-9_-]*$', name):
         return f"Error: Invalid name '{name}'. Use lowercase alphanumeric with hyphens/underscores."
     if not _is_known_delivery_target(deliver):
         return (f"Error: Unknown delivery target '{deliver}'. Use a platform name such as 'telegram'; "
                 "pass its chat ID separately with --deliver-chat-id.")
+    if (getattr(args, "classify", "") or "").strip() and not _classify_route(args):
+        return "Error: --classify needs at least one --classify-field naming what the classifier may read."
     return None
+
+
+def _classify_route(args) -> dict:
+    """``{"classify": ...}`` from the --classify flags, or {} when no gate (or no field) was given."""
+    criteria = (getattr(args, "classify", "") or "").strip()
+    fields = [f.strip() for f in getattr(args, "classify_fields", None) or [] if f.strip()]
+    if not criteria or not fields:
+        return {}
+    return {"classify": {"criteria": criteria, "fields": fields,
+                         "max_chars": getattr(args, "classify_max_chars", 2000)}}
 
 
 def _cmd_subscribe(args):
     name = args.name.strip().lower().replace(" ", "-")
-    if error := _subscribe_input_error(name, args.deliver or "log"):
+    if error := _subscribe_input_error(name, args.deliver or "log", args):
         print(error)
         return 1
 
@@ -308,6 +325,7 @@ def _cmd_subscribe(args):
     script = (getattr(args, "script", "") or "").strip()
     if script:
         route["script"] = script
+    route.update(_classify_route(args))
     if args.deliver_chat_id:
         route["deliver_extra"] = {"chat_id": args.deliver_chat_id}
     try:
@@ -337,6 +355,7 @@ def _cmd_subscribe(args):
         print(f"  {'Message' if route.get('deliver_only') else 'Prompt'}: {prompt_preview}")
     if route.get("script"):
         print(f"  Script: {route['script']}")
+    _print_classifier(route, "  Classifier: ")
     print("\n  Configure your service to POST to the URL above.")
     print("  Use the route's stored secret for HMAC-SHA256 signature validation.")
     print("  The gateway must be running to receive events (hermes gateway run).\n")
@@ -386,7 +405,40 @@ def _cmd_list(args):
             print("             (subscribe replaces the whole route; adjust the platform and chat ID as needed)")
         if route.get("script"):
             print(f"    Script:  {route['script']}")
+        _print_classifier(route, "    Classifier: ")
         print()
+
+
+def _print_classifier(route: dict, prefix: str) -> None:
+    """One line naming the route's gate, what it costs and what it sends (nothing without a gate)."""
+    from gateway.platforms.webhook_classify import ClassifierGate
+
+    gate = ClassifierGate.from_route(route)
+    if gate is None:
+        return
+    if not gate.criteria or not gate.fields:
+        print(f"{prefix}misconfigured (no criteria or fields): every event is held")
+        return
+    print(f"{prefix}\"{gate.criteria}\" — 1 auxiliary model call per event that passes the filters "
+          f"(auxiliary.webhook_classify); sends only {', '.join(gate.fields)} (≤{gate.max_chars} chars); "
+          "unsure events are held: hermes webhook held")
+
+
+def _cmd_held(args):
+    from gateway.platforms.webhook_classify import list_held
+    from hermes_constants import display_hermes_home, get_hermes_home
+
+    name = (getattr(args, "name", "") or "").strip().lower()
+    rows = list_held(get_hermes_home(), name or None)
+    if not rows:
+        print(f"  No held webhook events{f' for {name}' if name else ''}.")
+        return
+    print(f"\n  {len(rows)} held webhook event(s) (payloads in {display_hermes_home()}/webhook_held/):\n")
+    for row in rows:
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(row.get("held_at") or 0))
+        print(f"  ◆ {row.get('route')}  {row.get('delivery_id')}  {when}")
+        print(f"    Event: {row.get('event_type') or '(unknown)'}   Reason: {row.get('reason')}")
+    print()
 
 
 def _cmd_remove(args):
@@ -449,5 +501,6 @@ def _test_signature_headers(scheme, secret: str, body: bytes) -> dict[str, str]:
 _ACTIONS = {
     "subscribe": _cmd_subscribe, "add": _cmd_subscribe,
     "list": _cmd_list, "ls": _cmd_list,
+    "held": _cmd_held,
     "remove": _cmd_remove, "rm": _cmd_remove,
     "test": _cmd_test}

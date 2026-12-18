@@ -131,6 +131,11 @@ class WebhookRouteProcessor:
                 return _MISSING
         return value
 
+    def resolve_present_fields(self, fields, payload: dict, event_type: str, headers: Any) -> dict[str, Any]:
+        """``{field: value}`` for each dotted field the event carries (absent ones are left out)."""
+        resolved = {field: self.resolve_filter_field(field, payload, event_type, headers) for field in fields}
+        return {field: value for field, value in resolved.items() if value is not _MISSING}
+
     def filter_matches(self, spec: Any, payload: dict, event_type: str, headers: Any) -> bool:
         """Evaluate one declarative webhook filter spec (``all``/``any``/``not`` combinators, then field ops)."""
         if not isinstance(spec, dict):

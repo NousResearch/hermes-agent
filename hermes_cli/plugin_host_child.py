@@ -836,6 +836,8 @@ def main() -> int:
     signal.signal(signal.SIGINT, _leave_interrupt_to_hermes)
     reader, writer = _take_protocol_streams()
     import hermes_bootstrap
+    from agent.ssl_verify import install_truststore
+    install_truststore()
     from hermes_logging import DisplayNameFormatter
     stderr_handler = logging.StreamHandler(sys.stderr)
     stderr_handler.setFormatter(DisplayNameFormatter("%(levelname)s %(name)s: %(message)s"))

@@ -711,7 +711,7 @@ def _logical_parent(
 def _complete_logical(
     logical: _LogicalCall | None, *, outcome: str, model_name: str | None = None, provider_name: str | None = None,
     response_model_name: str | None = None, operation_lease: relay_runtime.RelayOperationLease | None = None,
-    error_class: str | None = None,
+    error_class: str | None = None, route_class: str | None = None,
 ) -> None:
     if logical is None:
         return
@@ -726,6 +726,8 @@ def _complete_logical(
             output["response_model"] = response_model_name
         if error_class is not None:
             output["error_class"] = error_class
+        if route_class is not None:  # the closed class of the final attempt's endpoint, never the URL
+            output["route_class"] = route_class
     with turn.finalize_lock:
         with turn.logical_llm_lock:
             if turn.logical_llm_calls.get(request_id) is not handle:
@@ -766,7 +768,7 @@ def _is_cancellation(error: BaseException) -> bool:
 def complete_logical_call(
     api_request_id: str, *, outcome: str, model_name: str | None = None,
     provider_name: str | None = None, response_model_name: str | None = None,
-    error_class: str | None = None,
+    error_class: str | None = None, route_class: str | None = None,
 ) -> None:
     """Complete the active turn's logical LLM call after caller validation. ``error_class``
     (a classifier reason) rides on a call that reports its route: the error that ended a
@@ -780,6 +782,7 @@ def complete_logical_call(
         _complete_logical(
             (turn, handle, api_request_id), outcome=outcome, model_name=model_name,
             provider_name=provider_name, response_model_name=response_model_name, error_class=error_class,
+            route_class=route_class,
         )
 
 

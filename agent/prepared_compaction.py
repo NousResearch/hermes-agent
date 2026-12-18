@@ -58,6 +58,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
+from agent.conversation_compression_deadline import CompressionClock
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
@@ -143,6 +144,7 @@ class _PendingPass:
 
     def __init__(self, window: _Window) -> None:
         self.window = window
+        self.clock = CompressionClock(time.monotonic)
         self.done = threading.Event()
         # Set once nothing can use the pass any more; its summary stream is closed (the aux hard-cancel path).
         self.cancelled = threading.Event()
@@ -440,7 +442,8 @@ class PreparedCompaction:
             if eligible and (entry is None or reason is not None):
                 if pending is not None and _mismatch(pending.window, messages, session_id, start) is None:
                     wait_started = time.monotonic()
-                    entry, reason = self._await(pending)
+                    with pending.clock.share_with_waiter():
+                        entry, reason = self._await(pending)
                     waited = time.monotonic() - wait_started
                     if entry is None and self._boundaries != boundaries:
                         # The pass published, then a boundary dropped it before this wait read it: a discard,
@@ -623,7 +626,7 @@ class PreparedCompaction:
             )
             with (
                 thread_scoped_silence(), aux_interrupt_protection(cancel_event=token.cancelled),
-                aux_progress_hook(token.touch), prompt_reading_hook(token.read),
+                token.clock.bind(), aux_progress_hook(token.touch), prompt_reading_hook(token.read),
             ):
                 summary = worker._generate_summary(turns, focus_topic=focus)
             if token.cancelled.is_set():

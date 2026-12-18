@@ -1162,13 +1162,23 @@ def should_allow_install(result: ScanResult, force: bool = False) -> tuple[bool 
     return False, blocked + ("--force does not override a dangerous verdict." if hard_block else "Use --force to override.")
 
 
+def _one_line(text: object) -> str:
+    """*text* with every unprintable character (newline, ESC, a bidi or zero-width mark) shown as its
+    escape: the name, source, paths and matches come from the scanned tree, and must not be able to
+    start a report row of their own."""
+    # Keep literal escape spellings distinct from the controls they represent.
+    return "".join(c if c.isprintable() and c != "\\" else c.encode("unicode_escape").decode("ascii")
+                   for c in str(text))
+
+
 def format_scan_report(result: ScanResult) -> str:
     """Compact multi-line report for CLI/chat display; findings sorted critical → low."""
-    lines = [f"Scan: {result.skill_name} ({result.source}/{result.trust_level})  Verdict: {result.verdict.upper()}"]
+    lines = [f"Scan: {_one_line(result.skill_name)} ({_one_line(result.source)}/{result.trust_level})  "
+             f"Verdict: {result.verdict.upper()}"]
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):
             lines.append(f"  {f.severity.upper().ljust(8)} {f.category.ljust(14)} "
-                         f"{f'{f.file}:{f.line}'.ljust(30)} \"{f.match[:60]}\"")
+                         f"{f'{_one_line(f.file)}:{f.line}'.ljust(30)} \"{_one_line(f.match[:60])}\"")
         lines.append("")
     allowed, reason = should_allow_install(result)
     status = "ALLOWED" if allowed is True else "NEEDS CONFIRMATION" if allowed is None else "BLOCKED"

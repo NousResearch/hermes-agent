@@ -146,7 +146,8 @@ def _apply_strip_soul_protocol(effect: StripSoulProtocol, results: dict[str, Any
 
 def _apply_remove_env_if_equals(effect: RemoveEnvIfEquals) -> None:
     cfg = _cfg()
-    if (cfg.get_env_value_prefer_dotenv(effect.name) or "").strip() == effect.value:
+    # The file it edits, not the reader's whole-snapshot answer.
+    if (cfg.load_env().get(effect.name) or "").strip() == effect.value:
         cfg.remove_env_value(effect.name)
         if not effect.quiet:
             builtins.print(effect.notice)

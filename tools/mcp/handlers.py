@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_platform import declaration
-from tools.registry import invalidate_check_fn_cache, tool_error
+from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
@@ -1521,7 +1521,37 @@ def check_adopter_pre_wake_grant(key: Any, name: str, server: Any, scope: str) -
         return "allow"
 
 
-def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: str) -> bool:
+def reconcile_adopter_utilities(servers: dict, scope: str | None) -> None:
+    """Utility switches belong to the borrower, not the shared connection's route."""
+    if scope is None:
+        return
+    with _store.lock:
+        borrowed = [(key, server) for key, server in _store.servers.items()
+                    if _key_scope(key) != scope and scope in _store.tool_scopes.get(key, ())
+                    and server.session is not None]
+    for key, server in borrowed:
+        name = _key_name(key)
+        config = servers.get(name)
+        if not config or not mcp_server_enabled(config):
+            continue
+        utilities = {_schema.mcp_prefixed_tool_name(name, key_name)
+                     for key_name, family in _UTILITY_CAPABILITY_ATTRS.items() if family in ("resources", "prompts")}
+        wanted = {row["schema"]["name"] for row in _select_utility_schemas(name, server, config)}
+        current = set(registry.get_tool_names_for_toolset(f"mcp-{name}"))
+        changed = (current ^ wanted) & utilities
+        if not changed:
+            continue
+        # Native tools shadow generated wrappers and must survive a utility toggle.
+        allowed = _make_tool_filter(name, config)
+        changed.difference_update(_schema.mcp_prefixed_tool_name(name, tool.name)
+                                  for tool in server._tools if allowed(tool.name))
+        if changed:
+            restore_adopter_overlay_for_server(key, name, server, scope, replace_view=True)
+
+
+def restore_adopter_overlay_for_server(
+    key: Any, name: str, server: Any, scope: str, *, replace_view: bool = False,
+) -> bool:
     """Re-read current adopter config under the scope lock, revalidate against the live session,
     and publish *name*'s overlay atomically on the MCP loop without touching other servers."""
     from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
@@ -1568,6 +1598,9 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
                 with _store.lock:
                     if _store.servers.get(key) is not server or scope not in _store.tool_scopes.get(key, ()):
                         return False
+                    if replace_view and (_resolve_server_key(name, scope, current=False) != key
+                                                  or _server_key(name, scope, current=False) in _store.connecting):
+                        return False
                 if (
                     getattr(server, "session", None) is not expected_session
                     or not _loop._server_is_ready(server)
@@ -1580,12 +1613,18 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
                     name, resolved_candidates,
                     check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
                     execution_timeout=config.get("timeout"))
+                if replace_view:
+                    previous = server._adopter_tool_names.get(scope, set())
+                    for stale in previous - set(names):
+                        if registry.get_toolset_for_tool(stale) == f"mcp-{name}":
+                            registry.deregister(stale, scope=scope)
+                    _restore_server_toolset_alias(key)
                 with _store.lock:
                     _store.adopted_identities.setdefault(key, {})[scope] = resolved_id
+                    adopter_tools = getattr(server, "_adopter_tool_names", None)
+                    if (names or replace_view) and isinstance(adopter_tools, dict):
+                        adopter_tools[scope] = set(names)
                     if names:
-                        adopter_tools = getattr(server, "_adopter_tool_names", None)
-                        if isinstance(adopter_tools, dict):
-                            adopter_tools[scope] = set(names)
                         server._registered_tool_names = sorted(
                             set(getattr(server, "_registered_tool_names", []) or ()) | set(names))
                 return bool(names)

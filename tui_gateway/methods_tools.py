@@ -1049,9 +1049,16 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
+def _cmd_exec_session(params, rid):
+    # Only the shared owner runs a command's agent with explicit files.
+    if params.get("attachments") is not None:
+        return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
-    session, err = _sess_nowait(params, rid)
+    session, err = _cmd_exec_session(params, rid)
     if err:
         return err
     cmd = params.get("command", "").strip()

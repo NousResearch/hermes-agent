@@ -19,8 +19,10 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
+import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
@@ -871,6 +873,7 @@ function AppearanceWindowLayoutSettings() {
         <SessionDensityRow />
       )}
       <WindowDeviceRows />
+      <EdgeHoverRevealRow />
     </>
   )
 }
@@ -1296,6 +1299,38 @@ function ToursRow() {
   )
 }
 
+function EdgeHoverRevealRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($edgeHoverReveal)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.edgeHoverRevealDesc}
+      id={settingElementId(ids.edgeHoverReveal)}
+      label={a.edgeHoverRevealTitle}
+      onChange={setEdgeHoverReveal}
+    />
+  )
+}
+
+function ComposerAutopredictRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($composerAutopredict)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.composerAutopredictDesc}
+      id={settingElementId(ids.composerAutopredict)}
+      label={a.composerAutopredictTitle}
+      onChange={setComposerAutopredict}
+    />
+  )
+}
+
 function BackdropRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1347,6 +1382,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('window-layout') && <FileBrowserRow />}
       {show('window-layout') && <ComposerPopoutRow />}
       {show('general') && <ResumeLastSessionSetting />}
+      {show('chat-display') && <ComposerAutopredictRow />}
       {show('chat-display') && <ReactionsRow />}
       {show('general') && <TipsRow />}
       {show('general') && <ToursRow />}

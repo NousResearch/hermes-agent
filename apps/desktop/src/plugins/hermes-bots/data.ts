@@ -12,7 +12,8 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
-import { displayName } from './labels'
+import { defaultBotMachineName, displayName } from './labels'
+import { findQualifiedMentionBot } from './mention-match'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -1539,7 +1540,12 @@ export function botFriendlyNames(bot: Partial<RosterRow> | null | undefined): Ar
       alias.name
     : null
 
-  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, bot?.display_name]
+  // An untitled default answers to its Cloud machine's name too (`@spark`), after every explicit name.
+  const machineName = defaultBotMachineName(bot)
+
+  const explicitDisplayName = !(bot?.display_name_from_machine && bot?.remoteSource) ? bot?.display_name : null
+
+  return [bot?.ui_meta?.['hermes-bots']?.title, localTitle, aliasTitle, bot?.title, explicitDisplayName, machineName]
 }
 
 /** The tag autocomplete inserts for a bot: the renamed (friendly) slug when
@@ -1739,9 +1745,7 @@ export function resolveRosterMentions(
     }
 
     const bot = connection
-      ? [...formsByBot].find(
-          ([row, forms]) => String(row.connectionId || '').toLowerCase() === connection && forms.has(token)
-        )?.[0]
+      ? findQualifiedMentionBot(formsByBot, connection, token, row => botHandle(row.name, row))
       : byForm.get(token)
 
     if (!bot) {

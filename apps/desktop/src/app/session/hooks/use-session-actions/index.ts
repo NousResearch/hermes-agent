@@ -15,8 +15,7 @@ import {
   deleteSession,
   fetchStoredTranscriptAcrossBackends,
   getAllSessionMessages,
-  getLatestSessionMessages,
-  setSessionArchived
+  getLatestSessionMessages
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
@@ -31,7 +30,6 @@ import {
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
-import { latestSessionTodoSnapshot } from '@/lib/todos'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
@@ -40,7 +38,6 @@ import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { $pinnedSessionIds } from '@/store/layout'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
@@ -73,7 +70,6 @@ import {
   resolveComposerSessionKey,
   restoreComposerModelSelection,
   rotateFreshDraftKey,
-  sessionPinId,
   setActiveSessionId,
   setActiveSessionStoredIdRotation,
   setAwaitingResponse,
@@ -98,13 +94,7 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
-import {
-  beginSessionMutation,
-  endSessionMutation,
-  isSessionRemovalPending,
-  tombstoneSessions,
-  untombstoneSessions
-} from '@/store/session-removal'
+import { endSessionMutation, isSessionRemovalPending } from '@/store/session-removal'
 import {
   isSessionOwnerRoute,
   requestForSessionProfile,
@@ -128,9 +118,7 @@ import {
   type TileDock
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
-import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
-import { restoreSessionTodosFromSnapshot } from '@/store/todos'
+import { restoreSessionTodosFromHistory, restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
 import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResult, UsageStats } from '@/types/hermes'
@@ -145,13 +133,13 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
+import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
-import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
@@ -165,6 +153,7 @@ import {
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { holdCreatedSessionView, publishCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -220,7 +209,6 @@ import {
   cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
-  dropListedSession,
   findListedSession,
   goneSessionVerdict,
   isSessionGoneError,
@@ -232,7 +220,6 @@ import {
   resolveResumedBusy,
   resolveSessionProfile,
   resolveStoredSession,
-  restoreListedSession,
   sessionMatchesStoredId,
   sessionShouldHaveTranscript,
   toBranchMessages,
@@ -655,50 +642,42 @@ export function useSessionActions({
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)
+        const yoloArmed = $yoloActive.get()
 
         if (stored) {
           markSessionCreatedThisRun(stored)
-          // Seed the sidebar preview with the user's first message so the row
-          // reads meaningfully while the turn is in flight, instead of flashing
-          // "Untitled session" until the turn persists and auto-title runs. The
-          // server later returns its own preview/title and supersedes this.
-          // The row carries the create route's exact owner (backend profile +
-          // connection), never the ambient profile — see upsertOptimisticSession.
+          // Seed the sidebar preview with the user's first message so the row reads
+          // meaningfully while the turn is in flight; the server's preview/title supersedes it.
+          // The row carries the create route's exact owner (backend profile + connection), never
+          // the ambient profile — the first turn's routing reads it. See upsertOptimisticSession.
           upsertOptimisticSession(created, stored, null, preview?.trim() || null, null, undefined, capturedRoute)
           settlePendingProjectAfterCreate(pendingProject, stored)
-          adoptNewSessionDraft(stored)
-          createOverrides?.onComposerScopeAssigned?.(stored)
           // Hold creatingSessionRef until the route lands on `stored` (release
           // effect above). setTimeout(0) raced use-route-resume back onto the
           // previous session (#66057).
           armPendingCreatedSession(stored)
-
-          try {
-            void navigate(sessionRoute(stored, sessionRouteOwnerForWindow(capturedRoute)), { replace: true })
-          } catch {
-            releaseCreatingSessionGuard()
-          }
-
-          // Other windows (e.g. the main window when this is the pop-out) can't
-          // see this session until they re-pull the shared list.
-          broadcastSessionsChanged()
         }
 
-        setFreshDraftReady(false)
-        setNewChatWorkspaceTarget(undefined)
-        setActiveSessionId(created.session_id)
-        setSelectedStoredSessionId(stored)
         const runtimeStartedAt = Date.now()
-        setSessionStartedAt(runtimeStartedAt)
-        const yoloArmed = $yoloActive.get()
-        const createdOwner = runtimeOwner(capturedRoute, capturedProfile)
-        const runtimeInfo = applyRuntimeInfo(created.info, { owner: createdOwner })
 
-        updateSessionState(
-          created.session_id,
-          state => ({ ...state, ...(runtimeInfo ?? {}), owner: createdOwner ?? state.owner, runtimeStartedAt }),
-          stored
-        )
+        const view = {
+          created,
+          stored,
+          capturedRoute,
+          capturedProfile,
+          runtimeStartedAt,
+          createOverrides,
+          navigate,
+          releaseCreatingSessionGuard,
+          updateSessionState
+        }
+
+        if (yoloArmed || !createOverrides?.holdViewPublish) {
+          publishCreatedSessionView(view)
+        } else {
+          const guard = { getRouteToken, selectedStoredSessionIdRef, pendingCreatedStoredSessionIdRef }
+          holdCreatedSessionView(view, createOverrides.holdViewPublish, guard)
+        }
 
         // User may have armed YOLO on the new-chat draft before the runtime
         // session existed — apply it to the freshly created session.
@@ -1725,11 +1704,7 @@ export function useSessionActions({
               ])
 
               if (!running) {
-                restoreSessionTodosFromSnapshot(
-                  cachedRuntimeId,
-                  latestSessionTodoSnapshot(visibleActivatedMessages),
-                  false
-                )
+                restoreSessionTodosFromHistory(cachedRuntimeId, visibleActivatedMessages)
               }
 
               releaseTranscriptView()
@@ -2080,11 +2055,7 @@ export function useSessionActions({
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {
-          restoreSessionTodosFromSnapshot(
-            resumed.session_id,
-            latestSessionTodoSnapshot(prefetchedTranscriptMessages),
-            false
-          )
+          restoreSessionTodosFromHistory(resumed.session_id, prefetchedTranscriptMessages)
         }
 
         // Crash-survivable turn progress: fold a journaled in-flight tail (persisted while the turn streamed;
@@ -2737,7 +2708,6 @@ export function useSessionActions({
   // is resolved against the exact message array that rendered the action bar.
   const branchLoadedSession = useCallback(
     async ({
-      busy,
       contextDrift,
       cwd,
       historyRowId,
@@ -2749,12 +2719,6 @@ export function useSessionActions({
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
-
-        return false
-      }
-
-      if (busy) {
-        notify({ kind: 'warning', title: copy.sessionBusy, message: copy.branchStopCurrent })
 
         return false
       }
@@ -2843,7 +2807,6 @@ export function useSessionActions({
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
-          busy: state?.busy ?? false,
           cwd: state?.cwd,
           historyRowId,
           messageId,
@@ -2859,7 +2822,6 @@ export function useSessionActions({
       const routeToken = getRouteToken()
 
       return branchLoadedSession({
-        busy: busyRef.current,
         contextDrift: () => {
           const drift = sessionContextDrift({
             startRouteToken: routeToken,
@@ -2885,7 +2847,6 @@ export function useSessionActions({
     [
       activeSessionIdRef,
       branchLoadedSession,
-      busyRef,
       getRouteToken,
       selectedStoredSessionIdRef,
       sessionStateByRuntimeIdRef
@@ -3122,116 +3083,12 @@ export function useSessionActions({
     ]
   )
 
-  const archiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
-      const listed = findListedSession(storedSessionId)
-      const archived = ownerRow ?? listed?.session
-      const stampedProfile = archived?.profile?.trim()
-      const profile = stampedProfile || (await resolveSessionProfile(storedSessionId))
-
-      if (
-        listed &&
-        !stampedProfile &&
-        !profile?.trim() &&
-        $profiles.get().filter(item => item.name.trim()).length > 1
-      ) {
-        notifyError(new Error('Session ownership could not be resolved'), copy.archiveFailed)
-
-        return
-      }
-
-      const wasSelected = selectedStoredSessionIdRef.current === storedSessionId
-      const previousPinned = $pinnedSessionIds.get()
-      // Pins are keyed on the durable lineage-root id; the stored id may be the
-      // live tip after compression. Drop both so the pin can't linger.
-      const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
-      const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
-
-      // Soft-hide: drop from every sidebar slice immediately, keep the data.
-      dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds, archived ?? profile)
-      beginSessionMutation(archivedIds)
-      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
-
-      if (wasSelected) {
-        startFreshSessionDraft(true)
-      }
-
-      try {
-        await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
-        reloadOpenArchivedView()
-        // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
-        forgetSessionUnread(archivedIds, profile)
-        // An archived session is hidden from the sidebar; its tile must go too.
-        const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)
-        closeSessionTile(storedSessionId)
-
-        if (tiledRuntimeId) {
-          runtimeIdByStoredSessionIdRef.current.delete(storedSessionId)
-          sessionStateByRuntimeIdRef.current.delete(tiledRuntimeId)
-          dropSessionState(tiledRuntimeId)
-        }
-
-        notify({ durationMs: 2_000, kind: 'success', message: copy.archived })
-      } catch (err) {
-        if (archived) {
-          restoreListedSession(archived, listed?.slice)
-        }
-
-        untombstoneSessions(archivedIds)
-        $pinnedSessionIds.set(previousPinned)
-        notifyError(err, copy.archiveFailed)
-      } finally {
-        endSessionMutation(archivedIds)
-      }
-    },
-    [
-      copy,
-      runtimeIdByStoredSessionIdRef,
-      selectedStoredSessionIdRef,
-      sessionStateByRuntimeIdRef,
-      startFreshSessionDraft
-    ]
-  )
-
-  // Archived rows (Archived view, search hits) dispatch here through the row
-  // menu's archive verb (#98813); `row` stands in for a cold archive cache.
-  // Like Settings → Archived Chats: flip the flag off, drop the archived-view
-  // row, and resurface the session in the sidebar without a full refresh.
-  const unarchiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
-      clearNotifications()
-
-      const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
-      const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
-
-      try {
-        await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
-
-        // Drop the archived-view row first so the view reflects the restore
-        // even when the session cannot be re-listed below (e.g. it belongs to
-        // a profile the current query does not cover).
-        $archivedSessions.set(
-          $archivedSessions.get().filter(session => !sessionMatchesStoredId(session, storedSessionId))
-        )
-
-        if (archived) {
-          // Lift any optimistic eviction so the grouped tree shows it again,
-          // and re-list through the slice router so a messaging/cron row lands
-          // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived._lineage_root_id])
-          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
-        }
-
-        notify({ durationMs: 2_000, kind: 'success', message: copy.restored })
-      } catch (err) {
-        notifyError(err, copy.unarchiveFailed)
-      }
-    },
-    [copy]
-  )
+  const { archiveSession, unarchiveSession } = useArchiveActions({
+    runtimeIdByStoredSessionIdRef,
+    selectedStoredSessionIdRef,
+    sessionStateByRuntimeIdRef,
+    startFreshSessionDraft
+  })
 
   return {
     archiveSession,

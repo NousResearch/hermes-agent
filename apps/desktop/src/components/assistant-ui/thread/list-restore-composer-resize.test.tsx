@@ -274,7 +274,16 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     expect(vp.scrollTop).toBe(1000)
 
-    // CONTROL: real transcript growth re-pins the bottom target.
+    // A reply arriving during the draft must not undo the hold.
+    viewportScrollHeight += 100
+    fireContentResizes()
+    expect(vp.scrollTop).toBe(1000)
+
+    // CONTROL: real transcript growth follows again after catching up.
+    act(() => {
+      vp.scrollTop = viewportScrollHeight - viewportClientHeight
+      vp.dispatchEvent(new Event('scroll'))
+    })
     viewportScrollHeight = SCROLL_H + 80 + 600
     fireContentResizes()
 
@@ -472,5 +481,50 @@ describe('list post-settle restore vs composer-only resize', () => {
     fireResizeOf(content, viewportScrollHeight)
 
     expect(vp.scrollTop).toBe(1000)
+  })
+
+  it('reads the viewport box once per post-settle restore resize, even when it re-pins', async () => {
+    const { container } = render(<ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />)
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+
+    await settleScroll(3, 5)
+
+    // The restore observer is the last one created for the transcript alone; the stick library
+    // registers its own content observer before this component's layout effect runs.
+    const restoreObserver = [...observers]
+      .filter(observer => observer.targets.has(content) && !observer.targets.has(vp))
+      .at(-1)
+    expect(restoreObserver).toBeTruthy()
+
+    let clientHeightReads = 0
+    let scrollHeightReads = 0
+
+    Object.defineProperty(vp, 'clientHeight', {
+      configurable: true,
+      get: () => {
+        clientHeightReads += 1
+
+        return viewportClientHeight
+      }
+    })
+    Object.defineProperty(vp, 'scrollHeight', {
+      configurable: true,
+      get: () => {
+        scrollHeightReads += 1
+
+        return viewportScrollHeight
+      }
+    })
+
+    viewportScrollHeight = SCROLL_H + 600
+
+    act(() => restoreObserver!.fire(content, viewportScrollHeight))
+
+    expect(vp.scrollTop).toBe(SCROLL_H + 600 - viewportClientHeight)
+    // One read for the new metrics; applyTarget takes them instead of re-reading, and the live
+    // state is classified from the same numbers rather than a third layout.
+    expect(clientHeightReads).toBe(1)
+    expect(scrollHeightReads).toBe(1)
   })
 })

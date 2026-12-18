@@ -957,7 +957,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         ready_payload: dict = {
             "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
             "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
-            **({"session_authority": True} if authority_connection is not None else {}),
+            **({"session_authority": True, "reply_surface": True} if authority_connection is not None else {}),
         }
         if transport.host_scoped:
             # ``skin`` is the socket's own scope home: the launch home, or a Webapp ticket's profile.

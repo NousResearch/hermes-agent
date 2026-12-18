@@ -208,8 +208,8 @@ class SessionAuthority:
         # Stops accepted for a running generation whose agent does not exist yet
         # (first-turn construction); consumed by adopt_agent, keyed session -> generation.
         self.pending_stops = {}
-        # session -> (generation, reason): a gateway restart/shutdown Stop latched before that
-        # generation's managed worker existed; its pre-bootstrap result carries the cause (GW-22).
+        # session -> (generation, reason): a gateway restart/shutdown Stop latched before that generation's agent
+        # or managed worker existed; it labels the adopted agent's interrupt, or a pre-bootstrap result (GW-22).
         self.pending_stop_causes = {}
         # session -> (generation, [steer text]) accepted before that generation adopted an agent;
         # adopt_agent hands it to that agent (never a later generation's), the drain drops the rest.
@@ -1402,8 +1402,8 @@ class SessionAuthority:
                 clear()
             if self.pending_stops.get(session_id) == generation:
                 del self.pending_stops[session_id]
-                from agent.interrupt_compat import request_hard_interrupt
-                request_hard_interrupt(agent)
+                from gateway.run_runtime import fire_latched_stop
+                fire_latched_stop(self, session_id, generation, agent)
             latched, steers = self.pending_steers.pop(session_id, (None, ()))
             for text, voice in steers if latched == generation else ():
                 agent.steer(text, **({'voice': voice} if voice else {}))

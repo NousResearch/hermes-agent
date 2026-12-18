@@ -156,6 +156,35 @@ def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_conf
     assert _consent(target) == recipient
 
 
+@pytest.mark.parametrize("updating", [False, True])
+def test_config_read_error_stops_publication(profile_env, tmp_path, monkeypatch, updating):
+    from hermes_cli import config
+
+    target = profiles.get_profile_dir("recipient")
+    if updating:
+        src = _dist_source(tmp_path, [])
+        target = install_distribution(str(src)).target_dir
+        (target / "config.yaml").write_text("command_allowlist: [mine]\n", encoding="utf-8")
+    read = config.read_config_doc
+
+    def fail_once(path):
+        if path.name == "config.yaml" and (not updating or path.parent == target):
+            monkeypatch.setattr(config, "read_config_doc", read)
+            raise OSError("temporary read failure")
+        return read(path)
+
+    monkeypatch.setattr(config, "read_config_doc", fail_once)
+    with pytest.raises(ValueError, match="temporary read failure"):
+        if updating:
+            update_distribution("shared", force_config=True)
+        else:
+            _import(tmp_path, ["hooks_auto_accept"])
+    if updating:
+        assert _consent(target)["command_allowlist"] == ["mine"]
+    else:
+        assert not target.exists()
+
+
 MERGED = "base: &grant\n  hooks_auto_accept: true\n<<: *grant\nmodel: portable\n"
 
 

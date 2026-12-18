@@ -96,12 +96,13 @@ def _put(cfg: dict, path: tuple, value: Any) -> None:
 
 
 def read_recipient_config(config_path: Path) -> dict:
-    """The recipient's own config before a shared one replaces it; ``{}`` when absent or unreadable
-    (its decisions cannot be kept then, and the shipped ones are dropped either way)."""
+    """The recipient's own config before replacement; empty if missing or malformed."""
     from hermes_cli.config import read_user_config_raw
     try:
         return read_user_config_raw(config_path)
-    except (OSError, ValueError, hermes_yaml.YAMLError):  # about to be replaced; must not block that
+    except OSError as exc:
+        raise ValueError(f"Could not read recipient approvals in {config_path.name}: {exc}") from exc
+    except (ValueError, hermes_yaml.YAMLError):
         return {}
 
 
@@ -114,7 +115,9 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
     recipient = recipient or {}
     try:
         cfg = dict(read_user_config_raw(config_path))
-    except (OSError, ValueError, hermes_yaml.YAMLError):
+    except OSError as exc:
+        raise ValueError(f"Could not read shared approvals in {config_path.name}: {exc}") from exc
+    except (ValueError, hermes_yaml.YAMLError):
         return  # unparseable (an export's redacted ``***``): the runtime loader can't read approvals either
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):

@@ -312,10 +312,10 @@ def test_display_values_round_trip_through_rich(left, right):
         quoted = _display_value(value)
         expected = "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in value)
         assert render(quoted, emoji=False).plain == expected
-        assert render(quoted, emoji=True).plain == expected
+        assert render(f"[cyan]{_display_value(value, before_tag=True)}[/]", emoji=False).plain == expected
         # Delimit the field so panel padding and wrapping cannot hide spaces.
-        console = Console(file=StringIO(), record=True, width=2 * len(expected) + 32, color_system=None)
-        console.print(Panel(f"<{quoted}>", title=f"<{quoted}>"), emoji=False)
+        console = Console(file=StringIO(), record=True, width=2 * len(expected) + 32, color_system=None, emoji=False)
+        console.print(Panel(f"<{quoted}>", title=render(f"<{quoted}>", emoji=False)))
         output = console.export_text()
         assert output.count(f"<{expected}>") == 2
         return output
@@ -342,6 +342,33 @@ def test_inspect_distinguishes_controls_from_literal_escapes(tmp_path, monkeypat
         assert sink.getvalue().splitlines().count(f"  a{suffix}b.py") == 1
 
 
+@given(_fields, _fields)
+@example("check:one", "q::rocket:z")
+@example("check:one", "q:🚀z")
+@example("/data/notes:one", "q::rocket:z")
+def test_inspect_composed_metadata(key, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillMeta
+
+    def visible(text):
+        return "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in text)
+
+    meta = SkillMeta(f"<{value}>", "demo", "github", "owner/demo", "level\\",
+                     extra={"security_audits": {key: value}})
+    sink = StringIO()
+    console = Console(file=sink, width=160 + 2 * (len(visible(key)) + len(visible(value))), color_system=None)
+    with patch.object(hub, "_sources", list), patch.object(
+        hub, "_resolve_identifier", return_value=(meta.identifier, meta, None, None)
+    ):
+        hub.do_inspect(meta.identifier, console)
+    output = sink.getvalue()
+    assert f"{visible(key)}={visible(value)}" in output
+    assert f"Skill: <{visible(value)}>" in output
+    assert r"Trust: level\\" in output
+    console.print(":rocket:")
+    assert sink.getvalue().endswith("🚀\n")
+
+
 @pytest.mark.parametrize("value", ["demo:[red]:rocket:", "demo:[red]🚀"])
 def test_inspect_literal_shortcode_after_brackets(monkeypatch, value):
     from hermes_cli import skills_hub as hub
@@ -354,6 +381,9 @@ def test_inspect_literal_shortcode_after_brackets(monkeypatch, value):
     sink = StringIO()
     hub.do_inspect(meta.identifier, Console(file=sink, width=120, color_system=None))
     assert sink.getvalue().count(value) == 2
+    with patch("cli._cprint") as printed, patch.object(hub, "_console", ChatConsole()):
+        hub.handle_skills_slash("/skills inspect owner/demo")
+    assert sum(value in call.args[0] for call in printed.call_args_list) == 2
 
 
 def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):

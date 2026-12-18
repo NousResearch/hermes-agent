@@ -6,19 +6,20 @@ import logging
 import re
 import shutil
 import sys
+from copy import copy
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.console import Console
-from rich.emoji import Emoji
+from rich.markup import render
 from rich.panel import Panel
 from rich.table import Table
 
 # tools.skills_hub / tools.skills_guard are imported inside functions (cycles + startup cost).
 from hermes_constants import display_hermes_home
 
-_console = Console()
+_console = Console(emoji=False)
 
 _VALID_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _VALID_CATEGORY_RE = re.compile(r"^[a-z][a-z0-9_/-]*$")
@@ -174,18 +175,33 @@ def _skill_md_preview(bundle) -> Optional[str]:
     return "\n".join(lines[:50]) + more
 
 
-def _display_value(value: object) -> str:
-    """Quote a single field for Rich, including panels which parse emoji independently."""
+def _literal_console(console: Optional[Console]) -> Console:
+    """Nested panels and tables read the console default, not print(emoji=False)."""
+    console = console or _console
+    # Keep the caller's recording buffer, theme and output destination without
+    # changing emoji handling for subsequent commands on the same console.
+    inner = getattr(console, "_inner", console)  # slash ChatConsole wraps Rich
+    if not isinstance(inner, Console) or not inner._emoji:
+        return console
+    literal = copy(inner)
+    literal._emoji = False
+    if inner is console:
+        return literal
+    wrapper: Any = copy(console)
+    wrapper._inner = literal
+    return wrapper
+
+
+def _display_value(value: object, *, before_tag: bool = False) -> str:
+    """Quote a single field for Rich markup."""
     # Escape backslashes too, so a literal backslash-n differs from a newline.
     text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
                    for ch in str(value))
-    # Rich consumes one backslash even before a non-tag bracket. An empty
-    # span after each literal '[' prevents tags and defines the exact fragments
-    # Rich checks for emoji. Leave ordinary URLs and timestamps unsplit.
-    return r"\[[none][/]".join(
-        part.replace(":", ":[none][/]") if Emoji.replace(part) != part else part
-        for part in text.split("[")
-    )
+    if before_tag:
+        text += text[len(text.rstrip("\\")):]
+    # Rich consumes one backslash even before a non-tag bracket. End the
+    # fragment after each literal '[' so it cannot start a tag.
+    return text.replace("[", r"\[[none][/]")
 
 
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:
@@ -506,7 +522,7 @@ def browse_skills(page: int = 1, page_size: int = 20, source: str = "all") -> di
 
 def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     """Preview a skill's SKILL.md content without installing."""
-    c = console or _console
+    c = _literal_console(console)
     identifier, meta, bundle, _src = _resolve_identifier(identifier, _sources(), c)
     if not identifier:
         return
@@ -517,12 +533,14 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     info_lines = [f"[bold]Name:[/] {_display_value(meta.name)}",
                   f"[bold]Description:[/] {_display_value(meta.description)}",
                   f"[bold]Source:[/] {_display_value(meta.source)}",
-                  f"[bold]Trust:[/] {_trust_cell(_display_value(meta.trust_level), meta.source)}",
+                  f"[bold]Trust:[/] {_trust_cell(_display_value(meta.trust_level, before_tag=True), meta.source)}",
                   f"[bold]Identifier:[/] {_display_value(meta.identifier)}"]
     if meta.tags:
         info_lines.append(f"[bold]Tags:[/] {', '.join(map(_display_value, meta.tags))}")
     info_lines.extend(_format_extra_metadata_lines(meta.extra))
-    c.print(Panel("\n".join(info_lines), title=f"Skill: {_display_value(meta.name)}"), emoji=False)
+    # Panel parses string titles independently of its console.
+    title = render(f"Skill: {_display_value(meta.name)}", emoji=False)
+    c.print(Panel("\n".join(info_lines), title=title), emoji=False)
     preview = _skill_md_preview(bundle)
     if preview is not None:
         preview = "\n".join(map(_display_value, preview.split("\n")))

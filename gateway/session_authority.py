@@ -1717,9 +1717,10 @@ class SessionAuthority:
                         from gateway.session_unattended_unknown import settle_unattended_unknown
                         if await settle_unattended_unknown(self, ref):
                             continue
-                    if exc.reason == 'admission_conflict':
+                    if exc.reason in ('admission_conflict', 'stale_hosted_task'):
                         # Refuse only after the same head conflicts twice: never a successor a
-                        # cancellation advanced to, or an older row behind a redirect.
+                        # cancellation advanced to, or an older row behind a redirect. A stale hosted
+                        # head names an attempt nothing can run (#150885): pausing behind it strands it.
                         first = session_queue_hold.next_queued(self._pending_rows(ref))
                         head = first['admission_id'] if first else None
                         if head is not None and head != conflicted:

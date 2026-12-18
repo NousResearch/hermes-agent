@@ -115,7 +115,9 @@ def _shown_calls(history: Sequence[dict], *, replay: bool = False) -> list[tuple
         for follower in turn[i + 1:]:
             if follower.get("role") != "tool":
                 break
-            results.append(tool_result_id_variants(follower.get("tool_call_id")))
+            # A projected warning pairs the call for the API but is not evidence of an outcome.
+            if not follower.get("_projected_orphan"):
+                results.append(tool_result_id_variants(follower.get("tool_call_id")))
         for tc in sorted(msg.get("tool_calls") or (), key=lambda call: -origin[id(call)][0]):
             ids = tool_call_id_variants(tc)
             hit = next((n for n, result in enumerate(results) if result & ids), None)

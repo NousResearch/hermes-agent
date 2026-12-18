@@ -7,7 +7,9 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import math
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,25 @@ def _literal(value: object, style: str = ""):
     from rich.text import Text
 
     return Text("" if value is None else str(value), style=style)
+
+
+def _json_value(value: Any, active: set[int] | None = None) -> Any:
+    """Normalize YAML at the output boundary; only recursive aliases are cycles."""
+    if isinstance(value, (Mapping, list, tuple)):
+        if active is None:
+            active = set()
+        if id(value) in active:
+            return "<cycle>"
+        active.add(id(value))
+        try:
+            if isinstance(value, Mapping):
+                return {str(k): _json_value(v, active) for k, v in value.items()}
+            return [_json_value(v, active) for v in value]
+        finally:
+            active.remove(id(value))
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value if value is None or isinstance(value, (str, int, float)) else str(value)
 
 
 def cmd_list(args: Any | None = None) -> None:
@@ -88,7 +109,7 @@ def cmd_list(args: Any | None = None) -> None:
 
     if getattr(args, "json", False):
         keys = ("name", "status", "version", "description", "source", "removed")
-        print(json.dumps([dict(zip(keys, row)) for row in rows], indent=2))
+        print(json.dumps(_json_value([dict(zip(keys, row)) for row in rows]), indent=2, allow_nan=False))
         return
 
     if getattr(args, "plain", False):

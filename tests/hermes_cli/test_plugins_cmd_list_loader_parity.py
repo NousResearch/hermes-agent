@@ -456,3 +456,32 @@ def test_status_color_and_literal_metadata(plugin_home, monkeypatch, capsys):
     plugins_cmd.cmd_show("good")
     output = capsys.readouterr().out
     assert "[/help]" in output and ":rocket:" in output
+
+
+@pytest.mark.parametrize("field", ["name", "description"])
+@pytest.mark.parametrize("value", ["2026-01-02", "2026-01-02 12:34:56"])
+def test_installed_dates_keep_json_inventory_readable(plugin_home, capsys, field, value):
+    _mixed_inventory(plugin_home, f"{field}: {value}\n")
+    capsys.readouterr()
+    plugins_cmd.cmd_list(_args(json=True))
+    rows = {row["name"]: row for row in json.loads(capsys.readouterr().out)}
+    assert "good" in rows and [row[field] for name, row in rows.items() if name != "good"] == [value]
+    plugins_cmd.cmd_list(_args())
+    assert "good" in capsys.readouterr().out
+    plugins_cmd.cmd_show("tools/one")
+    assert "2026-01-02" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("description", "expected"), [
+    ("&list [*list]", ["<cycle>"]), ("&map {self: *map}", {"self": "<cycle>"}),
+    ("[&pair [1, 2], *pair]", [[1, 2], [1, 2]]),
+    (".nan", "nan"), (".inf", "inf"), ("-.inf", "-inf"),
+    ("{2026-01-02: release}", {"2026-01-02": "release"}),
+    ("{1: [.nan, 2.5, true, null]}", {"1": ["nan", 2.5, True, None]}),
+])
+def test_strict_json_mixed_inventory(plugin_home, capsys, description, expected):
+    _mixed_inventory(plugin_home, f"name: one\ndescription: {description}\n")
+    capsys.readouterr()
+    plugins_cmd.cmd_list(_args(json=True))
+    rows = json.loads(capsys.readouterr().out, parse_constant=pytest.fail)
+    assert {row["name"]: row["description"] for row in rows} == {"good": "", "one": expected}

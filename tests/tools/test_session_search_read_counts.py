@@ -55,4 +55,3 @@ def test_discovery_reads_each_session_row_a_bounded_number_of_times(store):
     assert max(per_session.values()) <= 6, per_session
     # No asking session: compaction state is never consulted.
     assert not any(k[:2] == ("messages", "message_storage_state") for k in calls), calls
-

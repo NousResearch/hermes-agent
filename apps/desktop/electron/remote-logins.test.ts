@@ -107,6 +107,17 @@ it('targets only the requesting sender, even for the same login and URL', async 
   expect(() => forWindow(first).dial(url, 'late')).toThrow()
 })
 
+it('signs out with the latest tokens for the selected login', async () => {
+  const { logins, deps } = setup()
+  logins.capture(url)
+  const renewed = { ...tokens, accessToken: 'renewed-access', refreshToken: 'renewed-refresh' }
+  deps.load.mockReturnValue(renewed)
+  await logins.logout(url, deps)
+  expect(deps.post.mock.calls[0][1]).toEqual({
+    login_id: tokens.loginId, token: renewed.refreshToken, access_token: renewed.accessToken
+  })
+})
+
 it('never selects a replacement from the shared cache on logout or redial', async () => {
   const { logins, deps, ended } = setup()
   const first = logins.capture(url)

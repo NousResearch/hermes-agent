@@ -62,15 +62,14 @@ export class RemoteLogins {
       slot.ended = true
       this.closeChats(slot.id)
     }
-    const revoke = async () => {
-      if (cloud || !tokens?.loginId) {
-        return false
-      }
-      const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken, login_id: tokens.loginId }
+    const revoke = async (selected: NativeTokenSet) => {
+      const cached = this.cache.load(key)
+      const active = cached && cached.loginId === selected.loginId ? cached : selected
+      const body = { token: active.refreshToken || active.accessToken, access_token: active.accessToken, login_id: selected.loginId }
       const result = await deps.post(new URL('logout', nativeRefreshUrl(key)).href, body, { timeoutMs: 5000 })
       return (result as { revoked?: boolean })?.revoked === true
     }
-    const confirmed = revoke().catch(() => false)
+    const confirmed = !cloud && !!tokens?.loginId && revoke(tokens).catch(() => false)
     if (cloud || tokens) {
       deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
     }

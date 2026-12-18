@@ -115,7 +115,7 @@ def paused_since() -> Optional[str]:
     if not path.exists():
         return None
     try:
-        return str(json.loads(path.read_text(encoding="utf-8")).get("paused_at") or "unknown")
+        return str(json.loads(path.read_text(encoding="utf-8-sig")).get("paused_at") or "unknown")
     except (OSError, ValueError, AttributeError):
         return "unknown"
 

@@ -220,7 +220,7 @@ _PAYLOAD_TOO_LARGE_PATTERNS = (
 _RESPONSE_SIZE = re.compile(
     r"(?<!tool )(?<!function )(?<!function_response\.)(?<!request/)(?<!request and )(?<!request or )"
     r"\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:size|body|payload|content[- ]length)\b"
-    r"(?:(?:\s+size)?(?:\s+is)?\s+(?:too (?:large|big)|exceeds?(?: the limit)?)\b)?")
+    r"(?:(?:\s+size)?(?:\s+is)?(?:\s+\d+)?\s+(?:too (?:large|big)|exceeds?(?: the limit)?)\b)?")
 _BYTE_SIZE_SUBJECT = re.compile(
     # The overflow verb must follow "... size" directly, so a parameter named there ("request size
     # parameter page_size exceeds the maximum of 100") is not the body.

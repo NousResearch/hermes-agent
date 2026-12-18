@@ -195,7 +195,7 @@ def cached_entries(idx: OrgIndex) -> list[OrgEntry]:
         purge(idx.name)
         return []
     try:
-        data = json.loads(_cache_path(idx.name).read_text(encoding="utf-8"))
+        data = json.loads(_cache_path(idx.name).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     if not isinstance(data, dict) or data.get("url") != idx.url:  # re-pointed index: stale copy, not this feed

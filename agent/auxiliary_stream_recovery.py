@@ -20,7 +20,17 @@ def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | N
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.
-        return client.chat.completions.create(**kwargs)
+        # This branch bypasses ``_relay_sync_stream``, so the spend gate reserves here: one
+        # reservation per physical open (a credential retry calls ``_open`` again) before the
+        # provider sees the request, and the completed response commits its usage when known.
+        from agent import auxiliary_budget
+        relay_context = aux._RELAY_AUX_CALL_CONTEXT.get() or {}
+        reservation = auxiliary_budget.reserve_for_call(
+            task or relay_context.get("task"), relay_context.get("subject"),
+            kwargs=kwargs, provider=req.request_provider, client=client)
+        response = client.chat.completions.create(**kwargs)
+        auxiliary_budget.commit_for_response(reservation, response)
+        return response
     return aux._relay_sync_stream(client, kwargs, provider=req.request_provider, api_mode=req.resolved_api_mode)
 
 
@@ -57,6 +67,9 @@ def open_stream_with_pool_recovery(req: Any, retry_kwargs: dict[str, Any], *, ta
     try:
         return _open(aux, req.client, req.kwargs, req, task)
     except Exception as exc:  # health: allow BLE001 -- classified below, re-raised unless a credential rung re-opens it
+        from agent.auxiliary_budget import BudgetExceeded
+        if isinstance(exc, BudgetExceeded):
+            raise exc  # local spend gate: no credential rung, no rebuilt route
         failure = aux._primary_failure(req, exc)
     if req.resolved_api_key:
         raise failure.error

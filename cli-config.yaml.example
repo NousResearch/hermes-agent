@@ -941,6 +941,20 @@ compression:
 #   replay_recent_images: 3
 #
 # auxiliary:
+#   # Spend gate for ALL auxiliary calls (agent/auxiliary_budget.py): every physical
+#   # attempt — primary, same-provider retry, parameter rung, each fallback candidate —
+#   # reserves in a durable SQLite ledger (aux_ledger.db in the Hermes home) before the
+#   # provider is called. Exhausting any bucket raises BudgetExceeded, which is not
+#   # retried and stops the fallback chain. Buckets below are defaults for every slot;
+#   # a slot overrides them under auxiliary.<task>.budget (per_hour_usd, per_day_usd,
+#   # per_subject_calls). 0 or null disables a bucket; global per-subject calls count
+#   # all calls for one subject (e.g. kanban:<task_id>). enabled: false turns the gate off.
+#   budget:
+#     enabled: true
+#     global_per_day_usd: 25   # all aux slots, UTC day
+#     per_hour_usd: 2          # per slot, UTC hour
+#     per_day_usd: 10          # per slot, UTC day
+#     per_subject_calls: 50    # per subject (lifetime of that subject)
 #   # Image analysis: vision_analyze tool + browser screenshots
 #   vision:
 #     provider: "auto"

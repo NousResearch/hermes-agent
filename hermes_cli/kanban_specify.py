@@ -173,6 +173,9 @@ def _call_aux(verb: str, task_id: str, *, aux_task: str, system: str, user: str,
             temperature=0.3,
             max_tokens=max_tokens,
             timeout=timeout,
+            # Spend-gate owner shared by specify and decompose: every attempt for this card
+            # (retries and fallback candidates included) counts against kanban:<task_id>.
+            subject=f"kanban:{task_id}",
         )
     except Exception as exc:
         suffix = " — skipping" if verb == "specify" else ""

@@ -27,7 +27,10 @@ from urllib.parse import urlparse, parse_qs, urlunparse
 from agent.conversation_compression_deadline import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
-from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent import auxiliary_budget, auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent.auxiliary_ladder_driver import (
+    _aoutcome, _drive_ladder, _drive_ladder_async, _elapsed_ms, _outcome,
+    _release_sync_semaphore_after_stream, _stamp_latency_once)
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -2469,6 +2472,7 @@ def _relay_aux_call_scope(args: tuple, kwargs: dict):
     task = args[0] if args else kwargs.get("task")
     token = _RELAY_AUX_CALL_CONTEXT.set({
         "task": str(task or "unknown"),
+        "subject": kwargs.get("subject"),
         "request_id": f"aux-{uuid.uuid4().hex}",
         "attempt_count": 0,
         "provider": "",
@@ -2580,6 +2584,10 @@ def _relay_sync_completion(
     # first-token window uses this attempt's provider (fallbacks name theirs) for its stale timeout.
     relay_context = _RELAY_AUX_CALL_CONTEXT.get() or {}
     task = relay_context.get("task")
+    # Spend gate: one reservation per physical attempt (primary, same-provider retry, parameter
+    # rung, fallback candidate) BEFORE the provider sees the request.
+    reservation = auxiliary_budget.reserve_for_call(
+        task, relay_context.get("subject"), kwargs=kwargs, provider=provider, client=client)
     relay_context["stream_provider"] = provider or relay_context.get("provider")
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback(
@@ -2588,13 +2596,15 @@ def _relay_sync_completion(
     # Isolate only the provider callback so the owning thread can unwind its lease/DB
     # transaction on hard cancel without touching the shared client.
     if route is None:
-        return _run_protected_sync_provider_call(callback, kwargs)
+        response = _run_protected_sync_provider_call(callback, kwargs)
+        auxiliary_budget.commit_for_response(reservation, response)
+        return response
     provider_name, fallback_model, metadata = route
     from agent import relay_llm
     from agent.auxiliary_hooks import run_with_aux_hooks
     model_name = str(kwargs.get("model") or fallback_model)
     try:
-        return run_with_aux_hooks(
+        response = run_with_aux_hooks(
             lambda: relay_llm.execute_current(
                 kwargs, lambda request: _run_protected_sync_provider_call(callback, request),
                 name=provider_name, model_name=model_name, metadata=relay_chat_metadata(metadata),
@@ -2608,6 +2618,8 @@ def _relay_sync_completion(
             raise judged[-1]
         _note_relay_auxiliary_error(exc)
         raise
+    auxiliary_budget.commit_for_response(reservation, response)
+    return response
 
 
 async def _relay_async_completion(
@@ -2617,19 +2629,24 @@ async def _relay_async_completion(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
-    task = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task")
+    relay_context = _RELAY_AUX_CALL_CONTEXT.get() or {}
+    task = relay_context.get("task")
+    reservation = auxiliary_budget.reserve_for_call(
+        task, relay_context.get("subject"), kwargs=kwargs, provider=provider, client=client)
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
         create or (lambda request: _acreate_with_progress(client, request, task, provider=provider or "")), judged)
     route = _relay_auxiliary_metadata(provider=provider, api_mode=api_mode)
     if route is None:
-        return await callback(kwargs)
+        response = await callback(kwargs)
+        auxiliary_budget.commit_for_response(reservation, response)
+        return response
     provider_name, fallback_model, metadata = route
     from agent import relay_llm
     from agent.auxiliary_hooks import arun_with_aux_hooks
     model_name = str(kwargs.get("model") or fallback_model)
     try:
-        return await arun_with_aux_hooks(
+        response = await arun_with_aux_hooks(
             lambda: relay_llm.execute_current_async(
                 kwargs, callback, name=provider_name, model_name=model_name,
                 metadata=relay_chat_metadata(metadata), defer_logical_completion=True,
@@ -2642,6 +2659,8 @@ async def _relay_async_completion(
             raise judged[-1]
         _note_relay_auxiliary_error(exc)
         raise
+    auxiliary_budget.commit_for_response(reservation, response)
+    return response
 
 
 def _relay_sync_stream(
@@ -2650,6 +2669,11 @@ def _relay_sync_stream(
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
     kwargs = prepare_chat_messages(client, kwargs)
+    relay_context = _RELAY_AUX_CALL_CONTEXT.get() or {}
+    # Spend gate: a stream attempt reserves before opening the stream but commits nothing here —
+    # usage is only known to the caller that consumes it, so the reservation stands.
+    auxiliary_budget.reserve_for_call(
+        relay_context.get("task"), relay_context.get("subject"), kwargs=kwargs, provider=provider, client=client)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
@@ -3550,6 +3574,8 @@ def _retry_same_provider_sync(*, resolved_provider: str, resolved_api_mode: Opti
     )
     resp, exc = _outcome(lambda: _validate_llm_response(_relay_sync_completion(
         retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode), task))
+    if isinstance(exc, aux_errors.BudgetExceeded):
+        raise exc
     if exc is not None:
         raise _ClassifiedAttempt(_classify_failure(exc, resolved_provider, retry_client, retry_kwargs.get("model")))
     return resp
@@ -3564,6 +3590,8 @@ async def _retry_same_provider_async(*, resolved_provider: str, resolved_api_mod
         resp = await _relay_async_completion(retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode)
         return await asyncio.to_thread(_validate_llm_response, resp, task)
     resp, exc = await _aoutcome(_send())
+    if isinstance(exc, aux_errors.BudgetExceeded):
+        raise exc
     if exc is not None:
         raise _ClassifiedAttempt(_classify_failure(exc, resolved_provider, retry_client, retry_kwargs.get("model")))
     return resp
@@ -7247,21 +7275,6 @@ def _prepare_aux_request(
         effective_extra_body, base_info)
 
 
-def _outcome(call: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[Any, Optional[Exception]]:
-    """``(result, None)`` or ``(None, error)``: a failure handled after ``except`` ends never chains into the next."""
-    try:
-        return call(*args, **kwargs), None
-    except Exception as exc:  # health: allow BLE001 -- returned to the caller, which classifies and re-raises it
-        return None, exc
-
-
-async def _aoutcome(awaitable: Any) -> tuple[Any, Optional[Exception]]:
-    try:
-        return await awaitable, None
-    except Exception as exc:  # health: allow BLE001 -- returned to the caller, which classifies and re-raises it
-        return None, exc
-
-
 class _LadderStep(NamedTuple):
     """A provider request the ladder asks its driver to perform. kind: "call" (client, kwargs) |
     "retry_same_provider" (provider, model, repairs) | "fallback" (fb_client, fb_model, fb_label)."""
@@ -7275,6 +7288,8 @@ def _rung(step: _LadderStep, accept: Callable[[aux_errors.Failure], bool], route
     try:
         result = yield step
     except Exception as exc:
+        if isinstance(exc, aux_errors.BudgetExceeded):
+            raise  # local spend gate: no next rung, no other provider
         failure = _failure(route, exc, step)
         if accept(failure):
             return None, failure
@@ -7720,42 +7735,6 @@ def _aux_recovery_ladder(
     raise first_err.error
 
 
-def _drive_ladder(ladder, perform: Callable[[_LadderStep], Any]) -> Any:
-    """Run a ladder generator, feeding each step's result (or exception) back in; a ``wait`` step sleeps."""
-    resume, value = ladder.send, None
-    while True:
-        try:
-            step = resume(value)
-        except StopIteration as stop:
-            return stop.value
-        value, exc = _outcome(time.sleep, step.args[0]) if step.kind == "wait" else _outcome(perform, step)
-        resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
-
-
-async def _drive_ladder_async(ladder, perform: Callable[[_LadderStep], Any]) -> Any:
-    """Async twin of :func:`_drive_ladder` (``perform`` is awaited)."""
-    import asyncio
-    resume, value = ladder.send, None
-    while True:
-        try:
-            step = resume(value)
-        except StopIteration as stop:
-            return stop.value
-        value, exc = await _aoutcome(asyncio.sleep(step.args[0]) if step.kind == "wait" else perform(step))
-        resume, value = (ladder.send, value) if exc is None else (ladder.throw, exc)
-
-
-def _elapsed_ms(started_at: float, now: Optional[float] = None) -> int:
-    """Whole milliseconds since ``started_at`` (clamped at 0)."""
-    return max(0, int(((time.monotonic() if now is None else now) - started_at) * 1000))
-
-
-def _stamp_latency_once(latency_info: Optional[dict[str, int]], key: str, started_at: float) -> None:
-    """Record ``key`` in ``latency_info`` the first time it fires."""
-    if latency_info is not None and key not in latency_info:
-        latency_info[key] = _elapsed_ms(started_at)
-
-
 @_relay_auxiliary_call
 def call_llm(
     task: str | None = None, *, provider: str | None = None, model: str | None = None, base_url: str | None = None,
@@ -7765,9 +7744,12 @@ def call_llm(
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
     latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (),
+    subject: str | None = None,
 ) -> Any:
     """Run an auxiliary LLM request, applying the configured task limit.
-    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor."""
+    ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor.
+    ``subject``: optional spend-gate owner (e.g. ``kanban:<task_id>``) whose ``per_subject_calls``
+    budget bucket this call counts against; every physical attempt is charged separately."""
     queue_started_at = time.monotonic()
     semaphore = _acquire_sync_aux_semaphore(task)
     if semaphore is not None:
@@ -7805,19 +7787,6 @@ def call_llm(
         if latency_info is not None:
             latency_info["summary_generation_ms"] = _elapsed_ms(request_started_at)
         if semaphore is not None:
-            semaphore.release()
-
-
-def _release_sync_semaphore_after_stream(stream: Any, semaphore: threading.BoundedSemaphore):
-    """Release a permit only after a streaming response is consumed or closed."""
-    try:
-        yield from stream
-    finally:
-        try:
-            close = getattr(stream, "close", None)
-            if callable(close):
-                close()
-        finally:
             semaphore.release()
 
 
@@ -7954,6 +7923,8 @@ def _call_llm_impl(
     resp, exc = _outcome(_primary)
     if exc is None:
         return resp
+    if isinstance(exc, aux_errors.BudgetExceeded):
+        raise exc  # local spend gate: no same-provider retry, no fallback chain
     failure = _primary_failure(req, exc)
     # Bounded same-provider retry (backoff, auxiliary.transient_retries) for transient blips before fallback:
     # a dropped connection shouldn't abandon a healthy provider (matters for pinned MoA advisors).
@@ -7968,6 +7939,8 @@ def _call_llm_impl(
             resp, exc = _outcome(_primary)
             if exc is None:
                 return resp
+            if isinstance(exc, aux_errors.BudgetExceeded):
+                raise exc
             failure = _primary_failure(req, exc)
             if not aux_errors.same_provider_retry(failure.verdict):
                 break
@@ -8059,8 +8032,9 @@ async def async_call_llm(
     temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     route_info: Optional[dict[str, str]] = None, data_use: Iterable[str] = (),
+    subject: str | None = None,
 ) -> Any:
-    """Run an asynchronous auxiliary LLM request under the configured limit (``data_use``: see call_llm)."""
+    """Run an asynchronous auxiliary LLM request under the configured limit (``data_use``/``subject``: see call_llm)."""
     semaphore = _acquire_async_aux_semaphore(task)
     if semaphore is not None:
         await semaphore.acquire()
@@ -8109,6 +8083,8 @@ async def _async_call_llm_impl(
     resp, exc = await _aoutcome(_primary())
     if exc is None:
         return resp
+    if isinstance(exc, aux_errors.BudgetExceeded):
+        raise exc  # local spend gate: no same-provider retry, no fallback chain
     failure = _primary_failure(req, exc)
     # The async Codex adapter wraps the sync stream via to_thread: same TimeoutError here.
     if _should_retry_same_provider(task, failure, " (async)"):
@@ -8117,6 +8093,8 @@ async def _async_call_llm_impl(
         resp, exc = await _aoutcome(_primary())
         if exc is None:
             return resp
+        if isinstance(exc, aux_errors.BudgetExceeded):
+            raise exc
         failure = _primary_failure(req, exc)
 
     async def _perform(step: _LadderStep) -> Any:

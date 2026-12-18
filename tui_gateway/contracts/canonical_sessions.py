@@ -58,6 +58,8 @@ class CanonicalCreateParams(ProfileParams):
     client_env: dict[str, str] | None = None
     # The creating client's self-declared label, echoed as ``session.info.client``; no policy reads it.
     client: CanonicalClientIdentity | None = None
+    # The client's terminal width, as session.resume takes it: the Hermes-Relay app sends it on every create.
+    cols: int | None = None
 
 
 class CanonicalResumeParams(ProfileParams):

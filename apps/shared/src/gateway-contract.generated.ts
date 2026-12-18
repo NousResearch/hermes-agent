@@ -5620,6 +5620,7 @@ export interface CanonicalCreateParams {
   verbose?: boolean
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null
+  cols?: number | null
 }
 export interface CanonicalSnapshot {
   session_id: string

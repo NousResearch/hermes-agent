@@ -1,6 +1,8 @@
 import { createElement } from 'react'
 
 import {
+  $layoutTree,
+  keepsOwnPlacement,
   registerPaneCloser,
   removeTreePane,
   revealTreePane,
@@ -67,7 +69,7 @@ export function openPluginWorkspace(id: string, options: PluginWorkspaceOptions)
 
   registerPaneCloser(paneId, close)
 
-  if (inToolPanel) {
+  if (inToolPanel && !keepsOwnPlacement($layoutTree.get(), paneId)) {
     openOverviewPane()
     setTreeSideCollapsed('right', false)
     prepareRegisteredToolPanel(paneId)

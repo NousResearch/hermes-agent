@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores'
 
-import { isOutsideChatRow } from '@/components/pane-shell/tree/model'
-import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $layoutTree, $userPlacedPanes, independentToolZone, isSessionStripPane } from '@/components/pane-shell/tree/store'
 import { persistBoolean, storedBoolean } from '@/lib/storage'
 import { $showsAdvancedChrome, modeBound } from '@/store/interface-mode'
 import { $portalShell } from '@/store/shell-variant'
@@ -18,10 +18,13 @@ export const $terminalTakeover = modeBound('terminalOpen', $terminalTakeoverPref
   $terminalTakeoverPref.set(active)
 )
 
-// Keep the collapsed bottom restore rail visible in Redesigned UI when terminal owns a dedicated band outside the chat row.
+// A detached tool zone can fold to a rail. A tab sharing the chat or Overview cannot.
 export const $terminalCollapsedRail = computed(
-  [$showsAdvancedChrome, $portalShell, $layoutTree],
-  (advanced, redesigned, tree) => advanced && (!redesigned || isOutsideChatRow(tree, 'terminal'))
+  [$showsAdvancedChrome, $portalShell, $layoutTree, $userPlacedPanes],
+  (advanced, redesigned, tree) => {
+    const zone = tree && findGroupOfPane(tree, 'terminal')
+    return advanced && (!redesigned || (independentToolZone(tree, zone) && !zone?.panes.some(isSessionStripPane)))
+  }
 )
 
 export const setTerminalTakeover = (active: boolean) => $terminalTakeover.set(active)

@@ -342,7 +342,7 @@ describe('terminal reveal keyboard focus', () => {
   })
 })
 
-it.each([false, true])('hides the closed terminal rail only in the redesign (%s), preserving shells on reopen', redesigned => {
+it.each([false, true])('docks the closed terminal as a restore rail in both shells (%s), preserving shells on reopen', redesigned => {
   installRaf()
   setInterfaceMode('advanced')
   $shellChoice.set(redesigned)
@@ -355,7 +355,10 @@ it.each([false, true])('hides the closed terminal rail only in the redesign (%s)
     showTerminalPane()
     paletteRun()
     expect(isPaneVisible('terminal')).toBe(false)
-    expect($hiddenTreePanes.get().has('terminal')).toBe(redesigned)
+    // A terminal collapsed below the chat folds into its band's rail in BOTH
+    // shells: classic always had one; the redesign gained one for its dedicated
+    // bands (HADESK-461) and for bands below the chat (the follow-up fix).
+    expect($hiddenTreePanes.get().has('terminal')).toBe(false)
     paletteRun()
     expect(isPaneVisible('terminal')).toBe(true)
     expect($hiddenTreePanes.get().has('terminal')).toBe(false)

@@ -1,6 +1,10 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 
 import { ConnectionGlyph } from '@/app/chat/sidebar/connection-glyph'
+import { inDeveloperToolPanel, isChatTool } from '@/app/redesign/developer-tool-panel'
+import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { Codicon } from '@/components/ui/codicon'
 import {
   ContextMenu,
@@ -9,16 +13,16 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
-import { Tip, TipHintLabel } from '@/components/ui/tooltip'
+import { Tip, TipHintLabel, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
 import { $connectionsRegistry } from '@/store/connections'
 import { $bindings } from '@/store/keybinds'
-import { usePortalShell } from '@/store/shell-variant'
+import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
-import { setTerminalTakeover } from '../store'
+import { $terminalCollapsedRail, setTerminalTakeover } from '../store'
 
 import { NewTerminalButton } from './rail-new-terminal'
 import { toggleTerminalPane } from './reveal-focus'
@@ -27,6 +31,7 @@ import {
   $activeTerminalId,
   $terminalHostsMixed,
   $terminals,
+  closeActiveTerminal,
   closeAllTerminals,
   closeOtherTerminals,
   closeTerminal,
@@ -37,6 +42,17 @@ import {
 const RAIL_ACTION =
   'grid size-6 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring'
 
+// Portal's dock has its own header chevron. Hiding the side panel is a different action.
+const $hideIcon = computed([$layoutTree, $portalShell, $terminalCollapsedRail], (tree, portal, keepsRail) => {
+  if (portal) {
+    return inDeveloperToolPanel('terminal') ? 'layout-sidebar-right-off' : null
+  }
+
+  const zone = tree && findGroupOfPane(tree, 'terminal')
+
+  return keepsRail && zone && !zone.minimized && !isChatTool('terminal', zone) ? 'chevron-down' : null
+})
+
 /** Thin icon "bookmark" strip blended into the terminal surface, shown whenever a
  *  terminal exists. Each square is a tab (name + hotkey on hover); close via the
  *  shell's `exit`, middle-click, or the context menu. */
@@ -45,6 +61,7 @@ export function TerminalRail() {
   const { t } = useI18n()
   const terminals = useStore($terminals)
   const activeId = useStore($activeTerminalId)
+  const hideIcon = useStore($hideIcon)
   const bindings = useStore($bindings)
   const toggleHint = bindings['view.showTerminal']?.[0]
 
@@ -84,19 +101,33 @@ export function TerminalRail() {
       </ul>
 
       <div className={cn('flex shrink-0 items-center', !redesigned && 'flex-col pb-1.5')}>
-        <Tip label={t.rightSidebar.terminalHide} placement={redesigned ? 'toolbar' : 'right-rail'}>
-          <button
-            aria-label={t.rightSidebar.terminalHide}
-            className={cn(
-              RAIL_ACTION,
-              !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
-            )}
-            onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
-            type="button"
-          >
-            <Codicon name={redesigned ? 'close' : 'chevron-down'} size="0.8125rem" />
-          </button>
-        </Tip>
+        {hideIcon && (
+          <Tip label={t.rightSidebar.terminalHide} placement={redesigned ? 'toolbar' : 'right-rail'}>
+            <button
+              aria-label={t.rightSidebar.terminalHide}
+              className={cn(
+                RAIL_ACTION,
+                !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
+              )}
+              onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
+              type="button"
+            >
+              <Codicon name={hideIcon} size="0.8125rem" />
+            </button>
+          </Tip>
+        )}
+        {redesigned && (
+          <Tip label={<TipKeybindLabel actionId="view.closeTerminal" />} placement="toolbar">
+            <button
+              aria-label={t.keybinds.actions['view.closeTerminal']}
+              className={RAIL_ACTION}
+              onClick={closeActiveTerminal}
+              type="button"
+            >
+              <Codicon name="close" size="0.8125rem" />
+            </button>
+          </Tip>
+        )}
       </div>
     </div>
   )

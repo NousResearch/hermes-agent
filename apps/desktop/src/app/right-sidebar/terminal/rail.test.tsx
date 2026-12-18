@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { $connectionsRegistry } from '@/store/connections'
+import { setInterfaceMode } from '@/store/interface-mode'
 import { $bindings } from '@/store/keybinds'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -20,6 +23,8 @@ describe('TerminalRail', () => {
 
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
+    $layoutTree.set(null)
     $shellChoice.set(null)
     $terminals.set([])
     $activeTerminalId.set(null)
@@ -30,7 +35,38 @@ describe('TerminalRail', () => {
     render(<TerminalRail />)
     expect(screen.getByRole('tablist').getAttribute('aria-orientation')).toBe(redesigned ? 'horizontal' : 'vertical')
     expect(screen.getByRole('tab', { name: '1. PowerShell' }).textContent?.includes('PowerShell')).toBe(redesigned)
-    expect(screen.getByRole('button', { name: 'Hide terminal' })).toBeTruthy()
+    expect(Boolean(screen.queryByRole('button', { name: 'Close terminal' }))).toBe(redesigned)
+  })
+
+  it.each([true, false])('drops the toolbar minimize arrow when Terminal joins the chat strip (Portal=%s)', portal => {
+    $shellChoice.set(portal)
+    setInterfaceMode('advanced')
+    $layoutTree.set(split('column', [group(['workspace']), group(['terminal'])]))
+    render(<TerminalRail />)
+
+    // Portal puts the dock chevron in the zone header; Classic has its own rail control.
+    const hide = () => screen.queryByRole('button', { name: 'Hide terminal' })
+    expect(Boolean(hide())).toBe(!portal)
+    act(() => $layoutTree.set(group(['workspace', 'terminal'], { active: 'terminal' })))
+    expect(hide()).toBeNull()
+  })
+
+  it('closes only the selected shell after the webapp confirms the close', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    const closeSaved = vi.fn(() => pending.promise)
+    vi.stubGlobal('hermesDesktop', { ...window.hermesDesktop, terminal: { closeSaved } })
+    $shellChoice.set(true)
+    $terminals.set([...$terminals.get(), { auto: true, cwd: '/work', id: 'term-2', kind: 'user', title: 'zsh' }])
+    render(<TerminalRail />)
+
+    fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Close terminal' }))
+    expect(closeSaved).toHaveBeenCalledExactlyOnceWith('term-2')
+    expect(screen.getAllByRole('tab')).toHaveLength(2)
+
+    pending.resolve(true)
+    await screen.findByRole('tab', { name: '1. PowerShell', selected: true })
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
   })
 
   it('⌘-click closes the tab; a plain click selects it', () => {

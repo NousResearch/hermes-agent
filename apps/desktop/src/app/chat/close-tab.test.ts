@@ -40,6 +40,7 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   closeFocusedToolTab: () => closeFocusedToolTab(),
   dismissTreePane: () => {},
   isPaneVisible: () => false,
+  keepsOwnPlacement: () => false,
   setTreeSideCollapsed: () => {}
 }))
 

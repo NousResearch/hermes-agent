@@ -6,8 +6,8 @@ import {
   groupLeafIds,
   type GroupNode,
   insertAtGroup,
-  isOutsideChatRow,
-  type LayoutNode
+  type LayoutNode,
+  ownsDedicatedBand
 } from './model'
 
 export interface AdoptPaneHint {
@@ -46,7 +46,7 @@ const allowsGroup = (tree: LayoutNode, group: GroupNode | null, placement: strin
   }
 
   if (placement === 'right') {
-    return !group.panes.includes('workspace') && !group.panes.some(id => isOutsideChatRow(tree, id))
+    return !group.panes.includes('workspace') && !ownsDedicatedBand(tree, group.active)
   }
 
   return true
@@ -84,7 +84,7 @@ function findDockTarget(
   next: LayoutNode,
   have: ReadonlySet<string>,
   hint: AdoptPaneHint | undefined,
-  allowSessions: boolean
+  placement: string | undefined
 ): AdoptTarget | null {
   const dock = hint?.dock
 
@@ -98,7 +98,7 @@ function findDockTarget(
     return null
   }
 
-  if (!allowSessions && dock.pos === 'center' && anchor.panes.includes('sessions')) {
+  if (dock.pos === 'center' && !allowsGroup(next, anchor, placement)) {
     return null
   }
 
@@ -178,7 +178,7 @@ export function resolveAdoptTarget(
   const have = options.have ?? new Set(allPaneIds(next))
 
   return (
-    findDockTarget(next, have, hint, allowSessions) ??
+    findDockTarget(next, have, hint, placement) ??
     findPlacementTarget(next, paneId, placement, hintOf) ??
     findFallbackTarget(next, placement, allowSessions, options.mainPaneId, options.fallbackToAnyLeaf ?? false)
   )

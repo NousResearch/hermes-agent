@@ -65,6 +65,38 @@ async function coldStart(preset: typeof DEFAULT_TREE, hidden: readonly string[])
 }
 
 describe('cold-start preview docking', () => {
+  it('reopens a moved Browser in place and sends a new file preview to Overview', async () => {
+    const { preview, tree, model } = await coldStart(DEFAULT_TREE, ['portal-overview', ...TOOLS])
+    preview.openBrowserTab()
+    const browser = tree.treePanesWithPrefix('preview-tile:')[0]!
+    const main = model.findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!
+    tree.moveTreePane(browser, { groupId: main.id, pos: 'left' })
+    const moved = model.findGroupOfPane(tree.$layoutTree.get()!, browser)!
+    const panel = await import('../redesign/developer-tool-panel')
+    panel.toggleDeveloperToolPanel()
+    expect(panel.$developerToolShown.get()).toBe(false)
+    expect(tree.isPaneVisible(browser)).toBe(true)
+
+    preview.toggleBrowserTab()
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.minimized).toBe(true)
+    preview.toggleBrowserTab()
+    expect(tree.isPaneVisible(browser)).toBe(true)
+    expect(panel.$developerToolShown.get()).toBe(false)
+    const { registry } = await import('@/contrib/registry')
+    const browserPane = registry.getArea('panes').find(pane => pane.id === browser)!
+    ;(browserPane.data as { newTab(): void }).newTab()
+    const browsers = tree.treePanesWithPrefix('preview-tile:')
+    expect(browsers).toHaveLength(2)
+    expect(model.findGroupOfPane(tree.$layoutTree.get()!, browser)?.panes).toEqual(browsers)
+
+    preview.openPreview(fileTarget('/cold/next.html'))
+    const file = tree.treePanesWithPrefix('preview-tile:').find(id => !browsers.includes(id))!
+    const root = tree.$layoutTree.get()!
+    expect(model.findGroupOfPane(root, file)?.panes).toContain('portal-overview')
+    expect(model.findGroupOfPane(root, browser)?.id).toBe(moved.id)
+    expect(tree.isPaneVisible(browsers[1]!)).toBe(true)
+  })
+
   it('consolidates Engineer DEFAULT_TREE (Files closed) into one right panel with Overview', async () => {
     const { preview, tree, model } = await coldStart(DEFAULT_TREE, ['portal-overview', ...TOOLS])
     tree.setTreeSideCollapsed('right', true)
@@ -107,6 +139,21 @@ describe('cold-start preview docking', () => {
     expect(panel.panes).toEqual(expect.arrayContaining(['portal-overview', 'files', pane]))
     expect(tree.$hiddenTreePanes.get().has('files')).toBe(false)
     expect(panel.panes).not.toContain('workspace')
+  })
+
+  it('opens previews beside the chat when its bottom terminal precedes the ungrouped side tools', async () => {
+    const { preview, tree, model } = await coldStart(DEFAULT_TREE, ['portal-overview', 'files', 'review'])
+    const workspace = model.findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!
+    tree.moveTreePane('terminal', { groupId: workspace.id, pos: 'bottom' })
+    const band = model.findGroupOfPane(tree.$layoutTree.get()!, 'terminal')!
+
+    preview.openPreview(fileTarget('/cold/bottom-dock.html'))
+
+    const root = tree.$layoutTree.get()!
+    const pane = tree.treePanesWithPrefix('preview-tile:')[0]!
+    expect(model.findGroupOfPane(root, pane)?.panes).toContain('portal-overview')
+    expect(model.findGroupOfPane(root, 'terminal')?.id).toBe(band.id)
+    expect(tree.isPaneVisible('terminal')).toBe(true)
   })
 
   it('places a Simple BASIC_TREE preview in the root-row panel, not inside the chat column', async () => {

@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
@@ -7,6 +8,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { group, split } from '../model'
 import {
   $layoutTree,
+  bindToolPaneCollapse,
   declareDefaultTree,
   markCollapsePane,
   noteActiveTreeGroup,
@@ -54,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  $layoutTree.set(null)
   disposers.splice(0).forEach(dispose => dispose())
 })
 
@@ -70,6 +73,24 @@ const zoneAt = (index: number) => {
 }
 
 const tabEl = (paneId: string) => document.querySelector<HTMLElement>(`[data-tree-tab="${paneId}"]`)
+
+it('offers the header chevron only if collapsing the tool leaves a restore rail', () => {
+  const open = atom(true)
+  const rail = atom(false)
+  const terminal = group(['terminal'], { id: 'grp-terminal' })
+  $layoutTree.set(split('row', [group(['workspace']), terminal]))
+  bindToolPaneCollapse('terminal', open, () => open.set(false), () => open.set(true), rail)
+  const { container, rerender } = render(<TreeGroup node={terminal} parentAxis="row" />)
+  const chevron = () => container.querySelector<HTMLButtonElement>('[data-slot="zone-minimize"]')
+
+  expect(chevron()).toBeNull()
+  rail.set(true)
+  $layoutTree.set(split('column', [group(['workspace']), terminal]))
+  rerender(<TreeGroup node={terminal} parentAxis="column" />)
+  fireEvent.click(chevron()!)
+  expect(open.get()).toBe(false)
+  expect(zoneAt(1)).toMatchObject({ minimized: true })
+})
 
 describe('right-clicking a tool panel tab', () => {
   it('offers Close when logs is STACKED with the terminal', async () => {

@@ -34,6 +34,8 @@ import type { SessionStatusBucket } from './session-dot-state'
 
 export const SIDEBAR_DEFAULT_WIDTH = 237
 export const SIDEBAR_MAX_WIDTH = 360
+// CSS zoom enlarges the webapp without reducing the viewport used by vw.
+export const WORKSPACE_MIN_WIDTH = 'calc(22vw / var(--browser-ui-scale, 1))'
 // Open at the same width as the sessions sidebar so the two rails match, but
 // allow shrinking well below that (~30% under the old 14rem floor) for users who
 // want a narrow tree.

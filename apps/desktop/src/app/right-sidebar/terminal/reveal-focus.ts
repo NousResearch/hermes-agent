@@ -47,25 +47,26 @@ function scheduleFocusAttempt(attempts: number): void {
   })
 }
 
-/**
- * User toggle of the terminal pane. The reveal direction claims keyboard
- * focus; the hide direction does not.
- */
-export function toggleTerminalPane(): void {
-  const revealed = !isPaneVisible('terminal')
+/** An explicit Open may be targeting a terminal already visible in its own dock. */
+export function showTerminalPane(): void {
+  prepareDeveloperToolPanel('terminal')
+  restoreTreePane('terminal')
+  trackArea('terminal_pane', true)
+  focusRevealedTerminal()
+}
 
-  if (revealed) {
-    prepareDeveloperToolPanel('terminal')
-    restoreTreePane('terminal')
-  } else if (!hideDeveloperToolPanel('terminal')) {
+export function toggleTerminalPane(): void {
+  if (!isPaneVisible('terminal')) {
+    showTerminalPane()
+
+    return
+  }
+
+  if (!hideDeveloperToolPanel('terminal')) {
     togglePaneVisible('terminal')
   }
 
-  trackArea('terminal_pane', revealed)
-
-  if (revealed) {
-    focusRevealedTerminal()
-  }
+  trackArea('terminal_pane', false)
 }
 
 /**

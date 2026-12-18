@@ -1,9 +1,18 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
+import { showTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
-import { $paneVisible, activateTreePane, closeTabPane, revealTreePane } from '@/components/pane-shell/tree/store'
+import { findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
+import {
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  closeTabPane,
+  moveTreePane,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -18,7 +27,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { $rightRailActiveTabId, setFileBrowserOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $visiblePreviewTabs, browserTabFor, newBrowserTab, openBrowserTab } from '@/store/preview'
+import { $dockedVisiblePreviewTabs, browserTabFor, newBrowserTab, openBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { focusedReviewOrigin, openReview } from '@/store/review'
 
@@ -204,7 +213,7 @@ function showBrowserInPanel(fresh: boolean) {
     openBrowserTab()
   }
 
-  const latest = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())
+  const latest = browserTabFor($dockedVisiblePreviewTabs.get(), $rightRailActiveTabId.get())
 
   if (latest) {
     const paneId = `${PREVIEW_TILE_PREFIX}:${latest.id}`
@@ -255,32 +264,50 @@ export function PortalPanelNewTabButton({ floating = false }: { floating?: boole
   )
 }
 
+// The checkmark records an open tab, even behind a sibling or on a minimized rail.
+const tabOpen = (tree: LayoutNode | null, dismissed: ReadonlySet<string>, hidden: ReadonlySet<string>, id: string) =>
+  Boolean(tree && !dismissed.has(id) && !hidden.has(id) && findGroupOfPane(tree, id))
+
+const tabState = [$layoutTree, $dismissedPanes, $hiddenTreePanes] as const
+const toolTabOpen = (id: string) =>
+  computed([...tabState], (tree, dismissed, hidden) => tabOpen(tree, dismissed, hidden, id))
+const $filesOpen = toolTabOpen('files')
+const $reviewOpen = toolTabOpen('review')
+const $terminalOpen = toolTabOpen('terminal')
+const $browserOpen = computed(
+  [...tabState, $dockedVisiblePreviewTabs],
+  (tree, dismissed, hidden, tabs) =>
+    tabs.some(tab => tab.target.kind === 'url' && tabOpen(tree, dismissed, hidden, `${PREVIEW_TILE_PREFIX}:${tab.id}`))
+)
+
 /** Engineer-mode `+` button at the far right of the side panel tab row (Figma J4: "Open in this panel").
  *  `shownPanes` are the panel's tabs: whether one is a Browser decides what "Browser" means here. */
 export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: string; shownPanes: readonly string[] }) {
   const { t } = useI18n()
-  const filesOpen = useStore($paneVisible('files'))
-  const reviewOpen = useStore($paneVisible('review'))
-  const terminalOpen = useStore($paneVisible('terminal'))
-  const previewTabs = useStore($visiblePreviewTabs)
-  const activeTabId = useStore($rightRailActiveTabId)
-  const browserTab = browserTabFor(previewTabs, activeTabId)
-  const browserPaneId = browserTab ? `${PREVIEW_TILE_PREFIX}:${browserTab.id}` : null
-  const browserOpen = useStore($paneVisible(browserPaneId ?? ''))
+  const filesOpen = useStore($filesOpen)
+  const reviewOpen = useStore($reviewOpen)
+  const terminalOpen = useStore($terminalOpen)
+  const previewTabs = useStore($dockedVisiblePreviewTabs)
+  const browserOpen = useStore($browserOpen)
   const browserPanes = new Set(
     previewTabs.filter(tab => tab.target.kind === 'url').map(tab => `${PREVIEW_TILE_PREFIX}:${tab.id}`)
   )
   const panelHasBrowser = shownPanes.some(id => browserPanes.has(id))
 
-  const openOrFocus = (paneId: string, alreadyOpen: boolean, openFn: () => void) => {
-    if (alreadyOpen) {
-      activateTreePane(groupId, paneId)
-
-      return
+  const openHere = (paneId: string, openFn: () => void) => {
+    if ($dismissedPanes.get().has(paneId)) {
+      moveTreePane(paneId, { groupId, pos: 'center' })
     }
 
     openFn()
-    prepareDeveloperToolPanel(paneId)
+  }
+
+  const showTool = (paneId: string, open: boolean, openFn: () => void) => {
+    if (!open) {
+      openHere(paneId, openFn)
+      prepareDeveloperToolPanel(paneId)
+    }
+
     revealTreePane(paneId)
   }
 
@@ -290,7 +317,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
       id: 'files',
       label: t.sidebar.files,
       open: filesOpen,
-      onSelect: () => openOrFocus('files', filesOpen, () => setFileBrowserOpen(true))
+      onSelect: () => showTool('files', filesOpen, () => setFileBrowserOpen(true))
     },
     {
       icon: 'globe',
@@ -307,7 +334,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
       id: 'terminal',
       label: t.sidebar.terminal,
       open: terminalOpen,
-      onSelect: () => openOrFocus('terminal', terminalOpen, () => toggleTerminalPane())
+      onSelect: () => openHere('terminal', showTerminalPane)
     },
     {
       icon: 'git-compare',
@@ -315,7 +342,7 @@ export function PortalPanelAddToolMenu({ groupId, shownPanes }: { groupId: strin
       label: t.sidebar.review,
       open: reviewOpen,
       onSelect: () =>
-        openOrFocus('review', reviewOpen, () => {
+        showTool('review', reviewOpen, () => {
           const origin = focusedReviewOrigin()
 
           openReview(origin.cwd, origin.target)

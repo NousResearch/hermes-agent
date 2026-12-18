@@ -811,6 +811,24 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
     return await _run_cron_dashboard_io(_list_cron_job_runs_sync, job_id, profile, limit)
 
 
+def _webhook_delivery_sync(delivery_id: str, profile: Optional[str] = None) -> dict[str, Any]:
+    """One webhook delivery's receipts in *profile*, each with the cron run it started (state only)."""
+    from gateway.platforms.webhooks.receipts import read_profile_history
+    with _config_profile_scope(profile):  # an unknown ?profile= raises the scope's 404
+        rows = read_profile_history(_get_hermes_home(), delivery_id=delivery_id, limit=20)
+    if not rows:
+        raise HTTPException(status_code=404, detail="No webhook delivery with that id in this profile.")
+    return {"delivery_id": delivery_id, "receipts": rows}
+
+
+@router.get("/api/webhooks/deliveries/{delivery_id}")
+async def get_webhook_delivery(delivery_id: str, profile: Optional[str] = None):
+    """Status link for a webhook delivery: what it did and, for a ``cron_job`` route, the exact run
+    (execution id, state, delivery outcome). Behind the dashboard's auth, never the webhook secret;
+    no prompt, payload or transcript text is returned."""
+    return await _run_cron_dashboard_io(_webhook_delivery_sync, delivery_id, profile)
+
+
 @router.post("/api/cron/jobs")
 async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)

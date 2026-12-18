@@ -675,6 +675,7 @@ Every authenticated delivery leaves a receipt in `~/.hermes/webhook_receipts.db`
 | `quarantined` | A `cron_job` delivery whose run a previous gateway started and never finished (it stopped mid-run), or a send, cron fire or coalesced batch that was cut short after it started. It may or may not have taken effect, so it is not repeated: the answer is `200 {"status": "quarantined"}`. Run the job by hand (`hermes cron run <job>`) or resend under a new delivery ID if it did not. |
 | `pending` / `handoff` | Still being handled: claimed but not yet started (`pending`, also a buffered coalesced event), or its send, cron fire or batch start is under way (`handoff`). A repeat meanwhile is answered with a retryable `503 {"status": "in_progress"}` and recorded as `duplicate`. |
 | `ignored` | Not for this route: the event type is not in `events`, a `filters` rule did not match (`filter`), or the `script` dropped it (`script`). |
+| `blocked` | A `cron_job` delivery whose job is paused or disabled. Nothing ran; the sender got the retryable `503`, so resuming the job lets its retry run. |
 | `failed` | Not processed: the cron job was not available (with the job's reason), the target rejected the message, the routed profile was not served, or the body could not be parsed. |
 
 ```bash
@@ -684,6 +685,18 @@ hermes webhook history --limit 100
 hermes webhook history --delivery d-123 --json   # every receipt for one delivery, as JSON
 hermes webhook history --outcome failed
 ```
+
+#### Following a delivery to its run
+
+An accepted `cron_job` delivery names the exact cron run it started. `hermes webhook history --delivery <id>` prints it under the receipt:
+
+```
+  2026-12-18 10:04:12  accepted   deploys  event=push  delivery=d-123
+      cron run completed  cron_job:deployer
+      run 3f9c…  completed  delivery=delivered  (hermes cron runs 8a1b…)
+```
+
+The run id is the same one `hermes cron runs` and the dashboard's run history list for that job. The `202` answer carries a `status_url` (for example `/api/webhooks/deliveries/d-123`, with `?profile=<name>` on a `/p/<name>/` route): a dashboard route that returns the same receipts and run state as JSON. It sits behind the dashboard's own sign-in, so the webhook secret that sent the event cannot open it, and it returns state only (outcome, reason, run id, status, delivery outcome, timestamps), never the payload, prompt or the run's transcript. Another profile's lookup does not find the delivery.
 
 Receipts are kept for 7 days (and at most 10,000 history rows). Change the retention, which is also how long a delivery ID is remembered for dedupe:
 

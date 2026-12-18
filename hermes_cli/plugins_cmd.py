@@ -619,8 +619,9 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     return names
 
 
-def _activate_key(key: str, *, enable: bool, console=None) -> bool:
+def _activate_key(key: str, *, enable: bool, console=None, with_keys=()) -> bool:
     """Transactionally persist canonical *key*, purging aliases from the opposing list.
+    *with_keys* (approved prerequisites) are enabled in the same admission.
 
     False when the lists already say so (nothing written). PM owns the selection and dependency
     publication together, so every CLI/dashboard activation surface goes through the same admission
@@ -629,9 +630,10 @@ def _activate_key(key: str, *, enable: bool, console=None) -> bool:
     aliases = _plugin_aliases(key)
     target, other = (enabled, disabled) if enable else (disabled, enabled)
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
-    if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
+    if (key in target and not (aliases & other) and not with_keys
+            and not (not enable and _disabled_by_update(key, aliases))):
         return False
-    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console)
+    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console, with_keys=with_keys)
     return True
 
 
@@ -698,12 +700,14 @@ def _selection_lock() -> threading.Lock:
 _INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
 
 
-def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
+def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False,
+                        with_keys=()) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
     names *name* in the selection this write is versioned against: a disable another writer lands after
-    that read races the write, so the retry reads it. True once written.
+    that read races the write, so the retry reads it. True once written. *with_keys* (prerequisites
+    the user approved) are enabled in the same admission: all of them and *name*, or none.
 
     An unattended installer pass another process runs (the default-plugins child a fresh home starts) is
     waited out first, bounded: its enables would otherwise land between this read and the write. Another
@@ -712,7 +716,8 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
     from pm.plugins_state import read_home_selection
 
     if enable:
-        _refuse_recalled_entry(_find_plugin_entry(name))
+        for each in (name, *with_keys):
+            _refuse_recalled_entry(_find_plugin_entry(each))
     wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
         "[dim]Waiting for the default plugin install to finish…[/dim]"))
     with _selection_lock():
@@ -724,10 +729,14 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         if unless_disabled and disabled & {*_plugin_aliases(name), *aliases}:
             return False
         _apply_activation(enabled, disabled, name, aliases, enable=enable)
+        prerequisite_aliases: set = set()
+        for key in with_keys:
+            prerequisite_aliases |= (each := _plugin_aliases(key))
+            _apply_activation(enabled, disabled, key, each, enable=True)
         _admit_and_save_plugin_sets(enabled, disabled, console=console,
                                    action=f"{'Enable' if enable else 'Disable'} '{name}'",
                                    expected_config=expected_config, plugin=name if enable else None,
-                                   settled=(name, *aliases))
+                                   settled=(name, *aliases, *with_keys, *prerequisite_aliases))
     return True
 
 
@@ -841,17 +850,28 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
         except PluginOperationError as exc:
             _fail(console, f"[red]Error:[/red] {exc}")
 
-    changed = _activate_key(key, enable=True, console=console)
+    from hermes_cli.plugin_prerequisites import PrerequisitesRefused, settle_prerequisites
+    try:
+        prerequisites = settle_prerequisites(console, key, interactive=_is_tty())
+    except (PrerequisitesRefused, PluginOperationError) as exc:
+        _fail(console, f"[red]✗[/red] Cannot enable [bold]{key}[/bold]: {exc}")
+    changed = _activate_key(key, enable=True, console=console, with_keys=prerequisites)
     if changed:
         from hermes_cli.plugins_activation import report_activation
+        for each in prerequisites:  # each one's own restart / missing-package hint, dependencies first
+            console.print(f"[green]✓[/green] Prerequisite [bold]{each}[/bold] enabled.")
+            report_activation(console, each)
         console.print(f"[green]✓[/green] Plugin [bold]{key}[/bold] enabled.")  # the hint says when it applies
         report_activation(console, key)
     else:
         console.print(f"[dim]Plugin '{key}' is already enabled.[/dim]")
-    if source != "bundled":
-        _enable_consent(console, key, allow_tool_override)
+    sources = {**{each: (_find_plugin_entry(each) or ("",) * 4)[3] for each in prerequisites}, key: source}
+    for each, each_source in sources.items():
+        if each_source != "bundled":
+            _enable_consent(console, each, allow_tool_override if each == key else None)
     if changed:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
-        _toggle_plugin_toolset(key, enable=True)
+        for each in (*prerequisites, key):
+            _toggle_plugin_toolset(each, enable=True)
 
 
 def _enable_consent(console, key: str, allow_tool_override: Optional[bool]) -> None:
@@ -874,6 +894,11 @@ def cmd_disable(name: str) -> None:
     key = _resolve_plugin_key(name)
     if key is None:
         _fail(console, _unknown_plugin_message(name))
+    from hermes_cli.plugin_prerequisites import confirm_dependents
+    if not confirm_dependents(console, key, "disable", interactive=(interactive := _is_tty())):
+        if not interactive:
+            raise SystemExit(1)  # nobody confirmed: a script sees the refusal
+        return
     toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
     if not _activate_key(key, enable=False, console=console):
         console.print(f"[dim]Plugin '{key}' is already disabled.[/dim]")
@@ -1118,19 +1143,32 @@ def _toggle_plugin_toolset(name: str, *, enable: bool, toolset_key: Optional[str
         save_config(config)
 
 
-def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str, Any]:
+def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, approve_prerequisites: Optional[str] = None,
+                                       confirm_dependents: bool = False) -> dict[str, Any]:
     """Enable or disable a plugin in ``config.yaml`` (runtime allow/deny lists). *name* may be the
     canonical key, the manifest name or a unique bare leaf; the canonical key is what gets written
     (the loader never matches a bare leaf, and a stale key in ``disabled`` outranks a manifest-name
-    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off)."""
+    entry in ``enabled`` — so writing the raw identifier reported success while the plugin stayed off).
+    An enable whose required plugins are off answers ``ok: false`` + ``prerequisites`` (the plan) until
+    the caller echoes that plan's ``approval`` in *approve_prerequisites*; then they are enabled in the
+    same admission. A disable of a plugin others require answers ``ok: false`` + ``dependents`` until
+    *confirm_dependents*."""
     key = _resolve_plugin_key(name)
     if key is None:
         return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
+    from hermes_cli.plugin_prerequisites import dashboard_dependents_refusal, dashboard_prerequisites
     from hermes_cli.plugins_admission import AdmissionRefused
 
+    prerequisites: tuple[str, ...] = ()
+    if enabled:
+        prerequisites, refused = dashboard_prerequisites(key, approve_prerequisites)
+    else:
+        refused = dashboard_dependents_refusal(key, "disable", confirm_dependents)
+    if refused is not None:
+        return {**refused, "name": key, "unchanged": True, "restart_required": False}
     toolset_key = None if enabled else _saved_list_toolset_key(key)
     try:
-        changed = _activate_key(key, enable=enabled)
+        changed = _activate_key(key, enable=enabled, with_keys=prerequisites)
     except (AdmissionRefused, PluginOperationError) as exc:
         return {
             "ok": False,
@@ -1142,11 +1180,12 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str,
     if changed and enabled:
         # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
         # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
-        from hermes_cli.plugins_activation import activate_plugin_now
-        result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key)}
+        from hermes_cli.plugin_prerequisites import activate_with_prerequisites
+        result = {"ok": True, "name": key, "unchanged": False, **activate_with_prerequisites(key, prerequisites)}
         # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
         # while the plugin was off held a placeholder and the toolset was never re-added.
-        _toggle_plugin_toolset(key, enable=True)
+        for each in (*prerequisites, key):
+            _toggle_plugin_toolset(each, enable=True)
         return result
     if changed:
         _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)

@@ -7,6 +7,43 @@ export interface AgentPluginScanFinding {
   description: string;
 }
 
+/** ``hermes_cli.plugin_prerequisites.plan_payload``: what turning a plugin on also turns on or installs. */
+export interface PluginPrerequisitePlan {
+  root: string;
+  profile_home: string;
+  /** Echoed back as ``approve_prerequisites`` to apply exactly this plan. */
+  approval: string;
+  steps: {
+    id: string;
+    action: "enable" | "install";
+    key: string;
+    source: string;
+    adds: string;
+    required_by: string;
+    pin: string;
+  }[];
+  optional: string[];
+  problems: string[];
+}
+
+/** The two questions an enable / disable / remove reply can ask; nothing changed until answered. */
+export interface PluginPrerequisiteReply {
+  prerequisites_required?: boolean;
+  prerequisites?: PluginPrerequisitePlan | null;
+  prerequisites_enabled?: string[];
+  prerequisites_restart_required?: string[];
+  dependents?: string[];
+}
+
+/** ``POST .../{name}/enable`` / ``.../disable`` and ``DELETE .../{name}``. */
+export interface AgentPluginToggleResponse extends PluginPrerequisiteReply {
+  ok: boolean;
+  name?: string;
+  unchanged?: boolean;
+  restart_required?: boolean;
+  error?: string;
+}
+
 /** ``POST /api/dashboard/agent-plugins/{name}/update``. */
 export interface AgentPluginUpdateResponse {
   ok: boolean;

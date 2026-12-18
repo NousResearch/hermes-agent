@@ -489,6 +489,12 @@ export const en: Translations = {
       `The security scan flagged ${count} finding${count === 1 ? "" : "s"} in the new code of ${name}. Update anyway only if you trust the source:`,
     updateScanBlocked: (name: string) =>
       `The security scan rated the new code of ${name} dangerous. The update was not applied.`,
+    prerequisitesBody: (name: string, profileHome: string) =>
+      `Turning on ${name} for this profile (${profileHome}) also turns on the plugins it requires. Continue only if you trust each source:`,
+    prerequisitesLeftOff: (name: string) =>
+      `${name} is installed but stays off until you approve the plugins it requires.`,
+    dependentsBody: (name: string, dependents: string, verb: "disable" | "remove") =>
+      `Required by: ${dependents}. These plugins will stay enabled but may not work without ${name}. ${verb === "remove" ? "Uninstall" : "Turn off"} ${name} anyway?`,
     versionBadge: "Version",
     showInSidebar: "Show in sidebar",
     hideFromSidebar: "Hide from sidebar",

@@ -2,13 +2,11 @@ import { enableCatalogDesktopPlugin, enablePackageDesktopHalf } from '@/contrib/
 import { discoverRuntimePlugins } from '@/contrib/runtime-loader'
 import type { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
+import { type AgentPluginInstallResult, type AgentPluginLiveNow, installAgentPlugin } from '@/store/agent-plugin-install'
 import {
   type AgentPluginInspection,
-  type AgentPluginInstallResult,
-  type AgentPluginLiveNow,
   type DesktopHalfInstallResult,
   type GatewayRequest,
-  installAgentPlugin,
   installDesktopPluginHalf,
   loadAgentPlugins,
   type PluginCapabilityConsent

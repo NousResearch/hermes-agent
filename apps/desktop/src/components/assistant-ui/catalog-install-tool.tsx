@@ -12,7 +12,7 @@ import { Progress } from '@/components/ui/progress'
 import { useI18n } from '@/i18n'
 import { Book, Loader2, Plug } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { type AgentPluginInstallResult, installAgentPlugin } from '@/store/agent-plugins'
+import { type AgentPluginInstallResult, installAgentPlugin } from '@/store/agent-plugin-install'
 import {
   type CatalogEntry,
   connectionOpOf,

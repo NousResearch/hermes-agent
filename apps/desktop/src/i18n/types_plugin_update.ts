@@ -64,3 +64,21 @@ export interface DesktopHalfMismatchTranslations {
   /** The app kept its copy because the package's new desktop half was refused. */
   desktopHalfRefused: (name: string, reason: string) => string
 }
+
+/** Plugins a plugin requires (``requires_plugins``): the approval before enabling it, and the warning
+ *  before turning off or uninstalling a plugin others require. */
+export interface PluginPrerequisitesTranslations {
+  prerequisitesTitle: (name: string) => string
+  prerequisitesBody: (name: string, profileHome: string) => string
+  prerequisiteEnable: (key: string, requiredBy: string) => string
+  prerequisiteInstall: (key: string, pin: string, requiredBy: string) => string
+  prerequisiteSource: (source: string) => string
+  prerequisiteAdds: (adds: string) => string
+  prerequisitesOptional: (ids: string) => string
+  prerequisitesConfirm: string
+  prerequisitesLeftOff: (name: string) => string
+  dependentsTitle: (name: string, verb: 'disable' | 'remove') => string
+  dependentsBody: (name: string, dependents: string) => string
+  dependentsDisableConfirm: string
+  dependentsRemoveConfirm: string
+}

@@ -678,7 +678,10 @@ class PluginsManageParams(ProfileParams):
     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
-    ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
+    ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.
+    ``toggle``/``install`` with ``enable`` take ``approve_prerequisites`` (the ``approval`` of the plan the
+    client showed: its required plugins are enabled with it); ``toggle`` off and ``remove`` take
+    ``confirm_dependents`` once the user saw the plugins that require this one."""
 
     action: PluginsAction = PluginsAction.list
     key: str | None = None
@@ -694,6 +697,8 @@ class PluginsManageParams(ProfileParams):
     accept_capabilities: bool | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
+    approve_prerequisites: str | None = None
+    confirm_dependents: bool | None = None
 
 
 class PluginSettingFieldType(WireEnum):
@@ -895,6 +900,32 @@ class PluginCheckRow(Result):
     reason: str = ""
 
 
+class PluginPrerequisiteStep(Result):
+    """One plugin a plugin requires that is not on yet: ``action`` ``enable`` (installed) or ``install``
+    (from the Hermes catalog at ``pin``), where it comes from and what it adds."""
+
+    id: str
+    action: str
+    key: str
+    source: str
+    adds: str
+    required_by: str
+    pin: str
+
+
+class PluginPrerequisitePlan(Result):
+    """``hermes_cli.plugin_prerequisites.plan_payload``: what enabling ``root`` in ``profile_home`` also
+    enables or installs. ``approval`` is echoed back as ``approve_prerequisites`` to apply exactly this plan;
+    ``problems`` (a cycle, a lookalike package, a missing plugin) refuse it."""
+
+    root: str
+    profile_home: str
+    approval: str
+    steps: list[PluginPrerequisiteStep]
+    optional: list[str]
+    problems: list[str]
+
+
 class PluginsManageResult(Result):
     """``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name``
     (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s
@@ -971,6 +1002,16 @@ class PluginsManageResult(Result):
     # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
     auto_apply: bool | None = None
     check_hours: float | None = None
+    # ``toggle``/``install`` of a plugin whose required plugins are off: nothing was enabled yet; show
+    # ``prerequisites`` and retry with its ``approval``. ``prerequisites_enabled`` = what came on with it.
+    prerequisites_required: bool | None = None
+    prerequisites: PluginPrerequisitePlan | None = None
+    prerequisites_enabled: list[str] | None = None
+    # The prerequisites whose activation needs a restart (``restart_required`` is then true as well).
+    prerequisites_restart_required: list[str] | None = None
+    # ``toggle`` off / ``remove`` of a plugin these enabled plugins require: nothing changed until
+    # the client retries with ``confirm_dependents``.
+    dependents: list[str] | None = None
 
 
 method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,

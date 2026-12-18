@@ -270,18 +270,37 @@ async def put_plugins_auto_update(request: Request, body: _PluginAutoUpdateBody)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+async def _optional_json_body(request: Request) -> dict:
+    """A mutation's optional JSON body (the user's answer to a question an earlier reply asked); ``{}`` when absent."""
+    try:
+        body = await request.json()
+    except ValueError:  # no body, or not JSON (JSONDecodeError / UnicodeDecodeError)
+        body = {}
+    return body if isinstance(body, dict) else {}
+
+
+# An enable whose required plugins are off, and a disable/remove of a plugin enabled plugins require, change
+# nothing and come back with the plan / the dependents; the client asks and retries with the answer.
+_PREREQUISITE_QUESTIONS = ("prerequisites_required", "dependents")
+
+
 @router.post("/api/dashboard/agent-plugins/{name:path}/enable")
 async def post_agent_plugin_enable(request: Request, name: str):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
-    return await _named_plugin_action(request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=True),
-                                      "Enable failed.", rescan=False)
+    # ``{"approve_prerequisites": "<plan approval>"}`` applies the plan the user reviewed.
+    approval = str((await _optional_json_body(request)).get("approve_prerequisites") or "") or None
+    return await _named_plugin_action(
+        request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=True, approve_prerequisites=approval),
+        "Enable failed.", rescan=False, client_decides=_PREREQUISITE_QUESTIONS)
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/disable")
 async def post_agent_plugin_disable(request: Request, name: str):
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
-    return await _named_plugin_action(request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False),
-                                      "Disable failed.", rescan=False)
+    confirmed = (await _optional_json_body(request)).get("confirm_dependents") is True
+    return await _named_plugin_action(
+        request, name, lambda n: dashboard_set_agent_plugin_enabled(n, enabled=False, confirm_dependents=confirmed),
+        "Disable failed.", rescan=False, client_decides=_PREREQUISITE_QUESTIONS)
 
 
 @router.post("/api/dashboard/agent-plugins/{name:path}/update")
@@ -290,11 +309,7 @@ async def post_agent_plugin_update(request: Request, name: str):
     # Body is optional: ``{"accept_capabilities": true}`` applies a re-pin the user confirmed after a
     # ``consent_required`` answer; ``{"force": true}`` applies an update whose scan returned caution
     # after the user saw the ``scan_findings``.
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    body = body if isinstance(body, dict) else {}
+    body = await _optional_json_body(request)
     accept, force = body.get("accept_capabilities") is True, body.get("force") is True
     return await _named_plugin_action(
         request, name, lambda n: dashboard_update_user_plugin(n, accept_capabilities=accept, force=force),
@@ -304,7 +319,10 @@ async def post_agent_plugin_update(request: Request, name: str):
 @router.delete("/api/dashboard/agent-plugins/{name:path}")
 async def delete_agent_plugin(request: Request, name: str):
     from hermes_cli.plugins_cmd import dashboard_remove_user_plugin
-    return await _named_plugin_action(request, name, dashboard_remove_user_plugin, "Remove failed.", rescan=True)
+    confirmed = request.query_params.get("confirm_dependents") in ("1", "true")  # DELETE carries no body
+    return await _named_plugin_action(
+        request, name, lambda n: dashboard_remove_user_plugin(n, confirm_dependents=confirmed), "Remove failed.",
+        rescan=True, client_decides=_PREREQUISITE_QUESTIONS)
 
 
 @router.post("/api/dashboard/agent-plugins/activate")

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestProfile } from '@/api/client'
 
+import { installAgentPlugin } from './agent-plugin-install'
 import {
   $agentPluginsPendingRestart,
   agentPluginRestartTarget,
@@ -20,7 +21,6 @@ import {
   type AgentPluginRow,
   type GatewayRequest,
   inspectAgentPlugin,
-  installAgentPlugin,
   isDesktopRelevantPlugin,
   loadAgentPlugins,
   normalizeAgentPluginRow,

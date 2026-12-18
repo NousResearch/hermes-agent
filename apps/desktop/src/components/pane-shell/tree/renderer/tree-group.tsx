@@ -1336,8 +1336,8 @@ export function TreeGroup({
                 <div
                   aria-hidden={!isActive || undefined}
                   className={cn(
-                    'absolute inset-0 overflow-auto',
-                    !isActive && 'pointer-events-none invisible opacity-0'
+                    'absolute inset-0 overflow-auto [contain:strict]',
+                    !isActive && 'pointer-events-none invisible opacity-0 [content-visibility:hidden]'
                   )}
                   inert={!isActive || undefined}
                   key={paneId}

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
@@ -112,6 +112,21 @@ export function BotChatTabLead({ sessionId, title }: { sessionId: string; title:
 function BotChatTabLeadButton({ identity }: { identity: ChatHeaderIdentity }) {
   const navigate = useNavigate()
   const compact = useStore($chatAgentChipCompact)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+
+  useLayoutEffect(() => {
+    const tab = buttonRef.current?.closest<HTMLElement>('[role="tab"]')
+
+    if (!tab) {
+      return
+    }
+
+    tab.toggleAttribute('data-compact-avatar', compact)
+
+    return () => {
+      tab.removeAttribute('data-compact-avatar')
+    }
+  }, [compact])
 
   return (
     <Tip label={identity.title}>
@@ -130,6 +145,7 @@ function BotChatTabLeadButton({ identity }: { identity: ChatHeaderIdentity }) {
           }
         }}
         onPointerDown={event => event.stopPropagation()}
+        ref={buttonRef}
         type="button"
       >
         {identity.badge ?? <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={18} />}

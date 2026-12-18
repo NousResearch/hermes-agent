@@ -491,13 +491,39 @@ interface SessionRowTrailingMetaProps {
 function SessionSourceBadge({ source }: { source: string }) {
   const platformLabel = sessionSourceLabel(source) ?? source
   const wasOpenRef = useRef(false)
-  const handleOpenChange = useCallback((open: boolean) => {
-    if (open && !wasOpenRef.current) {
-      recordMessagingSourceTooltipShown()
+  const badgeRef = useRef<HTMLSpanElement | null>(null)
+  const activeStateRef = useRef({ focus: false, hover: false, open: false })
+
+  const syncItemAttr = useCallback(() => {
+    const item = badgeRef.current?.closest<HTMLElement>('.portal-session-item')
+
+    if (!item) {
+      return
     }
 
-    wasOpenRef.current = open
+    const { focus, hover, open } = activeStateRef.current
+    item.toggleAttribute('data-source-badge-active', focus || hover || open)
   }, [])
+
+  useEffect(
+    () => () => {
+      badgeRef.current?.closest<HTMLElement>('.portal-session-item')?.removeAttribute('data-source-badge-active')
+    },
+    []
+  )
+
+  const handleOpenChange = useCallback(
+    (open: boolean) => {
+      if (open && !wasOpenRef.current) {
+        recordMessagingSourceTooltipShown()
+      }
+
+      wasOpenRef.current = open
+      activeStateRef.current.open = open
+      syncItemAttr()
+    },
+    [syncItemAttr]
+  )
 
   return (
     <Tip label={platformLabel} onOpenChange={handleOpenChange} placement="row" side="top">
@@ -506,8 +532,29 @@ function SessionSourceBadge({ source }: { source: string }) {
         className="portal-session-source-badge"
         data-messaging-source={source}
         data-slot="session-source-badge"
+        onBlur={() => {
+          activeStateRef.current.focus = false
+          syncItemAttr()
+        }}
+        onFocus={event => {
+          try {
+            activeStateRef.current.focus = event.currentTarget.matches(':focus-visible')
+          } catch {
+            activeStateRef.current.focus = false
+          }
+          syncItemAttr()
+        }}
+        onMouseEnter={() => {
+          activeStateRef.current.hover = true
+          syncItemAttr()
+        }}
+        onMouseLeave={() => {
+          activeStateRef.current.hover = false
+          syncItemAttr()
+        }}
         platformId={source}
         platformName={platformLabel}
+        ref={badgeRef}
         role="img"
         tabIndex={0}
       />
@@ -625,7 +672,16 @@ function useRowMenuPlacement() {
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const [placement, setPlacement] = useState<RowMenuPlacement>(ROW_MENU_BESIDE_LTR)
 
+  useEffect(
+    () => () => {
+      triggerRef.current?.closest<HTMLElement>('.portal-session-item')?.removeAttribute('data-action-menu-open')
+    },
+    []
+  )
+
   const onOpenChange = (next: boolean) => {
+    triggerRef.current?.closest<HTMLElement>('.portal-session-item')?.toggleAttribute('data-action-menu-open', next)
+
     if (next && triggerRef.current) {
       const [room, beside] = besidePlacement(triggerRef.current)
       setPlacement(room >= ROW_MENU_ROOM_PX ? beside : ROW_MENU_BELOW)

@@ -20,7 +20,7 @@ import type { DroppedFile } from '../hooks/use-composer-actions'
 
 import { $floatingComposerOwner } from './floating-state'
 import type { InlineRefInput } from './inline-refs'
-import { placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
+import { isComposerDomEmpty, placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
 
 /** Composer routing key. The main chat is `'main'`, the edit composer
  *  `'edit'`; scoped composers (session tiles) use `'tile:<id>'`. */
@@ -896,7 +896,10 @@ export function focusEditorWithCaret(el: HTMLElement) {
 
   el.focus({ preventScroll: true })
 
-  if (!hadCaret) {
+  // An empty editor (including one with only the placeholder <br>) already puts
+  // the caret at offset 0 on focus(); skipping placeCaretEnd avoids
+  // removeAllRanges()/addRange() + DOM probe reflows on every switch.
+  if (!hadCaret && !isComposerDomEmpty(el)) {
     placeCaretEnd(el)
   }
 }

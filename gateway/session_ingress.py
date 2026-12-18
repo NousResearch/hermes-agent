@@ -656,7 +656,11 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
     try:
-        task = asyncio.create_task(observe())
+        # A different sender can flush a held burst. The observer delivers the held
+        # input's reply outside the drain, so inherit that input's adapter scope.
+        delivery_event._admission_raw = event.raw_message
+        with _adapter_turn(adapter, delivery_event):
+            task = asyncio.create_task(observe())
     finally:
         busy_acceptance.reset(token)
         busy_commit.reset(commit_token)

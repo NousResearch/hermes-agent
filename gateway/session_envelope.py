@@ -378,6 +378,7 @@ def restore_native(payload, runner=None):
         event.metadata.update(automation_display_metadata(envelope['automation']))
         from gateway.session_automation import restore_origin
         restore_origin(event, envelope['automation'])
+    event._restored_native_input = not event.internal and not event.inherit_channel_pin
     return event
 
 

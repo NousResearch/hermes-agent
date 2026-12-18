@@ -368,6 +368,31 @@ class TestResumePendingSystemNote:
         assert f'- {named} {{"to": "bob"}} (call id call_0)' in note
         assert note.count("(call id ") == 1
 
+    @pytest.mark.parametrize(('search_result', 'named'), [
+        pytest.param('partial\n[Command interrupted]', ['read_file', 'search_files'], id='interrupted-read-only-batch'),
+        pytest.param('hits', [], id='successful-batch'),
+    ])
+    def test_interrupted_read_only_batch_dropped_from_replay_is_named(self, search_result, named):
+        """Sequence repair merges consecutive call rows; the request copy then drops the whole read-only block
+        with an interrupted result, so the model sees neither read answered and the note must name both."""
+        history = [
+            {"role": "user", "content": "look around"},
+            _tool_row(_call('read_file', 'call_read')), _tool_row(_call('search_files', 'call_search')),
+            _result_row('call_read'), {"role": "tool", "tool_call_id": "call_search", "content": search_result},
+        ]
+        note = build_resume_recovery_note("restart_timeout", "", history=history, shown=history)
+        assert [n for n in ('read_file', 'search_files') if f'- {n} ' in note] == named
+        assert note.count("(call id ") == len(named)
+
+    def test_interrupted_side_effecting_block_keeps_its_orphan_notice_unnamed(self):
+        """A side-effecting interrupted block stays in the replay with an UNKNOWN-effect notice of its own."""
+        history = [
+            {"role": "user", "content": "restart it"}, _tool_row(_call('terminal', 'call_term')),
+            {"role": "tool", "tool_call_id": "call_term", "content": "[Command interrupted]"},
+        ]
+        note = build_resume_recovery_note("restart_timeout", "", history=history, shown=history)
+        assert "(call id " not in note
+
     # answers = stored results (read first, then write); named = calls the note must list;
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
@@ -386,6 +411,8 @@ class TestResumePendingSystemNote:
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
         pytest.param('chatter_between', 2, '', {'call_write'}, ['read data'], id='observed-chatter-between-results'),
         pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
+        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-initial-load'),
+        pytest.param('late_addressed', 1, '', set(), ['read data'], id='newer-addressed-call-then-chatter-after-load'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, caplog, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
@@ -427,7 +454,8 @@ class TestResumePendingSystemNote:
             assert reopened.get_or_create_session(source).session_id == sid
             ctx = TurnContext(source=source, session_id=sid, session_key=entry.session_key, message=text,
                               history=reopened.load_transcript(sid), user_config={},
-                              channel_prompt='observed Telegram group context' if case in ('observed', 'addressed', 'chatter_between') else None)
+                              channel_prompt='observed Telegram group context' if case in (
+                                  'observed', 'addressed', 'chatter_between', 'late_chatter', 'late_addressed') else None)
             if case == 'mismatched':
                 ctx.history[0]['message_uid'] = 'different-user'
             turn = TurnRunner(runner, ctx)
@@ -445,6 +473,13 @@ class TestResumePendingSystemNote:
                              {'role': 'assistant', 'content': '', 'tool_calls': calls[1:]}]
                 agent = MagicMock(session_id=sid, _session_messages=live)
             history, _, _ = turn._load_turn_history(agent, cached)
+            # Rows the Telegram observer (or a newer addressed request) appends between the load and the note.
+            if case == 'late_addressed':
+                reopened.append_to_transcript(sid, {'role': 'user', 'content': 'now search'})
+                reopened.append_to_transcript(sid, {'role': 'assistant', 'content': '', 'tool_calls': [
+                    {'id': 'call_late', 'type': 'function', 'function': {'name': 'search_files', 'arguments': '{}'}}]})
+            if case in ('late_chatter', 'late_addressed'):
+                reopened.append_to_transcript(sid, {'role': 'user', 'content': 'side chatter', 'observed': True})
             if case == 'read_failure':
                 from gateway.session_transcript import TranscriptReadError
                 with caplog.at_level(logging.WARNING, logger='gateway.run_resume_evidence'), \

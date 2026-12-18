@@ -19,6 +19,7 @@ import json
 import logging
 from typing import Any, Sequence
 
+from agent.replay_cleanup import strip_interrupted_tool_tails
 from gateway.session_transcript import TranscriptReadError
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, coalesce_tool_call_id, message_uid_or_none, repair_message_sequence, tool_call_id_variants,
@@ -67,7 +68,8 @@ def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observ
         logger.warning("Resume note for session %s cannot list the interrupted turn's tool calls (transcript read "
                        "failed); the note tells the model to inspect state before repeating any action", ctx.session_id)
         return _UnreadTranscript(agent_history)
-    if _last_user_uid(raw) != uid:
+    # Observed chatter appended after the snapshot changes the raw last uid; the addressed-message check decides.
+    if not separate_observed and _last_user_uid(raw) != uid:
         return agent_history
     if separate_observed:
         addressed = _last_user_uid(_without_chatter(snapshot))
@@ -92,16 +94,19 @@ def _last_turn(history: Sequence[dict]) -> list[dict]:
     return [m for m in history[start:] if isinstance(m, dict)]
 
 
-def _shown_calls(history: Sequence[dict]) -> list[tuple[int, frozenset[str]]]:
+def _shown_calls(history: Sequence[dict], *, replay: bool = False) -> list[tuple[int, frozenset[str]]]:
     # ``(id() of the call in history, its id variants)`` per call the replay shows answered: the call survives
     # its sequence repair and takes one result of the tool run right after it (a Codex interim survives
     # without one, unanswered). Calls merged from several rows give a shared id's result to the latest row,
-    # the one it follows.
+    # the one it follows. ``replay`` also drops the interrupted read-only blocks the request copy drops after
+    # repair merges them (``build_api_messages``), so neither read of such a block counts as shown.
     rows = _last_turn(history)
     turn = copy.deepcopy(rows)
     origin = {id(copied): (row, id(stored)) for row, (msg, raw) in enumerate(zip(turn, rows))
               for copied, stored in zip(msg.get("tool_calls") or (), raw.get("tool_calls") or ())}
     repair_message_sequence(None, turn)
+    if replay:
+        turn = strip_interrupted_tool_tails(turn)
     shown: list[tuple[int, frozenset[str]]] = []
     for i, msg in enumerate(turn):
         if msg.get("role") != "assistant":
@@ -133,7 +138,7 @@ def unanswered_tool_calls_record(history: Sequence[dict], shown: Sequence[dict] 
         return _UNREAD_RECORD
     answered = _shown_calls(history)
     own = {call for call, _ in answered}
-    unclaimed = [ids for _, ids in (answered if shown is None else _shown_calls(shown))]
+    unclaimed = [ids for _, ids in _shown_calls(history if shown is None else shown, replay=True)]
     lines: list[str] = []
     for msg in _last_turn(history):
         if msg.get("role") != "assistant":

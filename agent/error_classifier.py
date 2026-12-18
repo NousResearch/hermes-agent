@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
-from agent.retry_utils import reset_delay_from_message
+from agent.retry_utils import RESET_FIELDS, rate_limit_reset_seconds, reset_delay_from_message
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,7 @@ class FailoverReason(enum.Enum):
     upstream_rate_limit = "upstream_rate_limit"  # Aggregator's upstream model 429 — fallback model, key is healthy
     upstream_blocked = "upstream_blocked"  # 403 from a WAF/CDN/proxy in front of the provider — key is healthy, fallback
     region_blocked = "region_blocked"  # 403 by the provider's region/territory policy — key is healthy, another provider can serve it
+    provider_unavailable = "provider_unavailable"  # 409 the provider marked non-retryable (x-should-retry: false) — request is valid, another provider can serve it
     overloaded = "overloaded"            # 503/529 — provider overloaded, backoff
     server_error = "server_error"        # 500/502 — internal server error, retry
     timeout = "timeout"                  # Connection/read timeout — rebuild client + retry
@@ -629,6 +630,9 @@ _V_GUARDRAIL_BLOCKED = _v(_R.guardrail_blocked, **_ABORT_FALLBACK)
 # Another account in the same pool may hold the entitlement; the credential itself is healthy.
 _V_MODEL_ENTITLEMENT = _v(_R.model_entitlement, retryable=False, **_ROTATE_FALLBACK)
 _V_FORMAT_ERROR = _v(_R.format_error, **_ABORT_FALLBACK)
+# A valid request the provider cannot serve right now (e.g. a local server whose GPU is held by
+# another process): not the request's fault, so fall back; the provider's own message names the next step.
+_V_PROVIDER_UNAVAILABLE = _v(_R.provider_unavailable, **_ABORT_FALLBACK)
 # A different provider (direct instead of the aggregator; another host's TLS chain) can fix these.
 _V_POLICY_BLOCKED = _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)
 _V_SSL_CERT = _v(_R.ssl_cert_verification, **_ABORT_FALLBACK)
@@ -1017,7 +1021,7 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
         from agent.nous_rate_guard import welcome_refusal_from_headers
         refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, c.body, c.headers))
+            c.headers, body_wait=rate_limit_reset_seconds(c.msg, c.body, c.headers))
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
@@ -1446,7 +1450,7 @@ def _status_429(c: _Ctx) -> Verdict:
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
-    reset = _rate_limit_reset_seconds(c.msg, c.body, c.headers)
+    reset = rate_limit_reset_seconds(c.msg, c.body, c.headers)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     return _V_RATE_LIMIT
@@ -1685,6 +1689,15 @@ def _status_401(c: _Ctx) -> Verdict:
     return _V_AUTH_ROTATE
 
 
+def _status_409(c: _Ctx) -> Verdict:
+    """A 409 the provider marked ``x-should-retry: false``, or whose message is a local server's
+    ``start <recipe>:`` refusal, says it cannot serve a valid request now — not a malformed one."""
+    should_retry = str(c.headers.get("x-should-retry") or "").strip().lower() if c.headers else ""
+    if should_retry == "false" or re.match(r"start [\w.-]+:", _extract_message(c.error, c.body).lower()):
+        return _V_PROVIDER_UNAVAILABLE
+    return _V_FORMAT_ERROR
+
+
 # 401 not retryable on its own: rotation/refresh run before the retryability check, then the
 # client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
 # TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
@@ -1698,7 +1711,7 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
                     else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)  # token wording compacts (Groq 413 TPM)
                     else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
-    429: _status_429, 500: _status_5xx, 502: _status_5xx,
+    409: _status_409, 429: _status_429, 500: _status_5xx, 502: _status_5xx,
     503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
     529: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
 }
@@ -1706,7 +1719,6 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
 
 # ── Helpers ─────────────────────────────────────────────────────────────
 
-_RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
 _RESET_HEADERS = ("retry-after", "Retry-After", "x-ratelimit-reset", "X-RateLimit-Reset")
 
 
@@ -1728,29 +1740,11 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
     if any(pattern in error_msg for pattern in _USAGE_LIMIT_TRANSIENT_SIGNALS):
         return True
     payloads = [p for p in (body, _error_obj(body)) if isinstance(p, dict)]
-    if any(payload.get(f) not in (None, "") for payload in payloads for f in _RESET_FIELDS):
+    if any(payload.get(f) not in (None, "") for payload in payloads for f in RESET_FIELDS):
         return True
     if response_headers and hasattr(response_headers, "get"):
         return any(response_headers.get(h) not in (None, "") for h in _RESET_HEADERS)
     return False
-
-
-def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
-    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
-    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
-    from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
-    for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
-        for name in _RESET_FIELDS:
-            value = payload.get(name)
-            if value in (None, ""):
-                continue
-            if name.endswith("_at") and isinstance(value, (int, float)):
-                return max(0.0, float(value) - time.time())
-            if (seconds := parse_retry_after_seconds(value)) is not None:
-                return seconds
-    if (seconds := parse_retry_after_seconds(response_headers)) is not None:
-        return seconds
-    return reset_delay_from_message(error_msg)
 
 
 def _model_id_missing_known_prefix(model: str, provider: str) -> bool:

@@ -26,6 +26,9 @@ _jitter_lock = threading.Lock()
 _ZAI_CODING_OVERLOAD_LONG_BACKOFF = (30.0, 60.0, 90.0, 120.0)
 _ZAI_CODING_OVERLOAD_SHORT_ATTEMPTS = 3
 
+# Error-body keys that name when a rate-limit window reopens.
+RESET_FIELDS = ("resets_in_seconds", "resets_at", "reset_at", "retry_after")
+
 
 def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
     """Parse a ``Retry-After`` value (numeric / HTTP-date) or a headers mapping (both casings tried) into
@@ -161,6 +164,24 @@ def reset_delay_from_message(message: str) -> Optional[float]:
             if (seconds := to_seconds(m)) is not None:
                 return seconds
     return None
+
+
+def rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
+    """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
+    message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
+    nested = body.get("error") if isinstance(body, dict) else None
+    for payload in (p for p in (body, nested) if isinstance(p, dict)):
+        for name in RESET_FIELDS:
+            value = payload.get(name)
+            if value in (None, ""):
+                continue
+            if name.endswith("_at") and isinstance(value, (int, float)):
+                return max(0.0, float(value) - time.time())
+            if (seconds := parse_retry_after_seconds(value)) is not None:
+                return seconds
+    if (seconds := parse_retry_after_seconds(response_headers)) is not None:
+        return seconds
+    return reset_delay_from_message(error_msg)
 
 
 def jittered_backoff(attempt: int, *, base_delay: float = 5.0, max_delay: float = 120.0, jitter_ratio: float = 0.5) -> float:

@@ -9,6 +9,7 @@ import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
+import { DetachedWorkerPause } from './detached-worker-pause'
 import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue, steerQueuedPrompt } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
 
@@ -85,6 +86,23 @@ export function renderComposerQueueSlot({
   steerQueuedNow,
   t
 }: ComposerQueueSlotInputs): ReactNode {
+  const held = queuedPrompts.find(entry => entry.detachedHold)
+
+  // Delete also acknowledges lost turns. Replace the whole held batch's controls,
+  // including the collapsed preview, until the owner publishes a new verdict.
+  if (held?.detachedHold && activeQueueSessionKey) {
+    return (
+      <DetachedWorkerPause
+        admissionId={held.id}
+        gateway={sessionLoading ? null : gateway}
+        hold={held.detachedHold}
+        key={`${activeQueueSessionKey}:${held.id}:${held.detachedHold.firstDetectedAt}`}
+        queueKey={activeQueueSessionKey}
+        sessionId={sessionId ?? activeQueueSessionKey}
+      />
+    )
+  }
+
   return activeQueueSessionKey && queuedPrompts.length > 0 ? (
     <QueuePanel
       busy={busy}

@@ -14,7 +14,7 @@ def build_python(root: Path) -> list[str]:
     """Keep build requirements out of the interpreter that checks the staged imports."""
     if find_spec("setuptools") is not None:
         return [sys.executable]
-    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8-sig"))
     command = ["uv", "run", "--no-project", "--isolated", "--python", sys.executable]
     for dependency in project["build-system"]["requires"]:
         command.extend(("--with", dependency))

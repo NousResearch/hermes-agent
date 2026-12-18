@@ -10,7 +10,7 @@ from inspect import (
     isasyncgenfunction,
     iscoroutinefunction,
     isgeneratorfunction,
-    signature,
+    Signature,
 )
 from types import FunctionType, MappingProxyType, MethodType, SimpleNamespace
 from typing import Any, get_type_hints
@@ -58,6 +58,13 @@ class ToolParams(BaseModel):
     )
 
 
+def declaration(fn: Callable[..., object]) -> Signature:
+    """Read a plugin declaration once without evaluating an optional return annotation."""
+    if sys.version_info >= (3, 14):
+        return Signature.from_callable(fn, annotation_format=Format.FORWARDREF)
+    return Signature.from_callable(fn)
+
+
 def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
     function = fn.__func__ if isinstance(fn, MethodType) else fn
     if not isinstance(function, FunctionType):
@@ -65,10 +72,7 @@ def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
     name = function.__name__
     if iscoroutinefunction(fn) or isasyncgenfunction(fn) or isgeneratorfunction(fn):
         raise TypeError(f"{name}: expected a synchronous function returning a value")
-    if sys.version_info >= (3, 14):
-        sig = signature(fn, annotation_format=Format.FORWARDREF)
-    else:
-        sig = signature(fn)
+    sig = declaration(fn)
     inputs = {
         p.name: p.annotation
         for p in sig.parameters.values()
@@ -232,13 +236,10 @@ def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], b
         or isasyncgenfunction(predicate)
     ):
         raise TypeError("available must be a synchronous predicate")
-    sig = signature(predicate)
-    try:
-        sig.bind()
-    except TypeError:
-        try:
-            sig.bind(None)
-        except TypeError as exc:
-            raise TypeError("available expects () or (services)") from exc
-        return predicate
-    return lambda services: predicate()
+    required = [p for p in declaration(predicate).parameters.values()
+                if p.default is Parameter.empty and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
+    if not required:
+        return lambda services: predicate()
+    if len(required) != 1 or required[0].kind is Parameter.KEYWORD_ONLY:
+        raise TypeError("available expects () or (services)")
+    return predicate

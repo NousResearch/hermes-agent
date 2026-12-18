@@ -3,8 +3,38 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 from scripts import check_plugin_sdk_usage as guard
+
+
+def test_windows_sdk_sources_and_build_requirements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hermes_cli.plugin_sdk import admission
+    from scripts.ci import check_plugin_sdk_package as packaging
+
+    package = tmp_path / "hermes_sdk"
+    package.mkdir()
+    (package / "__init__.py").write_bytes(b'\xef\xbb\xbf__all__ = ["Plugin"]\n')
+    (tmp_path / "pyproject.toml").write_bytes(b'\xef\xbb\xbf[build-system]\nrequires = ["setuptools"]\n')
+    monkeypatch.setattr(packaging, "find_spec", lambda name: None)
+    assert "setuptools" in packaging.build_python(tmp_path)
+    monkeypatch.setattr(admission, "project_root_str", lambda: str(tmp_path))
+    monkeypatch.setattr(admission, "_public_api", lambda: {"hermes_sdk"})
+    plugin = tmp_path / "package"
+    plugin.mkdir()
+    (plugin / "plugin.yaml").write_text("name: package", encoding="utf-8")
+    entry = plugin / "__init__.py"
+    source = "from hermes_sdk import Plugin\nplugin = Plugin()\n"
+    admission._sdk_surface.cache_clear()
+    try:
+        entry.write_text(source, encoding="utf-8")
+        assert admission.sdk_issues(plugin) == []
+        entry.write_text(source + "from hermes_sdk import Internal\n", encoding="utf-8")
+        assert any("Internal" in issue for issue in admission.sdk_issues(plugin))
+    finally:
+        admission._sdk_surface.cache_clear()
 
 
 def test_sdk_contract_and_new_packages_are_checked_against_git(tmp_path, monkeypatch):

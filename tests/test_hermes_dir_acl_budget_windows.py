@@ -29,7 +29,11 @@ def _holds_user_ace(path) -> bool:
 
 def test_elevated_repair_stops_at_its_budget_on_a_real_tree(tmp_path, monkeypatch, capsys):
     from hermes_cli import update_windows_acl
+    from hermes_dir_acl import process_is_elevated
 
+    if not process_is_elevated():
+        pytest.skip("needs an elevated token: only an elevated update runs the repair, and only it may "
+                    "write the Administrators-only tree this test builds")
     home = tmp_path / "home"
     home.mkdir()
     # The reporters' state: Administrators + SYSTEM only, nothing inherited, no entry for the user.

@@ -281,16 +281,20 @@ test('a refused branch retries once at a fresh revision_conflict, never on stale
   }
   const branch = protocol.prepare('session.branch', { session_id: 's' })
 
-  // revision_conflict proves the execution generation did not move (no /reset, no /compress): the
-  // copied prefix is still there, so one retry at the owner's fresh revision is safe.
-  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4 } })).toBe(true)
+  // revision_conflict with the SAME execution generation proves neither /reset nor /compress re-pointed
+  // the transcript: the copied prefix is still there, so one retry at the owner's fresh revision is safe.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
   // stale_generation means the target was re-pointed: the boundary must be derived again instead.
-  expect(protocol.retryableFence(branch, { data: { reason: 'stale_generation', revision: 4 } })).toBe(false)
+  expect(protocol.retryableFence(branch, { data: { reason: 'stale_generation', revision: 4, execution_generation: 1 } })).toBe(false)
   expect(protocol.retryableFence(branch, { data: { reason: 'session_busy', revision: 4 } })).toBe(false)
   expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict' } })).toBe(false)
+  // A reset moved both fences: the revision alone says nothing, the generation does.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } })).toBe(false)
+  // A refusal naming no generation cannot prove the copied prefix survived.
+  expect(protocol.retryableFence(branch, { data: { reason: 'revision_conflict', revision: 4 } })).toBe(false)
 
   // The client's retry path: forget the refused request, prepare a new one at the adopted fences.
-  protocol.failure(branch, { data: { reason: 'revision_conflict', revision: 4 } })
+  protocol.failure(branch, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })
   const retried = protocol.prepare('session.branch', { session_id: 's' })
   expect(retried.request_id).not.toBe(branch.request_id)
   expect(retried.expected_revision).toBe(4)
@@ -298,10 +302,11 @@ test('a refused branch retries once at a fresh revision_conflict, never on stale
 
   // The legacy stored-parent forms ride the same operation.
   const stored = protocol.prepare('session.branch_stored', { parent_session_id: 'p' })
-  expect(protocol.retryableFence(stored, { data: { reason: 'revision_conflict', revision: 4 } })).toBe(true)
+  expect(protocol.retryableFence(stored, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
+  expect(protocol.retryableFence(stored, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 2 } })).toBe(false)
   const whole = protocol.prepare('session.branch_whole', { parent_session_id: 'p' })
-  expect(protocol.retryableFence(whole, { data: { reason: 'revision_conflict', revision: 4 } })).toBe(true)
-  expect(protocol.retryableFence(whole, { data: { reason: 'stale_generation', revision: 4 } })).toBe(false)
+  expect(protocol.retryableFence(whole, { data: { reason: 'revision_conflict', revision: 4, execution_generation: 1 } })).toBe(true)
+  expect(protocol.retryableFence(whole, { data: { reason: 'stale_generation', revision: 4, execution_generation: 1 } })).toBe(false)
 })
 
 test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent (plain-HTTP LAN origin)', () => {

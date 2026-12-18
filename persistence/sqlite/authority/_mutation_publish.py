@@ -73,35 +73,64 @@ _ROLLBACK_BOUNDARY_SQL = (
 )
 
 
+def _active_turn_ceiling(conn, target, watermark):
+    """The highest row id a branch may copy while a turn is in flight on *target*.
+
+    With a claim mark (``watermark``) every row the turn writes is above it, so ``MAX(id) <=
+    watermark`` is the pre-turn transcript exactly. MID-TURN compression is the exception that has
+    no row at or below the mark any more: it archives those rows (in place) or starts a continuation
+    whose only pre-turn row is the summary it inserted above the mark. Either way the local probe is
+    empty, so fall back to the last completed row — the summary included — rather than copying an
+    empty turn. A genuinely fresh turn (Turn 1, no compression involved) has no such row and copies
+    nothing. Without a mark (a bare lease: the legacy TUI/CLI path) the boundary is the last
+    completed row."""
+    if watermark is None:
+        return conn.execute(_ROLLBACK_BOUNDARY_SQL, (target,)).fetchone()[0]
+    row = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1 AND id<=?',
+                       (target, watermark)).fetchone()[0]
+    if row > 0:
+        return row
+    moved = conn.execute(
+        'SELECT 1 FROM sessions child JOIN sessions parent ON parent.id=child.parent_session_id '
+        "WHERE child.id=? AND parent.end_reason='compression' LIMIT 1", (target,)).fetchone()
+    if moved is None:
+        moved = conn.execute('SELECT 1 FROM messages WHERE session_id=? AND compacted=1 AND id<=? LIMIT 1',
+                             (target, watermark)).fetchone()
+    return conn.execute(_ROLLBACK_BOUNDARY_SQL, (target,)).fetchone()[0] if moved is not None else 0
+
+
 def _branch_boundary(conn, target, through, *, rollback_active_turn=False, watermark=None):
     """Whole-session branch boundary: the highest row id the branch copies, or ``0`` for an empty prefix.
 
     Without ``through`` the child copies the parent's active transcript; while a turn is in flight
-    (``rollback_active_turn``) it stops before that turn's first row, so its prompt, partial tool
-    calls/results and anything queued behind it stay out of the child. *watermark* is the running
-    turn's claim's ``transcript_mark``: every row the turn writes is above it, so ``MAX(id) <=
-    watermark`` is the pre-turn transcript exactly, including a compaction summary the continuation
-    starts with. Without one (a bare turn lease) the boundary is the last completed reply, a
-    standalone compaction summary included; hidden and interim rows never are one.
+    (``rollback_active_turn``) it stops at ``_active_turn_ceiling``, so that turn's prompt, partial
+    tool calls/results and anything queued behind it stay out of the child — a mid-turn compression
+    summary (the continuation's whole pre-turn transcript) included.
     ``through`` must name an active row of the physical target (after compression that is the
     continuation, whose ids the viewer was shown); rows appended later, even in this same commit
-    window, have larger ids and stay out. The tool results that directly follow an assistant
-    boundary answer its calls, so they belong to it."""
+    window, have larger ids and stay out. While a turn is in flight a boundary above the ceiling
+    names that turn's own rows, which are unanswered (in-flight ``tool_calls``, partial interim
+    rows): refused as ``session_busy``, never copied. The tool results that directly follow an
+    assistant boundary answer its calls, so they belong to it — bounded by the ceiling, so the
+    attachment can never cross into the running turn."""
     if through is None:
         if not rollback_active_turn:
             return conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1',
                                 (target,)).fetchone()[0]
-        if watermark is not None:
-            return conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=? AND active=1 '
-                                'AND id<=?', (target, watermark)).fetchone()[0]
-        return conn.execute(_ROLLBACK_BOUNDARY_SQL, (target,)).fetchone()[0]
+        return _active_turn_ceiling(conn, target, watermark)
     row = conn.execute('SELECT role FROM messages WHERE id=? AND session_id=? AND active=1',
                        (through, target)).fetchone()
     if row is None:
         raise AuthorityRefusal('invalid_params')
+    ceiling = _active_turn_ceiling(conn, target, watermark) if rollback_active_turn else None
+    if ceiling is not None and through > ceiling:
+        raise AuthorityRefusal('session_busy')
     if row['role'] == 'assistant':
-        following = conn.execute('SELECT id, role FROM messages WHERE session_id=? AND active=1 AND id>? '
-                                 'ORDER BY id', (target, through))
+        # Tool results attach only up to the ceiling: the running turn's rows are never pulled in.
+        following = conn.execute(
+            'SELECT id, role FROM messages WHERE session_id=? AND active=1 AND id>? '
+            + ('' if ceiling is None else 'AND id<=? ') + 'ORDER BY id',
+            (target, through) if ceiling is None else (target, through, ceiling))
         for later in following:
             if later['role'] != 'tool':
                 break

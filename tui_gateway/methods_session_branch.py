@@ -95,15 +95,22 @@ def _completed_turn_prefix(history: list) -> list:
 
 def _parent_turn_live(parent_session_id: str, persistence) -> bool:
     """Whether a branch's parent has a turn in flight: a session this process is running, or a turn
-    lease its store holds (a session another process runs)."""
+    lease its store holds (a session another process runs). The lease lives on the conversation's
+    compression ROOT, so a compressed tip's own id alone does not see it."""
+    ids = {str(parent_session_id)}
+    if persistence is not None:
+        with contextlib.suppress(Exception):  # ty: ignore[unresolved-reference]
+            root = persistence.lineage.conversation_root(parent_session_id)
+            if root:
+                ids.add(str(root))
     with _sessions_lock:  # ty: ignore[unresolved-reference]
-        if any(record.get("session_key") == parent_session_id and record.get("running")
+        if any(record.get("session_key") in ids and record.get("running")
                for record in _sessions.values()):  # ty: ignore[unresolved-reference]
             return True
     if persistence is None:
         return False
     try:
-        return parent_session_id in {str(sid) for sid in persistence.coordination.list_active_turn_lease_ids()}
+        return bool(ids & {str(sid) for sid in persistence.coordination.list_active_turn_lease_ids()})
     except Exception:  # health: allow BLE001 -- a lease read must not fail the branch (the unleased copy is complete)
         return False
 
@@ -157,10 +164,14 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
             return _db_unavailable_error(rid, code=5008)
         old_key = session["session_key"]
         history = _branch_source_history(db, session, old_key)
-        if params.get("count") is None and session.get("running"):
+        if params.get("count") is None:
             # Whole-session branch of a live turn: copy through the last completed assistant reply,
-            # the same rollback the canonical branch boundary applies (HADESK-1042).
-            history = _completed_turn_prefix(history)
+            # the same rollback the canonical branch boundary applies (HADESK-1042). The turn can be
+            # leased by ANOTHER process on this conversation's compression root, so the runtime's
+            # `running` flag alone is not enough.
+            with _persistence_for(db) as persistence:  # ty: ignore[unresolved-reference]
+                if session.get("running") or _parent_turn_live(old_key, persistence):
+                    history = _completed_turn_prefix(history)
         if not history:
             return _err(rid, 4008, "nothing to branch — send a message first")
         if isinstance(count := params.get("count"), int) and count > 0:

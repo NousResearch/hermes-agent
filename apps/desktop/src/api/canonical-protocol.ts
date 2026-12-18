@@ -342,17 +342,24 @@ export class CanonicalDesktopProtocol {
 
   // A fence refusal that named the owner's current fences is retried once at them: re-applying a value pick
   // (model / reasoning) is harmless, and a refused mutation wrote nothing. A branch retries only on
-  // `revision_conflict`, which guarantees the execution generation did not move (no `/reset` or `/compress`
-  // re-pointed the transcript), so the copied prefix still exists; `stale_generation` means it may not.
+  // `revision_conflict` WHEN both fences agree it did not move: the owner's refusal names the same execution
+  // generation the request fenced and our cache still holds it, so no `/reset` or `/compress` re-pointed the
+  // transcript and the copied prefix still exists; a refused fence naming another generation (or none at all)
+  // means it may not.
   // Only while it is still the session's current retained request: a newer pick retired it, and re-preparing
   // it would undo that pick.
   retryableFence(params: Record<string, unknown>, error: unknown): boolean {
-    const { reason, revision } = refusalData(error)
+    const { reason, revision, execution_generation } = refusalData(error)
     const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
     if (!current || typeof revision !== 'number') { return false }
 
-    if (params.operation === 'branch') { return reason === 'revision_conflict' }
+    if (params.operation === 'branch') {
+      const owner = canonicalSessionKey(params.session_id, params.profile)
+
+      return reason === 'revision_conflict' && typeof execution_generation === 'number'
+        && execution_generation === params.expected_generation && this.generations.get(owner) === execution_generation
+    }
 
     return ['model', 'reasoning'].includes(params.operation as string)
       && (reason === 'revision_conflict' || reason === 'stale_generation')

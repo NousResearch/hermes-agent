@@ -199,6 +199,56 @@ async def test_compressed_continuation_keeps_its_summary_when_the_first_turn_run
 
 
 @pytest.mark.asyncio
+async def test_mid_turn_compression_keeps_its_summary_instead_of_copying_nothing(tmp_path, monkeypatch):
+    """A compression that lands WHILE the turn runs archives every pre-turn row, so the claim's mark
+    has no active row at or below it. The summary it inserted IS the continuation's whole pre-turn
+    transcript: the branch keeps it instead of copying an empty turn."""
+    from persistence.conversation.messages import NewMessage
+    async with _branch_owner(tmp_path, monkeypatch, 'mid-turn-compress') as (authority, db, connection, sid):
+        seed_messages(db, sid, {'role': 'user', 'content': 'question one'})
+        seed_messages(db, sid, {'role': 'assistant', 'content': 'answer one'})
+        _start_turn(authority, sid, 'turn')
+        # In-place compression: the pre-turn rows are archived above the claim's mark and the
+        # continuation starts with a summary row that is above it too.
+        db.messages.compact(sid, [NewMessage.from_live({
+            'role': 'user', 'content': 'SUMMARY of the earlier conversation',
+            '_compressed_summary': True, 'display_kind': 'hidden'})])
+        seed_messages(db, sid, {'role': 'user', 'content': 'question while running'})
+        seed_messages(db, sid, {'role': 'assistant', 'content': 'interim answer',
+                                'finish_reason': 'verification_required'})
+
+        receipt = (await _branch_now(connection, db, sid, 'live', {}))['result']
+
+        assert [message['content'] for message in conversation(db, receipt['branched_session_id'])] == [
+            'SUMMARY of the earlier conversation']
+        assert receipt['copied_messages'] == 1
+
+
+@pytest.mark.asyncio
+async def test_an_explicit_boundary_stays_inside_the_pre_turn_transcript(tmp_path, monkeypatch):
+    """An explicit boundary is bounded by the running turn's ceiling: a completed earlier row succeeds
+    and never drags in tool rows the turn wrote above it, while an in-flight row is refused outright."""
+    async with _branch_owner(tmp_path, monkeypatch, 'picked-ceiling') as (authority, db, connection, sid):
+        seed_messages(db, sid, {'role': 'user', 'content': 'question one'})
+        call = [{'id': 'c1', 'type': 'function', 'function': {'name': 'read_file', 'arguments': '{}'}}]
+        boundary, = seed_messages(db, sid, {'role': 'assistant', 'content': 'reading', 'tool_calls': call})
+        _start_turn(authority, sid, 'turn')
+        # Everything below is the running turn's: the tool result that answers the pre-turn call, its
+        # prompt, and its own unanswered tool_calls row.
+        seed_messages(db, sid, {'role': 'tool', 'content': 'partial tool result', 'tool_call_id': 'c1'})
+        seed_messages(db, sid, {'role': 'user', 'content': 'question while running'})
+        inflight = seed_messages(db, sid, {'role': 'assistant', 'content': 'running answer', 'tool_calls': call})[0]
+
+        receipt = (await _branch_now(connection, db, sid, 'pick', {'through_message_id': boundary}))['result']
+
+        assert [message['content'] for message in conversation(db, receipt['branched_session_id'])] == [
+            'question one', 'reading']
+        assert receipt['copied_messages'] == 2
+        refused = await _branch_now(connection, db, sid, 'inflight', {'through_message_id': inflight})
+        assert refused['error']['message'] == 'session_busy', refused
+
+
+@pytest.mark.asyncio
 async def test_bare_turn_lease_stops_before_the_running_turn_even_after_mid_turn_flushes(tmp_path, monkeypatch):
     """A turn that holds only a lease (no admission: the legacy TUI/CLI path) has no recorded mark, so
     the boundary is the last row that completed a turn — never a held, interim or tool scaffolding row."""

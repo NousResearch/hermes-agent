@@ -820,6 +820,72 @@ def test_session_branch_stored_of_a_running_parent_copies_only_completed_turns(m
     assert resp["result"].get("messages_omitted") is True
 
 
+def test_session_branch_stored_sees_a_turn_lease_held_on_the_compression_root(monkeypatch):
+    """HADESK-1042: a compression tip holds no lease of its own — the running turn's lease lives on
+    the conversation's compression ROOT, so a whole-session branch of the tip must still roll back."""
+
+    class _Scope:
+        def __init__(self, db):
+            self.db = db
+
+        def __enter__(self):
+            return self.db
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeDB(_HandleRepositories):
+        def read_resume_conversations(self, key):
+            assert key == "tip"
+            return ResumeConversations(model=(), display=_replay([
+                {"role": "user", "content": "first question", "timestamp": 1},
+                {"role": "assistant", "content": "first answer", "timestamp": 2},
+                {"role": "user", "content": "in-flight question", "timestamp": 3},
+                {"role": "assistant", "content": "held draft", "display_kind": "hidden", "timestamp": 4},
+                {"role": "assistant", "content": "interim draft", "finish_reason": "verification_required",
+                 "timestamp": 5},
+            ]))
+
+        def conversation_root(self, session_id):
+            assert session_id == "tip"
+            return "root"
+
+        def list_active_turn_lease_ids(self):
+            return ("root",)
+
+    class _FakeAgent:
+        model = "test-model"
+
+    seen: dict = {}
+    db = _FakeDB()
+    _fakes_are_handles(monkeypatch, _FakeDB)
+    monkeypatch.setattr(server, "_profile_db", lambda _params: _Scope(db))
+    monkeypatch.setattr(
+        server,
+        "_seed_branch_row",
+        lambda _record, _key, _parent, history, *_args: seen.update(history=list(history)),
+    )
+    monkeypatch.setattr(server, "_make_agent", lambda *_args, **_kwargs: _FakeAgent())
+    monkeypatch.setattr(server, "_session_info", lambda *_args: {"model": "test-model"})
+
+    resp = server.handle_request(
+        {
+            "id": "1",
+            "method": "session.branch_stored",
+            "params": {"cols": 96, "parent_session_id": "tip", "source": "desktop"},
+        }
+    )
+
+    try:
+        assert "result" in resp, resp
+        assert [message["content"] for message in seen["history"]] == ["first question", "first answer"]
+        assert resp["result"]["message_count"] == 2
+        assert resp["result"].get("messages_omitted") is True
+    finally:
+        with server._sessions_lock:
+            server._sessions.pop(resp.get("result", {}).get("session_id"), None)
+
+
 def test_session_create_branch_seed_failure_does_not_break_create(monkeypatch):
     """Best-effort persistence: a broken DB must not fail session.create."""
 

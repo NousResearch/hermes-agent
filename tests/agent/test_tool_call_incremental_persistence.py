@@ -9,7 +9,9 @@ results that were produced before it fired.  These tests pin the contract:
        restarts/kills the process never orphans the tool-call block).
     2. The SEQUENTIAL tool path flushes each tool result to the session DB
        immediately after appending it — BEFORE the next tool dispatches.
-    3. The CONCURRENT tool path flushes each tool result in append order.
+    3. The CONCURRENT tool path flushes each tool result in append order (a result
+       that finishes ahead of an earlier call is written ahead of it:
+       test_parallel_tool_incremental_persistence.py).
 
 These exercise the REAL production dispatch surfaces:
 
@@ -30,6 +32,7 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 import tempfile
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -66,8 +69,8 @@ def _make_tool_defs(*names: str) -> list:
     ]
 
 
-def _make_agent():
-    hermes_home = Path(tempfile.mkdtemp(prefix="hermes-test-home-"))
+def _make_agent(hermes_home: Path | None = None):
+    hermes_home = hermes_home or Path(tempfile.mkdtemp(prefix="hermes-test-home-"))
     (hermes_home / "logs").mkdir(parents=True, exist_ok=True)
     with (
         patch(
@@ -1063,9 +1066,14 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     assistant_message = SimpleNamespace(content="", tool_calls=tool_calls)
 
     invoked_ids: list = []
+    c1_flushed = threading.Event()
+    c2_saw_c1_durable: list = []  # read on the test thread: the executor turns a tool's exception into a result
 
     def _fake_invoke(function_name, function_args, effective_task_id, tool_call_id, **kwargs):
         invoked_ids.append(tool_call_id)
+        if tool_call_id == "c2":
+            # Finish c2 only after c1 is durable: an earlier call's result lands first.
+            c2_saw_c1_durable.append(c1_flushed.wait(10))
         return f"result-{tool_call_id}"
 
     # Each flush must observe exactly one more tool result than the previous
@@ -1076,6 +1084,8 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     def _record_flush(flush_messages, conversation_history=None):
         flushed_tool_ids.append(flush_messages[-1]["tool_call_id"])
         flush_lengths.append(len([m for m in flush_messages if m.get("role") == "tool"]))
+        if flush_messages[-1]["tool_call_id"] == "c1":
+            c1_flushed.set()
 
     agent._flush_messages_to_session_db = MagicMock(side_effect=_record_flush)
 
@@ -1092,8 +1102,10 @@ def test_execute_tool_calls_concurrent_flushes_each_tool_result_in_order():
     assert inv.call_count == 2, "concurrent path did not dispatch via _invoke_tool"
     assert sorted(invoked_ids) == ["c1", "c2"]
 
-    # Results appended in deterministic order.
+    assert c2_saw_c1_durable == [True]
+    # Results appended in deterministic order, each the tool's own result.
     assert [m["tool_call_id"] for m in messages] == ["c1", "c2"]
+    assert [f"result-{m['tool_call_id']}" in str(m["content"]) for m in messages] == [True, True]
 
     # Each tool result was flushed exactly once, in append order, with the
     # running tool count growing by one each time (1 then 2).  Removing either

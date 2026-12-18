@@ -121,6 +121,25 @@ it('persists identified direct submissions independently of the automatic local 
   expect(getQueuedPrompts('chat')).toEqual([])
 })
 
+// A send admitted as `queued` can run and settle between two pending snapshots: no snapshot ever
+// lists it, so its card never learns `serverStatus`. A later snapshot that proves it left the FIFO
+// must still retire that card, or a message the agent already answered stays "Queued" forever
+// (Webapp 9120, canonical wire).
+it('retires a local card the owner admitted and settled between two snapshots', () => {
+  enqueueQueuedPrompt('settled', { id: 'sent-id', text: 'answered already', attachments: [] })
+
+  reconcilePendingSubmissions('settled', [], { epoch: 'e', sequence: 1 })
+  // The ACK lands after that frame was published: it cannot say whether the card is still queued.
+  trackPendingSubmission('settled', { id: 'sent-id', text: 'answered already', status: 'queued' })
+  reconcilePendingSubmissions('settled', [], { epoch: 'e', sequence: 1 })
+  expect(getQueuedPrompts('settled').map(entry => entry.id)).toEqual(['sent-id'])
+
+  // The next frame proves the admission left the FIFO: the card goes with it.
+  reconcilePendingSubmissions('settled', [], { epoch: 'e', sequence: 2 })
+  expect(getQueuedPrompts('settled')).toEqual([])
+  expect(readPendingSubmissions('settled')['sent-id']?.status).toBe('retired')
+})
+
 it('never lets a stale queue snapshot repaint an admission already seen started or retired', () => {
   const queued = [{ admission_id: 'a', status: 'queued', user: 'later' }]
   reconcilePendingSubmissions('mono', queued)

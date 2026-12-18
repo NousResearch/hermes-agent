@@ -619,13 +619,16 @@ def _render_publish_preview(canon, preview) -> None:
             print(f"    {status:<8} {path}")
     else:
         print("  No content changes since the last publication.")
-    if preview.skills:
-        print("  Skill text included:")
-        for path in preview.skills:
-            print(f"    {path}")
-    for name, when in preview.jobs:
-        print(f"  Scheduled task '{name}' ({when}) is included; recipients get it paused.")
-    print("  Keys, .env, memories and sessions are never published.")
+    if preview.text_diff:
+        print("  Persona and skill text changes:")
+        for line in preview.text_diff.splitlines():
+            if not line.startswith(("diff --git", "index ")):
+                print(f"    {line}")
+    for name, when, prompt, kind in preview.jobs:
+        print(f"  Task '{name}' ({kind}) runs {when}, arrives PAUSED for recipients: {prompt}")
+    for name in preview.removed_jobs:
+        print(f"  Task '{name}' is no longer published (installed copies keep theirs).")
+    print("  Never published: config.yaml, mcp.json, .env, memories, sessions and task delivery targets.")
     print(_INDEPENDENT_COPIES)
 
 

@@ -170,7 +170,11 @@ def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
     entries = _pc()._discover_all_plugins()
     target = _pc()._user_installed_plugin_dir(name)
     # A broken install can leave its bundled namesake in the display inventory.
-    exact_broken = plugins_dir / name in entries.errors and target == plugins_dir.resolve() / name
+    leaf = plugins_dir / name
+    # For a validated alias the removal tail unlinks the leaf, not its target.
+    exact_broken = leaf in entries.errors and target is not None and (
+        leaf.is_symlink() or target == plugins_dir.resolve() / name
+    )
     if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
         return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     if target is None:

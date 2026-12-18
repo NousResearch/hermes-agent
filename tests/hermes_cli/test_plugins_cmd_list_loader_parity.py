@@ -700,17 +700,41 @@ def test_manifest_warning_once_per_view(plugin_home, caplog, view):
     assert sum("provides_locales must" in message for message in caplog.messages) == 1
 
 
-@pytest.mark.parametrize("linked", [None, "home", "plugins"])
-def test_dashboard_removes_exact_broken_install_behind_bundle(plugin_home, tmp_path, monkeypatch, linked):
-    home, _, _ = plugin_home
-    if linked:
-        home = tmp_path / "home"
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        link = home if linked == "home" else home / "plugins"
-        link.parent.mkdir(exist_ok=True)
-        storage = tmp_path / "storage"
-        storage.mkdir()
-        link.symlink_to(storage, target_is_directory=True)
+@pytest.fixture(params=["plain", "home", "plugins", "both"])
+def dashboard_home(plugin_home, tmp_path, monkeypatch, request):
+    home = tmp_path / "home"
+    for path in (home, home / "plugins"):
+        if request.param in (path.name, "both"):
+            storage = tmp_path / f"{path.name}-data"
+            storage.mkdir()
+            path.symlink_to(storage, target_is_directory=True)
+        else:
+            path.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home
+
+
+def test_dashboard_unlinks_broken_alias_behind_bundle(dashboard_home, tmp_path):
+    from tui_gateway import server
+
+    root = dashboard_home / "plugins"
+    bundle = _write_plugin(tmp_path / "bundled", "demo", "name: demo\n")
+    target = _write_plugin(root, "different", "name: [\n")
+    alias = root / "demo"
+    alias.symlink_to(target, target_is_directory=True)
+    pins: dict[str, dict[str, object]] = {"different": {"pinned": True, "revision": "a" * 40}}
+    plugins_cmd._write_install_metadata(pins)
+    request = {"id": "1", "method": "plugins.manage", "params": {"action": "remove", "name": "demo"}}
+
+    assert "result" in server.handle_request(request)
+    assert not alias.is_symlink()
+    assert "error" in server.handle_request(request)
+    assert bundle.is_dir() and (target / "plugin.yaml").is_file()
+    assert plugins_cmd._read_install_metadata() == pins
+
+
+def test_dashboard_removes_exact_broken_install_behind_bundle(dashboard_home, tmp_path):
+    home = dashboard_home
     bundle = _write_plugin(tmp_path / "bundled", "demo", "name: demo\n")
     target = _write_plugin(home / "plugins", "demo", "name: [\n")
     sibling = _write_plugin(home / "plugins", "other/demo", "name: sibling\n")

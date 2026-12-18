@@ -387,66 +387,64 @@ def _bounded_timeout(default: float) -> float:
     return min(default, left)
 
 
-def _named(root: Path, names: tuple[str, ...], deadline: float | None, listed: list[str]) -> Iterator[Path]:
-    """The paths *names* spells under *root* (``""`` is *root*; ``"dir/*"`` is every entry directly
-    in ``dir``, listed one at a time against *deadline*, and appended to *listed* once done)."""
-    for name in names:
-        if not name.endswith("/*"):
-            yield root / name if name else root
-            continue
-        listed.append(name)  # a missing or unlistable dir has nothing left to grant
-        directory = root / name[:-2]
-        if is_reparse_point(directory) or not directory.is_dir():
-            continue
-        try:
-            listing = os.scandir(directory)
-        except OSError:
-            continue
-        listed.pop()
-        with listing:
-            for entry in listing:
-                if _past(deadline):
-                    raise AclGrantDeferred(0, [], [])
-                yield Path(entry.path)
-        listed.append(name)
+#: The reason a named startup path left ungranted carries in a finished walk's ``failed``.
+NAMED_PATH_NOT_GRANTED = "a path Hermes needs to start did not get its grant"
 
 
 def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: float | None,
                  ) -> tuple[list[Path], set[Path]]:
-    """Grant the named paths first; ``(left, done)``: those that exist and did not get their grant
-    (failed, or not reached by *deadline*), and those that did (the bulk walk skips them). A link
-    is refused, as in the bulk walk; a missing path is nothing to grant."""
+    """Grant the named paths first; ``(left, done)``. *names* are paths under *root*: ``""`` is
+    *root*, ``"dir/*"`` every entry directly in ``dir``, ``"dir/*/leaf"`` ``leaf`` in each of them.
+    Only a missing path is nothing to grant: one under or through a link, a hard link, a refused or
+    failed grant, a dir that cannot be listed, and whatever the deadline cut off are *left* (the
+    step stays owed for them); *done* got their grant (the bulk walk skips both)."""
     left: list[Path] = []
     done: set[Path] = set()
-    pending = [root / n if n else root for n in names if not n.endswith("/*")]
-    listed: list[str] = []
-    try:
-        for path in _named(root, names, deadline, listed):
-            # A name below a linked dir would grant whatever the link reaches: refused, as the walk does.
-            if not os.path.lexists(path) or any(is_reparse_point(parent) for parent in path.parents
-                                                if parent != root and root in parent.parents):
-                if path in pending:
-                    pending.remove(path)
+
+    def grant(path: Path) -> None:
+        if not os.path.lexists(path):
+            return
+        if _past(deadline):
+            raise AclGrantDeferred(0, [], [])
+        if any(is_reparse_point(parent) for parent in path.parents if root in parent.parents):
+            left.append(path)  # never granted through a linked parent
+            return
+        try:
+            _grant(path, path.is_dir(), os.path.join(real_root, *path.relative_to(root).parts))
+        except AclGrantDeferred:
+            raise
+        except Exception:  # health: allow BLE001 -- refused (link, hard link) or failed: owed either way
+            left.append(path)
+        else:
+            done.add(path)
+
+    for index, name in enumerate(names):
+        head, star, leaf = name.partition("/*")
+        try:
+            if not star:
+                grant(root / head if head else root)
                 continue
-            if _past(deadline):
-                raise AclGrantDeferred(0, [], [])
+            directory = root / head
+            if not os.path.lexists(directory):
+                continue
+            if is_reparse_point(directory) or not directory.is_dir():
+                left.append(directory)
+                continue
             try:
-                _grant(path, path.is_dir(), os.path.join(real_root, *path.relative_to(root).parts))
-            except ReparsePointRefused:
-                pass
-            except AclGrantDeferred:
-                raise
-            except Exception:  # health: allow BLE001 -- pywintypes.error is not an OSError; reported as left
-                left.append(path)
-            else:
-                done.add(path)
-            if path in pending:
-                pending.remove(path)
-    except AclGrantDeferred:
-        left += [p for p in pending if os.path.lexists(p)]
-        left += [root / n[:-2] for n in names
-                 if n.endswith("/*") and n not in listed and (root / n[:-2]).is_dir()]
-    return left, done
+                listing = os.scandir(directory)
+            except OSError:
+                left.append(directory)  # its entries cannot be named, so cannot be certified
+                continue
+            with listing:
+                for entry in listing:
+                    if _past(deadline):
+                        raise AclGrantDeferred(0, [], [])
+                    grant(Path(entry.path, leaf.lstrip("/")) if leaf else Path(entry.path))
+        except AclGrantDeferred:
+            rest = [root / n.partition("/*")[0] if n.partition("/*")[0] else root for n in names[index:]]
+            left += [p for p in rest if os.path.lexists(p)]
+            break
+    return list(dict.fromkeys(left)), done
 
 
 def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
@@ -470,10 +468,10 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     *progress*, when given, is called as ``(granted, skipped, failed)`` every
     ``_TREE_GRANT_PROGRESS_EVERY`` grants so a long repair can say it is moving.
 
-    *first* names paths under *root* (``""`` is *root*, ``"dir/*"`` the entries directly in ``dir``)
-    granted before the bulk walk: the walk's order is the file system's, so without it a deadline
-    could expire in a cache while ``sessions`` or ``gateway-locks`` stayed unusable. A deferral
-    carries the named paths left ungranted as ``essentials``.
+    *first* names paths under *root* (:func:`_grant_named`) granted before the bulk walk: the walk's
+    order is the file system's, so without it a deadline could expire in a cache while ``sessions``
+    or ``gateway-locks`` stayed unusable. The named paths left ungranted are carried out of both
+    exits: a deferral's ``essentials``, a finished walk's ``failed`` (:data:`NAMED_PATH_NOT_GRANTED`).
 
     Returns ``(granted, skipped, failed)``: *skipped* are the reparse points (and hard-linked files)
     that were neither granted nor entered, *failed* the ``(path, reason)`` grants that raised. A
@@ -493,7 +491,8 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     try:
         if first:
             essentials, done = _grant_named(root, real_root, first, deadline)
-            walk = (entry for entry in walk if entry[0] not in done)
+            tried = done | set(essentials)
+            walk = (entry for entry in walk if entry[0] not in tried)
         try:
             granted, skipped, failed = _grant_entries_streaming(
                 root, real_root, walk, skipped, deadline=deadline, progress=progress)
@@ -513,6 +512,7 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     finally:
         _walk_deadline.reset(token)
     granted += len(done)
+    failed = [*failed, *((path, NAMED_PATH_NOT_GRANTED) for path in essentials)]
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
                     "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,

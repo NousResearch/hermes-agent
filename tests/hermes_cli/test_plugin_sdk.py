@@ -232,6 +232,8 @@ def test_services_follow_the_profile_even_when_session_ids_match(
     monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
 
     def complete(**request):
+        assert request["task"] == "label_vision"
+        assert request["temperature"] == 0.25 and request["timeout"] == 30
         assert request["max_tokens"] == 11
         text = request["messages"][0]["content"].upper()
         return SimpleNamespace(
@@ -255,6 +257,7 @@ import os
 from hermes_sdk import Plugin, ToolCall
 
 plugin = Plugin()
+plugin.auxiliary_task('label_vision', display_name='Read labels', description='Inspect a label', inherit_from='vision')
 
 @plugin.tool
 def print_label(ctx: ToolCall, text: str) -> dict:
@@ -272,9 +275,12 @@ def print_label(ctx: ToolCall, text: str) -> dict:
         raise AssertionError('undeclared secret read must raise ValueError')
     clean = services.redaction.redact('https://example.invalid/?token=example-marker')
     assert 'example.invalid' in clean and 'example-marker' not in clean
-    reply = services.llm.complete([{'role': 'user', 'content': text}], max_tokens=11)
+    reply = services.llm.complete(
+        [{'role': 'user', 'content': text}], task='label_vision', purpose='read_label',
+        max_tokens=11, temperature=0.25, timeout=30,
+    )
     return dict(owner=owner, previous=previous, style=services.secrets.get('LABEL_STYLE'),
-                session=ctx.session.session_id, cwd=ctx.session.cwd, surface=ctx.session.surface,
+                session=ctx.session.session_id, task=ctx.task_id, cwd=ctx.session.cwd, surface=ctx.session.surface,
                 path=str(services.data_dir), reply=reply, pid=os.getpid())
 """)
 
@@ -297,13 +303,17 @@ def print_label(ctx: ToolCall, text: str) -> dict:
             root = profiles[owner]
             workspace = root / "workspace"
             with scope(owner):
+                task = None if text == "one" else f"job-{text}"
                 tokens = set_session_vars(
                     platform="tui", session_id="same", cwd=str(workspace)
                 )
                 try:
                     value = json.loads(
                         handle_function_call(
-                            "print_label", {"text": text}, session_id="same"
+                            "print_label",
+                            {"text": text},
+                            session_id="same",
+                            task_id=task,
                         )
                     )
                 finally:
@@ -318,6 +328,7 @@ def print_label(ctx: ToolCall, text: str) -> dict:
                 previous=previous,
                 style=owner + "-style",
                 session="same",
+                task=task,
                 cwd=str(workspace),
                 surface="tui",
                 reply=text.upper(),

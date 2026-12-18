@@ -430,6 +430,36 @@ class HubLockFile(_JsonStateFile):
 
         self._update(forget, ensure_ascii=False)
 
+    def record_scan(self, name: str, scan_verdict: str,
+                    scan_provenance: Optional[dict[str, Any]] = None) -> bool:
+        """Refresh one installed skill's scan result, leaving install provenance untouched.
+
+        ``hermes skills audit`` re-scans what is already on disk. Without this writer the lock's
+        ``scan_verdict`` stayed frozen at install time, so a skill installed before the guard
+        existed kept ``backfilled`` forever (#156226). Returns False when the skill is absent or
+        the stored result already matches, so a repeat audit does not rewrite the lock.
+
+        ``fresh`` is a per-run cache hit/miss flag, not part of the attestation. Keeping it made
+        every second audit look like a change (True on a scan, False on a cache hit).
+        """
+        provenance = {k: v for k, v in (scan_provenance or {}).items() if k != "fresh"}
+        scanned_at = provenance.get("scanned_at") or datetime.now(UTC).isoformat()
+
+        def record(data: dict) -> bool:
+            entry = data.get("installed", {}).get(name)
+            if not isinstance(entry, dict):
+                return False
+            if (entry.get("scan_verdict") == scan_verdict
+                    and entry.get("scanned_at") == scanned_at
+                    and entry.get("scan_provenance") == provenance):
+                return False
+            entry["scan_verdict"] = scan_verdict
+            entry["scan_provenance"] = provenance
+            entry["scanned_at"] = scanned_at
+            return True
+
+        return self._update(record, ensure_ascii=False)
+
     def get_installed(self, name: str) -> Optional[dict]:
         return self.load()["installed"].get(name)
 

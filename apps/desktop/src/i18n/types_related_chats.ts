@@ -13,4 +13,27 @@ export interface RelatedChatsCopy {
   open: (chatTitle: string) => string
   /** The goals.related read failed. */
   loadFailed: string
+  /** Briefings (reports linked to the goal) and resuming the last one read. */
+  briefings: GoalBriefingsCopy
+}
+
+export interface GoalBriefingsCopy {
+  /** Section header: the goal's title and how many reports it links. */
+  label: (goalTitle: string, count: number) => string
+  /** Reopen the report last read for this goal (the next readable one if it is gone). */
+  resume: (reportLabel: string) => string
+  /** No report read yet: open the next one in order. */
+  openNext: string
+  open: (reportLabel: string) => string
+  read: string
+  unread: string
+  unavailable: string
+  openFailed: string
+  /** The briefing was shown but recording it as read failed; it stays unread. */
+  confirmFailed: string
+  /** An open failed; the reason, and that nothing was marked as read. */
+  notMarked: (reason: string) => string
+  /** The requested report was missing, so the next readable one opened. */
+  fellThrough: (goalTitle: string) => string
+  viewerHint: (goalTitle: string) => string
 }

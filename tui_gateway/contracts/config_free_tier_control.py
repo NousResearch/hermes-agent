@@ -866,6 +866,71 @@ method("goals.related", params=GoalsRelatedParams, result=GoalsRelatedResult,
        doc="Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each.")
 
 
+class BriefingRow(Result):
+    """``hermes_cli/goals/briefings.py::Briefing`` — a linked report; ``available`` is a file check now,
+    never remembered content."""
+
+    ref: str
+    label: str
+    available: bool
+    opened_at: float | None = None
+    linked_at: float
+
+
+class GoalBriefingsRow(Result):
+    id: str
+    title: str
+    status: str
+    resume: str | None = None
+    briefings: list[BriefingRow]
+
+
+class GoalsBriefingsResult(Result):
+    goals: list[GoalBriefingsRow]
+
+
+method("goals.briefings", params=GoalsRelatedParams, result=GoalsBriefingsResult,
+       doc="Linked reports (briefings) of each tracked goal linking one stored chat; empty without the goal dossier.")
+
+
+class GoalsBriefOpenParams(ProfileParams):
+    session_id: str
+    goal_id: str
+    preferred: str | None = None
+
+
+class GoalsBriefOpenResult(Result):
+    """Nothing is marked yet: redeem ``receipt`` with goals.brief.confirm once the text is shown.
+    ``fell_through``: ``preferred`` was missing, so the next readable report was read."""
+
+    goal_id: str
+    ref: str
+    label: str
+    receipt: str
+    fell_through: bool
+    text: str
+
+
+method("goals.brief.open", params=GoalsBriefOpenParams, result=GoalsBriefOpenResult,
+       doc="Read one briefing of a goal linking this chat (preferred, else next readable) without marking it.")
+
+
+class GoalsBriefConfirmParams(ProfileParams):
+    session_id: str
+    goal_id: str
+    receipt: str
+
+
+class GoalsBriefConfirmResult(Result):
+    goal_id: str
+    ref: str
+    opened_at: float
+
+
+method("goals.brief.confirm", params=GoalsBriefConfirmParams, result=GoalsBriefConfirmResult,
+       doc="Mark the briefing a goals.brief.open receipt read, once the viewer has shown it (one use, same chat and goal).")
+
+
 class SessionControlAction(WireEnum):
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"

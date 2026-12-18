@@ -296,6 +296,72 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5031, f"goals.related failed: {exc}")
 
 
+@method("goals.briefings")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Linked reports per tracked goal of one stored chat; empty when the goal dossier is absent."""
+    from hermes_cli.goals.briefings import goal_briefings
+    from hermes_cli.goals.related import current_profile_sessions
+
+    stored_id = str(params.get("session_id") or "").strip()
+    if not stored_id:
+        return _err(rid, 4001, "session_id is required")
+    try:
+        with current_profile_sessions() as sessions:
+            goals = goal_briefings(stored_id, sessions)
+        return _ok(rid, {"goals": [goal.to_dict() for goal in goals]})
+    except Exception as exc:
+        logger.debug("goals.briefings failed: %s", exc, exc_info=True)
+        return _err(rid, 5031, f"goals.briefings failed: {exc}")
+
+
+@method("goals.brief.open")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Read one briefing of a goal linking this chat; nothing is marked until goals.brief.confirm."""
+    from hermes_cli.goals.briefings import NotLinked, open_for_chat
+    from hermes_cli.goals.portfolio import PortfolioError
+    from hermes_cli.goals.related import current_profile_sessions
+
+    stored_id = str(params.get("session_id") or "").strip()
+    goal_id = str(params.get("goal_id") or "").strip()
+    if not stored_id or not goal_id:
+        return _err(rid, 4001, "session_id and goal_id are required")
+    try:
+        with current_profile_sessions() as sessions:
+            return _ok(rid, open_for_chat(stored_id, goal_id, params.get("preferred") or None, sessions))
+    except NotLinked as exc:
+        return _err(rid, 4041, str(exc))
+    except PortfolioError as exc:
+        # BriefingError included. Nothing is marked on open; clients say so in their own language.
+        return _err(rid, 4091, str(exc).replace(" Nothing was marked as read.", ""))
+    except Exception as exc:
+        logger.debug("goals.brief.open failed: %s", exc, exc_info=True)
+        return _err(rid, 5031, f"goals.brief.open failed: {exc}")
+
+
+@method("goals.brief.confirm")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """The viewer showed a briefing: mark the report its goals.brief.open receipt read, once."""
+    from hermes_cli.goals.briefings import NotLinked, confirm_for_chat
+    from hermes_cli.goals.related import current_profile_sessions
+
+    stored_id = str(params.get("session_id") or "").strip()
+    goal_id = str(params.get("goal_id") or "").strip()
+    receipt = str(params.get("receipt") or "").strip()
+    if not stored_id or not goal_id or not receipt:
+        return _err(rid, 4001, "session_id, goal_id and receipt are required")
+    try:
+        with current_profile_sessions() as sessions:
+            return _ok(rid, confirm_for_chat(stored_id, goal_id, receipt, sessions))
+    except NotLinked as exc:
+        return _err(rid, 4041, str(exc))
+    except Exception as exc:
+        logger.debug("goals.brief.confirm failed: %s", exc, exc_info=True)
+        return _err(rid, 5031, f"goals.brief.confirm failed: {exc}")
+
+
 @method("session.control")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

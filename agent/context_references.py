@@ -249,7 +249,7 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
         return refs
     for match in REFERENCE_PATTERN.finditer(message):
         kind = match.group("simple") or match.group("kind")
-        value = _strip_trailing_punctuation(match.group("value") or "")
+        value = _strip_closing_wrapper(message, match.start(), _strip_trailing_punctuation(match.group("value") or ""))
         if match.group("simple"):
             target, line_start, line_end = "", None, None
         elif kind == "file":
@@ -265,7 +265,8 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
             continue
         if any(r.kind == kind and r.start == match.start() for r in refs):
             continue
-        target = _strip_reference_wrappers(_strip_trailing_punctuation(match.group("value") or ""))
+        value = _strip_closing_wrapper(message, match.start(), _strip_trailing_punctuation(match.group("value") or ""))
+        target = _strip_reference_wrappers(value)
         refs.append(ContextReference(match.group(0), kind, target, match.start(), match.end()))
     return refs
 
@@ -714,6 +715,17 @@ def _strip_trailing_punctuation(value: str) -> str:
     while stripped.endswith((")", "]", "}")) and stripped.count(stripped[-1]) > stripped.count(_OPENERS[stripped[-1]]):
         stripped = stripped[:-1]
     return stripped
+
+
+def _strip_closing_wrapper(message: str, start: int, value: str) -> str:
+    """Drop the closing quote/backtick of a reference the user wrapped.
+
+    In "`@file:a.py`" the value scan runs on to the closing backtick, so the backend would look
+    for a file named "a.py`" and report it missing.
+    """
+    if start and value and value[-1] in "`\"'" and message[start - 1] == value[-1] and value.count(value[-1]) == 1:
+        return value[:-1]
+    return value
 
 
 def _strip_reference_wrappers(value: str) -> str:

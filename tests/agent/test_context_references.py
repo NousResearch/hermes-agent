@@ -818,3 +818,40 @@ async def test_refused_url_reference_explains_the_refusal(tmp_path: Path, monkey
     assert "private or internal network address" in result.warnings[0]
     assert "API key or token" in result.warnings[1]
     assert "no content extracted" not in result.message
+
+
+@pytest.mark.parametrize(
+    "message,kind,target,line_start,line_end",
+    [
+        ("look at `@file:a.py` please", "file", "a.py", None, None),
+        ("look at `@file:a.py`, then stop", "file", "a.py", None, None),
+        ("look at `@file:a.py:2-3` please", "file", "a.py", 2, 3),
+        ("look at '@file:a.py' please", "file", "a.py", None, None),
+        ('look at "@file:a.py" please', "file", "a.py", None, None),
+        ("fetch `@url:https://example.com/x` now", "url", "https://example.com/x", None, None),
+        ("see `@folder:src` too", "folder", "src", None, None),
+        # unwrapped and half-wrapped references keep their value
+        ("look at @file:a.py please", "file", "a.py", None, None),
+        ("look at @file:a.py` please", "file", "a.py`", None, None),
+        ("look at `@file:a.py please", "file", "a.py", None, None),
+        # a quoted value still unwraps through the existing path
+        ('look at `@file:"a b.py"`', "file", "a b.py", None, None),
+    ],
+)
+def test_wrapped_reference_drops_the_closing_wrapper(message, kind, target, line_start, line_end):
+    from agent.context_references import parse_context_references
+
+    (ref,) = parse_context_references(message)
+
+    assert (ref.kind, ref.target, ref.line_start, ref.line_end) == (kind, target, line_start, line_end)
+
+
+def test_backtick_wrapped_file_reference_attaches_the_file(tmp_path: Path):
+    from agent.context_references import preprocess_context_references
+
+    (tmp_path / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    result = preprocess_context_references("look at `@file:a.py` please", cwd=tmp_path, context_length=100_000)
+
+    assert "VALUE = 1" in result.message
+    assert not result.warnings

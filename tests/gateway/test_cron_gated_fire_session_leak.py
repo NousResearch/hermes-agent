@@ -416,6 +416,39 @@ def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(
             assert asked() == requests, 'a stale overlapping run alerted again'
             monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
             assert await _tick_counts(owner, authority, db, monitor, 'overlap') and asked() == requests
+            # Reverse order: the expired fire A reaches its commit before the valid replacement B. A
+            # no longer owns the claim, so it neither publishes nor alerts; B alerts once.
+            import threading
+            from datetime import timedelta
+            from cron.scheduler_provider import InProcessCronScheduler
+            provider, entered, release = InProcessCronScheduler(), threading.Event(), threading.Event()
+
+            def gate_then_pause(*args, **kwargs):
+                outcome = real(*args, **kwargs)
+                if not entered.is_set():
+                    entered.set()
+                    release.wait(30)
+                return outcome
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', gate_then_pause)
+            (owner.home / 'monitor-value').write_text('reverse')
+            requests = asked()
+            first = asyncio.create_task(asyncio.to_thread(provider.fire_claimed, provider.claim_fire(monitor['id'], manual=True)))
+            try:
+                assert await asyncio.to_thread(entered.wait, 15)
+                claim = cron_jobs.get_job(monitor['id'])['fire_claim']
+                claim['at'] = (cron_jobs._hermes_now() - timedelta(hours=1)).isoformat()
+                cron_jobs.update_job(monitor['id'], {'fire_claim': claim})
+                replacement = provider.claim_fire(monitor['id'], manual=True)
+                assert replacement
+            finally:
+                release.set()
+            await first
+            await _settled(authority)
+            assert asked() == requests, 'the expired fire alerted'
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
+            await asyncio.to_thread(provider.fire_claimed, replacement)
+            await _settled(authority)
+            assert changed_runs(requests), 'the valid replacement lost the alert'
         finally:
             _stop(authority, db)
 
@@ -468,6 +501,33 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
             result = await asyncio.to_thread(scheduler.run_job, jobs['wake'], execution_id=refused['id'])
             assert tuple(result) == (False, 'refused', '', 'draining') and len(owner.server.requests) == requests
             journal.unlink()  # the retained file was this case's setup, not a fire's
+            # The snapshot write never holds the jobs lock: a due scan finishes while it is paused.
+            import threading
+            from pathlib import Path
+            from cron import jobs as cron_jobs, monitor as cron_monitor
+            snapshot = cron_monitor._snapshot_path(jobs['monitor']['id']).name
+            entered, release, real_write = threading.Event(), threading.Event(), Path.write_text
+
+            def paused_write(self, *args, **kwargs):
+                if self.name.startswith(snapshot) and not entered.is_set():
+                    entered.set()
+                    release.wait(30)
+                return real_write(self, *args, **kwargs)
+            monkeypatch.setattr(Path, 'write_text', paused_write)
+            (owner.home / 'monitor-value').write_text('locked')
+            _make_due(jobs['monitor']['id'])
+            ticking = asyncio.create_task(asyncio.to_thread(scheduler.tick, verbose=False))
+            try:
+                assert await asyncio.to_thread(entered.wait, 30)
+                scan = threading.Thread(target=cron_jobs.get_due_jobs, daemon=True)
+                scan.start()
+                await asyncio.to_thread(scan.join, 5)
+                assert not scan.is_alive(), 'get_due_jobs waited on the snapshot write'
+            finally:
+                release.set()
+                monkeypatch.setattr(Path, 'write_text', real_write)
+            await ticking
+            await _settled(authority)
             # Over a connection: an owner that does not affirm it reads forwarded output (an older
             # owner, or a remote one that cannot see this firer's journal) gets an ungated submission
             # (it gates and ends the row itself); one that affirms gets none.
@@ -516,7 +576,8 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
                                                 'prerun_script': [True, 'old'], 'gate_inputs': _gate_inputs(job)}}))
     owner_run = (None, 'sid', job['id'], 'edited')
     assert owner_prepared(owner_run, job, None) == {'monitor_context': 'CHANGE', 'monitor_state': state,
-                                                    'prerun_script': [True, 'old'], 'monitor_ok': True}
+                                                    'claim_by': None, 'prerun_script': [True, 'old'],
+                                                    'monitor_ok': True}
     edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
     assert edited['monitor_ok'] and edited['prerun_script'] is None
     assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False

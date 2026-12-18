@@ -242,8 +242,8 @@ def _read_windows_policy() -> Optional[dict]:
 
 _NATIVE_POLICY_READERS = {"darwin": _read_macos_policy, "win32": _read_windows_policy}
 _NATIVE_POLICY_LABELS = {
-    "darwin": lambda: f"macOS configuration profile ({MACOS_POLICY_DOMAIN})",
-    "win32": lambda: f"Windows machine policy (HKLM\\{WINDOWS_POLICY_KEY}\\{WINDOWS_POLICY_VALUE})",
+    "darwin": lambda: f"macOS configuration profile {MACOS_POLICY_DOMAIN}",
+    "win32": lambda: f"Windows machine policy HKLM\\{WINDOWS_POLICY_KEY}\\{WINDOWS_POLICY_VALUE}",
 }
 
 

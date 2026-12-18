@@ -128,7 +128,7 @@ pins those two keys for every user on the machine.
 - Remote config mode ignores native policy, as it does the managed directory.
 
 `hermes doctor`, `hermes config show` and refusal messages name the policy
-source, e.g. `macOS configuration profile (com.nousresearch.hermes)`.
+source, e.g. `macOS configuration profile com.nousresearch.hermes`.
 
 ## Precedence
 

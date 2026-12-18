@@ -115,7 +115,7 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     if env_type == "local":
         return process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
-            restore_login_path=True, **common)
+            restore_login_path=True, allow_cwd_fallback=allow_cwd_fallback, **common)
     session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
     if call is not None and call.active:
         call.background_id = session.id

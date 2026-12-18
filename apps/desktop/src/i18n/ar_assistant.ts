@@ -338,6 +338,11 @@ export const arAssistant = {
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
       allowSession: 'السماح لهذه الجلسة',
+      allowProjectMenu: 'السماح في هذا المشروع…',
+      projectTitle: 'السماح في هذا المشروع؟',
+      projectDescription:
+        'تعمل الأوامر المشابهة دون سؤال عندما تبدأ داخل مجلد هذا المشروع. أي مجلد آخر، بما في ذلك مستودع منفصل متداخل فيه، يظل يسأل.',
+      allowProject: 'السماح في هذا المشروع',
       alwaysAllowMenu: 'السماح دائما',
       jumpToApproval: 'الموافقة مطلوبة',
       reject: 'رفض',

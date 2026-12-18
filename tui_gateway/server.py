@@ -648,6 +648,8 @@ def _approval_request_payload(data: dict | None) -> dict:
         choices = ["once"]
         if not payload.get("smart_denied") and payload.get("allow_session") is not False:
             choices.append("session")
+            if payload.get("allow_project") is True:
+                choices.append("project")
             if payload.get("allow_permanent") is not False:
                 choices.append("always")
         payload["choices"] = choices + ["deny"]

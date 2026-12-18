@@ -433,6 +433,8 @@ def approvals_command(args) -> int:
     if sub == "test":
         from hermes_cli.approvals_test import approvals_test_command
         return approvals_test_command(args)
+    if sub == "project":
+        return project_grants_command(args)
     print(
         "usage: hermes approvals <subcommand>\n"
         "\n"
@@ -441,7 +443,36 @@ def approvals_command(args) -> int:
         "             command_allowlist (dry by default; --apply N,M to merge)\n"
         "  test       Dry-run the approval verdict for a command without\n"
         "             executing it (exit 0 allow / 2 ask / 3 deny)\n"
+        "  project    List or revoke 'this project' approvals\n"
+        "             (approvals.project_scope)\n"
         "\n"
         "Run `hermes approvals <subcommand> -h` for details."
     )
     return 1
+
+
+def project_grants_command(args) -> int:
+    """``hermes approvals project [--revoke] [--root DIR] [--pattern KEY]``: list this profile's
+    project-scoped approvals, or revoke the ones matching the filters (all when none is given)."""
+    from approval.project_grants import list_project_grants, revoke_project_grants
+
+    if getattr(args, "revoke", False):
+        removed = revoke_project_grants(root=args.root, pattern_key=args.pattern)
+        print(f"Revoked {removed} project approval(s).")
+        return 0
+    grants = list_project_grants()
+    if args.root:
+        import os
+        root = os.path.realpath(os.path.expanduser(args.root))
+        grants = [g for g in grants if g.get("root") == root]
+    if args.pattern:
+        grants = [g for g in grants if g.get("pattern_key") == args.pattern]
+    if getattr(args, "json", False):
+        print(json.dumps(grants, indent=2))
+        return 0
+    if not grants:
+        print("No project approvals saved for this profile.")
+        return 0
+    for g in grants:
+        print(f"{g.get('root')}  {g.get('pattern_key')}  (via {g.get('source', '?')})")
+    return 0

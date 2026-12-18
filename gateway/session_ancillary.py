@@ -280,9 +280,14 @@ async def approvals(connection, ref, params, *, ack=False):
         from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
-    return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
-                           'description': prompt['description'], 'choices': list(prompt['choices']),
-                           'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
+    from gateway.session_pending_controls import project_scope_viewer, shared_view
+    full = project_scope_viewer(authority, connection.actor)
+    views = [prompt if full else shared_view(prompt) for _, prompt in pending]
+    return {'approvals': [{'request_id': view['prompt_id'], 'command': view['command'],
+                           'description': view['description'], 'choices': list(view['choices']),
+                           'allow_permanent': 'always' in view['choices'],
+                           **({'project_root': view['project_root']} if 'project_root' in view else {})}
+                          for view in views]}
 
 
 async def read(connection, ref, params, *, kind):

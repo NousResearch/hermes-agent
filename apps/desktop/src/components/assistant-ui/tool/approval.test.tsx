@@ -11,6 +11,7 @@ import {
   $approvalRequest,
   APPROVAL_RESPOND_REQUEST_TIMEOUT_MS,
   approvalKindFields,
+  approvalProjectFields,
   type ApprovalRequest,
   clearAllPrompts,
   sessionApprovalRequests,
@@ -40,7 +41,13 @@ beforeAll(() => {
 function setRequest(
   command = 'rm -rf /tmp/x',
   allowPermanent?: boolean,
-  extra: { choices?: string[]; requestId?: string; serverRequestId?: string; smartDenied?: boolean } = {}
+  extra: {
+    choices?: string[]
+    projectRoot?: string
+    requestId?: string
+    serverRequestId?: string
+    smartDenied?: boolean
+  } = {}
 ) {
   $activeSessionId.set('sess-1')
   setApprovalRequest({ allowPermanent, command, description: 'dangerous command', sessionId: 'sess-1', ...extra })
@@ -293,6 +300,57 @@ describe('PendingApprovalStack', () => {
     expect(screen.getByRole('button', { name: /Run/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Reject/ })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /More approval options/ })).toBeNull()
+  })
+
+  describe('the opt-in project choice', () => {
+    const ROOT = '/home/dev/work/a-very-long-folder-name/nested/projects/hermes-agent-checkout-with-a-long-name'
+
+    it('focuses the dialog, not a decision, while showing the whole project folder, then answers {choice: "project"}', async () => {
+      mockGateway()
+      const respond = liveApproval()
+      setRequest('rm -rf build', true, {
+        choices: ['once', 'session', 'project', 'always', 'deny'],
+        requestId: 'apr-1',
+        serverRequestId: 'srq-approval',
+        ...approvalProjectFields({ choices: ['once', 'session', 'project', 'always', 'deny'], project_root: ROOT })
+      })
+      render(<PendingApprovalStack />)
+
+      fireEvent.keyDown(screen.getByRole('button', { name: /More approval options/ }), { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Allow in this project/ }))
+
+      const dialog = await screen.findByRole('dialog')
+      expect(dialog.querySelector('[data-slot="tool-approval-project-root"]')?.textContent).toBe(ROOT)
+      const confirm = screen.getByRole('button', { name: /^Allow in this project$/ })
+      // No default: Enter must not grant a project-wide allow.
+      const focused = dialog.ownerDocument.activeElement
+      expect(focused).toBe(dialog)
+      expect(focused).not.toBe(confirm)
+      expect(dialog.contains(focused) && focused?.tagName === 'BUTTON').toBe(false)
+      expect(respond).not.toHaveBeenCalled()
+
+      fireEvent.click(confirm)
+
+      await waitFor(() => {
+        expect(respond).toHaveBeenCalledWith({ choice: 'project' })
+      })
+    })
+
+    it('never shows the project choice without the folder it binds, nor without the offer', async () => {
+      expect(approvalProjectFields({ choices: ['once', 'project', 'deny'] })).toEqual({})
+      expect(approvalProjectFields({ choices: ['once', 'project', 'deny'], project_root: '   ' })).toEqual({})
+      expect(approvalProjectFields({ choices: ['once', 'session', 'deny'], project_root: ROOT })).toEqual({})
+      expect(approvalProjectFields({ kind: 'access', choices: ['project'], project_root: ROOT })).toEqual({})
+
+      setRequest('rm -rf build', true, { choices: ['once', 'session', 'project', 'always', 'deny'] })
+      render(<PendingApprovalStack />)
+
+      fireEvent.keyDown(screen.getByRole('button', { name: /More approval options/ }), { key: 'Enter' })
+
+      expect(await screen.findByRole('menuitem', { name: /Allow this session/ })).toBeTruthy()
+      expect(screen.getByRole('menuitem', { name: /Always allow/ })).toBeTruthy()
+      expect(screen.queryByRole('menuitem', { name: /Allow in this project/ })).toBeNull()
+    })
   })
 
   it('keeps a failed request in front and releases held Enter until the user retries', async () => {

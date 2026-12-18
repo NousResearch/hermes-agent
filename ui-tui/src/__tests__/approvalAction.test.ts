@@ -92,4 +92,27 @@ describe('approvalAction — pure key dispatch for ApprovalPrompt', () => {
       })
     ).toEqual(['once', 'session', 'always', 'deny'])
   })
+
+  it('offers project only when the gateway offered it AND named the folder it binds', () => {
+    const offered = ['once', 'session', 'project', 'always', 'deny']
+    const base = { command: 'rm -rf build', description: 'recursive delete', requestId: 'req-p' }
+
+    const opts = approvalOptions({ ...base, choices: offered, projectRoot: '/srv/repo' })
+    expect(opts).toEqual(['once', 'session', 'project', 'always', 'deny'])
+    expect(approvalAction('3', {}, 0, opts)).toEqual({ kind: 'choose', choice: 'project' })
+    // The default selection is never the project grant.
+    expect(approvalAction('', { return: true }, 0, opts)).toEqual({ kind: 'choose', choice: 'once' })
+
+    expect(approvalOptions({ ...base, choices: offered })).toEqual(['once', 'session', 'always', 'deny'])
+    expect(approvalOptions({ ...base, choices: offered, projectRoot: '' })).toEqual(['once', 'session', 'always', 'deny'])
+    expect(approvalOptions({ ...base, choices: ['once', 'session', 'always', 'deny'], projectRoot: '/srv/repo' })).toEqual([
+      'once',
+      'session',
+      'always',
+      'deny'
+    ])
+    // Older payloads without a choice list never gain it.
+    expect(approvalOptions({ ...base, projectRoot: '/srv/repo' })).toEqual(['once', 'session', 'always', 'deny'])
+    expect(approvalOptions({ ...base, allowPermanent: false, projectRoot: '/srv/repo' })).toEqual(['once', 'session', 'deny'])
+  })
 })

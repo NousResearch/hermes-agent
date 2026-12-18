@@ -5,6 +5,7 @@ import {
   type ApprovalAccessTarget,
   approvalKindFields,
   approvalNamesNothing,
+  approvalProjectFields,
   type ApprovalRequest,
   isCommandApproval,
   networkTarget,
@@ -53,7 +54,8 @@ export const approval: Handler = ctx => {
     serverRequestId: request.id,
     sessionId: sessionId || null,
     smartDenied: p.smart_denied === true,
-    ...kindFields
+    ...kindFields,
+    ...approvalProjectFields(p)
   }
 
   rememberServerRequest(request)

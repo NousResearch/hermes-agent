@@ -55,6 +55,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   choices?: string[]
   command?: string
   description?: string
+  /** Folder an offered `project` choice binds (EDGE-022); present only when `project` is offered. */
+  project_root?: string
   smart_denied?: boolean
 }
 

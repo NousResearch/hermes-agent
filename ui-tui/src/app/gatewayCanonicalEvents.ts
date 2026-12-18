@@ -150,6 +150,8 @@ export function openCanonicalApproval(
       choices: shared.choices,
       command: String(shared.command ?? ''),
       description: String(shared.description ?? 'dangerous command'),
+      // The folder an offered `project` answer binds (EDGE-022); approvalOptions() shows that choice only with it.
+      projectRoot: typeof shared.project_root === 'string' && shared.project_root.trim() ? shared.project_root : undefined,
       requestId: shared.prompt_id,
       sharedControl,
       smartDenied: shared.smart_denied === true

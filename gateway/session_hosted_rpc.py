@@ -261,7 +261,7 @@ class HostedRoomAuthorityRPC:
             prompt = next((p for p in snapshot.prompts if p.get('kind') == 'approval'), None)
             if prompt:
                 result.update(status='waiting_for_approval', pending_approval={
-                    **prompt, 'request_id': prompt['prompt_id'],
+                    **{k: v for k, v in prompt.items() if k != 'project_root'}, 'request_id': prompt['prompt_id'],
                     'choices': [c for c in prompt['choices'] if c in {'once', 'deny'}]})
         return result
 

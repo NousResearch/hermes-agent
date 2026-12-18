@@ -283,6 +283,15 @@ def _resolve_safe_cwd(cwd: str) -> str:
     return parent or tempfile.gettempdir()
 
 
+def _resolve_spawn_cwd(cwd: str, allow_fallback: bool = True) -> str:
+    """``_resolve_safe_cwd(cwd)``, except that with ``allow_fallback`` False a dead ``cwd`` raises
+    ``FileNotFoundError`` instead of moving to an ancestor (a named or project-pinned workdir)."""
+    resolved = _resolve_safe_cwd(cwd)
+    if not allow_fallback and resolved not in (cwd, _msys_to_windows_path(cwd)):
+        raise FileNotFoundError(f"working directory {cwd} does not exist or is not accessible; the command did not run")
+    return resolved
+
+
 # --- Child-process environment construction ---
 def _apply_profile_home(env: dict) -> None:
     """Bridge the context-local HERMES_HOME override, then the subprocess HOME contract."""

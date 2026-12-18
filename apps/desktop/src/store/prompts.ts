@@ -90,6 +90,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   description: string
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
+  /** The project folder a `project` answer is bound to; set only when that choice is offered. */
+  projectRoot?: string
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
@@ -186,6 +188,25 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
   return host ? { ...fields, target: { host, ...(label ? { label } : {}) } } : fields
 }
 
+/** The project folder a command card may offer "Allow in this project" for (live request params,
+ *  `approval.pending` entries, resume snapshots). Only when the gateway offered the `project`
+ *  choice AND named the folder: a choice without the folder it binds is never shown. The folder
+ *  is drawn in full, hidden characters escaped, as for a folder card. */
+export function approvalProjectFields(raw: Record<string, unknown> | null | undefined): { projectRoot?: string } {
+  if (!raw || raw.kind === 'access' || raw.kind === 'network') {
+    return {}
+  }
+
+  const offered = Array.isArray(raw.choices) && raw.choices.includes('project')
+  const projectRoot = offered ? nameText(raw.project_root) : undefined
+
+  return projectRoot ? { projectRoot } : {}
+}
+
+/** The choices a command card offers; `project` only alongside the folder it is bound to. */
+export const approvalChoices = (request: Pick<ApprovalRequest, 'choices' | 'projectRoot'>): string[] | undefined =>
+  request.choices?.filter(choice => choice !== 'project' || Boolean(request.projectRoot))
+
 export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
   !request.kind || request.kind === 'command'
 
@@ -221,6 +242,7 @@ interface PendingApprovalPayload {
   kind?: unknown
   label?: unknown
   path?: unknown
+  project_root?: unknown
   request_id?: unknown
   risk?: unknown
   smart_denied?: boolean
@@ -478,7 +500,8 @@ export async function replayPendingApproval(gateway: ApprovalGateway | null, ses
         requestId: pending.request_id,
         sessionId,
         smartDenied: pending.smart_denied === true,
-        ...approvalKindFields(pending as Record<string, unknown>)
+        ...approvalKindFields(pending as Record<string, unknown>),
+        ...approvalProjectFields(pending as Record<string, unknown>)
       })
     })
   )

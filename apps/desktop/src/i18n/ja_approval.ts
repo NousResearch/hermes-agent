@@ -7,6 +7,11 @@ export const jaApproval: Partial<ApprovalCopy> = {
   command: 'コマンド',
   moreOptions: 'その他の承認オプション',
   allowSession: 'このセッションで許可',
+  allowProjectMenu: 'このプロジェクトで許可…',
+  projectTitle: 'このプロジェクトで許可しますか？',
+  projectDescription:
+    'このようなコマンドは、このプロジェクトフォルダー内で開始される場合は確認なしで実行されます。その中に入れ子になった別のリポジトリを含め、他のフォルダーでは引き続き確認します。',
+  allowProject: 'このプロジェクトで許可',
   alwaysAllowMenu: '常に許可…',
   jumpToApproval: '承認が必要',
   reject: '拒否',

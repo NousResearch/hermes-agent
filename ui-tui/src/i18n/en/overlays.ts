@@ -12,6 +12,8 @@ export const overlaysEn = {
         `lines ${from}–${to} of ${total} (end) · press v to go back to the top`,
       once: 'Allow once',
       session: 'Allow this session',
+      project: 'Allow in this project',
+      projectRoot: (root: string) => `project folder: ${root}`,
       always: 'Always allow',
       deny: 'Deny',
       tell: 'No, and tell Hermes what to do instead',

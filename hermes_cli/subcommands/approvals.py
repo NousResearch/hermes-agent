@@ -67,4 +67,16 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
         help="The command to evaluate (prefix with -- to protect its flags)")
     test_parser.set_defaults(func=cmd_approvals)
 
+    project_parser = approvals_subparsers.add_parser(
+        "project", help="List or revoke 'this project' approvals",
+        description="Approvals given with the 'This project' answer (approvals.project_scope) "
+            "cover one finding while commands start inside one git work tree on this profile. "
+            "Lists them by default; --revoke removes those matching --root/--pattern (all when "
+            "neither is given).")
+    project_parser.add_argument("--revoke", action="store_true", help="Remove the matching approvals")
+    project_parser.add_argument("--root", help="Only the project whose work-tree root is DIR")
+    project_parser.add_argument("--pattern", help="Only approvals for this finding key")
+    add_json_flag(project_parser, "Emit machine-readable JSON instead of human-readable text")
+    project_parser.set_defaults(func=cmd_approvals)
+
     approvals_parser.set_defaults(func=cmd_approvals)

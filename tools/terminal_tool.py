@@ -146,6 +146,7 @@ from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
     check_preconfirmed_command_guards as _check_preconfirmed_guards,
 )
+from terminal_backends.approval_verdict import ApprovalVerdict as _ApprovalVerdict, background_workdir, guarded_verdict
 
 
 def _docker_volume_uses_host_path(volume_spec: str) -> bool:
@@ -1281,19 +1282,6 @@ class _Rejected(Exception):
         self.result_json = result_json
 
 
-@dataclass
-class _ApprovalVerdict:
-    """Outcome of the pre-exec guard pass.
-
-    ``note`` is the audit note attached to the result. ``approved_run`` is True
-    when a human approved it or its caller vetted it via ``force``; it drives
-    the clean-interrupt-slate clear before ``env.execute`` so an approved command
-    can't be SIGINT-killed by a bit that landed during the approval-wait.
-    """
-    note: Optional[str] = None
-    approved_run: bool = False
-
-
 def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
     """Run the command guards; ``force`` skips the approval layers but not the floor
     (``check_preconfirmed_command_guards``).
@@ -1325,17 +1313,18 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
                                     **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
     desc = approval.get("description", "flagged as dangerous")
+    binding = approval.get("project_binding")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
             note=f"Command required approval ({desc}) and was approved by the user.",
-            approved_run=True,
+            approved_run=True, project_binding=binding,
         )
     if approval.get("smart_approved"):
-        return _ApprovalVerdict(note=f"Command was flagged ({desc}) and auto-approved by smart approval.")
+        return _ApprovalVerdict(note=f"Command was flagged ({desc}) and auto-approved by smart approval.", project_binding=binding)
     if approval.get("pre_approved"):
         from approval.provenance import preapproval_note
-        return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]))
-    return _ApprovalVerdict()
+        return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]), project_binding=binding)
+    return _ApprovalVerdict(project_binding=binding)
 
 
 @dataclass
@@ -1537,9 +1526,11 @@ def _run_foreground(
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
     workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool,
     metered: bool = True,
+    project_check=None,
 ) -> str:
-    """Execute in the foreground with retry on transient errors, then finalize. ``metered``
-    is False for Hermes' own control-plane commands (``_host_local``)."""
+    """Execute in the foreground with retry on transient errors, then finalize. ``metered`` is False for
+    Hermes' own control-plane commands (``_host_local``). ``project_check(cwd)`` (project-scoped approvals
+    only) returns a refusal JSON when the attempt may not start in *cwd*; such a run never falls back."""
     from hermes_cli.observability.shared_metrics_harness import record_terminal_outcome
     max_retries = 3
     env_type, eff, effective_timeout = plan.env_type, plan.effective_task_id, plan.effective_timeout
@@ -1560,6 +1551,8 @@ def _run_foreground(
                 mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                 env=env,
             )
+            if project_check is not None and (refused := project_check(command_cwd)) is not None:
+                return refused
             # bounded_capture: model-facing output keeps a head/tail window
             # while streaming so a verbose command can't OOM the gateway;
             # internal env.execute() consumers stay unbounded.
@@ -1567,7 +1560,7 @@ def _run_foreground(
             # ``workdir`` the model named is refused, or a typo would run ``rm -f ./*`` a level up.
             result = env.execute(
                 command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
-                allow_cwd_fallback=not workdir,
+                allow_cwd_fallback=not workdir and project_check is None,
                 **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
                                 task_id=task_id, session_key=session_key),
             )
@@ -1778,7 +1771,13 @@ def terminal_tool(
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
-            verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            # A project-scoped approval holds only where it was given: project_check rechecks it at the run.
+            resolve_cwd = lambda: _resolve_command_cwd(
+                workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=env_type,
+                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env)
+            verdict, project_check = guarded_verdict(
+                lambda: _run_approval_guards(command, env_type, plan.config, force=force), env_type=env_type,
+                resolve_cwd=resolve_cwd, blocked=lambda msg: _error_json(msg, status="blocked", executed=False))
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1786,9 +1785,12 @@ def terminal_tool(
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
+                refused, spawn_workdir = background_workdir(project_check, resolve_cwd, workdir)
+                if refused is not None:
+                    return refused
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
-                    task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,
+                    task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=spawn_workdir, cwd=cwd,
                     mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                     effective_pty=pty and not pty_disabled, notify_on_complete=notify_on_complete,
                     watch_patterns=watch_patterns, approval_note=verdict.note,
@@ -1805,7 +1807,7 @@ def terminal_tool(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
-                metered=not _host_local,
+                metered=not _host_local, project_check=project_check,
             ))
     except _Rejected as r:
         return r.result_json

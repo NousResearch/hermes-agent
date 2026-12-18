@@ -7,6 +7,11 @@ export const ruApproval: Partial<ApprovalCopy> = {
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
   allowSession: 'Разрешить в этом сеансе',
+  allowProjectMenu: 'Разрешить в этом проекте…',
+  projectTitle: 'Разрешить в этом проекте?',
+  projectDescription:
+    'Такие команды выполняются без запроса, если запускаются в папке этого проекта. Любая другая папка, включая отдельный репозиторий внутри неё, по-прежнему спрашивает.',
+  allowProject: 'Разрешить в этом проекте',
   alwaysAllowMenu: 'Всегда разрешать…',
   jumpToApproval: 'Нужно подтверждение',
   reject: 'Отклонить',

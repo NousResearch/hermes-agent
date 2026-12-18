@@ -219,6 +219,8 @@ class PendingApproval(OpenModel):
     pattern_keys: list[str] | None = None
     allow_permanent: bool | None = None
     allow_session: bool | None = None
+    allow_project: bool | None = None
+    project_root: str | None = None
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None

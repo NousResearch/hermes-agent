@@ -13,6 +13,11 @@ export const enApproval: ApprovalCopy = {
   commandDetails: 'Command details',
   moreOptions: 'More approval options',
   allowSession: 'Allow this session',
+  allowProjectMenu: 'Allow in this project…',
+  projectTitle: 'Allow in this project?',
+  projectDescription:
+    'Commands like this run without asking when they start inside this project folder. Any other folder, including a separate repository nested inside it, still asks.',
+  allowProject: 'Allow in this project',
   alwaysAllowMenu: 'Always allow…',
   jumpToApproval: 'Approval needed',
   reject: 'Reject',

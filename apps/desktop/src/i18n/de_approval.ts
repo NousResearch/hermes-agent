@@ -11,6 +11,11 @@ export const deApproval: Partial<ApprovalCopy> = {
   command: 'Befehl',
   moreOptions: 'Weitere Genehmigungsoptionen',
   allowSession: 'Diese Session erlauben',
+  allowProjectMenu: 'In diesem Projekt erlauben…',
+  projectTitle: 'In diesem Projekt erlauben?',
+  projectDescription:
+    'Befehle wie dieser laufen ohne Nachfrage, wenn sie in diesem Projektordner starten. Jeder andere Ordner, auch ein darin verschachteltes eigenes Repository, fragt weiterhin.',
+  allowProject: 'In diesem Projekt erlauben',
   alwaysAllowMenu: 'Immer erlauben…',
   jumpToApproval: 'Genehmigung erforderlich',
   reject: 'Ablehnen',

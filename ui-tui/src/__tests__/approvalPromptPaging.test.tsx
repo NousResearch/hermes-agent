@@ -79,4 +79,48 @@ describe('ApprovalPrompt long commands', () => {
     instance.unmount()
     instance.cleanup()
   })
+
+  it('shows the opt-in project choice with its whole folder, and Enter still means once', async () => {
+    const root = '/home/dev/work/' + 'very-long-folder-name/'.repeat(5) + 'hermes-agent'
+    const onChoice = vi.fn()
+    const stdin = new FakeInput()
+    const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 40 })
+    const frames: string[] = []
+    stdout.on('data', chunk => frames.push(chunk.toString()))
+
+    const instance = renderSync(
+      <ApprovalPrompt
+        cols={80}
+        onChoice={onChoice}
+        onTell={vi.fn()}
+        req={{
+          choices: ['once', 'session', 'project', 'always', 'deny'],
+          command: 'rm -rf build',
+          description: 'recursive delete',
+          projectRoot: root,
+          requestId: 'r2'
+        }}
+        t={DEFAULT_THEME}
+      />,
+      {
+        patchConsole: false,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
+      }
+    )
+
+    await settle()
+    const shown = stripAnsi(frames.join(''))
+    expect(shown).toContain('3. Allow in this project')
+    // Wrapped to the panel, never truncated: every character of the folder is on screen.
+    expect(shown.replace(/[\s║]+/g, '')).toContain(root)
+    expect(shown).toContain('▸ 1. Allow once')
+
+    stdin.send('\r')
+    await settle()
+    expect(onChoice).toHaveBeenLastCalledWith('once')
+
+    instance.unmount()
+    instance.cleanup()
+  })
 })

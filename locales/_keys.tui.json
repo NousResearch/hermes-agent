@@ -771,6 +771,8 @@
   "prompt.approval.once",
   "prompt.approval.pageEnd",
   "prompt.approval.pageMore",
+  "prompt.approval.project",
+  "prompt.approval.projectRoot",
   "prompt.approval.session",
   "prompt.approval.tell",
   "prompt.approval.tellHint",

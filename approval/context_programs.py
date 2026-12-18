@@ -35,14 +35,23 @@ _INTERPRETERS = (
 _REL_PATH = r"(?![-/~])(?![\w+.-]*://)[\w@+.-]+(?:/[\w@+.-]+)*"
 _PROGRAM_RE = re.compile(
     r"(?:^|(?<=[\s`'\"(;&|]))(?:"
-    rf"(?:{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+|run))*)\s+[\"']?(?:\./)?"
+    rf"(?P<interp>{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+|run))*)\s+[\"']?(?:\./)?"
     rf"(?P<script>{_REL_PATH})"
     rf"|\./(?P<exe>{_REL_PATH})"
     r")",
     re.MULTILINE,
 )
-# Flags that make the interpreter run a module or inline code instead of the next word as a file.
-_NOT_A_FILE_FLAG_RE = re.compile(r"(?:^|\s)(?:-[mce]|-p|--eval|--print|--command|eval)(?=\s|$)")
+# Per interpreter, the flags that make it run a module or inline code instead of the next word as a file.
+_JS_INLINE = frozenset({"-e", "-p", "--eval", "--print", "eval"})
+_SHELL_INLINE = frozenset({"-c"})
+_NOT_A_FILE_FLAGS: dict[str, frozenset[str]] = {
+    "python": frozenset({"-m", "-c"}), "python3": frozenset({"-m", "-c"}), "py": frozenset({"-m", "-c"}),
+    "node": _JS_INLINE, "nodejs": _JS_INLINE, "bun": _JS_INLINE, "deno": _JS_INLINE, "tsx": _JS_INLINE,
+    "ts-node": _JS_INLINE, "ruby": frozenset({"-e"}), "perl": frozenset({"-e", "-E"}), "php": frozenset({"-r"}),
+    "bash": _SHELL_INLINE, "sh": _SHELL_INLINE, "zsh": _SHELL_INLINE, "dash": _SHELL_INLINE, "ksh": _SHELL_INLINE,
+    "fish": frozenset({"-c", "--command"}), "pwsh": frozenset({"-c", "-command", "-encodedcommand"}),
+    "powershell": frozenset({"-c", "-command", "-encodedcommand"}),
+}
 _SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;&\n]")
 # A stage that runs nested code (`echo "$(node x)"`, backticks, process substitution) is never a mere viewer.
 _NESTED_EXEC = ("$(", "`", "<(", ">(")
@@ -55,7 +64,7 @@ _VIEWERS = frozenset({
     "bat", "od", "xxd", "hexdump", "strings", "echo", "printf", "test", "[", "cd", "pwd", "which", "type",
 })
 _HASH_CHUNK = 1 << 20
-_HASH_CAP = 64 << 20  # bytes hashed into the grant key; a larger file adds its size instead of hanging the gate
+_HASH_CAP = 256 << 20  # bytes hashed into the grant key; a larger file gets a one-off key (no reusable grant)
 
 _lock = threading.Lock()
 # absolute program path -> (display path, spellings a command may name it by, labels of the asking files)
@@ -67,8 +76,9 @@ def extract_programs(content: str) -> list[str]:
     found: list[str] = []
     for match in _PROGRAM_RE.finditer(content or ""):
         rel = (match.group("script") or match.group("exe") or "").rstrip(".")
+        inline = _NOT_A_FILE_FLAGS.get(match.group("interp") or "", frozenset())
         if match.group("script") and ("/" not in rel and "." not in rel.lstrip(".")
-                                      or _NOT_A_FILE_FLAG_RE.search(match.group("flags") or "")):
+                                      or not inline.isdisjoint(flag.lower() for flag in (match.group("flags") or "").split())):
             continue  # `bun run dev`, `python -m pkg.setup`, `node -e x`: a task, module or inline code, not a file
         if rel and rel not in found:
             found.append(rel)
@@ -132,8 +142,8 @@ def _mention_re(path: str) -> re.Pattern:
 
 def _digest(path: str) -> str:
     """Short sha256 of the program's bytes; ``missing`` when it is not a readable regular file. Opened without
-    blocking and checked on the open handle, so a FIFO or a link to ``/dev/zero`` cannot stall the gate; at most
-    ``_HASH_CAP`` bytes are hashed, a larger file adds its size."""
+    blocking and checked on the open handle, so a FIFO or a link to ``/dev/zero`` cannot stall the gate. A file past
+    ``_HASH_CAP`` is not hashed whole, so its key is one-off: no session or always grant can cover a later edit."""
     sha = hashlib.sha256()
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
@@ -143,12 +153,14 @@ def _digest(path: str) -> str:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             return "missing"
-        remaining = _HASH_CAP
+        if info.st_size > _HASH_CAP:
+            return f"unhashed-{os.urandom(8).hex()}"
+        remaining = _HASH_CAP + 1  # a file still growing past the cap is not hashed whole either
         while remaining and (chunk := os.read(fd, min(_HASH_CHUNK, remaining))):
             sha.update(chunk)
             remaining -= len(chunk)
-        if info.st_size > _HASH_CAP:
-            sha.update(str(info.st_size).encode())
+        if not remaining:
+            return f"unhashed-{os.urandom(8).hex()}"
     except OSError:
         return "missing"
     finally:

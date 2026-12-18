@@ -244,8 +244,14 @@ def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surf
     ``api_key`` can lag the live client (old OpenRouter URL vs local Ollama; a fallback runtime the surface attributes
     have not caught up with), and pairing the live endpoint with the surface key hands the child a (base_url, key)
     pair that was never valid anywhere — an instant, non-retryable 401 (#90009). The live client's key travels with
-    its URL; the surface attributes are used only when there is no live OpenAI-wire client (native Anthropic/Bedrock
-    runtimes keep ``client=None``)."""
+    its URL. Native Anthropic can have an SDK default URL and no surface URL."""
+    if (getattr(parent_agent, "provider", None) == "anthropic"
+            and getattr(parent_agent, "api_mode", None) == "anthropic_messages"):
+        native = getattr(parent_agent, "_anthropic_client", None)
+        url = _normalized_runtime_url(getattr(native, "base_url", None))
+        key = getattr(parent_agent, "_anthropic_api_key", None)
+        if url.startswith(("http://", "https://")) and key:
+            return url, key
     client_kwargs = getattr(parent_agent, "_client_kwargs", None)
     client = getattr(parent_agent, "client", None)
     live_candidates = (

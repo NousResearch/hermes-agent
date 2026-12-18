@@ -171,3 +171,18 @@ def test_pinned_endpoint_without_key_never_falls_back_to_parent_key():
                            parent_agent=_codex_parent(), task_count=1, override_base_url="https://relay.example/v1")
 
     assert agent_cls.call_args[1]["api_key"] is None
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("https://api.anthropic.com", "constructor-only"), ("https://relay.example/v1", "no-key-required")])
+def test_native_anthropic_inherits_sdk_default_origin(monkeypatch, url, expected):
+    from run_agent import AIAgent
+
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    parent = AIAgent(provider="anthropic", model="claude-sonnet-4-5", api_key="constructor-only",
+                     base_url=None, quiet_mode=True, enabled_toolsets=[])
+    try:
+        assert str(parent._anthropic_client.base_url).rstrip("/") == "https://api.anthropic.com"
+        assert _child_kwargs(parent, {"base_url": url})["api_key"] == expected
+    finally:
+        parent.close()

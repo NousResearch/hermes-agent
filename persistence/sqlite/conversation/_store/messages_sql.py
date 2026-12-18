@@ -144,20 +144,22 @@ def _unstamped_summary(msg: Any) -> bool:
 
 def _summary_timestamp(
     following_ts: Optional[float], last_summarised_ts: Optional[float], offset: int,
+    preceding_ts: Optional[float] = None,
 ) -> Optional[float]:
     """Conversation-relative stamp for one untimestamped summary row (#156992).
 
     Prefer just before the first later timestamped row (the carried tail). Floor at
-    the last summarised message only when that does not invert vs the tail (a previous
-    summary stamped at write-time ``now`` would). No later row: last summarised, else
-    None so insert uses ``now_ts``.
+    the last summarised message, and at the retained row right before the summary
+    (micro-compaction's prefix), only when that does not invert vs the tail (a previous
+    summary stamped at write-time ``now`` would). An equal stamp keeps the order: rows
+    sort by ``(timestamp, id)``. No later row: the later of those floors, else None so
+    insert uses ``now_ts``.
     """
+    floors = [ts for ts in (last_summarised_ts, preceding_ts)
+              if ts is not None and (following_ts is None or ts <= following_ts)]
     if following_ts is None:
-        return last_summarised_ts
-    candidate = following_ts - offset * _TIMESTAMP_EPS
-    if last_summarised_ts is not None and last_summarised_ts < following_ts:
-        candidate = max(candidate, last_summarised_ts)
-    return candidate
+        return max(floors, default=None)
+    return max([following_ts - offset * _TIMESTAMP_EPS, *floors])
 
 
 def _stamp_compaction_summary_timestamps(
@@ -184,8 +186,12 @@ def _stamp_compaction_summary_timestamps(
         following[i] = next_ts
     i = 0
     n_messages = len(messages)
+    preceding_ts: Optional[float] = None
     while i < n_messages:
         if not _unstamped_summary(messages[i]):
+            if isinstance(messages[i], dict):
+                ts = coerce_epoch(messages[i].get("timestamp"), field="message timestamp")
+                preceding_ts = ts if ts is not None else preceding_ts
             i += 1
             continue
         run_end = i + 1
@@ -194,7 +200,8 @@ def _stamp_compaction_summary_timestamps(
         following_ts = following[run_end - 1]
         count = run_end - i
         for k, idx in enumerate(range(i, run_end)):
-            stamped = _summary_timestamp(following_ts, last_summarised_ts, offset=count - k)
+            stamped = _summary_timestamp(following_ts, last_summarised_ts, offset=count - k,
+                                         preceding_ts=preceding_ts)
             if stamped is not None:
                 messages[idx]["timestamp"] = stamped
         i = run_end

@@ -89,24 +89,21 @@ def _assert_id_matches_timestamp_order(rows: list[dict]) -> None:
 
 
 class TestCompactionSummaryTimestamp:
-    def test_summary_sorts_with_the_carried_tail(self, db: StoreHolder) -> None:
-        """Summary + tail: id order and (timestamp, id) order agree; summary sits before the tail."""
-        seeded = _seed(db)
-        last_summarised_ts = seeded[-3]["timestamp"]
-        tail = [{k: m[k] for k in ("role", "content", "timestamp", "message_uid") if k in m}
-                for m in seeded[-2:]]
-        first_tail_ts = tail[0]["timestamp"]
+    def test_micro_marker_stays_between_equal_timestamp_prefix_and_suffix(self, db: StoreHolder) -> None:
+        """Micro-compaction keeps prefix + marker + suffix; a marker stamped below an equal-timestamp
+        prefix would sort above it, so the retained row before the marker floors the stamp."""
+        for i, content in enumerate(("kept prefix", "summarised a", "summarised b", "kept suffix")):
+            append_message(db, SID, role="user" if i % 2 == 0 else "assistant", content=content,
+                           timestamp=BASE_TS)
+        held = get_messages_as_conversation(db, SID, include_row_ids=True)
+        marker = {"role": "assistant", "content": SUMMARY_TEXT, "_compressed_summary": True}
+        compacted = [held[0], marker, held[3]]
 
-        archive_and_compact(db, SID, [_summary(), *tail], tail_count=2)
+        archive_and_compact(db, SID, compacted, carried_messages=[held[0], held[3]])
 
         live = _active(db)
-        assert [r["content"] for r in live] == [SUMMARY_TEXT, "old turn 2", "old turn 3"]
+        assert [r["content"] for r in live] == ["kept prefix", SUMMARY_TEXT, "kept suffix"]
         _assert_id_matches_timestamp_order(live)
-        summary, first_tail = live[0], live[1]
-        assert summary["_compressed_summary"] == 1
-        assert summary["timestamp"] < first_tail["timestamp"]
-        assert summary["timestamp"] >= last_summarised_ts
-        assert first_tail["timestamp"] == first_tail_ts
         assert _hoisted_summaries(db) == []
 
     def test_restated_inflight_turn_still_gets_compaction_time(self, db: StoreHolder) -> None:

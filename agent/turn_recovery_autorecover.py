@@ -19,14 +19,17 @@ would refuse a real provider outage on that route afterwards.
 The ladder is sized for a provider that is briefly away, not for a machine that has lost its own
 network: when the failure is a connect-class error with no HTTP response AND this route's first hop
 (the configured proxy, else the ``base_url`` host) does not accept a TCP connection, the turn instead
-waits for that hop to come back — polled every 5-15 s (each check, DNS included, bounded to 2 s and
-abandoned on Stop), no retry, cycle or durable budget spent — then resumes the SAME API call.
+waits for that hop to come back — polled every 5-15 s, jittered (each check, DNS included, bounded to
+2 s and abandoned on Stop; turns polling the same hop at once share one check), no retry, cycle or
+durable budget spent — then resumes the SAME API call, staggered behind other turns the same
+reconnect released.
 ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
 """
 
 from __future__ import annotations
 
 import logging
+import random
 import socket
 import threading
 import time
@@ -157,24 +160,66 @@ def _connect_any(hop: tuple[str, int], deadline: float, outcome: list[bool]) -> 
     outcome.append(False)
 
 
-# One probe worker per hop: a resolver stuck past the probe bound is waited on again by the next
-# poll instead of stacking a fresh blocked thread every 5-15 s.
-_PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool]]] = {}
+# One probe per hop, shared by every turn in this process waiting on that hop (any profile: the
+# probe reads nothing but ``(host, port)`` and keeps nothing but a bool). A resolver stuck past the
+# probe bound is waited on again by the next poll instead of stacking a fresh blocked thread every
+# 5-15 s, and a probe that started within ``_PROBE_SHARE_S`` answers simultaneous polls once.
+_PROBE_SHARE_S = 1.0
+_PROBES: dict[tuple[str, int], tuple[threading.Thread, list[bool], float]] = {}
 _PROBES_LOCK = threading.Lock()
+# Reconnect stagger: turns released by the same hop coming back resume ``_RECONNECT_SPACING_S``
+# apart (plus jitter) instead of all calling their provider at once; never past the stagger cap.
+_RECONNECT_SPACING_S = 0.5
+_RECONNECT_STAGGER_CAP_S = 10.0
+_RELEASES: dict[tuple[str, int], tuple[float, int]] = {}
 
 
-def hop_reachable(agent: Any, hop: tuple[str, int]) -> Optional[bool]:
+def _prune_locked(now: float) -> None:
+    """Drop finished probes past the share window and release windows past the stagger cap, so the
+    tables hold only hops something is waiting on right now."""
+    for hop in [h for h, (w, _o, began) in _PROBES.items() if not w.is_alive() and now - began >= _PROBE_SHARE_S]:
+        del _PROBES[hop]
+    for hop in [h for h, (began, _n) in _RELEASES.items() if now - began > _RECONNECT_STAGGER_CAP_S]:
+        del _RELEASES[hop]
+
+
+def reconnect_delay(hop: tuple[str, int]) -> float:
+    """Seconds this turn waits after ``hop`` came back before resuming: 0 for the first turn the
+    reconnect releases, then one ``_RECONNECT_SPACING_S`` slot (jittered) per turn ahead of it."""
+    now = time.monotonic()
+    with _PROBES_LOCK:
+        _prune_locked(now)
+        began, released = _RELEASES.get(hop, (now, 0))
+        _RELEASES[hop] = (began, released + 1)
+    if released == 0:
+        return 0.0
+    slot = min(released * _RECONNECT_SPACING_S + random.uniform(0.0, _RECONNECT_SPACING_S), _RECONNECT_STAGGER_CAP_S)
+    return max(began + slot - now, 0.0)
+
+
+def poll_slice(polls: int) -> float:
+    """Next poll interval: 5/10/15 s then 15 s flat, jittered ±20% so turns parked by one outage
+    do not probe (or come back) in lockstep."""
+    return _OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)] * random.uniform(0.8, 1.2)
+
+
+def hop_reachable(agent: Any, hop: tuple[str, int], *, newer_than: float = float("-inf")) -> Optional[bool]:
     """One cheap TCP connect to the first hop, DNS and every address inside one ``_PROBE_TIMEOUT_S``
-    bound. ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it."""
+    bound. ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it.
+    A probe in flight, or one started within ``_PROBE_SHARE_S`` and after ``newer_than`` (the caller's
+    previous observation), is joined instead of opening another connection."""
     if is_interrupt_requested(agent):
         return None
     with _PROBES_LOCK:
-        worker, outcome = _PROBES.get(hop, (None, []))
-        if worker is None or not worker.is_alive():
-            outcome = []
-            worker = threading.Thread(target=_connect_any, args=(hop, time.monotonic() + _PROBE_TIMEOUT_S, outcome),
+        now = time.monotonic()
+        _prune_locked(now)
+        worker, outcome, began = _PROBES.get(hop, (None, [], now))
+        fresh = worker is not None and began > newer_than and (worker.is_alive() or now - began < _PROBE_SHARE_S)
+        if not fresh and (worker is None or not worker.is_alive()):
+            outcome, began = [], now
+            worker = threading.Thread(target=_connect_any, args=(hop, now + _PROBE_TIMEOUT_S, outcome),
                                       name="hermes-network-probe", daemon=True)
-            _PROBES[hop] = (worker, outcome)
+            _PROBES[hop] = (worker, outcome, began)
             worker.start()
     deadline = time.monotonic() + _PROBE_TIMEOUT_S
     while worker.is_alive() and time.monotonic() < deadline and not is_interrupt_requested(agent):
@@ -233,12 +278,13 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
     from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     polls, announced = 0, False
+    observed = started
     while not reachable:
         if reachable is False and not announced and not is_interrupt_requested(agent):
             announced = True
             _announce_wait(agent, hop, cap_s, waited)
         elapsed = time.monotonic() - started
-        slice_s = min(_OFFLINE_POLL_S[min(polls, len(_OFFLINE_POLL_S) - 1)], cap_s - waited - elapsed)
+        slice_s = min(poll_slice(polls), cap_s - waited - elapsed)
         if slice_s <= 0:
             _retry.offline_waited_s = cap_s
             agent._emit_diagnostic_status(f"🌐 Still no network after {cap_s / 60:.0f} min — giving up the wait.")
@@ -255,7 +301,21 @@ def _await_hop(agent: Any, hop: tuple[str, int], reachable: Optional[bool], cap_
             return {"action": "return", "result": interrupted}
         if _retry.restart_with_redirected_messages:
             return {"action": "break"}
-        reachable = hop_reachable(agent, hop)
+        reachable = hop_reachable(agent, hop, newer_than=observed)
+        observed = time.monotonic()
+    # Stagger behind other turns this reconnect released; inside the budget, and Stop still wins.
+    stagger_s = min(reconnect_delay(hop), cap_s - waited - (time.monotonic() - started))
+    if stagger_s > 0:
+        interrupted = interruptible_backoff_sleep(
+            agent, stagger_s, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count, abort_message="Interrupt detected while waiting for network, aborting.",
+            interrupt_text="Operation interrupted: waiting for the network to come back.",
+            activity_label="waiting for network",
+        )
+        if interrupted is not None:
+            return {"action": "return", "result": interrupted}
+        if _retry.restart_with_redirected_messages:
+            return {"action": "break"}
     elapsed = time.monotonic() - started
     _retry.offline_waited_s = waited + elapsed
     agent._emit_diagnostic_status(f"🌐 Network back after {elapsed:.0f}s — continuing.")

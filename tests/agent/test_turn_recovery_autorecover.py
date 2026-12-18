@@ -586,3 +586,134 @@ def test_the_network_wait_spends_none_of_the_outage_budget_and_a_stop_in_it_ends
     assert sum("Waiting for network" in s for s in agent.statuses) == 1
     assert retry.auto_recovery_cycles_used == 1
     assert (_record(agent)["closed_reason"], _record(agent)["remaining_attempts"]) == ("stopped", 4)
+
+
+@pytest.fixture
+def _probe_tables(monkeypatch):
+    """A scripted first hop (the conftest starts each test with empty probe/reconnect tables): ``connects``
+    records every TCP connect, ``hold`` keeps a connect in flight, ``up`` decides whether it succeeds."""
+    import contextlib
+    import socket
+    import threading
+    from agent import turn_recovery_autorecover as ar
+    state = SimpleNamespace(connects=[], hold=threading.Event(), up=threading.Event())
+    state.hold.set()
+
+    def _connect(hop, timeout=None):
+        state.connects.append((hop, state.up.is_set()))
+        state.hold.wait(10)
+        if not state.up.is_set():
+            raise ConnectionRefusedError(111, "refused")
+        return contextlib.nullcontext()
+    monkeypatch.setattr(socket, "create_connection", _connect)
+    return ar, state
+
+
+def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_turn(_probe_tables, monkeypatch):
+    """Two profiles' turns poll the same hop at once: one connect answers both. A third turn on another
+    hop is never answered by it. Stop on one turn returns at once while the other still gets the
+    verdict, and the shared table keeps only ``(host, port)`` — no URL, credential or profile data."""
+    import threading
+    from agent.turn_recovery_autorecover import first_hop
+    from tests.waiting import wait_until
+    ar, net = _probe_tables
+    monkeypatch.setattr(ar, "_PROBE_SHARE_S", 30.0)  # a slow runner must not split one poll in two
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    profile_a, profile_b, other = _Agent(), _Agent(), _Agent()
+    profile_a.base_url = "https://alice:sk-a-secret@api.example.test/v1"
+    profile_b.base_url = "https://bob:sk-b-secret@api.example.test/v2"
+    other.base_url = "https://other.example.test/v1"
+    hop, other_hop = first_hop(profile_a), first_hop(other)
+    assert hop == first_hop(profile_b) == ("api.example.test", 443) and other_hop != hop
+
+    net.hold.clear()
+    verdicts = {}
+    runs = [threading.Thread(target=lambda a=a, h=h, k=k: verdicts.__setitem__(k, ar.hop_reachable(a, h)), daemon=True)
+            for a, h, k in ((profile_a, hop, "a"), (profile_b, hop, "b"), (other, other_hop, "other"))]
+    for run in runs:
+        run.start()
+    wait_until(lambda: len(net.connects) == 2, timeout=5)
+    profile_a._interrupt_requested = True  # Stop on profile A while the shared probe is still in flight
+    runs[0].join(5)
+    assert verdicts == {"a": None} and runs[1].is_alive()
+    net.up.set()
+    net.hold.set()
+    for run in runs[1:]:
+        run.join(5)
+    assert verdicts == {"a": None, "b": True, "other": True}
+    assert sorted(h for h, _ in net.connects) == sorted([hop, other_hop])  # one connect per hop
+    assert set(ar._PROBES) <= {hop, other_hop}
+    assert "secret" not in repr(ar._PROBES) and "alice" not in repr(ar._PROBES)
+    # A later poll by the same turn never reuses a finished check from before its last one (a check still running is joined).
+    assert ar.hop_reachable(profile_b, hop, newer_than=__import__("time").monotonic()) is True
+    assert len(net.connects) == 3
+
+
+def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch):
+    """Two profiles park on one outage; the hop comes back once. Exactly one probe sees it, one turn
+    resumes at once and the other a spacing slot later — clamped to the remaining budget, its
+    transcript untouched — and Stop during that stagger ends the turn like any other poll."""
+    import threading
+    from agent.turn_recovery_autorecover import wait_for_network
+    from tests.waiting import wait_until
+    ar, net = _probe_tables
+    monkeypatch.setattr(ar, "_PROBE_SHARE_S", 30.0)
+    monkeypatch.setattr(ar, "_RECONNECT_SPACING_S", 5.0)
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    sleeps = []
+
+    def _sleep(agent, seconds, _retry, **kwargs):
+        if not net.up.is_set():
+            sleeps.append((agent, "down", seconds))
+            net.up.wait(10)
+            return None
+        sleeps.append((agent, "stagger", seconds))
+        return agent.sleep_outcome
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", _sleep)
+    err = _connect_error(443)
+    classified = classify_api_error(err, provider="custom")
+
+    def _wait(agent, retry, out):
+        msgs = [{"role": "user", "content": "hi"}, {"role": "tool", "tool_call_id": "t1", "content": "ok"}]
+        before = [dict(m) for m in msgs]
+        out[agent] = (wait_for_network(agent, err, classified, retry, messages=msgs,
+                                       conversation_history=None, api_call_count=1), msgs == before)
+
+    agents = [_Agent(), _Agent()]
+    for agent, key in zip(agents, ("sk-a", "sk-b")):
+        agent.base_url = f"https://u:{key}@api.example.test/v1"
+    retries = [TurnRetryState(), TurnRetryState(offline_waited_s=57.0)]  # B has 3 s of budget left
+    out = {}
+    runs = [threading.Thread(target=_wait, args=(a, r, out), daemon=True) for a, r in zip(agents, retries)]
+    for run in runs:
+        run.start()
+    wait_until(lambda: sum(1 for _, kind, _ in sleeps if kind == "down") == 2, timeout=5)
+    net.up.set()
+    for run in runs:
+        run.join(10)
+    assert all(verdict == {"action": "continue"} and kept for verdict, kept in out.values())
+    assert [up for _, up in net.connects].count(True) == 1  # one probe saw the reconnect for both
+    staggered = [(a, s) for a, kind, s in sleeps if kind == "stagger"]
+    assert len(staggered) == 1  # one resumes at once, the other waits its slot
+    turn, seconds = staggered[0]
+    assert 0 < seconds <= (3.0 if turn is agents[1] else 10.0)
+    assert retries[agents.index(turn)].offline_waited_s <= 60.0
+    assert all(sum("Waiting for network" in s for s in a.statuses) == 1 for a in agents)
+
+    # Stop during the stagger: the interrupted result, no "Network back", the budget untouched.
+    late = _Agent()
+    late.base_url = "https://api.example.test/v1"
+    late.sleep_outcome = {"interrupted": True}
+    monkeypatch.setattr(ar, "_PROBES", {})  # a new outage: the reconnect probe above is not reused
+    monkeypatch.setattr(ar, "_RELEASES", {("api.example.test", 443): (__import__("time").monotonic(), 1)})
+    net.up.clear()
+    t = threading.Thread(target=_wait, args=(late, TurnRetryState(), out), daemon=True)
+    t.start()
+    wait_until(lambda: any(a is late for a, *_ in sleeps), timeout=5)
+    net.up.set()
+    t.join(10)
+    assert out[late] == ({"action": "return", "result": {"interrupted": True}}, True)
+    assert not any("Network back" in s for s in late.statuses)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugin_delivery import SdkCallback
@@ -569,20 +569,39 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
 
     def register_cli_action(
-        self, name: str, description: str, fields: list[tuple[str, str, bool]], handler: Callable,
+        self, name: str, description: str, fields: Sequence[Mapping[str, Any]], handler: Callable,
     ) -> PluginRegistration:
         """Keep the parser local: only declared option values may reach a hosted command."""
         def setup(parser: Any) -> None:
             destinations = []
-            for key, help_text, flag in fields:
-                action = parser.add_argument(key, help=help_text, action="store_true" if flag else "store")
+            kinds = {"str": str, "int": int, "float": float}
+            for field in fields:
+                options: dict[str, Any] = {"help": field["help"]}
+                if field["flag"]:
+                    options["action"] = "store_true"
+                else:
+                    options["type"] = kinds[field["kind"]]
+                    if field["repeat"]:
+                        options["action"] = "append"
+                    if field["choices"]:
+                        options["choices"] = field["choices"]
+                    if field["default"] is not None:
+                        options["default"] = field["default"]
+                    if field["optional"]:
+                        options["nargs"] = "?"
+                action = parser.add_argument(field["name"], **options)
                 destinations.append(action.dest)
             parser.set_defaults(_plugin_arguments=tuple(destinations))
 
         def run(namespace: Any) -> None:
-            text = handler({key: vars(namespace)[key] for key in namespace._plugin_arguments})
-            if text is not None:
+            result = handler({key: vars(namespace)[key] for key in namespace._plugin_arguments})
+            if result is None:
+                return
+            text, status = result
+            if text:
                 print(text)
+            if status:
+                raise SystemExit(status)
 
         return self.register_cli_command(name, description, setup, run, description)
 

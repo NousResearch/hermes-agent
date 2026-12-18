@@ -1488,7 +1488,7 @@ def _run_no_agent_job(
 
 
 def _apply_monitor_gate(
-    job: dict, job_id: str, job_name: str, extra_prompt: Optional[str],
+    job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], staged: Optional[list] = None,
 ) -> tuple[Optional[tuple], Optional[str], Optional[str]]:
     """Monitor gate (hash-suppressed change detection). Must run BEFORE any agent machinery so an
     unchanged tick costs no LLM/delivery. Returns ``(early_result | None, extra_prompt,
@@ -1499,7 +1499,9 @@ def _apply_monitor_gate(
 
     if not job_has_monitor(job):
         return None, extra_prompt, None
-    _mon = check_monitor(job)
+    _mon = check_monitor(job, commit=staged is None)  # ``staged``: observe only, hand the new state back
+    if staged is not None and _mon.staged is not None:
+        staged.append(_mon.staged)
     _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
     if not _mon.ok:
@@ -3484,7 +3486,6 @@ def _launch_external_cron_worker(job: dict) -> bool:
                     "job": job,
                     "profile_home": str(_get_hermes_home().resolve()),
                     "multiplex_active": multiplex_active,
-                    "owner_consumes_pregate": True,  # this gateway reads forwarded gate output
                 },
                 payload_file,
             )
@@ -3690,9 +3691,6 @@ def _run_external_worker_payload(payload_path: Path, ack_path: Path) -> bool:
     try:
         home_token = set_hermes_home_override(profile_home)
         multiplex_active = bool(payload.get("multiplex_active", False))
-        if payload.get("owner_consumes_pregate"):
-            from cron.scheduler_pregate import mark_owner_consumes_pregate
-            mark_owner_consumes_pregate()
         set_multiplex_active(multiplex_active)
         # Plugin secret sources (``ctx.register_secret_source()``) only exist after plugin
         # discovery; this process starts with the builtin registry alone, so hydrating without it

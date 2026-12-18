@@ -40,6 +40,7 @@ class MonitorOutcome:
     first_run: bool = False
     context_block: Optional[str] = None
     error: Optional[str] = None
+    staged: Optional[dict] = None  # commit=False: the change to commit once the run is admitted
 
 
 def hash_monitor_output(output: str) -> str:
@@ -152,7 +153,7 @@ def job_has_monitor(job: dict) -> bool:
     return bool(_field(job, "monitor_script") or _field(job, "monitor_url"))
 
 
-def check_monitor(job: dict) -> MonitorOutcome:
+def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     """Run the monitor source and decide whether the agent should run.
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
@@ -193,8 +194,23 @@ def check_monitor(job: dict) -> MonitorOutcome:
             f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
         )
 
+    if not commit:  # a pure observation: the owner commits it when it accepts the run
+        return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block,
+                              staged={"hash": new_hash, "output": output, "baseline": last_hash})
     _persist_monitor_state(job_id, new_hash, output)
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
+
+
+def commit_staged_monitor_state(job_id: str, staged: dict) -> None:
+    """Commit an observed change, only over the baseline it was diffed against: a re-executed or
+    raced commit never overwrites a newer state."""
+    from cron.jobs import get_job
+
+    job = get_job(job_id) or {}
+    raw_state = job.get("monitor_state")
+    current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
+    if current == staged["baseline"]:
+        _persist_monitor_state(job_id, staged["hash"], staged["output"])
 
 
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:

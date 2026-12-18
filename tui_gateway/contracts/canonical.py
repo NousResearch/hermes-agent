@@ -519,6 +519,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: bool | None = None  # recover of a never-admitted firing: the owner reads forwarded gate output
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,

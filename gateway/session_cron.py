@@ -181,7 +181,9 @@ async def operation(authority, name, params, actor=None):
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
-            return {'status': 'missing', 'result': None}
+            # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
+            # journal (cron/scheduler_pregate.py), so the firer may gate before submitting.
+            return {'status': 'missing', 'result': None, 'consumes_prepared': True}
         state = await operation(authority, 'status', {'session_id': sid, 'admission_id': row.admission_id}, actor)
         from gateway.session_local_recovery import restore_local_session
         restore_local_session(authority, sid)

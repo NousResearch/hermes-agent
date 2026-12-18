@@ -248,12 +248,18 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
     asyncio.run(probe())
 
 
+def _ungated_submit(job, **kwargs):
+    """What a firer without the pre-admission gate does: submit, and let the owner gate."""
+    from cron import scheduler_authority
+    return scheduler_authority.run_canonical_job(job, **kwargs)
+
+
 def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
     import threading
     import time
     from cron import scheduler, scheduler_pregate
     # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
-    monkeypatch.setattr(scheduler_pregate, '_pregate_applies', lambda *a: False)
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
     jobs = _jobs(owner.home)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     calls = []
@@ -299,7 +305,7 @@ def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner,
     from gateway.session_results import admission_result
     from gateway.session_authority import admission_row
     # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
-    monkeypatch.setattr(scheduler_pregate, '_pregate_applies', lambda *a: False)
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
     jobs = _jobs(owner.home)
 
     async def probe():
@@ -344,66 +350,125 @@ def _tick_counts(owner, authority, db, job, value):
     return tick()
 
 
-def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(owner):
-    """#140222: the monitor gate runs before admission; a passing fire carries its context over."""
+def _grew(counts, by):
+    return dict(counts, **{k: counts[k] + by for k in ('sessions', 'receipts', 'admissions', 'routing')})
+
+
+def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(owner, monkeypatch):
+    """#140222: the monitor gate runs before admission as a pure observation; the owner commits the
+    change only when it accepts the run, so a refused admission or an edited job loses nothing."""
+    from cron import jobs as cron_jobs, scheduler
     jobs = _jobs(owner.home)
     monitor = jobs['monitor']
     counter = owner.home / 'scripts' / 'monitor.count'
 
+    def asked():
+        return len(owner.server.requests)
+
+    def changed_runs(requests):
+        return [json.dumps(r) for r in owner.server.requests[requests:] if 'MONITOR CHANGE DETECTED' in json.dumps(r)]
+
     async def probe():
-        _, authority, db = await _serve(owner.home)
+        runner, authority, db = await _serve(owner.home)
         try:
             baseline = await _tick_counts(owner, authority, db, monitor, 'steady')  # first sight runs the agent
-            requests = len(owner.server.requests)
+            requests = asked()
             for _ in range(3):
                 assert await _tick_counts(owner, authority, db, monitor, 'steady') == baseline
-            assert len(owner.server.requests) == requests and counter.read_text() == '4'
-            changed = await _tick_counts(owner, authority, db, monitor, 'moved')
-            assert changed == dict(baseline, sessions=baseline['sessions'] + 1, receipts=baseline['receipts'] + 1,
-                                   admissions=baseline['admissions'] + 1, routing=baseline['routing'] + 1)
-            assert counter.read_text() == '5', 'the monitor source ran again owner-side'
-            bodies = [json.dumps(r) for r in owner.server.requests[requests:]]
-            assert any('MONITOR CHANGE DETECTED' in b and 'moved' in b for b in bodies), bodies[:1]
-            print('PREGATE_COUNTS', json.dumps({'baseline': baseline, 'changed': changed}, sort_keys=True))
+            assert asked() == requests and counter.read_text() == '4'
+            # A change the owner refuses (draining) is not consumed: the next healthy tick runs it.
+            runner._draining = True
+            await _tick_counts(owner, authority, db, monitor, 'moved')
+            runner._draining = False
+            assert asked() == requests
+            after = await _tick_counts(owner, authority, db, monitor, 'moved')
+            assert after == _grew(baseline, 1) and changed_runs(requests), 'refused change was lost'
+            assert counter.read_text() == '6', 'the monitor source ran again owner-side'
+            # A workdir edit between the firer's gates and admission: the owner re-checks against the
+            # pre-fire baseline, so the change still runs once.
+            real, edits = scheduler._apply_monitor_gate, []
+
+            def gate_then_edit(*args, **kwargs):  # the firer's gate runs first, then the user edits
+                outcome = real(*args, **kwargs)
+                if not edits:
+                    edits.append(cron_jobs.update_job(monitor['id'], {'workdir': str(owner.home)}))
+                return outcome
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', gate_then_edit)
+            requests = asked()
+            edited = await _tick_counts(owner, authority, db, monitor, 'again')
+            assert edited == _grew(after, 1) and changed_runs(requests), 'workdir edit lost the change'
+            monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
+            assert await _tick_counts(owner, authority, db, monitor, 'again') == edited
         finally:
             _stop(authority, db)
 
     asyncio.run(probe())
 
 
-def test_an_admitted_identity_is_never_gated_again(owner):
-    """A retry of a fire the owner already admitted observes it; the wake script does not run again."""
-    from cron import scheduler
+def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
+    """Gates run once per fire, only for an owner that says it reads their output on this connection."""
+    from contextlib import asynccontextmanager
+    from cron import executions, scheduler
+    from gateway import session_cron
+    from hermes_cli import gateway_client
     jobs = _jobs(owner.home)
+    gate_count = owner.home / 'scripts' / 'gate.count'
 
     async def probe():
         _, authority, db = await _serve(owner.home)
         try:
-            row = await _fire(owner, authority, db, jobs['wake'], script='wake', agent=True)
-            counts, ran = _counts(owner.home, db), (owner.home / 'scripts' / 'wake.count').read_text()
-            execution_id = row['request_id'].rsplit(':', 1)[-1]
-            result = await asyncio.to_thread(scheduler.run_job, jobs['wake'], execution_id=execution_id)
-            assert result[0] and result[2] == 'agent done'
-            assert (owner.home / 'scripts' / 'wake.count').read_text() == ran
-            # Only the retry's own journal is new (as for any direct exact retry): no session, receipt or admission.
+            # A booked suppressed fire retried with its ledger id: observed, never gated or run again.
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            row = executions.list_executions(job_id=jobs['gate']['id'])[0]
+            counts, requests = _counts(owner.home, db), len(owner.server.requests)
+            _script(owner.home, 'gate.py', 'print(\'{"wakeAgent": true}\')')
+            result = await asyncio.to_thread(scheduler.run_job, jobs['gate'], execution_id=row['id'])
+            assert result[2] == scheduler.SILENT_MARKER, result
+            assert gate_count.read_text() == '1' and len(owner.server.requests) == requests
             assert dict(_counts(owner.home, db), journals=0) == dict(counts, journals=0)
+            _script(owner.home, 'gate.py', 'print(\'{"wakeAgent": false}\')')
+            # An admitted wake fire retried: the existing receipt answers, the script does not rerun.
+            admitted = await _fire(owner, authority, db, jobs['wake'], script='wake', agent=True)
+            ran = (owner.home / 'scripts' / 'wake.count').read_text()
+            result = await asyncio.to_thread(scheduler.run_job, jobs['wake'],
+                                             execution_id=admitted['request_id'].rsplit(':', 1)[-1])
+            assert result[2] == 'agent done' and (owner.home / 'scripts' / 'wake.count').read_text() == ran
+            # Over a connection: an owner that does not affirm it reads forwarded output gets an
+            # ungated submission (it gates and ends the row itself); one that affirms gets none.
+            loop, legacy = asyncio.get_running_loop(), []
+
+            class Connection:
+                async def rpc(self, method, **params):
+                    answer = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                        session_cron.operation(authority, method.split('.', 1)[1], params), loop))
+                    return {k: v for k, v in answer.items() if not (legacy and k == 'consumes_prepared')}
+
+            @asynccontextmanager
+            async def connect(*_a, **_k):
+                yield Connection()
+            monkeypatch.setattr(session_cron, 'owner_for_home', lambda home: None)
+            monkeypatch.setattr(gateway_client, 'connect_gateway', connect)
+            legacy.append(True)
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            legacy.clear()
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
         finally:
             _stop(authority, db)
 
     asyncio.run(probe())
-    # A job edited between the firer's gates and admission: only the edited check runs again; the
-    # monitor result (its new hash is already saved) is kept while its own source is unchanged.
+    # A job edited between the firer's gates and admission: only the edited check runs again.
     from cron.scheduler_authority import journal_path
     from cron.scheduler_pregate import _gate_inputs, owner_prepared
     job = dict(jobs['wake'], monitor_script='monitor.py')
     journal = journal_path(job['id'], 'edited')
     journal.parent.mkdir(parents=True, exist_ok=True)
+    state = {'hash': 'h', 'output': 'o', 'baseline': None}
     journal.write_text(json.dumps({'params': {'job_id': job['id'], 'request_id': 'edited', 'extra_prompt': None},
-                                   'prepared': {'monitor_context': 'CHANGE', 'prerun_script': [True, 'old'],
-                                                'gate_inputs': _gate_inputs(job)}}))
+                                   'prepared': {'monitor_context': 'CHANGE', 'monitor_state': state,
+                                                'prerun_script': [True, 'old'], 'gate_inputs': _gate_inputs(job)}}))
     owner_run = (None, 'sid', job['id'], 'edited')
-    assert owner_prepared(owner_run, job, None) == {'monitor_context': 'CHANGE', 'prerun_script': [True, 'old'],
-                                                    'monitor_ok': True}
+    assert owner_prepared(owner_run, job, None) == {'monitor_context': 'CHANGE', 'monitor_state': state,
+                                                    'prerun_script': [True, 'old'], 'monitor_ok': True}
     edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
     assert edited['monitor_ok'] and edited['prerun_script'] is None
     assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False

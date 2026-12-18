@@ -34,6 +34,16 @@ def boot_probe(monkeypatch):
     return calls
 
 
+@pytest.fixture
+def runtime_probe(monkeypatch):
+    """Record passive PM verdicts without inspecting or mutating the install."""
+    from hermes_cli import venv_sync
+
+    calls: list = []
+    monkeypatch.setattr(venv_sync, "check_runtime", lambda root: calls.append(str(root)))
+    return calls
+
+
 # ── CLI entry point reaches the registry ─────────────────────────────
 
 
@@ -66,6 +76,42 @@ def test_cli_main_skips_boot_bootstrap_during_update(hermes_home, boot_probe):
     _run_cli_main(["hermes", "update", "--help"])
 
     assert boot_probe == [], "the update flow owns its own maintenance pass"
+
+
+@pytest.mark.parametrize("client", ["tickets", "attach"])
+def test_gateway_clients_skip_startup_maintenance(
+    hermes_home, boot_probe, runtime_probe, monkeypatch, client
+):
+    """Gateway clients do not own the profile's boot work or an install-wide PM verdict."""
+    if client == "tickets":
+        from hermes_cli import gateway_runtime_tickets
+
+        monkeypatch.setattr(gateway_runtime_tickets, "cmd_gateway_tickets", lambda args: None)
+        argv = ["hermes", "gateway", "tickets", "--probe"]
+    else:
+        from hermes_cli import gateway_runtime_cli
+
+        monkeypatch.setattr(gateway_runtime_cli, "cmd_gateway_attach", lambda args: None)
+        argv = ["hermes", "gateway", "attach", "--json"]
+
+    _run_cli_main(argv)
+
+    assert boot_probe == []
+    assert runtime_probe == []
+
+
+def test_other_gateway_commands_keep_startup_maintenance(
+    hermes_home, boot_probe, runtime_probe, monkeypatch
+):
+    """The exemption covers only gateway client entry points."""
+    from hermes_cli import gateway_runtime_cli
+
+    monkeypatch.setattr(gateway_runtime_cli, "cmd_gateway_service_status", lambda args: None)
+
+    _run_cli_main(["hermes", "gateway", "service-status", "--json"])
+
+    assert len(boot_probe) == 1
+    assert len(runtime_probe) == 1
 
 
 # ── gateway entry point reaches the registry ─────────────────────────

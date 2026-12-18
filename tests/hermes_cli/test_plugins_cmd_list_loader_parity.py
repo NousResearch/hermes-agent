@@ -533,3 +533,20 @@ def test_maintenance_requires_unique_installed_leaf(plugin_home, monkeypatch, ca
     assert plugins_cmd._user_installed_plugin_dir("extras/same") == broken[0]
     plugins_cmd.cmd_show("same")
     assert "baz" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("winner", ["bundled", "entrypoint"])
+def test_catalog_name_reaches_hidden_install(plugin_home, monkeypatch, tmp_path, winner):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    installed = _write_plugin(root, "demo", "name: [\n")
+    plugins_cmd._write_install_metadata({"demo": {"catalog": {"name": "cat-demo"}}})
+    if winner == "bundled":
+        _write_plugin(tmp_path / "bundled", "demo", "name: demo\n")
+    else:
+        pip = types.SimpleNamespace(name="demo", version="1", description="", path=None)
+        monkeypatch.setattr(plugin_loader, "discover_entrypoint_manifests", lambda: [pip])
+    assert plugins_cmd._require_installed_plugin("cat-demo", root, plugins_cmd._console()) == installed
+    assert plugins_cmd._user_installed_plugin_dir("cat-demo") == installed
+    entry = plugins_cmd._find_plugin_entry("demo")
+    assert entry and entry[3] == winner

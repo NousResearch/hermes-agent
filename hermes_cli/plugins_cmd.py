@@ -812,6 +812,11 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False) -> Optional[
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
     target = _catalog_installed_dir(name)
+    if for_maintenance and target is not None and not any(row[4] == target for row in entries):
+        # An activation winner can hide a repairable install. Match only scanned user trees.
+        hidden = {}
+        _scan_level(_plugins_dir(), "user", set(), "", 0, {}, hidden)
+        entries = list(hidden.values())
     return next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
                 None)
 

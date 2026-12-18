@@ -1721,18 +1721,8 @@ def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_pr
     display_rows = _dedupe_display_generations(holder, rows, drop_removed=True)
     display_history = _rows_to_conversation(holder, display_rows, session_id=session_id,
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
-    if not with_ancestor_prefix:
-        return model_history, display_history, None
-    # Row origin, not the length of the alternation-repaired model history; a lone session has none.
-    ancestor_ids = {int(row["id"]) for row in display_rows if row["session_id"] != session_id and row["id"] is not None}
-    if not ancestor_ids:
-        return model_history, display_history, []
-    # Decode fresh JSON instead of recursively copying nested metadata. Include tip rows in this
-    # pass because a cloned user message in the tip can displace its ancestor copy.
-    lineage = _rows_to_conversation(holder, display_rows, session_id=session_id,
-        include_ancestors=True, repair_alternation=False, include_row_ids=True)
-    return model_history, display_history, [{k: v for k, v in message.items() if k != "_row_id"}
-        for message in lineage if message.get("_row_id") in ancestor_ids]
+    prefix = _ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None
+    return model_history, display_history, prefix
 
 
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
@@ -1802,6 +1792,11 @@ def get_ancestor_display_prefix(holder: StoreHolder, session_id: str) -> list[di
         return []
     rows = _dedupe_display_generations(holder, _fetch_conversation_rows(holder,
         session_ids, "", with_session_id=True, with_compacted=True), drop_removed=True)
+    return _ancestor_prefix_from_rows(holder, session_id, rows)
+
+
+def _ancestor_prefix_from_rows(holder: StoreHolder, session_id: str, rows) -> list[dict[str, Any]]:
+    # Decode independently, including tip rows whose user messages can displace ancestor copies.
     ancestor_ids = {int(row["id"]) for row in rows if row["session_id"] != session_id and row["id"] is not None}
     if not ancestor_ids:
         return []

@@ -3,9 +3,22 @@
 import json
 import subprocess
 import sys
+import tomllib
 from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+
+def build_python(root: Path) -> list[str]:
+    """Keep build requirements out of the interpreter that checks the staged imports."""
+    if find_spec("setuptools") is not None:
+        return [sys.executable]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    command = ["uv", "run", "--no-project", "--isolated", "--python", sys.executable]
+    for dependency in project["build-system"]["requires"]:
+        command.extend(("--with", dependency))
+    return [*command, "python"]
 
 
 def check(root: Path) -> None:
@@ -40,8 +53,8 @@ if __name__ == "__main__":
             lib = Path(stage) / "lib"
             subprocess.run(
                 [
-                    sys.executable,
-                    "-B",
+                    *build_python(script.parents[2]),
+                    "-IB",
                     "setup.py",
                     "-q",
                     "egg_info",

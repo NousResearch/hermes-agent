@@ -67,6 +67,24 @@ def test_failed_install_returns_false_with_hint_and_never_raises(
     assert any("required packages not installed" in r.message for r in caplog.records)
 
 
+def test_required_e2ee_without_python_olm_still_reaches_the_adapter(monkeypatch):
+    """A cold install with MATRIX_E2EE_MODE=required must not be refused by the installer.
+
+    ``platform_registry.ensure_deps`` skips ``create_adapter()`` when ``ensure_deps_fn`` returns
+    False, and the adapter is the only thing that installs ``[matrix-e2ee]`` (at connect) or, where
+    python-olm can never install, parks Matrix with the remedy. Judging the E2EE mode here instead
+    would stop every required-mode install before the adapter exists (#139398).
+    """
+    monkeypatch.setenv("MATRIX_E2EE_MODE", "required")
+    monkeypatch.setattr(pm_extras, "missing", lambda extra: ())  # [matrix] itself is installed
+    monkeypatch.setattr(matrix_adapter, "_check_e2ee_deps", lambda: False)  # python-olm is not
+    assert matrix_adapter.ensure_matrix_deps() is True
+    # Setup/status still report the missing closure, so the wizard offers to install it.
+    monkeypatch.setenv("MATRIX_HOMESERVER", "https://matrix.example.test")
+    monkeypatch.setenv("MATRIX_ACCESS_TOKEN", "test-token")
+    assert matrix_adapter.check_matrix_requirements() is False
+
+
 def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
     import pm
     from hermes_cli import cli_output, config

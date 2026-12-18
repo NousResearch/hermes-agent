@@ -579,7 +579,7 @@ def matrix_deps_present() -> bool:
 
 
 def check_matrix_requirements() -> bool:
-    """Credentials + deps answer for setup/status callers (credentials must NOT gate the installer)."""
+    """Credentials + deps + E2EE-mode answer for setup/status callers (credentials must NOT gate the installer)."""
     token = _get_scoped_secret("MATRIX_ACCESS_TOKEN", "").strip()
     password = _get_scoped_secret("MATRIX_PASSWORD", "").strip()
     homeserver = _get_scoped_secret("MATRIX_HOMESERVER", "").strip()
@@ -589,7 +589,21 @@ def check_matrix_requirements() -> bool:
     if not homeserver:
         logger.warning("Matrix: MATRIX_HOMESERVER not set")
         return False
-    return ensure_matrix_deps()
+    if not ensure_matrix_deps():
+        return False
+    # The E2EE mode is judged HERE, not in ensure_matrix_deps(): the registry short-circuits
+    # create_adapter() when the installer returns False, so a required mode with python-olm missing
+    # would stop the adapter from ever connecting — the point where [matrix-e2ee] is installed and,
+    # where it can never install, Matrix is parked with the remedy (#139398).
+    e2ee_mode = _resolve_e2ee_mode()
+    if e2ee_mode == "required" and not _check_e2ee_deps():
+        logger.error(
+            "Matrix: E2EE is required but dependencies are missing. %s. Without them, encrypted "
+            "rooms will not work.", _e2ee_install_hint())
+        return False
+    if e2ee_mode == "optional" and not _check_e2ee_deps():
+        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _e2ee_install_hint())
+    return True
 
 
 def _extra_names(config: Any) -> list[str]:
@@ -602,7 +616,10 @@ def ensure_matrix_deps() -> bool:
     """ACTIVE deps-only installer (registry ``ensure_deps_fn``); rebinds the type globals. Installs the
     whole ``matrix`` extra when ANY declared package is missing (short-circuiting on ``import mautrix``
     left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
-    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode.
+    installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode — and it does NOT
+    judge that mode: returning False here makes the registry skip adapter creation entirely, which
+    would leave a required mode with python-olm missing with no adapter to install it or to park
+    with a remedy. ``check_matrix_requirements`` judges the mode for setup/status callers.
     """
     from pm import extras
 
@@ -628,14 +645,6 @@ def ensure_matrix_deps() -> bool:
             "Run `%s`, then restart Hermes.", extras.install_hint("matrix")
         )
         return False
-    e2ee_mode = _resolve_e2ee_mode()
-    if e2ee_mode == "required" and not _check_e2ee_deps():
-        logger.error(
-            "Matrix: E2EE is required but dependencies are missing. %s. Without them, encrypted "
-            "rooms will not work.", _e2ee_install_hint())
-        return False
-    if e2ee_mode == "optional" and not _check_e2ee_deps():
-        logger.warning("Matrix: E2EE optional but dependencies are missing. %s", _e2ee_install_hint())
     return True
 
 
@@ -3131,17 +3140,22 @@ def interactive_setup() -> None:
                               "For encrypted rooms, use Proxy Mode.")
             else:
                 print_info(f"{_E2EE_UNSUPPORTED}; Matrix runs unencrypted here.")
+        # The extras the sync asks for are the ones whose hint matters: a failed [matrix-e2ee]
+        # install (python-olm builds libolm from source) is not fixed by reinstalling [matrix].
+        wanted = ["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"]
         try:
             from pm import sync_venv
 
             print_info("Preparing Matrix dependencies...")
-            sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
+            sync_venv(wanted, explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")
         except Exception as exc:
             from pm import install_hint
 
             print_warning(f"Matrix dependencies could not be prepared: {exc}")
-            print_info(f"Run `{install_hint('matrix')}`, then restart Hermes.")
+            for extra in wanted:
+                print_info(f"Run `{install_hint(extra)}`")
+            print_info("Then restart Hermes.")
         print_info("🔒 Security: Restrict who can use your bot")
         print_info("   Matrix user IDs look like @username:server")
         allowed_users = prompt("Allowed user IDs (comma-separated, leave empty for open access)")

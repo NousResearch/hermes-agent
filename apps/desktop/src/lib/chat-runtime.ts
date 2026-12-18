@@ -516,6 +516,9 @@ function submissionMeta(message: ChatMessage): { submissionId?: string; voiceAsi
   }
 }
 
+/** The steer flag the transcript groups on, carried to `metadata.custom`. */
+const steerMeta = (steer: true | undefined) => (steer ? { steer } : {})
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -568,6 +571,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
+          ...steerMeta(message.steer),
           ...pluginCardMeta(message),
           ...contentRefusedMeta(message),
           ...failedTurnRetryMeta(message)

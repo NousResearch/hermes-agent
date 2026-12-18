@@ -86,6 +86,10 @@ import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
+import { $composerEnterSends } from '@/store/composer-prefs'
+
+import { onMultilineEnter, submitOnModEnter, submitOnPlainEnter } from './enter-wiring'
+import { useComposerSendGestures } from './hooks/use-composer-send-gestures'
 import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -401,9 +405,6 @@ function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | stri
   return !sessionLoading && isBrowsingHistory(sessionId)
 }
 
-function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean, blockPendingPaste: () => boolean): boolean {
-  return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
-}
 
 function canEscapeHaltTurn(
   sessionLoading: boolean,
@@ -424,6 +425,12 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
 
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
+/** Multiline-first Enter (`desktop.composer.enter_sends: false`).
+ *
+ * The policy decides what the press means — the gate, the gestures and the grace
+ * window — and this runs the one effect it names. Kept outside ChatBar so the
+ * component stays inside its length budget.
+ */
 export function ChatBar({
   busy,
   cwd,
@@ -1315,68 +1322,47 @@ export function ChatBar({
 
     // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
     // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
-      event.preventDefault()
-
-      if (busy && !disabled) {
-        // As with plain Enter, source the just-typed content from the DOM so a
-        // fast keypress cannot queue a stale draft.
-        const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-
-        if (editorText !== draftRef.current) {
-          draftRef.current = editorText
-          setComposerText(editorText)
-        }
-
-        queueDraft()
-      }
-
+    if (submitOnModEnter(event, { busy, disabled, draftRef, editorRef, queueDraft, setComposerText, submitDraft })) {
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault()
+    // Multiline-first (`desktop.composer.enter_sends: false`): the send policy owns
+    // Enter — the gate, the gestures, the steer chord and the grace window.
+    if (
+      onMultilineEnter(event, {
+        attachmentCount: attachments.length,
+        blocked: compacting || !!blockingPrompt || !!queueEdit || !onSteer,
+        busy,
+        disabled,
+        draftRef,
+        editorRef,
+        flushEditorToDraft,
+        gestures,
+        queueDraft,
+        steerDraft,
+        submitDraft
+      })
+    ) {
+      return
+    }
 
-      // Decide from the DOM, not React state. `hasComposerPayload` is derived
-      // from the AUI composer state, which lags the latest keystroke by a
-      // render, so on fast typing / IME the just-typed text isn't in state yet.
-      // Without the live read, a real message typed while prompts are queued
-      // would drain the queue instead of sending. submitDraft() re-syncs and
-      // sends the live editor text.
-      const editorText = liveComposerDraft(editorRef.current, draftRef.current)
-      const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
-
-      if (isEnterBlocked(sessionLoading, disabled, replyPaused, blockPendingPaste)) {
-        return
-      }
-
-      if (!busy && !hasLivePayload && queuedPrompts.length > 0) {
-        void drainNextQueued()
-
-        return
-      }
-
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
-      if (busy && !hasLivePayload) {
-        const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
-
-        if (head) {
-          void deliverQueuedNow(head.id)
-        }
-
-        return
-      }
-
-      submitDraft()
-
+    if (
+      submitOnPlainEnter(event, {
+        attachmentsCount: attachments.length,
+        blockPendingPaste,
+        busy,
+        deliverQueuedNow,
+        disabled,
+        draftRef,
+        drainNextQueued,
+        editorRef,
+        queueEditId: queueEdit?.entryId,
+        queuedPrompts,
+        replyPaused,
+        sessionLoading,
+        submitDraft
+      })
+    ) {
       return
     }
 
@@ -1401,7 +1387,7 @@ export function ChatBar({
   }
 
   const handleEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
-
+  const gestures = useComposerSendGestures({ busy, editorRef, keyUpBase: handleEditorKeyUp, ownerKey: activeQueueSessionKey, submitDraft })
   const {
     cancelDictation,
     conversation,
@@ -1586,7 +1572,7 @@ export function ChatBar({
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
-        onKeyUp={handleEditorKeyUp}
+        onKeyUp={gestures.handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
         ref={attachEditor}

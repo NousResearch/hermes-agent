@@ -51,6 +51,7 @@ import {
   withOwnedFrom
 } from './config-draft'
 import { ownedConfigWrites } from './config-owned-writes'
+import { ComposerSendSettings } from './composer-send-settings'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -108,6 +109,12 @@ const VOICE_MODE_LABELS = {
   'grok-live': 'Grok Voice',
   'gemini-live': 'Gemini Live',
   'elevenlabs-live': 'ElevenLabs Realtime'
+}
+
+/** The send-behaviour panel. Its own component so the visibility branch does not
+ *  land inside ConfigSettingsInner, which is at its complexity cap. */
+function SendBehaviorSlot({ visible }: { visible: boolean }) {
+  return visible ? <ComposerSendSettings /> : null
 }
 
 export function ConfigSettings({
@@ -168,6 +175,9 @@ function useConfigSectionVisibility({
     showModelSettings: activeSectionId === 'model' && includesSubpage('main', 'auxiliary', 'moa'),
     showDesktopSettings: !hasOwner && activeSectionId === 'advanced' && includesSubpage('desktop'),
     showAttachments: !hasOwner && activeSectionId === 'chat' && includesSubpage('attachments'),
+    // The send behaviour owns the composer's whole Enter contract, so it renders on
+    // the Chat → Behavior subpage that already carries `desktop.composer.enter_sends`.
+    showSendBehavior: !hasOwner && activeSectionId === 'chat' && includesSubpage('behavior'),
     portalSafety,
     // Global Settings only. Classic's Privacy subpage carries the usage-stats switch; the redesign
     // draws Safety as one page, which carries it whatever subpage a link names.
@@ -729,7 +739,7 @@ function ConfigSettingsInner({
       : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
   )
 
-  const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
+  const { showModelSettings, showDesktopSettings, showAttachments, showSendBehavior, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
   // Deep-link target from the command palette (?field=<key>): the row can be
@@ -1016,6 +1026,7 @@ function ConfigSettingsInner({
           <AttachmentSizeSetting />
         </SettingsCard>
       ) : null}
+      <SendBehaviorSlot visible={showSendBehavior} />
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}

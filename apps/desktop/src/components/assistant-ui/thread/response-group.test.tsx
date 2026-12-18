@@ -8,6 +8,8 @@ import type { SessionMessage } from '@/types/hermes'
 
 import { stubThreadEnvironment, ThreadRuntime } from '../test-utils'
 
+import { responseMessageRole } from './response-group'
+
 import { Thread } from '.'
 
 beforeEach(stubThreadEnvironment)
@@ -114,4 +116,16 @@ it('ends the response at a real user prompt or unrelated system event', () => {
 
   expect(container.querySelectorAll('[data-slot="aui_turn-pair"]')).toHaveLength(2)
   expect(container.querySelectorAll('[data-slot="aui_msg-actions"]')).toHaveLength(3)
+})
+
+it('reads a steer row as background, so it joins the turn instead of starting one', () => {
+  // A steer carries `display_kind: 'steer'` from the store; hydration marks it and the
+  // transcript keeps it inside the running response. Treating it as a prompt split the
+  // turn in two and read as an interruption (owner report, 2026-12-09).
+  expect(responseMessageRole({ role: 'user', content: 'not that, this', metadata: { custom: { steer: true } } })).toBe(
+    'background'
+  )
+
+  // An ordinary prompt is still a prompt.
+  expect(responseMessageRole({ role: 'user', content: 'a new question', metadata: { custom: {} } })).toBe('user')
 })

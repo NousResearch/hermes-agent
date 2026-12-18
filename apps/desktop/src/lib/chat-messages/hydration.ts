@@ -586,6 +586,9 @@ function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId
   }
 }
 
+/** A steer joins the turn it was typed into: the transcript groups on this flag. */
+const steerFields = (displayKind: string | undefined) => (displayKind === 'steer' ? { steer: true as const } : {})
+
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
@@ -964,6 +967,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
         : {}),
       ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...steerFields(message.display_kind),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),

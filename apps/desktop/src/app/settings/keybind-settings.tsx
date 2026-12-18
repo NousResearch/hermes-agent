@@ -13,10 +13,12 @@ import {
   KEYBIND_PANEL_ACTION,
   KEYBIND_READONLY,
   type KeybindActionMeta,
-  type KeybindReadonly
+  type KeybindReadonly,
+  readonlyKeybindsFor
 } from '@/lib/keybinds/actions'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { arraysEqual } from '@/lib/storage'
+import { $composerSendPrefs } from '@/store/composer-prefs'
 import {
   $bindings,
   $capture,
@@ -47,6 +49,7 @@ export function KeybindSettings({ subpage }: KeybindSettingsProps = {}) {
   const { t } = useI18n()
   const redesign = usePortalShell()
   useSettingDeepLink('keybinds', page => subpage === undefined || page === subpage)
+
 
   if (subpage === 'hud-gesture') {
     return (
@@ -100,7 +103,6 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
   const primaryActions = redesign ? allActions.filter(action => action.id === 'nav.commandPalette') : []
   const actionList = allActions.filter(action => !primaryActions.includes(action))
   const [query, setQuery] = useState('')
-
   const openCombo = bindings[KEYBIND_PANEL_ACTION]?.[0]
 
   const toggleCategory = (category: string) =>
@@ -120,6 +122,10 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
   // When searching, categories auto-expand (collapsed state is ignored) and
   // every matching row is drawn, so the folded lists never hide a hit.
   const isSearching = query.trim().length > 0
+  // The composer rows print different keys per send mode, so the map follows
+  // the Send behavior section.
+  const sendPrefs = useStore($composerSendPrefs)
+  const readonlyRows = useMemo(() => readonlyKeybindsFor(sendPrefs), [sendPrefs])
   const searchState = useShortcutSearch({
     actionList,
     includeScreenshot,
@@ -127,6 +133,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
     locale,
     needle: query.trim().toLowerCase(),
     primaryActions,
+    readonlyRows,
     redesign,
     t
   })
@@ -255,6 +262,7 @@ function useShortcutSearch({
   locale,
   needle,
   primaryActions,
+  readonlyRows,
   redesign,
   t
 }: {
@@ -264,6 +272,7 @@ function useShortcutSearch({
   locale: string
   needle: string
   primaryActions: KeybindActionMeta[]
+  readonlyRows: readonly KeybindReadonly[]
   redesign: boolean
   t: Translations
 }) {
@@ -286,7 +295,7 @@ function useShortcutSearch({
     screenshotMatches: gesture.screenshot,
     shortcutMatches,
     showAdvanced,
-    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: KEYBIND_READONLY }
+    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: readonlyRows }
   }
 }
 
@@ -508,7 +517,7 @@ function KeybindRow({ action }: { action: KeybindActionMeta }) {
 function ReadonlyRow({ shortcut }: { shortcut: KeybindReadonly }) {
   const { t } = useI18n()
   const k = t.keybinds
-  const label = k.actions[shortcut.id] ?? shortcut.id
+  const label = k.actions[shortcut.labelKey ?? shortcut.id] ?? shortcut.id
 
   return (
     <div className="flex items-center gap-2.5 rounded-lg px-2.5 py-1">

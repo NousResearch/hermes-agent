@@ -6,11 +6,13 @@ import { useI18n } from '@/i18n'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
+import { $composerSendPrefs } from '@/store/composer-prefs'
 import { $activeGatewayProfile } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 import { $landingMoment, $starterIdeas } from '@/store/starter-ideas'
 
 import { pickPlaceholder } from '../composer-utils'
+import { composerSendHint } from '../send-hint'
 
 interface UseComposerPlaceholderOptions {
   disabled: boolean
@@ -65,6 +67,11 @@ function movedConversation(prev: Identity, next: Identity, created: null | strin
  * `sessionCreated`, tells them apart. While the transport is down, it swaps to a reconnecting / starting
  * message instead. A newcomer's new chat in the redesign says one fixed thing instead of rotating: to
  * give Hermes a task before their first finished one, else to give the agent a task.
+ *
+ * When the send mode isn't the default, the resting text names the live gesture
+ * (`Enter starts a new line · tap Enter twice to send`). An empty composer is
+ * where a misfire is impossible and the gesture is easiest to misremember, and
+ * ambient way to see. The default mode appends nothing: telling everyone what
  */
 export function useComposerPlaceholder({
   disabled,
@@ -93,6 +100,20 @@ export function useComposerPlaceholder({
         ? newcomerCopy.placeholderIdeas
         : newcomerCopy.placeholderRetired
       : null
+  const sendPrefs = useStore($composerSendPrefs)
+
+  // The default says nothing: telling everyone what Enter already does is noise.
+  const sendHint = sendPrefs.enterSends
+    ? null
+    : composerSendHint(sendPrefs, {
+        chord: t.composer.placeholderSendChord,
+        doubleTap: t.composer.placeholderSendDoubleTap,
+        enterSends: t.composer.placeholderSendEnterSends,
+        hold: t.composer.placeholderSendHold,
+        idle: t.composer.placeholderSendIdle,
+        newline: t.composer.placeholderSendNewline,
+        pause: t.composer.placeholderSendPause
+      })
 
   const [restingPlaceholder, setRestingPlaceholder] = useState(() =>
     pickPlaceholder(inConversation(identity, redesign) ? followUpPlaceholders : newSessionPlaceholders)
@@ -135,13 +156,14 @@ export function useComposerPlaceholder({
   // disabled until the gateway is open again. A plugin-run profile's planned
   // start, restart or stop names itself instead, also while the connection is
   // still open (a start: this computer's backend serves the profile meanwhile).
+  const restingWithHint = sendHint ? `${restingPlaceholder} · ${sendHint}` : restingPlaceholder
   const placeholder = transition
     ? backendTransitionLabel(transition, t.sandbox)
     : disabled
       ? reconnecting
         ? t.composer.placeholderReconnecting
         : t.composer.placeholderStarting
-      : (newcomerPlaceholder ?? restingPlaceholder)
+      : (newcomerPlaceholder ?? restingWithHint)
 
   return { placeholder, sessionCreated: created => (createdScopeRef.current = created) }
 }

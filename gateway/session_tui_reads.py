@@ -121,7 +121,8 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     if breakdown:
         return '\n'.join([*lines, '', *breakdown])
     compressor = getattr(agent, 'context_compressor', None) if agent is not None else None
-    used, maximum = (int(getattr(compressor, name, 0) or 0) for name in ('last_prompt_tokens', 'context_length'))
+    from agent.context_breakdown import display_prompt_tokens
+    used, maximum = display_prompt_tokens(compressor), int(getattr(compressor, 'context_length', 0) or 0)
     if used and maximum:
         lines.append(f'Context usage: {used:,} / {maximum:,} tokens ({used / maximum * 100:.1f}%)')
     elif used:
@@ -417,5 +418,6 @@ def _agent_context_marks(agent) -> tuple:
     measured prompt tokens, compressions and the usage anchors."""
     comp = getattr(agent, 'context_compressor', None)
     return (getattr(agent, 'model', None), getattr(agent, 'provider', None), len(getattr(agent, 'tools', None) or ()),
-            *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count')),
+            *(getattr(comp, name, None) for name in ('context_length', 'last_prompt_tokens', 'compression_count',
+                                                    'awaiting_real_usage_after_compression')),
             repr(getattr(agent, '_turn_base_usage_anchor', None)), repr(getattr(agent, '_usage_anchor', None)))

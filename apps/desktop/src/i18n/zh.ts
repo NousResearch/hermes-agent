@@ -16,6 +16,7 @@ import { zhErrorCodes } from './zh_error_codes'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
+import { zhKeptApps } from './zh_kept_apps'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
 import { zhModelMenu } from './zh_model_menu'
@@ -3360,7 +3361,8 @@ export const zhOverrides = {
     openInBrowser: '在浏览器中打开',
     openInBrowserFailed: '无法在浏览器中打开',
     missingTitle: '产物不可用',
-    missingBody: '此产物已不在本地注册表中。'
+    missingBody: '此产物已不在本地注册表中。',
+    keepApp: zhKeptApps
   },
 
   sidebar: {

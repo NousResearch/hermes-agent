@@ -9,11 +9,15 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
-import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
+import { AppWindow, ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
+import { composeArtifactHtml } from '@/lib/kept-app-document'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
+import { $focusedKeptAppsOwnerKey, $keptApps, keptAppFromSource, keptAppsFor, loadKeptApps } from '@/store/kept-apps'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
+import { usePortalShell } from '@/store/shell-variant'
 
+import { KeepAppDialog } from './keep-app-dialog'
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
 const MIME_BY_KIND = { code: 'text/plain', html: 'text/html', svg: 'image/svg+xml' } as const
@@ -27,23 +31,6 @@ const SOURCE_LANGUAGE_BY_KIND: Record<ArtifactKind, string | undefined> = {
 
 const HEADER_BUTTON_CLASS =
   'flex items-center gap-1 rounded-md px-1.5 text-[0.625rem] font-bold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40'
-
-/** Wrap an HTML fragment in a minimal document shell; full documents pass
- *  through untouched. Keeps generated fragments (no <html>/<body>) rendering
- *  with sane defaults instead of quirks-mode soup. */
-function composeArtifactHtml(content: string): string {
-  if (/<html[\s>]|<!doctype\s+html/i.test(content)) {
-    return content
-  }
-
-  return [
-    '<!doctype html>',
-    '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-    '<style>body{margin:0;font-family:system-ui,sans-serif}</style></head><body>',
-    content,
-    '</body></html>'
-  ].join('\n')
-}
 
 /** Write the composed document to a real temp file through the existing
  *  buffer-save IPC, then hand it to the OS browser. A blob/data URL can't
@@ -181,6 +168,16 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const registry = useStore($artifactRegistry)
   const versionSelection = useStore($artifactVersionSelection)
   const [userMode, setUserMode] = useState<PreviewViewMode | null>(null)
+  const [keeping, setKeeping] = useState(false)
+  const keptApps = useStore($keptApps)
+  // Kept apps reopen from the redesign Library's Apps tab; classic has no place to open them.
+  const canKeep = usePortalShell()
+
+  const keptAppsOwnerKey = useStore($focusedKeptAppsOwnerKey)
+
+  useEffect(() => {
+    void loadKeptApps()
+  }, [keptAppsOwnerKey])
 
   // Reset the explicit mode when the pane is reused for another artifact.
   useEffect(() => {
@@ -204,6 +201,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
   const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
+  const keptApp = keptAppFromSource(keptAppsFor(keptApps, keptAppsOwnerKey), record.id)
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">
@@ -242,6 +240,19 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                 <Download className="size-3" />
               </button>
             </Tip>
+            {canKeep && record.kind === 'html' && (
+              <Tip label={keptApp ? copy.keepApp.updateTip(keptApp.revision) : copy.keepApp.keepTip}>
+                <button
+                  className={HEADER_BUTTON_CLASS}
+                  data-slot="keep-as-app"
+                  onClick={() => setKeeping(true)}
+                  type="button"
+                >
+                  <AppWindow className="size-3" />
+                  {keptApp ? copy.keepApp.update : copy.keepApp.keep}
+                </button>
+              </Tip>
+            )}
             {record.kind === 'html' && window.hermesDesktop && (
               <Tip label={copy.openInBrowser}>
                 <button
@@ -259,6 +270,16 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
           </>
         }
       />
+      {canKeep && record.kind === 'html' && (
+        <KeepAppDialog
+          existing={keptApp}
+          html={version.content}
+          onClose={() => setKeeping(false)}
+          open={keeping}
+          source={record.id}
+          title={record.title}
+        />
+      )}
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
           <ArtifactLiveView content={version.content} kind={record.kind} title={record.title} />

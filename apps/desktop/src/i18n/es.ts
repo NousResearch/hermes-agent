@@ -15,6 +15,7 @@ import { esErrorCodes } from './es_error_codes'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
 import { esInbox } from './es_inbox'
+import { esKeptApps } from './es_kept_apps'
 import { esLocalModels } from './es_local_models'
 import { esMemoryLayers } from './es_memory_layers'
 import { esModelMenu } from './es_model_menu'
@@ -3899,7 +3900,8 @@ export const esOverrides = {
     openInBrowser: 'Abrir en el navegador',
     openInBrowserFailed: 'No se pudo abrir en el navegador',
     missingTitle: 'Artefacto no disponible',
-    missingBody: 'Este artefacto ya no está en el registro local.'
+    missingBody: 'Este artefacto ya no está en el registro local.',
+    keepApp: esKeptApps
   },
   sidebar: {
     filter: {

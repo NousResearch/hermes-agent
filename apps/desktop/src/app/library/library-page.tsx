@@ -1,5 +1,7 @@
 import './library.css'
 
+import type { KeptApp } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { type ComponentProps, type ReactNode, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
@@ -12,6 +14,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { isMarkdownDocumentPath } from '@/lib/media'
 import { normalize } from '@/lib/text'
+import { $keptApps, keptAppsFor, type KeptAppsOwner, type KeptAppsState, loadKeptApps } from '@/store/kept-apps'
 
 import { ARTIFACT_FILTERS, type ArtifactFilter, type ArtifactRecord } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
@@ -21,6 +24,7 @@ import { PageHeader, PageHeaderSentinel, PageStickyBar, PageTabs, usePageStickyT
 import { PageCard, PageSection, PageSectionHeader } from '../redesign/page-section'
 
 import { chatOfItem, downloadItem, openFileItem, openItemChat } from './library-actions'
+import { KeptAppsList, KeptAppView } from './library-apps'
 import { ImageGrid, ItemTable, Pager } from './library-collections'
 import { useLibraryCopy } from './library-copy'
 import { ImageLightbox, ImagePreview } from './library-image-view'
@@ -34,6 +38,46 @@ const ALL_IMAGES = 4
 const ALL_ROWS = 6
 /** All's table strips, each the head of its own tab. */
 const TABLE_KINDS = ['file', 'link'] as const
+/** The item kinds plus the apps the agent's pages were kept as (library-apps.tsx). */
+type LibraryTab = 'apps' | ArtifactFilter
+const LIBRARY_TABS: readonly LibraryTab[] = [...ARTIFACT_FILTERS, 'apps']
+
+function libraryTabLabel(tab: LibraryTab, tabs: Record<ArtifactFilter, string>, appsLabel: string): string {
+  return tab === 'apps' ? appsLabel : tabs[tab]
+}
+
+function countLibraryTab(tab: LibraryTab, items: readonly ArtifactRecord[], apps: number): number {
+  if (tab === 'apps') {
+    return apps
+  }
+
+  return tab === 'all' ? items.length : items.filter(item => item.kind === tab).length
+}
+
+/** The open app as last listed (a new revision replaces it in the list), else as it was opened. */
+/** The open app as last listed for its own agent (a newer revision), else as it was opened. */
+function currentKeptApp(state: KeptAppsState, open: { app: KeptApp; owner: KeptAppsOwner }): KeptApp {
+  return keptAppsFor(state, open.owner.key).find(app => app.id === open.app.id) ?? open.app
+}
+
+/** Each tab refreshes what it lists: the Apps tab re-reads the agent's kept apps, the others the
+ *  artifact index. The refresh button and the refresh shortcut share this one action. */
+function refreshLibraryTab(tab: LibraryTab, index: { refresh: () => Promise<unknown> | void }): void {
+  if (tab === 'apps') {
+    void loadKeptApps()
+
+    return
+  }
+
+  void index.refresh()
+}
+
+/** A tab's count, or null while the list it counts is still loading. */
+function libraryTabMeta(tab: LibraryTab, count: number, itemsLoading: boolean, appsLoaded: boolean): null | number {
+  const loaded = tab === 'apps' ? appsLoaded : !itemsLoading
+
+  return loaded ? count : null
+}
 
 // Filter tabs now render horizontally via Foundations 03.1 PageTabs (HADESK-265 §6).
 
@@ -226,10 +270,21 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const copy = useLibraryCopy()
   const navigate = useNavigate()
   const index = useItemIndex()
-  const [tab, setTab] = useRouteEnumParam('tab', ARTIFACT_FILTERS, 'all')
-  const [queries, setQueries] = useState<Record<ArtifactFilter, string>>({ all: '', image: '', file: '', link: '' })
-  const [pages, setPages] = useState<Record<ArtifactFilter, number>>({ all: 1, image: 1, file: 1, link: 1 })
+  const [tab, setTab] = useRouteEnumParam('tab', LIBRARY_TABS, 'all')
+  const [queries, setQueries] = useState<Record<LibraryTab, string>>({
+    all: '',
+    image: '',
+    file: '',
+    link: '',
+    apps: ''
+  })
+  const [pages, setPages] = useState<Record<LibraryTab, number>>({ all: 1, image: 1, file: 1, link: 1, apps: 1 })
   const [preview, setPreview] = useState<null | string>(null)
+  const [openApp, setOpenApp] = useState<null | { app: KeptApp; owner: KeptAppsOwner }>(null)
+  const keptApps = useStore($keptApps)
+  const appsCopy = t.artifactPreview.keepApp
+  const tabLabel = libraryTabLabel(tab, copy.tabs, appsCopy.tab)
+  const searchLabel = libraryTabLabel(tab, copy.search, appsCopy.search)
   const [lightbox, setLightbox] = useState(false)
   const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null)
   const [sentinelNode, setSentinelNode] = useState<HTMLDivElement | null>(null)
@@ -240,7 +295,9 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   const openerRef = useRef<HTMLElement | null>(null)
   const { chats, items } = index
 
-  useRefreshHotkey(() => void index.refresh())
+  const refreshTab = useCallback(() => refreshLibraryTab(tab, index), [index, tab])
+
+  useRefreshHotkey(refreshTab)
 
   const deferredQuery = useDeferredValue(queries[tab])
   const query = normalize(deferredQuery)
@@ -254,11 +311,10 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   }, [chats, items, query, tab])
 
   const counts = useMemo(() => {
-    const count = (kind: ArtifactFilter) =>
-      kind === 'all' ? items.length : items.filter(item => item.kind === kind).length
-
-    return Object.fromEntries(ARTIFACT_FILTERS.map(kind => [kind, count(kind)])) as Record<ArtifactFilter, number>
-  }, [items])
+    return Object.fromEntries(
+      LIBRARY_TABS.map(kind => [kind, countLibraryTab(kind, items, keptApps.apps.length)])
+    ) as Record<LibraryTab, number>
+  }, [items, keptApps.apps.length])
 
   const pageCount = Math.max(
     1,
@@ -271,6 +327,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
   // The full-window view lives inside a preview: closing the preview closes it too.
   const closePreview = useCallback(() => {
     setPreview(null)
+    setOpenApp(null)
     setLightbox(false)
     const opener = openerRef.current
     openerRef.current = null
@@ -300,7 +357,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
     closePreview()
   }
   const selectTab = useCallback(
-    (next: ArtifactFilter) => {
+    (next: LibraryTab) => {
       closePreview()
       setTab(next)
     },
@@ -339,7 +396,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         className="library-refresh"
         data-busy={index.refreshing || undefined}
         disabled={index.refreshing}
-        onClick={() => void index.refresh()}
+        onClick={refreshTab}
         size="icon"
         variant="secondary"
       >
@@ -350,7 +407,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
 
   const search = (
     <SearchField
-      aria-label={copy.search[tab]}
+      aria-label={searchLabel}
       containerClassName="library-search"
       escapeClears
       inputRef={searchRef}
@@ -358,47 +415,67 @@ export function LibraryPage(props: ComponentProps<'section'>) {
         setQueries(current => ({ ...current, [tab]: value }))
         setPages(current => ({ ...current, [tab]: 1 }))
       }}
-      placeholder={copy.search[tab]}
+      placeholder={searchLabel}
       value={queries[tab]}
       variant="box"
     />
   )
 
-  const body = (
-    <LibraryBody
-      chats={chats}
-      images={images}
-      onOpenChat={openChat}
-      onOpenImage={openPreview}
-      onOpenItem={openItem}
-      onPage={next => setPages(current => ({ ...current, [tab]: next }))}
-      onTab={selectTab}
-      page={page}
-      rows={rows}
-      tab={tab}
-    />
-  )
+  const body =
+    tab === 'apps' ? (
+      <KeptAppsList onOpen={(app, owner) => setOpenApp({ app, owner })} query={query} />
+    ) : (
+      <LibraryState
+        body={
+          <LibraryBody
+            chats={chats}
+            images={images}
+            onOpenChat={openChat}
+            onOpenImage={openPreview}
+            onOpenItem={openItem}
+            onPage={next => setPages(current => ({ ...current, [tab]: next }))}
+            onTab={selectTab}
+            page={page}
+            rows={rows}
+            tab={tab}
+          />
+        }
+        error={index.error}
+        loading={loading}
+        noMatches={query ? queries[tab] : ''}
+        onRetry={() => void index.refresh()}
+        shown={images.length + rows.length}
+      />
+    )
 
   const viewImage =
     previewIndex >= 0 ? { chats, index: previewIndex, items: images, onDownload: download, onOpenChat: openChat } : null
 
   const tabItems = useMemo(
     () =>
-      ARTIFACT_FILTERS.map(kind => ({
+      LIBRARY_TABS.map(kind => ({
         id: kind,
-        label: copy.tabs[kind],
-        meta: loading ? null : counts[kind]
+        label: libraryTabLabel(kind, copy.tabs, appsCopy.tab),
+        meta: libraryTabMeta(kind, counts[kind], loading, keptApps.loaded)
       })),
-    [copy.tabs, counts, loading]
+    [appsCopy.tab, copy.tabs, counts, keptApps.loaded, loading]
   )
 
   return (
     <section {...props} aria-label={t.simplifiedAgents.library} className="library-page" data-page-surface="">
       <div className="library-stage page-stage" data-scrolls="" ref={setScrollNode}>
-        {viewImage ? (
+        {openApp ? (
+          <KeptAppView
+            app={currentKeptApp(keptApps, openApp)}
+            backLabel={appsCopy.tab}
+            key={`${openApp.owner.key}/${openApp.app.id}`}
+            onBack={closePreview}
+            owner={openApp.owner}
+          />
+        ) : viewImage ? (
           <ImagePreview
             {...viewImage}
-            backLabel={copy.tabs[tab]}
+            backLabel={tabLabel}
             enlargeRef={enlargeRef}
             onBack={closePreview}
             onEnlarge={() => setLightbox(true)}
@@ -406,7 +483,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
           />
         ) : previewMarkdown ? (
           <MarkdownPreviewView
-            backLabel={copy.tabs[tab]}
+            backLabel={tabLabel}
             chats={chats}
             item={previewMarkdown}
             key={previewMarkdown.id}
@@ -424,7 +501,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               tabs={
                 <PageTabs
                   label={t.simplifiedAgents.library}
-                  onChange={id => selectTab(id as ArtifactFilter)}
+                  onChange={id => selectTab(id as LibraryTab)}
                   tabs={tabItems}
                   value={tab}
                 />
@@ -434,14 +511,7 @@ export function LibraryPage(props: ComponentProps<'section'>) {
               {search}
               {refresh}
             </PageStickyBar>
-            <LibraryState
-              body={body}
-              error={index.error}
-              loading={loading}
-              noMatches={query ? queries[tab] : ''}
-              onRetry={() => void index.refresh()}
-              shown={images.length + rows.length}
-            />
+            {body}
           </>
         )}
       </div>

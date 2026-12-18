@@ -15,6 +15,7 @@ import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
 import { frGatewayHost } from './fr_gateway_host'
 import { frInbox } from './fr_inbox'
+import { frKeptApps } from './fr_kept_apps'
 import { frLocalModels } from './fr_local_models'
 import { frMemoryLayers } from './fr_memory_layers'
 import { frModelMenu } from './fr_model_menu'
@@ -3915,7 +3916,8 @@ export const frOverrides = {
     openInBrowser: 'Ouvrir dans le navigateur',
     openInBrowserFailed: "Impossible d'ouvrir dans le navigateur",
     missingTitle: 'Artefact indisponible',
-    missingBody: 'Cet artefact ne figure plus dans le registre local.'
+    missingBody: 'Cet artefact ne figure plus dans le registre local.',
+    keepApp: frKeptApps
   },
   sidebar: {
     filter: {

@@ -29,6 +29,7 @@ import type { GatewayAutostartCopy } from './types_gateway_autostart'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { GithubPrLinkCopy } from './types_github_pr'
 import type { InboxCopy } from './types_inbox'
+import type { KeptAppsCopy } from './types_kept_apps'
 import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MemoryLayersTranslations } from './types_memory_layers'
 import type { ModelMenuTranslations } from './types_model_menu'
@@ -2988,6 +2989,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openInBrowserFailed: string
     missingTitle: string
     missingBody: string
+    keepApp: KeptAppsCopy
   }
 
   sidebar: {

@@ -23,6 +23,7 @@ import { enGatewayAutostart } from './en_gateway_autostart'
 import { enGatewayHost } from './en_gateway_host'
 import { enGithubPrLink } from './en_github_pr'
 import { enInbox } from './en_inbox'
+import { enKeptApps } from './en_kept_apps'
 import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
 import { enMemoryLayers } from './en_memory_layers'
@@ -3389,7 +3390,8 @@ export const en: Translations = {
     openInBrowser: 'Open in browser',
     openInBrowserFailed: 'Could not open in browser',
     missingTitle: 'Artifact unavailable',
-    missingBody: 'This artifact is no longer in the local registry.'
+    missingBody: 'This artifact is no longer in the local registry.',
+    keepApp: enKeptApps
   },
 
   sidebar: {

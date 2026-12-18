@@ -2119,6 +2119,47 @@ export interface I18nCatalogResult {
   surface: LocaleSurface
   messages: Record<string, string>
 }
+export interface KeptAppsPayload {
+  apps: KeptApp[]
+}
+/** ``hermes_cli/kept_apps.py::_meta``: one kept app's stored metadata. */
+export interface KeptApp {
+  id: string
+  title: string
+  upkeep: 'static' | 'stateful'
+  network: boolean
+  source?: string | null
+  revision: number
+  created_at: number
+  updated_at: number
+  source_path: string
+}
+/** ``source`` names the preview the page came from; keeping it again adds a revision. */
+export interface KeptAppKeepParams {
+  profile?: string | null
+  title: string
+  html: string
+  upkeep: 'static' | 'stateful'
+  network?: boolean
+  source?: string | null
+}
+export interface KeptAppResult {
+  app: KeptApp
+}
+export interface KeptAppIdParams {
+  profile?: string | null
+  id: string
+}
+export interface KeptAppGetResult {
+  app: KeptApp
+  html: string
+  data?: Record<string, string>
+}
+export interface KeptAppDataParams {
+  profile?: string | null
+  id: string
+  entries: Record<string, string>
+}
 export type PingParams = Record<string, never>
 export interface PingResult {
   pong: boolean
@@ -6925,6 +6966,16 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
+  /** Replace a stateful app's saved entries; refused (5083) for a static app. */
+  'apps.data.set': { params: KeptAppDataParams; result: OkResult }
+  /** One kept app with its current source and saved entries (5082 when the id is unknown). */
+  'apps.get': { params: KeptAppIdParams; result: KeptAppGetResult }
+  /** Keep a page as an app, or as the next revision of the app kept from the same source. */
+  'apps.keep': { params: KeptAppKeepParams; result: KeptAppResult }
+  /** Every kept app of the profile, most recently kept first. */
+  'apps.list': { params: ProfileParams; result: KeptAppsPayload }
+  /** Delete a kept app, its revisions and its saved entries. */
+  'apps.remove': { params: KeptAppIdParams; result: OkResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7466,6 +7517,11 @@ export const RPC_METHODS = [
   'approval.pending',
   'approval.received',
   'approval.respond',
+  'apps.data.set',
+  'apps.get',
+  'apps.keep',
+  'apps.list',
+  'apps.remove',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

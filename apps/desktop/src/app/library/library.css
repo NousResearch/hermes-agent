@@ -747,3 +747,48 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.library-kept-app-stage {
+  display: flex;
+  height: 62vh;
+  min-height: 20rem;
+  overflow: hidden;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.library-kept-app-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 0.75rem;
+  border-bottom: 1px solid var(--portal-stroke-divider);
+  text-align: start;
+}
+
+.library-kept-app-row:last-child {
+  border-bottom: 0;
+}
+
+.library-kept-app-row:hover {
+  background: var(--portal-surface-row-hover);
+}
+
+.library-kept-app-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.library-kept-app-when {
+  width: 9rem;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}

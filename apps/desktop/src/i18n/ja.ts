@@ -15,6 +15,7 @@ import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
 import { jaInbox } from './ja_inbox'
+import { jaKeptApps } from './ja_kept_apps'
 import { jaLocalModels } from './ja_local_models'
 import { jaMemoryLayers } from './ja_memory_layers'
 import { jaModelMenu } from './ja_model_menu'
@@ -2509,7 +2510,8 @@ export const jaOverrides = {
     openInBrowser: 'ブラウザで開く',
     openInBrowserFailed: 'ブラウザで開けませんでした',
     missingTitle: 'アーティファクトを利用できません',
-    missingBody: 'このアーティファクトはローカルレジストリに存在しません。'
+    missingBody: 'このアーティファクトはローカルレジストリに存在しません。',
+    keepApp: jaKeptApps
   },
 
   sidebar: {

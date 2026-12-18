@@ -14,6 +14,7 @@ import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruInbox } from './ru_inbox'
+import { ruKeptApps } from './ru_kept_apps'
 import { ruMemoryLayers } from './ru_memory_layers'
 import { ruModelMenu } from './ru_model_menu'
 import { ruModelSettings } from './ru_model_settings'
@@ -2718,7 +2719,8 @@ export const ruOverrides = {
     openInBrowser: 'Открыть в браузере',
     openInBrowserFailed: 'Не удалось открыть в браузере',
     missingTitle: 'Артефакт недоступен',
-    missingBody: 'Этот артефакт больше нет в локальном реестре.'
+    missingBody: 'Этот артефакт больше нет в локальном реестре.',
+    keepApp: ruKeptApps
   },
   sidebar: {
     profileRail: 'Панель профилей',

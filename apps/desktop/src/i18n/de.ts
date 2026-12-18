@@ -14,6 +14,7 @@ import { deErrorCodes } from './de_error_codes'
 import { deFirstRun } from './de_first_run'
 import { deGatewayHost } from './de_gateway_host'
 import { deInbox } from './de_inbox'
+import { deKeptApps } from './de_kept_apps'
 import { deLocalModels } from './de_local_models'
 import { deMemoryLayers } from './de_memory_layers'
 import { deModelMenu } from './de_model_menu'
@@ -3908,7 +3909,8 @@ export const deOverrides = {
     openInBrowser: 'Im Browser öffnen',
     openInBrowserFailed: 'Konnte nicht im Browser geöffnet werden',
     missingTitle: 'Artifact nicht verfügbar',
-    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.'
+    missingBody: 'Dieses Artifact ist nicht mehr in der lokalen Registry.',
+    keepApp: deKeptApps
   },
   sidebar: {
     filter: {

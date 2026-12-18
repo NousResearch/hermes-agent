@@ -27,14 +27,22 @@ function readStatus (path) {
 }
 
 function run (argv) {
-  if (argv.length < 2) throw new Error('usage: osascript -l JavaScript update-panel.js <status-file> <ui.html>')
+  if (!argv.length) throw new Error('usage: osascript -l JavaScript update-panel.js <status-file> [ui.html]')
   const statusPath = argv[0]
 
   const app = $.NSApplication.sharedApplication
   // Accessory: no Dock icon — this is a status panel, not an app.
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
 
-  const page = $.NSURL.fileURLWithPath(argv[1])
+  // Older shims pass only the status file. osascript places the script path
+  // immediately before it, so the page is its sibling.
+  let pagePath = argv[1]
+  if (!pagePath) {
+    const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments)
+    const script = args[args.length - 2]
+    pagePath = script.slice(0, script.lastIndexOf('/') + 1) + 'ui.html'
+  }
+  const page = $.NSURL.fileURLWithPath(pagePath)
 
   // 280x320 like the Chrome --window-size the shim uses.
   const styleMask =

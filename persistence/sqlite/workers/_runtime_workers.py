@@ -19,9 +19,10 @@ DETACHED_RECORD_PREFIX = 'gateway.detached_worker.v1.'
 DETACHED_HOLD_PREFIX = 'gateway.detached_worker_hold.v1.'
 UNVERIFIED_CHECK_WINDOW_S = UNVERIFIED_CHECK_OFFSETS_S[-1]
 
-_DETACHED_RECORD_KEYS = frozenset({
-    'admission_id', 'execution_id', 'session_id', 'generation', 'pid', 'birth', 'socket',
-})
+_RESERVATION_KEYS = ('admission_id', 'execution_id', 'session_id', 'generation', 'pid', 'birth', 'socket')
+# Stored, never returned: on Linux ``birth`` is a boot-relative start tick, so the boot it was
+# read in is part of the worker's identity (a reused pid can carry the same tick after a reboot).
+_DETACHED_RECORD_KEYS = frozenset(_RESERVATION_KEYS) | {'boot_id'}
 _DETACHED_HOLD_KEYS = _DETACHED_RECORD_KEYS | frozenset({
     'target_session_id', 'first_detected_at', 'check_deadline_at',
 })
@@ -30,7 +31,8 @@ _DETACHED_HOLD_KEYS = _DETACHED_RECORD_KEYS | frozenset({
 def declare_detached_worker(conn, scope, admission_id, socket_path):
     """Write only the reservation identity and its listener, never the worker secret."""
     record = {key: scope[key] for key in ('pid', 'birth', 'execution_id', 'generation', 'session_id')}
-    record.update(admission_id=admission_id, socket=socket_path)
+    from hermes_cli.process_identity import _live_boot_id
+    record.update(admission_id=admission_id, socket=socket_path, boot_id=_live_boot_id())
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)',
                  (DETACHED_RECORD_PREFIX + scope['execution_id'], json.dumps(record)))
 
@@ -40,6 +42,8 @@ def _valid_base_record(key, prefix, record, expected_keys):
         return None
     if (type(record['pid']) is not int or record['pid'] <= 0
             or type(record['birth']) not in (int, float) or not math.isfinite(record['birth'])):
+        return None
+    if record['boot_id'] is not None and not isinstance(record['boot_id'], str):
         return None
     if type(record['generation']) is not int or not all(
         isinstance(record[field], str) and record[field] for field in ('session_id', 'socket', 'admission_id')
@@ -92,12 +96,14 @@ def _detached_hold_link(conn, key, record):
     ).fetchone()
 
 
-def _detached_worker_liveness(pid, birth) -> Literal['alive', 'dead', 'unverified']:
-    """Distinguish verified alive, positively gone (exited/zombie/recycled), and inconclusive."""
-    if os.name != 'posix' or pid == os.getpid():
-        return 'dead'
+def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
+    """Distinguish verified alive, positively gone (exited/zombie/recycled, or declared in an
+    earlier boot), and inconclusive."""
     import psutil
-    from hermes_cli.process_identity import worker_birth
+    from hermes_cli.process_identity import _live_boot_id, worker_birth
+    pid, birth = record['pid'], record['birth']
+    if os.name != 'posix' or pid == os.getpid() or record['boot_id'] != _live_boot_id():
+        return 'dead'
 
     # One fresh retry for an unreadable process identity, never for a known exit or mismatch.
     # Two inconclusive observations must persist a durable hold rather than claiming exit.
@@ -143,14 +149,14 @@ def _detached_hold_records(conn):
 def read_detached_reservations(conn, epoch) -> tuple[DetachedWorkerReservation, ...]:
     """Return only this owner's linked active declarations, without acquiring a worker."""
     _epoch(conn, epoch)
-    return tuple(record for _, record, link in _detached_records(conn)
+    return tuple(_public(record) for _, record, link in _detached_records(conn)
                  if link is not None and link[0] == epoch)
 
 
 def read_detached_holds(conn, epoch) -> tuple[DetachedWorkerHold, ...]:
     """Return active durable holds for detached workers whose liveness could not be verified."""
     _epoch(conn, epoch)
-    return tuple(record for _, record, link in _detached_hold_records(conn) if link is not None)
+    return tuple(_public(record) for _, record, link in _detached_hold_records(conn) if link is not None)
 
 
 def detached_hold_for_admission(conn, admission_id) -> DetachedWorkerHold | None:
@@ -163,7 +169,7 @@ def detached_hold_for_admission(conn, admission_id) -> DetachedWorkerHold | None
         record = json.loads(row[0])
     except (ValueError, TypeError):
         return None
-    return record if _detached_hold_link(conn, key, record) is not None else None
+    return _public(record) if _detached_hold_link(conn, key, record) is not None else None
 
 
 def _held_root_execution_ids(conn) -> frozenset[str]:
@@ -172,16 +178,8 @@ def _held_root_execution_ids(conn) -> frozenset[str]:
     return frozenset(key[len(DETACHED_HOLD_PREFIX):] for (key,) in rows)
 
 
-def _reservation_from_hold(record: DetachedWorkerHold) -> DetachedWorkerReservation:
-    return {
-        'admission_id': record['admission_id'],
-        'execution_id': record['execution_id'],
-        'session_id': record['session_id'],
-        'generation': record['generation'],
-        'pid': record['pid'],
-        'birth': record['birth'],
-        'socket': record['socket'],
-    }
+def _public(record):
+    return {key: value for key, value in record.items() if key != 'boot_id'}
 
 
 def _move_execution(conn, admission_id, epoch, old_epoch, status) -> bool:
@@ -212,12 +210,12 @@ def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_sta
         "WHERE execution_id>=? AND execution_id<? AND kind='child' AND owner_epoch=?",
         (epoch, *descendant_range(record['execution_id']), old_epoch),
     )
-    reservation = _reservation_from_hold(record)
+    stored = {key: record[key] for key in _DETACHED_RECORD_KEYS}
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                 (DETACHED_RECORD_PREFIX + record['execution_id'], json.dumps(reservation)))
+                 (DETACHED_RECORD_PREFIX + record['execution_id'], json.dumps(stored)))
     conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
     conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (record['target_session_id'],))
-    return reservation
+    return _public(stored)
 
 
 def _hold_reservation(conn, key, record, target_session_id, now):
@@ -241,7 +239,7 @@ def hold_unverified_loss(conn, execution_id) -> bool:
     except (ValueError, TypeError):
         return False
     link = _detached_link(conn, key, record)
-    if link is None or _detached_worker_liveness(record['pid'], record['birth']) != 'unverified':
+    if link is None or _detached_worker_liveness(record) != 'unverified':
         return False
     _hold_reservation(conn, key, record, link[1], time.time())
     conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') "
@@ -257,7 +255,7 @@ def transfer_detached_workers(conn, epoch):
         if link is None:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             continue
-        verdict = _detached_worker_liveness(record['pid'], record['birth'])
+        verdict = _detached_worker_liveness(record)
         if verdict == 'dead':
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
         elif verdict == 'alive':
@@ -272,7 +270,7 @@ def transfer_detached_workers(conn, epoch):
         if link is None or not 0 < link[0] < epoch:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             continue
-        verdict = _detached_worker_liveness(record['pid'], record['birth'])
+        verdict = _detached_worker_liveness(record)
         if verdict == 'dead':
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
             continue
@@ -304,7 +302,7 @@ def recheck_detached_hold(holder, *, epoch: int, execution_id: str) -> DetachedH
             record = None
         if record is None or _detached_hold_link(conn, key, record) is None:
             return DetachedHoldVerdict(status='missing')
-    verdict = _detached_worker_liveness(record['pid'], record['birth'])
+    verdict = _detached_worker_liveness(record)
     now = time.time()
 
     def write(conn):

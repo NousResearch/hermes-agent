@@ -15,7 +15,7 @@ against a half-replaced checkout. The chainer checks for the marker before each 
 
 from __future__ import annotations
 
-import ntpath
+import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -28,14 +28,14 @@ RESTART_DELAY_MS = 15_000
 
 def update_marker_for(target: str | Path) -> str:
     """The ``.hermes-update-in-progress`` marker an update of the home *target* belongs to writes:
-    the profile-tree ROOT home (``update_lock.update_marker_path``), since *target* sits in
-    ``<home>\\gateway-service`` and a profile home is ``<root>\\profiles\\<name>``."""
+    ``update_lock.update_marker_path`` of that home, i.e. its profile-tree ROOT
+    (``get_default_hermes_root``, which also follows a linked profile home back to its root).
+    *target* sits in ``<home>\\gateway-service``."""
     from hermes_cli.update_lock import MARKER_NAME
+    from hermes_constants import get_default_hermes_root
 
-    home = ntpath.dirname(ntpath.dirname(str(target)))
-    parent = ntpath.dirname(home)
-    root = ntpath.dirname(parent) if ntpath.basename(parent).lower() == "profiles" else home
-    return ntpath.join(root, MARKER_NAME)
+    home = os.path.dirname(os.path.dirname(str(target)))
+    return str(get_default_hermes_root(home=home) / MARKER_NAME)
 
 
 def build_startup_launcher(script_path: Path, description: str, quote: Callable[[str], str]) -> str:

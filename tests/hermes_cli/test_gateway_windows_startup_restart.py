@@ -16,17 +16,23 @@ from hermes_cli import gateway_windows
 
 
 @pytest.mark.platforms("any")
-@pytest.mark.parametrize("home_parts, root_parts", [
-    (("Users", "u", "AppData", "Local", "hermes"), ("Users", "u", "AppData", "Local", "hermes")),
-    (("hermes", "profiles", "work"), ("hermes",)),
-])
-def test_update_marker_is_the_profile_tree_root_one(home_parts, root_parts):
-    """``update_lock.update_marker_path`` is always the root home's: a profile's chainer looks there."""
+@pytest.mark.parametrize("profile", [None, "work"])
+def test_update_marker_is_the_one_the_updater_writes(tmp_path, monkeypatch, profile):
+    """The chainer watches ``update_lock.update_marker_path`` of its home: the root home's, also
+    for a profile home."""
+    from hermes_cli import update_lock
     from hermes_cli.gateway_windows_startup import update_marker_for
 
-    home = "C:\\" + "\\".join(home_parts)
-    target = home + "\\gateway-service\\Hermes_Gateway_x.vbs"
-    assert update_marker_for(target) == "C:\\" + "\\".join(root_parts) + "\\.hermes-update-in-progress"
+    root = tmp_path / "hermes"
+    root.mkdir()
+    (root / "config.yaml").write_text("{}", encoding="utf-8")
+    home = root / "profiles" / profile if profile else root
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    marker = update_marker_for(home / "gateway-service" / "Hermes_Gateway.vbs")
+
+    assert marker == str(update_lock.update_marker_path()) == str(root / ".hermes-update-in-progress")
 
 
 def _install_entry(tmp_path, monkeypatch, target_body: str) -> tuple[Path, Path]:
@@ -40,16 +46,24 @@ def _install_entry(tmp_path, monkeypatch, target_body: str) -> tuple[Path, Path]
     return gateway_windows._install_startup_entry(script_path), home
 
 
-def _stub(runs: Path, first_code: int) -> str:
-    """A launcher stand-in: logs each run, quits ``first_code`` the first time and 0 after."""
+def _stub(runs: Path, exits_75: int) -> str:
+    """A launcher stand-in: logs each run, quits 75 for the first ``exits_75`` runs and 0 after."""
     q = gateway_windows._quote_vbs_string
     return "\r\n".join([
         'Set fso = CreateObject("Scripting.FileSystemObject")',
-        f"seen = fso.FileExists({q(str(runs))})",
+        "n = 0",
+        f"If fso.FileExists({q(str(runs))}) Then",
+        f"  Set r = fso.OpenTextFile({q(str(runs))}, 1)",
+        "  Do Until r.AtEndOfStream",
+        "    r.ReadLine",
+        "    n = n + 1",
+        "  Loop",
+        "  r.Close",
+        "End If",
         f"Set f = fso.OpenTextFile({q(str(runs))}, 8, True)",
         'f.WriteLine "run"',
         "f.Close",
-        f"If seen Then WScript.Quit 0 Else WScript.Quit {first_code}",
+        f"If n < {exits_75} Then WScript.Quit 75 Else WScript.Quit 0",
     ]) + "\r\n"
 
 
@@ -64,22 +78,29 @@ def _run_chainer(entry: Path) -> subprocess.CompletedProcess:
 
 
 @pytest.mark.platforms("windows")
-def test_startup_entry_relaunches_a_gateway_that_exits_75(tmp_path, monkeypatch):
-    """Real wscript.exe running the installed Startup entry: exit 75 is run again, 0 ends it."""
+@pytest.mark.parametrize("exits_75, runs_expected, code", [
+    (1, 2, 0),    # one restart request: relaunched once, then a clean exit ends it
+    (99, 6, 75),  # failing every start: the first run plus 5 relaunches, then it gives up
+])
+def test_startup_entry_relaunches_a_gateway_that_exits_75(tmp_path, monkeypatch, exits_75, runs_expected, code):
+    """Real wscript.exe running the installed Startup entry: exit 75 is run again, at most 5 times."""
+    from hermes_cli import gateway_windows_startup
+
+    monkeypatch.setattr(gateway_windows_startup, "RESTART_DELAY_MS", 200, raising=False)
     runs = tmp_path / "runs.log"
-    entry, _home = _install_entry(tmp_path, monkeypatch, _stub(runs, 75))
+    entry, _home = _install_entry(tmp_path, monkeypatch, _stub(runs, exits_75))
 
     done = _run_chainer(entry)
 
-    assert _runs(runs) == ["run", "run"], "exit 75 was not relaunched"
-    assert done.returncode == 0
+    assert _runs(runs) == ["run"] * runs_expected, "exit 75 was not relaunched as bounded"
+    assert done.returncode == code
 
 
 @pytest.mark.platforms("windows")
 def test_startup_entry_leaves_a_75_alone_while_an_update_owns_the_install(tmp_path, monkeypatch):
     """``pause-for-update`` drains to 75 too; relaunching then would race the update's swap."""
     runs = tmp_path / "runs.log"
-    entry, home = _install_entry(tmp_path, monkeypatch, _stub(runs, 75))
+    entry, home = _install_entry(tmp_path, monkeypatch, _stub(runs, 1))
     (home / ".hermes-update-in-progress").write_text("{}", encoding="utf-8")
 
     done = _run_chainer(entry)

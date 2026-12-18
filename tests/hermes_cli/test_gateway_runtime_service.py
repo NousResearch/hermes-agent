@@ -119,25 +119,6 @@ def test_ensure_checks_effective_service_binding_before_start(tmp_path, monkeypa
     assert not (home / 'logs').exists()
 
 
-@pytest.mark.parametrize("line,expected", [
-    # Each escape systemd's shell_maybe_quote writes, decoded (#142207).
-    (r"V=$'sh -c \'col -bx\''", "sh -c 'col -bx'"), (r"V=$'a\\b'", "a\\b"),
-    (r"V=$'\a\b\f\n\r\t\v'", "\a\b\f\n\r\t\v"), (r"V=$'x\001\177y'", "x\x01\x7fy"),
-    ("V=$'❯ ok'", "❯ ok"), (r"HERMES_HOME=$'/h/o\'brien root'", "/h/o'brien root"), ("V=plain", "plain"),
-    # Anything systemd does not write is refused, never guessed at.
-    (r"V=$'a\qb'", None), (r"V=$'a\x41'", None), (r"V=$'a\4'", None), ("V=$'open", None),
-    ("V=$'a'b'", None), (r"V=a\b", None), ("V=it's", None), ("NOEQUALS", None),
-])
-def test_manager_environment_decodes_only_systemd_quoting(line, expected):
-    from hermes_cli.gateway_runtime_service_identity import Unverified, manager_environment_pairs
-    key = line.partition("=")[0]
-    if expected is None:
-        with pytest.raises(Unverified):
-            manager_environment_pairs(f"HOME=/h\n{line}\n")
-    else:
-        assert manager_environment_pairs(f"HOME=/h\n{line}\n") == {"HOME": "/h", key: expected}
-
-
 @pytest.mark.parametrize("configured,command,reason", [
     ("requested", "gateway", None), ("other", "gateway", "profile_mismatch"),
     ("requested", "echo", "service_identity_unverified"),

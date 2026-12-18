@@ -130,6 +130,25 @@ it('never selects a replacement from the shared cache on logout or redial', asyn
   expect(deps.post.mock.calls[0][1].login_id).toBe('native:A')
 })
 
+it.each(['failed', 'replaced'])('does not clear a cookie after a %s fallback mint', async mode => {
+  const { logins, deps } = setup()
+  const ticket = logins.mint(url, async onCookie => {
+    onCookie()
+    if (mode === 'failed') {
+      throw new Error('mint failed')
+    }
+    return 'ticket'
+  })
+  if (mode === 'failed') {
+    await expect(ticket).rejects.toThrow('mint failed')
+  } else {
+    await ticket
+    deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  }
+  await logins.logout(url, deps)
+  expect(deps.clearCookies).not.toHaveBeenCalled()
+})
+
 it('does not revoke a login this window never selected', async () => {
   const { logins, deps } = setup()
   await logins.logout(url, deps)

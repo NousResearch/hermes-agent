@@ -148,8 +148,9 @@ async function fixture(beforeRefreshResponse?: () => Promise<void>) {
       userId: 'test'
     })
 
-  const mint = (issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket) =>
+  const mint = (issue: typeof mintGatewayWsTicket | typeof mintGatewayWsTicketWithRetries = mintGatewayWsTicket, onCookieTicket?: () => void) =>
     issue(baseUrl, {
+      onCookieTicket,
       ensureNativeAccessToken: coordinator.ensure,
       fetchJson,
       fetchJsonViaOauthSession: fetchCookie
@@ -187,7 +188,7 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
     }
     f.state.cookie = status !== 200
     const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
-    const mint = () => win.mint(f.baseUrl, () => f.mint(mintGatewayWsTicketWithRetries))
+    const mint = () => win.mint(f.baseUrl, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
     const slot = win.capture(f.baseUrl)
     for (const ticket of ['one-use-1', 'one-use-2']) {
       expect(await mint()).toBe(ticket)
@@ -195,6 +196,14 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
       expect(win.connected(f.baseUrl, f.state.cookie)).toBe(true)
     }
     expect(!!slot.tokens).toBe(status === 200 || status === 503)
+    if (status === 503) {
+      const result = await win.logout(f.baseUrl, {
+        cloud: () => false, clear: url => f.coordinator.clearTokens(url), post: async () => ({ revoked: true }),
+        clearCookies: async () => { f.state.cookie = false; return true }, liveCookies: async () => f.state.cookie
+      })
+      expect(f.state.cookie).toBe(false)
+      expect(result.connected).toBe(false)
+    }
     if (!slot.tokens) {
       expect(win.connected(f.baseUrl, false)).toBe(false)
       const late = mint()

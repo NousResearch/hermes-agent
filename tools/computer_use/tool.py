@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
@@ -530,6 +530,9 @@ def _do_scroll(backend, action, args, **delivery):
 def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
+    if args.get("page") is not None or args.get("element_offset") is not None:
+        # Capture-scoped pagination: read the last capture's spilled element tree, no new walk.
+        return _page_elements(session_id, args)
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=args.get("app"), **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
@@ -700,11 +703,12 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
-def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
+def _format_elements(elements: list[UIElement], max_lines: int = 40,
+                     more_hint: str = "call capture with app= to narrow") -> list[str]:
     out = [f"  #{e.index} {e.role} {e.label.replace(chr(10), ' ')[:60]!r} "
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
-    return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
+    return out + ([f"  ... +{len(elements) - max_lines} more ({more_hint})"] if len(elements) > max_lines else [])
 
 def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int) -> tuple[Optional[float], Optional[str]]:
     """(scale, note) when element bounds live in a different coordinate space than the screenshot, else (None, None).
@@ -746,6 +750,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
                            ax_capped=cap.ax_max_elements if ax_capped else 0,
+                           generation=uuid.uuid4().hex[:12] if lost_detail else None,
                            elements_file=_spill_elements_to_file(cap) if lost_detail else None,
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
@@ -759,9 +764,11 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
         v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "
-                             f"saved to {v.elements_file} — read_file/search_files it if you need dropped label "
-                             "text or elements beyond the cap"),
-        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
+                             f"saved to {v.elements_file} — page it with action='capture' page=N / "
+                             "element_offset=N, or read_file/search_files it for dropped label text"),
+        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements (computer_use.ax_max_elements) — "
+                         "nodes beyond the walk were never collected, so pagination cannot recover them; "
+                         "pass app= to narrow"),
     )
     return [
         f"capture mode={v.cap.mode} {v.width}x{v.height}"
@@ -780,17 +787,99 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
         "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app, "window_title": v.cap.window_title,
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
         **(extra or {}),
-        **_present(truncated_elements=v.truncated, elements_file=v.elements_file, screenshot_path=v.screenshot_path,
-                   bounds_scale=v.bounds_scale),
+        **_present(truncated_elements=v.truncated, elements_file=v.elements_file,
+                   elements_generation=getattr(v, "generation", None), ax_capped=getattr(v, "ax_capped", 0),
+                   screenshot_path=v.screenshot_path, bounds_scale=v.bounds_scale),
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
     return hashlib.sha256((str(cap.image_mime_type or "") + ":").encode("utf-8")
                           + (cap.png_b64 or "").encode("ascii", "ignore")).hexdigest()
 
+# Capture-scoped pagination: the LAST spilled element tree per session, keyed by the generation token of the
+# capture that produced it. Pages read this cache (no new accessibility walk); a newer capture (new generation)
+# supersedes the record, and a page request carrying an old generation token is refused rather than mis-paged.
+_ELEMENT_TREE_CACHE: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_ELEMENT_TREE_CACHE_MAX = 16
+
+
+def _remember_capture_tree(session_id: str, v: SimpleNamespace) -> None:
+    key = _scoped_sid(session_id)
+    _ELEMENT_TREE_CACHE[key] = {
+        "generation": v.generation, "elements": list(v.cap.elements), "total": v.total, "ax_capped": v.ax_capped,
+        "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app,
+        "window_title": v.cap.window_title, "elements_file": v.elements_file,
+    }
+    _ELEMENT_TREE_CACHE.move_to_end(key)
+    while len(_ELEMENT_TREE_CACHE) > _ELEMENT_TREE_CACHE_MAX:
+        _ELEMENT_TREE_CACHE.popitem(last=False)
+
+
+def _page_elements(session_id: Optional[str], args: dict[str, Any]) -> str:
+    """One page of the session's LAST capture's element tree from the spill cache — no new capture. Pages are
+    bound to the capture generation that produced the tree: a supplied ``elements_generation`` that no longer
+    matches is refused (stale) instead of silently paging a different tree. When the driver's walk itself was
+    capped, the page says so — those nodes were never collected and pagination cannot recover them."""
+    rec = _ELEMENT_TREE_CACHE.get(_scoped_sid(session_id or ""))
+    if rec is None:
+        return json.dumps({"error": "no captured element tree in this session to page; call action='capture' first",
+                           "code": "no_element_spill"})
+    gen = args.get("elements_generation")
+    if gen not in (None, "") and str(gen) != rec["generation"]:
+        return json.dumps({"error": f"stale elements_generation {gen!r}: pages are bound to the capture that produced "
+                                     f"them (the session's last capture is {rec['generation']!r}); re-capture instead",
+                           "code": "stale_elements_generation", "elements_generation": rec["generation"]})
+    raw_page, raw_offset = args.get("page"), args.get("element_offset")
+    try:
+        if raw_offset is not None:  # element_offset wins when both are given
+            offset = int(raw_offset)
+            if offset < 0:
+                raise ValueError
+            page_n = offset // _DEFAULT_MAX_ELEMENTS + 1
+        elif raw_page is not None:
+            page_n = int(raw_page)
+            if page_n < 1:
+                raise ValueError
+            offset = (page_n - 1) * _DEFAULT_MAX_ELEMENTS
+        else:  # defensive: _do_capture routes only page / element_offset here
+            page_n, offset = 1, 0
+    except (TypeError, ValueError):
+        return json.dumps({"error": f"bad pagination args page={raw_page!r} element_offset={raw_offset!r}; "
+                                    "use page>=1 or element_offset>=0", "code": "bad_pagination_args"})
+    total, elements = rec["total"], rec["elements"]
+    if offset >= total:
+        return json.dumps({"error": f"element_offset {offset} is past the end of the captured tree ({total} elements)",
+                           "code": "element_offset_out_of_range", "total_elements": total,
+                           "elements_generation": rec["generation"]})
+    page_elements = elements[offset:offset + _DEFAULT_MAX_ELEMENTS]
+    remaining = total - offset - len(page_elements)
+    lines = [f"capture elements page {page_n} (elements {offset}-{offset + len(page_elements) - 1} of {total}; "
+             f"generation {rec['generation']})"]
+    if rec["ax_capped"]:
+        lines.append(f"  (accessibility walk capped at {rec['ax_capped']} elements (computer_use.ax_max_elements) — "
+                     "nodes beyond the walk were never collected, so pagination cannot recover them; pass app= to narrow)")
+    lines.append(f"  element tree saved to {rec['elements_file']}")
+    lines.extend(_format_elements(page_elements, more_hint="page through with page / element_offset"))
+    if remaining > 0:
+        lines.append(f"  ... +{remaining} more element(s); request page {page_n + 1} "
+                     f"(element_offset={offset + len(page_elements)}) for the next page")
+    else:
+        lines.append("  (last page — end of the collected element tree)")
+    return json.dumps({
+        "mode": rec["mode"], "width": rec["width"], "height": rec["height"], "app": rec["app"],
+        "window_title": rec["window_title"], "elements": [_element_to_dict(e) for e in page_elements],
+        "total_elements": total, "summary": "\n".join(lines),
+        "truncated_elements": total - len(page_elements), "page": page_n, "element_offset": offset,
+        "elements_generation": rec["generation"], "elements_file": rec["elements_file"],
+        **({"ax_capped": rec["ax_capped"]} if rec["ax_capped"] else {}),
+    })
+
+
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
     v = _capture_view(cap, max_elements)
+    if v.elements_file and session_id:  # capture-scoped pagination: remember the last spilled tree + generation
+        _remember_capture_tree(session_id, v)
     lines = _capture_summary_lines(v)
     summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
     if v.has_image and session_id and _screenshot_dedup_check(
@@ -811,7 +900,9 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                             {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
                 "text_summary": summary,
                 "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
-                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
+                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file,
+                                    elements_generation=v.generation, ax_capped=v.ax_capped,
+                                    bounds_scale=v.bounds_scale)},
             }
         # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
         # the multimodal envelope (main model handles vision natively). Issue #24015: previously the
@@ -819,7 +910,8 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
         routed = _route_capture_through_aux_vision(
             cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
-            elements_file=v.elements_file, screenshot_path=v.screenshot_path)
+            elements_file=v.elements_file, screenshot_path=v.screenshot_path,
+            elements_generation=v.generation, ax_capped=v.ax_capped)
         if routed is not None:
             return routed
         # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
@@ -828,8 +920,9 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      "omitted. Element-index actions still work — drive via the element list above.)")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
-        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; the full tree is in "
-                     "elements_file — read_file/search_files it, or pass app= to narrow scope)")
+        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements (presentation cap); page the "
+                     f"rest with action='capture' page=2 or element_offset={len(v.visible)} "
+                     f"(elements_generation={v.generation}), or pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
@@ -1018,7 +1111,8 @@ _VISION_PROMPT = ("Describe what is visible in this desktop application screensh
 
 def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visible_elements: Optional[list[UIElement]] = None,
                                       truncated_elements: int = 0, elements_file: Optional[str] = None,
-                                      screenshot_path: Optional[str] = None) -> Optional[str]:
+                                      screenshot_path: Optional[str] = None,
+                                      elements_generation: Optional[str] = None, ax_capped: int = 0) -> Optional[str]:
     """Pre-analyse the capture via ``vision_analyze_tool`` (temp file under ``$HERMES_HOME/cache/vision/``) and merge
     the description with the AX/SOM summary into one text payload. JSON, or None on any failure."""
     if not cap.png_b64:
@@ -1058,7 +1152,8 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
     # exactly for non-vision main models. Dimensions are the backend's on this branch.
     view = SimpleNamespace(cap=cap, visible=cap.elements if visible_elements is None else visible_elements,
                            total=len(cap.elements), width=cap.width, height=cap.height, truncated=truncated_elements,
-                           elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None)
+                           elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None,
+                           generation=elements_generation, ax_capped=ax_capped)
     return _text_capture_payload(view, summary, {"vision_analysis": analysis_text,
                                                  "vision_analysis_routed_via": "auxiliary.vision"})
 

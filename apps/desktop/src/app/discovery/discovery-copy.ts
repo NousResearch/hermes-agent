@@ -545,7 +545,7 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: DiscoveryCopy } & Partial<Record<BundledLocale, DiscoveryCopy>> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const discoveryCopy = redesignCopy('discovery', COPY)
 

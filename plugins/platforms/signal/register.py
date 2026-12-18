@@ -58,7 +58,7 @@ def register(ctx) -> None:
         standalone_send=StandaloneSendPolicy(label="Signal", media=True, empty_list_between_chunks=True,
                                              text_direct=True),
         name="signal", label="Signal", adapter_factory=SignalAdapter,
-        dashboard_description="Connect through a signal-cli REST bridge.",
+        dashboard_description="Bir signal-cli REST köprüsü üzerinden bağlanın.",
         docs_url="https://github.com/bbernhard/signal-cli-rest-api",
         dashboard_env_vars=("SIGNAL_HTTP_URL", "SIGNAL_ACCOUNT", "SIGNAL_ALLOWED_USERS"),
         check_fn=check_signal_requirements, validate_config=_validate_config,

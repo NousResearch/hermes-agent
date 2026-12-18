@@ -48,7 +48,7 @@ const copy = {
     blank: 'بدء محادثة فارغة',
     blankHint: 'يستخدم الوكيل الافتراضي على هذا الجهاز.'
   }
-} satisfies Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>
+} satisfies { en: { newSessionIn: string; blank: string; blankHint: string } } & Partial<Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>>
 
 export const newSessionCopy = redesignCopy('newSession', copy)
 

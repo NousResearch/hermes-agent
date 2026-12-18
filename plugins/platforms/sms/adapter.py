@@ -346,7 +346,7 @@ def register(ctx) -> None:
     ctx.register_platform(
         standalone_send=StandaloneSendPolicy(text_direct=True),
         name="sms", label="SMS (Twilio)", adapter_factory=SmsAdapter,
-        dashboard_description="Send and receive text messages via Twilio.",
+        dashboard_description="Twilio üzerinden metin mesajları gönderin ve alın.",
         docs_url="https://www.twilio.com/console",
         dashboard_env_vars=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),
         dashboard_required_env=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"),

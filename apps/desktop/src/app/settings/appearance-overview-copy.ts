@@ -17,7 +17,7 @@ interface AppearanceOverviewCopy {
   advancedDescription: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY: { en: AppearanceOverviewCopy } & Partial<Record<BundledLocale, AppearanceOverviewCopy>> = {
   en: {
     intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
     reading: 'Reading & display',

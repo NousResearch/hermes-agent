@@ -69,7 +69,7 @@ export function forHost(wording: HostWording): string {
   return hostHas('webappCopy') ? wording.browser : wording.device
 }
 
-const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+const COPY: { en: SettingsPagesCopy } & Partial<Record<BundledLocale, SettingsPagesCopy>> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',

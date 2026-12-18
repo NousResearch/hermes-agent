@@ -439,7 +439,7 @@ const copy = {
       limits: 'مكان تنفيذ أوامر هذا الوكيل وحدود كل تشغيل.'
     }
   }
-} satisfies Record<BundledLocale, EditorCopy>
+} satisfies { en: EditorCopy } & Partial<Record<BundledLocale, EditorCopy>>
 
 const duplicate = {
   en: 'Duplicate',
@@ -451,7 +451,7 @@ const duplicate = {
   'zh-hant': '複製',
   ru: 'Дублировать',
   ar: 'تكرار'
-} satisfies Record<BundledLocale, string>
+} satisfies { en: string } & Partial<Record<BundledLocale, string>>
 
 interface GeneralCopy {
   identity: string
@@ -662,13 +662,17 @@ const general = {
     defaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا.',
     isDefaultAgentDescription: 'يُستخدم في المحادثات الجديدة عندما لا تختار وكيلًا. لتغييره، اجعل وكيلًا آخر هو الافتراضي.'
   }
-} satisfies Record<BundledLocale, GeneralCopy>
+} satisfies { en: GeneralCopy } & Partial<Record<BundledLocale, GeneralCopy>>
 
-const editorCopy = (locale: BundledLocale) => ({
-  ...copy[locale],
-  duplicate: duplicate[locale],
-  generalPage: general[locale]
-})
+const editorCopy = (locale: BundledLocale) => {
+  const key = (locale === 'tr' ? 'en' : locale) as Exclude<BundledLocale, 'tr'>
+
+  return {
+    ...copy[key],
+    duplicate: duplicate[key],
+    generalPage: general[key]
+  }
+}
 
 export const agentSettingsEditorCopy = redesignCopy(
   'agentSettingsEditor',

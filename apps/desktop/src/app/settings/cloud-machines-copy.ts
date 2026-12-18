@@ -916,7 +916,7 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: CloudMachinesCopy } & Partial<Record<BundledLocale, CloudMachinesCopy>> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

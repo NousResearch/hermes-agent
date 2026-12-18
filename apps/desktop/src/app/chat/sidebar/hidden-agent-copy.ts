@@ -187,7 +187,7 @@ const copy = {
     running: 'قيد التشغيل',
     unread: 'غير مقروء'
   }
-} satisfies Record<BundledLocale, HiddenAgentCopy>
+} satisfies { en: HiddenAgentCopy } & Partial<Record<BundledLocale, HiddenAgentCopy>>
 
 export const hiddenAgentCopy = redesignCopy('hiddenAgent', copy)
 

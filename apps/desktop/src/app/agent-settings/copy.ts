@@ -282,7 +282,7 @@ const copy = {
     connected: 'متصل',
     disconnected: 'غير متصل'
   }
-} satisfies Record<BundledLocale, Record<string, string>>
+} satisfies { en: Record<string, string> } & Partial<Record<BundledLocale, Record<string, string>>>
 
 export const agentSettingsCopy = redesignCopy('agentSettings', copy)
 

@@ -562,7 +562,7 @@ def register(ctx) -> None:
     """Plugin entry point — called by the Hermes plugin system."""
     ctx.register_platform(
         name="raft",
-        dashboard_description="Join a Raft workspace as an external agent.",
+        dashboard_description="Raft çalışma alanına dış bir ajans olarak katılın.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/raft",
         label="Raft",
         adapter_factory=RaftAdapter,

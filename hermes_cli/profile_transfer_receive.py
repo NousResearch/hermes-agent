@@ -195,6 +195,21 @@ def publish_new(staging: Path, profile_dir: Path, exists_error: Callable[[], Exc
     publish_staging(staging, profile_dir, exists_error)
 
 
+def _own_chats(staged: Path, source: str, canon: str) -> None:
+    """Stamp the copied chats with the agent's new name: a chat stays resumable only by the profile
+    its ``profile_name`` names (or none), and the copy still names its source profile. The same rekey
+    ``hermes profile rename`` runs, on the staged copy's own store, which nothing serves yet."""
+    from persistence_assembly import open_persistence, profile_scope, store_exists
+    scope = profile_scope(home=staged)
+    if source == canon or not store_exists(scope):
+        return
+    store = open_persistence(scope)
+    try:
+        store.profile_identity.rekey_profile(source, canon)
+    finally:
+        store.close()
+
+
 def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, log: Log, run_id: str = "") -> None:
     """Add the transfer's agent *root* here as profile *name* (see the module docstring)."""
     from hermes_cli import profiles
@@ -216,6 +231,7 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
         off, paused = _bots_off(staged), _pause_routines(staged)
         _drop_host_env(staged)
         profiles._strip_multiplex_flag(staged / "config.yaml")
+        _own_chats(staged, root, canon)
         token = secrets.token_hex(16)
         (staged / MARKER).write_text(f"{run_id}:{token}", encoding="utf-8")
         publish_new(staged, profile_dir, lambda: _taken(canon))  # the name check that counts

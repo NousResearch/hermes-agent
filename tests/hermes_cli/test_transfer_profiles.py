@@ -274,3 +274,22 @@ def test_the_sign_ins_to_redo_never_list_nous(homes):
     from hermes_cli.profile_transfer import local_profiles
     homes.use(homes.source)
     assert {p.name: p.sign_ins for p in local_profiles()}["default"] == ("openai-codex",)
+
+
+def test_copied_chats_belong_to_the_agents_new_name(http, homes):
+    """A chat resumes only under the profile its ``profile_name`` names: the copy is restamped."""
+    import sqlite3
+
+    from hermes_state import SessionDB
+    homes.use(homes.source)
+    from hermes_cli import profiles
+    db = SessionDB(db_path=profiles.get_profile_dir("alpha") / "state.db")
+    db.create_session("owned", "cli", profile_name="alpha")
+    db.close()
+
+    _send(http, homes, [("alpha", "alpha-two")])
+
+    con = sqlite3.connect(f"file:{homes.target / 'profiles' / 'alpha-two' / 'state.db'}?mode=ro", uri=True)
+    owners = {row[0] for row in con.execute("select profile_name from sessions")}
+    con.close()
+    assert "alpha" not in owners and "alpha-two" in owners

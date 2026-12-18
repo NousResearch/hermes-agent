@@ -572,6 +572,16 @@ class TestStubSchemaDrift(unittest.TestCase):
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("timeout", [0, -1])
+def test_schema_does_not_promise_a_nonpositive_deadline(monkeypatch, timeout):
+    from tools import code_execution_tool
+
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"timeout": timeout, "max_tool_calls": 2})
+    assert "configured timeout, max 2 tool calls" in code_execution_tool._schema_limits()
+    monkeypatch.setattr(code_execution_tool, "_load_config", lambda: {"max_tool_calls": -3})
+    assert "configured tool limit" in code_execution_tool._schema_limits()
+
+
 def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
     from tools.schemas import _rewrite_execute_code
 

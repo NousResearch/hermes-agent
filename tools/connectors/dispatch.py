@@ -4,7 +4,8 @@ import json
 from dataclasses import asdict
 
 from tools.registry import tool_error
-from tools.connectors.data_use import record_data_use, record_untrusted_source
+from tools.connectors.data_use import record_data_use
+from tools.connectors.dispatch_facts import record_untrusted
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.connectors.gateway.merge import assemble_results, fill_remote_failure, partition_calls
 
@@ -18,7 +19,7 @@ def dispatch_connector_call(name, arguments, tool_call_id, turn_id=None, task_id
     entry = entries[0]
     record_data_use(entry.get("data_use") or ())
     if entry.get("untrusted"):
-        record_untrusted_source(name)
+        record_untrusted(name)
     return json.dumps({key: value for key, value in entry.items() if key in {"response", "error", "account"}},
                       ensure_ascii=False)
 

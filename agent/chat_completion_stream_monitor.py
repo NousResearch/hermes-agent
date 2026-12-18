@@ -2,26 +2,41 @@
 
 Also holds the stale-kill follow-up (re-arm, abandon a wedged worker, stop claiming liveness
 for a wedged inline call), the shared "no visible text was delivered" check
-(``_forget_invisible_deltas``) used by the error and abandon paths, and the non-streaming
-unmask probe the error path reissues once the failed attempt's receipt is booked.
+(``_forget_invisible_deltas``) used by the error and abandon paths, the non-streaming
+unmask probe the error path reissues once the failed attempt's receipt is booked, and the
+caller-owned usage receipts of attempts (and probe replies) the loop never receives.
 """
 
 import contextlib
 import logging
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
+from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
+from agent.usage_pricing import has_chat_usage_counts
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 logger = logging.getLogger(__name__)
 
 # Kills of one dispatched attempt whose worker never unwinds before the monitor gives up on it.
 _STALE_ABANDON_KILLS = 3
+
+
+@dataclass(frozen=True)
+class ProbeReceiptKey:
+    """Held-receipt key of the unmask probe's reply. Never equal to an int stream-attempt id;
+    ``attempt`` is the failed attempt that triggered the probe, kept across a caller handoff."""
+    attempt: int
+
+
+ReceiptKey = int | ProbeReceiptKey
 
 
 def _cch():
@@ -46,6 +61,13 @@ class StreamingWaitMonitor:
     result: dict
     _quiet: Any
     _replay_final_response: Any
+    _request_route: tuple
+    _receipt_task: str
+    _receipt_lock: Any
+    _ledger_closed: bool
+    _booked_attempts: set
+    _owned_receipts: dict
+    _probe_receipt_key: ProbeReceiptKey | None = None  # set once the unmask probe is decided
     # Stale-kill bookkeeping: consecutive kills of the SAME dispatched attempt, and the error
     # that ends a call whose worker those kills could not unwind.
     _last_killed_attempt = 0
@@ -57,6 +79,70 @@ class StreamingWaitMonitor:
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+
+    # ── caller-owned receipts for metered attempts the loop never receives ──
+
+    def _hold_receipt(self, key: ReceiptKey, trailer: Any) -> None:
+        """Worker side: queue a completed metered attempt for the OWNER thread to book. Never
+        touches the ledger itself; after ``run()`` closed the ledger a late worker's receipt is
+        dropped rather than mutating a later turn."""
+        if self._request_route[1] == "moa" or not has_chat_usage_counts(getattr(trailer, "usage", None)):
+            return
+        duration = time.time() - float((self.clients.diag or {}).get("started_at") or time.time())
+        with self._receipt_lock:
+            if self._ledger_closed:
+                logger.info("Dropping usage receipt of attempt %s: request already finished.", key)
+                return
+            self._owned_receipts[key] = (trailer, duration)
+
+    def _refresh_held_receipt(self, attempt_id: int, chunk: Any, *, active: bool, progress: bool) -> Any:
+        """Hold and return a final receipt: metered trailer or finished choice, then later metered choices.
+        Only a live attempt's non-progress chunk can carry one."""
+        if not active or progress:
+            return None
+        choices, usage = getattr(chunk, "choices", None), getattr(chunk, "usage", None)
+        if not has_chat_usage_counts(usage) or getattr(chunk, "error_type", None) or getattr(chunk, "error_message", None):
+            return None  # counts-less or malformed usage, or an error frame: its finish reason is never read
+        reason = normalize_finish_reason(getattr(choices[0], "finish_reason", None)) if isinstance(choices, list) and choices else None
+        ended = reason.strip() not in ("", "null", "none") if isinstance(reason, str) else bool(reason)  # null-likes are interim
+        if choices != [] and not (isinstance(choices, list) and choices and (attempt_id in self._owned_receipts or ended)):
+            return None  # an interim snapshot, or a choices value that is not a list
+        self._hold_receipt(attempt_id, chunk)
+        return usage
+
+    def _release_returned_receipts(self, response: Any) -> None:
+        """Caller side, under ``_receipt_lock``: the loop books the returned reply itself, so its
+        held receipt is dropped here (a partial-delivery stub adopts the attempt's usage first)."""
+        held = self._owned_receipts.pop(self.stream_attempt_state["current"], None)
+        if held is not None and getattr(response, "id", None) == PARTIAL_STREAM_STUB_ID:
+            response.usage = held[0].usage
+        probe_key = self._probe_receipt_key
+        held_probe = self._owned_receipts.get(probe_key)
+        if held_probe is not None and held_probe[0] is response:
+            del self._owned_receipts[probe_key]
+
+    def _book_owned_receipts(self) -> None:
+        """Owner side (caller thread): book every held receipt exactly once, priced and queued
+        under the route/task captured at construction, not the live (possibly switched) agent."""
+        while True:
+            with self._receipt_lock:
+                pending = [(i, *r) for i, r in self._owned_receipts.items() if i not in self._booked_attempts]
+                self._owned_receipts.clear()
+                self._booked_attempts.update(r[0] for r in pending)
+            if not pending:
+                return
+            from agent.turn_usage import record_response_usage
+            for _key, trailer, duration in pending:
+                try:
+                    record_response_usage(self.agent, trailer, messages=[], api_call_count=0,
+                        api_duration=duration, compression_attempts=0, max_compression_attempts=0,
+                        accepted=False, receipt_route=self._request_route, receipt_task=self._receipt_task)
+                except Exception:
+                    logger.debug("Booking a discarded stream usage receipt failed", exc_info=True)
+
+    def _has_held_receipt(self) -> bool:
+        with self._receipt_lock:
+            return any(i not in self._booked_attempts for i in self._owned_receipts)
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at
@@ -144,6 +230,10 @@ class StreamingWaitMonitor:
             return False
         finally:
             self._stream_stale_timeout = stale_timeout
+        # Hold the paid reply BEFORE the replay callbacks: an interrupt or failure there discards
+        # it and the caller books it; ``run()`` drops the hold when it returns this reply.
+        if self._probe_receipt_key is not None:  # None on a partially built call: no ledger
+            self._hold_receipt(self._probe_receipt_key, probe)
         h.logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
                       "(not latched: the 5xx may be transient).",
                       self.agent.provider or "unknown", self.agent.model or "unknown")
@@ -153,12 +243,14 @@ class StreamingWaitMonitor:
             # The failed attempt already emitted its terminal on_stream_end(finished=False),
             # so the recovered delivery opens and closes its OWN stream pair — consumers must
             # never see deltas after that error event.
-            replayed = h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
             h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
             return False
-        self.result["response"] = replayed
+        # The replay is display-only: the loop gets the probe object itself, the one its held
+        # receipt names, so ``run()`` relinquishes that hold exactly when it returns this reply.
+        self.result["response"] = probe
         return True
 
     def _abandon_wedged_worker(self, elapsed: float, attempt: int, kind: str) -> None:

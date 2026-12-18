@@ -35,6 +35,14 @@ _GLOBAL_ENV_EXACT = frozenset({
     # OS / interpreter
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "PWD", "SHELL", "TMPDIR",
     "VIRTUAL_ENV", "PYTHONPATH", "SSL_CERT_FILE",
+    # Session-bus routing: a unix socket PATH, no secret value — a
+    # process/deployment setting, not a profile secret. Dropped by the
+    # cold-profile hydration filter (env_loader local_env), every op call
+    # served through a cold profile spawned a fresh dbus-daemon that
+    # outlived the call. DBUS_SESSION_BUS_PID is deliberately NOT here:
+    # per-launch and would go stale; op uses the address.
+    # Companion to the secret-CLI env-path fix; this closes the cold-profile edge.
+    "DBUS_SESSION_BUS_ADDRESS",
     # Kanban paths (per-board, not per-profile-secret)
     "HERMES_KANBAN_DB", "HERMES_KANBAN_WORKSPACES_ROOT", "HERMES_KANBAN_BOARD",
     # API-server LISTENER settings — deployment config (compose/systemd env),

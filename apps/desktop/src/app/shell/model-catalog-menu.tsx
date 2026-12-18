@@ -769,7 +769,7 @@ export function ModelCatalogMenu({
       <ModelSwitchEstimate
         currentModel={current.model}
         sessionId={sessionId}
-        target={switchTarget(kbIndex >= 0 ? kbRows[kbIndex] : undefined)}
+        target={switchTarget(kbRows[kbIndex])}
       />
 
       {hideCatalog ? null : loading ? (

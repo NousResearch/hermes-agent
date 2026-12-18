@@ -151,11 +151,9 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
 
 
 def cmd_relaunch_decision(args) -> None:
-    """``hermes gateway relaunch-decision g<generation> <phase>``: the login item's one question (the
-    ``g`` keeps an empty generation a real argument)."""
-    from hermes_cli.gateway_windows import get_task_script_path
-
-    raise SystemExit(decide(get_task_script_path(), args.generation.removeprefix("g"), args.phase))
+    """``hermes gateway relaunch-decision <launcher.cmd> g<generation> <phase>``: the login item's one
+    question about the launcher it chains (the ``g`` keeps an empty generation a real argument)."""
+    raise SystemExit(decide(Path(args.script), args.generation.removeprefix("g"), args.phase))
 
 
 def _decision_command() -> tuple[list[str], list[tuple[str, str]], str]:
@@ -179,6 +177,7 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
     target = str(script_path.with_suffix(".vbs"))
     generation = quote(str(script_path.with_suffix(".relaunch-generation")))
     argv, env, cwd = _decision_command()
+    argv.append(str(script_path))
     lines = [
         f"' {description}",
         "Option Explicit",

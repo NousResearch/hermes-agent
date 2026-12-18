@@ -245,18 +245,22 @@ async def arm_detached_orphan_close(authority, session_id):
 
 
 def delivery_target_ids(authority):
-    """Blocking: the ids of the chat the delivery door resolves by exact title, the canonical ``Bot
-    Chat``, and its compression tip. Bot, cron and peer lanes bind that row by name and deliver into
-    it, so it is a delivery target, not one of the chats a client opens from its list, and it never
-    gains a viewer of its own. An unrequested close (a boot's orphan arming, a dropped viewer's) must
-    leave it open (#158321): closed, every delivery to the title fails ``not_found`` until someone
-    renames the dead holder. Every other local row is a chat a viewer owns, and still reaps."""
+    """Blocking: every id of the chat the delivery door resolves by exact title, the canonical ``Bot
+    Chat``. Bot, cron and peer lanes bind that row by name and deliver into it, so it is a delivery
+    target, not one of the chats a client opens from its list, and it never gains a viewer of its
+    own. An unrequested close (a boot's orphan arming, a dropped viewer's) must leave it open
+    (#158321): closed, every delivery to the title fails ``not_found`` until someone renames the dead
+    holder. Every other local row is a chat a viewer owns, and still reaps.
+
+    The whole lineage, because a compression moves the title to the new tip
+    (``_carry_session_state_to_child``) while the receipt boot arms stays the root: the titled row
+    alone would leave the id ``startup_orphan_delays`` passes uncovered."""
     from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
     store = authority_persistence(authority)
     row = store.sessions.get_by_title(CANONICAL_BOT_CHAT_TITLE)
     if row is None:
         return frozenset()
-    return frozenset({row.session_id, store.lineage.tip(row.session_id)})
+    return frozenset(store.lineage.lineage(row.session_id))
 
 
 def _idle_s(authority, session_id):

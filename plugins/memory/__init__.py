@@ -15,6 +15,8 @@ import importlib.metadata
 import importlib.util
 import logging
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import List, Optional, Tuple, TYPE_CHECKING
@@ -62,18 +64,48 @@ def _get_project_plugins_dir() -> Optional[Path]:
         return None
 
 
+_PROVIDER_DIR_CACHE: dict[str, tuple[tuple[int, int, int], bool]] = {}
+_PROVIDER_DIR_CACHE_MAX = 256
+_ENTRY_POINTS_CACHE_TTL_S = 30.0
+_entry_points_cache_lock = threading.Lock()
+_entry_points_cache: Optional[tuple[float, tuple, list]] = None
+
+
 def _is_memory_provider_dir(path: Path) -> bool:
     """Cheap text heuristic (no import): ``__init__.py`` mentions the memory provider contract.
     A miss in the first 8 KB falls back to parsing, so a long module docstring cannot hide a provider."""
     init_file = path / "__init__.py"
     try:
-        if not init_file.exists():
-            return False
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
-        return "register_memory_provider" in source or "MemoryProvider" in source or _defines_memory_provider(path)
+        init_st = init_file.stat()
+    except FileNotFoundError:
+        return False
     except OSError as exc:  # one mode-000 / ACL-denied child must not abort discovery
         logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
         return False
+    can_cache = _defines_memory_provider is _DEFAULT_DEFINES_MEMORY_PROVIDER
+    cache_key = str(path)
+    sig = None
+    if can_cache:
+        try:
+            dir_st = path.stat()
+            sig = (dir_st.st_mtime_ns, init_st.st_mtime_ns, init_st.st_size)
+        except OSError:
+            sig = None
+        if sig is not None:
+            cached = _PROVIDER_DIR_CACHE.get(cache_key)
+            if cached is not None and cached[0] == sig:
+                return cached[1]
+    try:
+        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
+        result = "register_memory_provider" in source or "MemoryProvider" in source or _defines_memory_provider(path)
+    except OSError as exc:  # one mode-000 / ACL-denied child must not abort discovery
+        logger.warning("Skipping unreadable plugin directory %s: %s", path, exc)
+        return False
+    if sig is not None:
+        if len(_PROVIDER_DIR_CACHE) >= _PROVIDER_DIR_CACHE_MAX:
+            _PROVIDER_DIR_CACHE.clear()
+        _PROVIDER_DIR_CACHE[cache_key] = (sig, result)
+    return result
 
 
 def _defines_memory_provider(path: Path) -> bool:
@@ -82,8 +114,14 @@ def _defines_memory_provider(path: Path) -> bool:
     heuristic, a docstring or comment naming the contract does not count."""
     for module in sorted(path.glob("*.py")):
         try:
-            tree = ast.parse(module.read_text(errors="replace", encoding="utf-8-sig"))
-        except (OSError, SyntaxError, ValueError):
+            source = module.read_text(errors="replace", encoding="utf-8-sig")
+        except OSError:
+            continue
+        if "register_memory_provider" not in source and "MemoryProvider" not in source:
+            continue
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
             continue
         bases = {"MemoryProvider"} | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                                       for a in n.names if a.name == "MemoryProvider" and a.asname}
@@ -95,6 +133,9 @@ def _defines_memory_provider(path: Path) -> bool:
                     (getattr(b, "attr", None) or getattr(b, "id", None)) in bases for b in node.bases):
                 return True
     return False
+
+
+_DEFAULT_DEFINES_MEMORY_PROVIDER = _defines_memory_provider
 
 
 def _is_bundled(provider_dir: Path) -> bool:
@@ -134,14 +175,32 @@ def _iter_provider_dirs() -> list[tuple[str, Path]]:
 
 def _iter_entry_points():
     """Yield pip-installed memory provider entry points."""
+    global _entry_points_cache
+    ep_fn = importlib.metadata.entry_points
+    can_cache = ep_fn is _DEFAULT_METADATA_ENTRY_POINTS
+    if can_cache:
+        cache_key = tuple(sys.path)
+        now = time.monotonic()
+        with _entry_points_cache_lock:
+            cached = _entry_points_cache
+            if cached is not None and cached[1] == cache_key and (now - cached[0]) < _ENTRY_POINTS_CACHE_TTL_S:
+                return list(cached[2])
     try:
-        eps = importlib.metadata.entry_points()
+        eps = ep_fn()
         if hasattr(eps, "select"):
-            return list(eps.select(group=ENTRY_POINTS_GROUP))
-        return list(eps.get(ENTRY_POINTS_GROUP, [])) if isinstance(eps, dict) else [ep for ep in eps if ep.group == ENTRY_POINTS_GROUP]
+            result = list(eps.select(group=ENTRY_POINTS_GROUP))
+        else:
+            result = list(eps.get(ENTRY_POINTS_GROUP, [])) if isinstance(eps, dict) else [ep for ep in eps if ep.group == ENTRY_POINTS_GROUP]
     except Exception as exc:
         logger.debug("Memory provider entry-point scan failed: %s", exc)
         return []
+    if can_cache:
+        with _entry_points_cache_lock:
+            _entry_points_cache = (time.monotonic(), cache_key, list(result))
+    return result
+
+
+_DEFAULT_METADATA_ENTRY_POINTS = importlib.metadata.entry_points
 
 
 def find_provider_dir(name: str) -> Optional[Path]:

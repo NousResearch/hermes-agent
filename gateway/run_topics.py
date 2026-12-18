@@ -14,7 +14,6 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple
 
-from agent.compaction_display import project_compaction_message_for_display
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import _prefix_within_utf16_limit, utf16_len
@@ -813,6 +812,7 @@ class GatewayTopicThreadsMixin:
         await self._rename_telegram_topic_for_session_title(source, session_id, title)
         last_assistant = None
         with suppress(Exception):
+            from agent.compaction_display import project_compaction_message_for_display
             for message in reversed([row.as_wire_row() for row in await db.messages.read_transcript(session_id)]):
                 if message.get("role") != "assistant":
                     continue

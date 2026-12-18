@@ -979,7 +979,7 @@ def load_yaml_file_readonly(path: str | Path) -> Any:
     cached = _YAML_FILE_CACHE.get(key)
     if cached is not None and cached[0] == sig:
         return cached[1]
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8-sig") as f:
         data = fast_safe_load(f)
     with _YAML_FILE_CACHE_LOCK:
         _YAML_FILE_CACHE[key] = (sig, data)

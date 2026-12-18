@@ -59,7 +59,7 @@ def timeout_config(read_raw_config) -> dict:
     from hermes_cli.config_backend import local_file_layer
     backend, home = local_file_layer(get_config_path())
     try:
-        data = backend.read_user_doc(home)
+        data = backend.read_user_doc_readonly(home)
     except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
         return {}
     return data if isinstance(data, dict) else {}

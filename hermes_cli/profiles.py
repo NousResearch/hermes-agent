@@ -616,43 +616,36 @@ _WRAPPER_READ_LIMIT = 8192
 
 
 def build_alias_map() -> dict[str, str]:
-    """Single-pass reverse map ``{canonical_profile -> alias_name}``.
-
-    Scans the wrapper dir ONCE, reading only a head slice of each candidate and skipping
-    binaries. A custom alias (file name != profile) wins over the profile-named wrapper;
-    deterministic via sorted iteration."""
+    """Single-pass reverse map ``{canonical_profile -> alias_name}``."""
+    from hermes_cli._perf_helpers import cached_alias_map
     wrapper_dir = _get_wrapper_dir()
-    result: dict[str, str] = {}
-    if not wrapper_dir.is_dir():
+    def _scan() -> dict[str, str]:
+        result: dict[str, str] = {}
+        is_windows = sys.platform == "win32"
+        prefix = "hermes -p "
+        for entry in sorted(wrapper_dir.iterdir()):
+            if not entry.is_file() or (entry.suffix and not (is_windows and entry.suffix == ".bat")):
+                continue
+            try:
+                with open(entry, "r", encoding="utf-8-sig", errors="strict") as f:
+                    content = f.read(_WRAPPER_READ_LIMIT)
+            except (OSError, UnicodeDecodeError):
+                continue
+            idx = content.find(prefix)
+            if idx == -1:
+                continue
+            rest = content[idx + len(prefix):]
+            canon = rest.split(None, 1)[0].strip() if rest.strip() else ""
+            if not canon:
+                continue
+            canon = normalize_profile_name(canon)
+            alias = entry.stem if is_windows else entry.name
+            if alias == canon:
+                result.setdefault(canon, alias)
+            else:
+                result[canon] = alias
         return result
-    is_windows = sys.platform == "win32"
-    prefix = "hermes -p "
-    for entry in sorted(wrapper_dir.iterdir()):
-        if not entry.is_file():
-            continue
-        # Our wrappers are named after the alias; Windows ones carry .bat (none before #34796).
-        if entry.suffix and not (is_windows and entry.suffix == ".bat"):
-            continue
-        try:
-            with open(entry, "r", encoding="utf-8-sig", errors="strict") as f:
-                content = f.read(_WRAPPER_READ_LIMIT)
-        except (OSError, UnicodeDecodeError):
-            continue  # UnicodeDecodeError = a binary on PATH, not a wrapper
-        idx = content.find(prefix)
-        if idx == -1:
-            continue
-        rest = content[idx + len(prefix):]
-        # Profile id is the first whitespace-delimited token after the flag.
-        canon = rest.split(None, 1)[0].strip() if rest.strip() else ""
-        if not canon:
-            continue
-        canon = normalize_profile_name(canon)
-        alias = entry.stem if is_windows else entry.name
-        if alias == canon:
-            result.setdefault(canon, alias)  # never overwrite a custom alias already found
-        else:
-            result[canon] = alias
-    return result
+    return cached_alias_map(wrapper_dir, _scan)
 
 
 # ProfileInfo

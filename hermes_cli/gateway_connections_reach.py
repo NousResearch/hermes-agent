@@ -24,13 +24,13 @@ session token as ``?token=`` (``connection-config.ts::buildGatewayWsUrl``) and n
 
 from __future__ import annotations
 
-from typing import Optional
-
-import httpx
+from typing import Optional, TYPE_CHECKING
 
 from hermes_cli import gateway_connections as store
 from hermes_cli import gateway_connections_oauth as oauth
-from hermes_cli.cloud_agents import passes
+
+if TYPE_CHECKING:
+    import httpx
 
 SESSION_TOKEN_HEADER = "X-Hermes-Session-Token"
 _TICKET_TIMEOUT_S = 8.0
@@ -45,6 +45,7 @@ def _entry(connection_id: str) -> dict:
 
 def _remote_target(entry: dict, rejected_token: str, background: bool,
                    actor_token: str = "") -> tuple[str, dict[str, str]]:
+    from hermes_cli.cloud_agents import passes
     if entry.get("authMode") == "oauth":
         # A Cloud row of an account this gateway holds: a machine pass minted for that account.
         machine_pass = passes.target(entry, rejected_token, background, actor_token)
@@ -96,6 +97,7 @@ def resolve_target(connection_id: str, *, rejected_token: str = "",
 
 
 def _post_ticket(base_url: str, headers: dict[str, str]) -> httpx.Response:
+    import httpx
     with httpx.Client(timeout=_TICKET_TIMEOUT_S, trust_env=False, follow_redirects=False) as client:
         return client.post(f"{base_url}/api/auth/ws-ticket", headers=headers)
 
@@ -106,6 +108,7 @@ def _post_plugin_ticket(
     plugin_name: str,
     profile: Optional[str] = None,
 ) -> httpx.Response:
+    import httpx
     params = {"socket": "plugin", "plugin": plugin_name}
     if profile:
         params["profile"] = profile

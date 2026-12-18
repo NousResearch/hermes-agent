@@ -8,9 +8,14 @@ seam so ``monkeypatch.setattr(<owning module>, ...)`` keeps working.
 """
 
 import asyncio
-from typing import Optional
+import hashlib
+import json
+import os
+import threading
+import time
+from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli.web_read_coalescing import coalesced_read
@@ -100,6 +105,7 @@ def _clear_skills_prompt_cache() -> None:
 async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = None):
     identifier = require(body.identifier, "identifier is required")
     target_profile = body.profile or profile
+    _invalidate_skills_hub_caches()
     return spawn_profile_action(
         target_profile, ["skills", "install", identifier, "--yes"],
         _hub_action_name("install", identifier, target_profile), log_msg="Failed to spawn skills install",
@@ -110,6 +116,7 @@ async def install_skill_hub(body: SkillInstallRequest, profile: Optional[str] = 
 async def uninstall_skill_hub(body: SkillUninstallRequest, profile: Optional[str] = None):
     name = require(body.name, "name is required")
     target_profile = body.profile or profile
+    _invalidate_skills_hub_caches()
     return spawn_profile_action(
         target_profile, ["skills", "uninstall", name, "--yes"],
         _hub_action_name("uninstall", name, target_profile), log_msg="Failed to spawn skills uninstall",
@@ -119,6 +126,7 @@ async def uninstall_skill_hub(body: SkillUninstallRequest, profile: Optional[str
 @hub_router.post("/api/skills/hub/update")
 async def update_skills_hub(
     body: Optional[SkillsUpdateRequest] = None, profile: Optional[str] = None):
+    _invalidate_skills_hub_caches()
     return spawn_profile_action(
         (body.profile if body else None) or profile, ["skills", "update"], "skills-update",
         log_msg="Failed to spawn skills update", prefix="Failed to update skills")
@@ -139,14 +147,80 @@ _check_hub_updates = coalesced_read(
 
 
 @hub_router.get("/api/skills/hub/updates")
-async def list_skill_hub_updates(profile: Optional[str] = None):
+async def list_skill_hub_updates(profile: Optional[str] = None, request: Request = None):
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = f"{get_hermes_home()}::{(profile or '').strip()}"
+        now = time.monotonic()
+        with _SKILLS_HUB_CACHE_LOCK:
+            hit = _SKILLS_UPDATES_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < _SKILLS_HUB_CACHE_TTL_SECONDS:
+            return _conditional_response_from_encoded(request, hit[1], hit[2])
     with http_failure("skills hub update check failed", 502, "Update check failed"):
-        return await _check_hub_updates(profile)
+        payload = await _check_hub_updates(profile)
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    with _SKILLS_HUB_CACHE_LOCK:
+        _SKILLS_UPDATES_CACHE[cache_key] = (time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
+
+
+_SKILLS_HUB_CACHE_LOCK = threading.Lock()
+_SKILLS_OFFICIAL_CACHE: dict[str, tuple[float, bytes, str]] = {}
+_SKILLS_SOURCES_CACHE: dict[str, tuple[float, bytes, str]] = {}
+_SKILLS_UPDATES_CACHE: dict[str, tuple[float, bytes, str]] = {}
+_SKILLS_LIST_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+_SKILLS_LIST_CACHE_TTL_S = 5.0
+_SKILLS_LIST_CACHE_MAX = 16
+_SKILLS_HUB_CACHE_TTL_SECONDS = 15.0
+_DEFAULT_INSTALLED_HUB_IDENTIFIERS = _installed_hub_identifiers
+
+
+def _invalidate_skills_hub_caches() -> None:
+    with _SKILLS_HUB_CACHE_LOCK:
+        _SKILLS_OFFICIAL_CACHE.clear()
+        _SKILLS_SOURCES_CACHE.clear()
+        _SKILLS_UPDATES_CACHE.clear()
+        _SKILLS_LIST_CACHE.clear()
+
+
+def _skills_path_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _skills_list_fingerprint(home_str: str) -> tuple[Any, ...]:
+    skills_dir = os.path.join(home_str, "skills")
+    return (
+        home_str,
+        _skills_path_sig(os.path.join(home_str, "config.yaml")),
+        _skills_path_sig(skills_dir),
+        _skills_path_sig(os.path.join(skills_dir, ".usage.json")),
+        _skills_path_sig(os.path.join(skills_dir, ".bundled_manifest")),
+        _skills_path_sig(os.path.join(skills_dir, ".hub", "lock.json")),
+        id(load_config._resolve()),
+    )
 
 
 @hub_router.get("/api/skills/hub/official")
-async def list_official_skills(profile: Optional[str] = None):
+async def list_official_skills(request: Request, profile: Optional[str] = None):
     """The ENTIRE optional-skills catalog (local scan), marked installed for ``profile``."""
+    use_cache = _installed_hub_identifiers is _DEFAULT_INSTALLED_HUB_IDENTIFIERS
+    cache_key = profile or ""
+    inm = request.headers.get("if-none-match", "")
+    if use_cache:
+        now = time.monotonic()
+        with _SKILLS_HUB_CACHE_LOCK:
+            hit = _SKILLS_OFFICIAL_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < _SKILLS_HUB_CACHE_TTL_SECONDS:
+                if inm and inm.strip() == hit[2]:
+                    return Response(status_code=304, headers={"ETag": hit[2]})
+                return Response(content=hit[1], media_type="application/json", headers={"ETag": hit[2]})
 
     def _run():
         from tools.skills_hub_official import OptionalSkillSource
@@ -162,16 +236,35 @@ async def list_official_skills(profile: Optional[str] = None):
             payload["category"] = rel.split("/", 1)[0] if "/" in rel else "general"
             payload["installed"] = ident in installed
             out.append(payload)
-        return {"skills": out}
+        raw = json.dumps({"skills": out}, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]}"'
+        return raw, etag
 
     with http_failure("official skills catalog listing failed", 502, "Official catalog failed"):
-        return await asyncio.to_thread(_run)
+        raw, etag = await asyncio.to_thread(_run)
+        if use_cache:
+            with _SKILLS_HUB_CACHE_LOCK:
+                _SKILLS_OFFICIAL_CACHE[cache_key] = (time.monotonic(), raw, etag)
+        if inm and inm.strip() == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=raw, media_type="application/json", headers={"ETag": etag})
 
 
 @hub_router.get("/api/skills/hub/sources")
-async def list_skills_hub_sources(profile: Optional[str] = None):
+async def list_skills_hub_sources(request: Request, profile: Optional[str] = None):
     """Configured skill-hub sources + installed-skill provenance (scoped to
     ``profile``), so the Browse-hub tab has something before a search runs."""
+    use_cache = _installed_hub_identifiers is _DEFAULT_INSTALLED_HUB_IDENTIFIERS
+    cache_key = profile or ""
+    inm = request.headers.get("if-none-match", "")
+    if use_cache:
+        now = time.monotonic()
+        with _SKILLS_HUB_CACHE_LOCK:
+            hit = _SKILLS_SOURCES_CACHE.get(cache_key)
+            if hit is not None and (now - hit[0]) < _SKILLS_HUB_CACHE_TTL_SECONDS:
+                if inm and inm.strip() == hit[2]:
+                    return Response(status_code=304, headers={"ETag": hit[2]})
+                return Response(content=hit[1], media_type="application/json", headers={"ETag": hit[2]})
 
     def _run():
         sources = _hub_sources(profile)
@@ -198,12 +291,21 @@ async def list_skills_hub_sources(profile: Optional[str] = None):
         # Which sources are worth searching individually (see _API_SOURCE_IDS).
         for entry in out:
             entry["searchable"] = not (index_available and entry["id"] in _API_SOURCE_IDS)
-        return {
+        payload = {
             "sources": out, "index_available": index_available, "featured": featured,
             "installed": _installed_hub_identifiers(profile)}
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha1(raw, usedforsecurity=False).hexdigest()[:16]}"'
+        return raw, etag
 
     with http_failure("skills hub sources listing failed", 502, "Hub sources failed"):
-        return await asyncio.to_thread(_run)
+        raw, etag = await asyncio.to_thread(_run)
+        if use_cache:
+            with _SKILLS_HUB_CACHE_LOCK:
+                _SKILLS_SOURCES_CACHE[cache_key] = (time.monotonic(), raw, etag)
+        if inm and inm.strip() == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=raw, media_type="application/json", headers={"ETag": etag})
 
 
 @hub_router.get("/api/skills/hub/search")
@@ -364,14 +466,29 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
 
 
 @router.get("/api/skills")
-async def get_skills(profile: Optional[str] = None):
+async def get_skills(profile: Optional[str] = None, request: Request = None):
     from tools.skills_tool import find_all_skills
     from hermes_cli.skills_config import get_disabled_skills
     from tools.skill_usage import (
         _external_skill_names, _read_bundled_names, _read_hub_installed_names, activity_count, load_usage)
 
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _SKILLS_HUB_CACHE_LOCK:
+            cached = _SKILLS_LIST_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _SKILLS_LIST_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _skills_list_fingerprint(cached_fp[0]) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
     def _run():
+        from hermes_constants import get_hermes_home
         with _profile_scope(profile):
+            scoped_home = str(get_hermes_home())
+            fp = _skills_list_fingerprint(scoped_home) if request is not None else None
             config = load_config()
             disabled = get_disabled_skills(config)
             skills = find_all_skills(skip_disabled=True)
@@ -396,9 +513,17 @@ async def get_skills(profile: Optional[str] = None):
                 else "bundled" if s["name"] in bundled_names
                 else "external" if s["name"] in external_names
                 else "agent")
-        return skills
+        return skills, fp
 
-    return await asyncio.to_thread(_run)
+    skills, fp = await asyncio.to_thread(_run)
+    if request is None:
+        return skills
+    body, etag = _encode_conditional_list(skills)
+    with _SKILLS_HUB_CACHE_LOCK:
+        if len(_SKILLS_LIST_CACHE) >= _SKILLS_LIST_CACHE_MAX:
+            _SKILLS_LIST_CACHE.clear()
+        _SKILLS_LIST_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _locked_index() -> tuple[set, dict]:
@@ -435,7 +560,9 @@ async def lock_skill(body: SkillLock, profile: Optional[str] = None):
                     detail=f"Could not {verb} '{key}': skills/.usage.json is damaged or not writable.")
         return {"ok": True, "name": body.name, "locked": body.locked}
 
-    return await asyncio.to_thread(_run)
+    result = await asyncio.to_thread(_run)
+    _invalidate_skills_hub_caches()
+    return result
 
 
 @router.put("/api/skills/toggle")
@@ -453,7 +580,9 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
             save_disabled_skills(config, disabled)
         return {"ok": True, "name": body.name, "enabled": body.enabled}
 
-    return await asyncio.to_thread(_run)
+    result = await asyncio.to_thread(_run)
+    _invalidate_skills_hub_caches()
+    return result
 
 
 @router.get("/api/skills/content")
@@ -489,6 +618,7 @@ async def create_skill(body: SkillCreate, profile: Optional[str] = None):
     if not result.get("success"):
         raise HTTPException(status_code=400, detail=result.get("error", "Failed to create skill."))
     _clear_skills_prompt_cache()
+    _invalidate_skills_hub_caches()
     return result
 
 
@@ -503,4 +633,5 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
         status = 404 if "not found" in str(err).lower() else 400
         raise HTTPException(status_code=status, detail=err)
     _clear_skills_prompt_cache()
+    _invalidate_skills_hub_caches()
     return result

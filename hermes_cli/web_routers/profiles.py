@@ -17,6 +17,7 @@ from hermes_cli.web_read_coalescing import coalesced_read
 import inspect
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -37,7 +38,7 @@ from fastapi.responses import FileResponse
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
-from hermes_cli.isolated_scope import scope_to_launch_profile
+from hermes_cli.isolated_scope import isolated_launch_profile, scope_to_launch_profile
 from hermes_cli.managed_scope import get_managed_dir
 from hermes_cli.profiles import ProfileIdentitySettlementPending
 from hermes_cli.web_server_gateway import _strip_session_list_rows
@@ -414,7 +415,7 @@ def _sidebar_singleflight_cache(
     refresh_lock = threading.Lock()
     miss = object()
 
-    def _lookup(key, current_fp, *, evict_mismatch: bool = False):
+    def _lookup_entry(key, current_fp, *, evict_mismatch: bool = False):
         now = time.monotonic()
         with cache_lock:
             item = cache.get(key)
@@ -428,48 +429,82 @@ def _sidebar_singleflight_cache(
                     cache.pop(key, None)
                 return miss
             cache.move_to_end(key)
-            snapshot = item[1]
-        return copy.deepcopy(snapshot)
+            return item
 
-    @functools.wraps(func)
-    def wrapped(*args, **kwargs):
+    def _lookup(key, current_fp, *, evict_mismatch: bool = False):
+        item = _lookup_entry(key, current_fp, evict_mismatch=evict_mismatch)
+        if item is miss:
+            return miss
+        return copy.deepcopy(item[1])
+
+    def _run_or_cache(args, kwargs, *, encoded: bool):
         ttl = _SIDEBAR_CACHE_TTL_SECONDS
         if ttl <= 0:
-            return func(*args, **kwargs)
+            res = func(*args, **kwargs)
+            if encoded:
+                from hermes_cli.web_routers.sessions import _encode_conditional_list
+                return _encode_conditional_list(res)
+            return res
 
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         key = tuple(bound.arguments.items())
         current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
-        cached = _lookup(key, current_fp)
-        if cached is not miss:
-            return cached
+        item = _lookup_entry(key, current_fp)
+        if item is not miss:
+            if encoded:
+                pair = item[3]
+                if pair is None:
+                    from hermes_cli.web_routers.sessions import _encode_conditional_list
+                    pair = _encode_conditional_list(item[1])
+                    item[3] = pair
+                return pair
+            return copy.deepcopy(item[1])
 
         # A plain Lock is intentional: FastAPI executes this sync handler in the AnyIO
         # worker pool, so contenders sleep without holding the GIL.
         with refresh_lock:
             current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
-            cached = _lookup(key, current_fp, evict_mismatch=True)
-            if cached is not miss:
-                return cached
+            item = _lookup_entry(key, current_fp, evict_mismatch=True)
+            if item is not miss:
+                if encoded:
+                    pair = item[3]
+                    if pair is None:
+                        from hermes_cli.web_routers.sessions import _encode_conditional_list
+                        pair = _encode_conditional_list(item[1])
+                        item[3] = pair
+                    return pair
+                return copy.deepcopy(item[1])
             result = func(*args, **kwargs)
+            pair = None
+            if encoded:
+                from hermes_cli.web_routers.sessions import _encode_conditional_list
+                pair = _encode_conditional_list(result)
             # A 200 carrying errors[] is a FAILED profile scan, not a successful empty page.
             # Caching it would hold the empty recents in front of a store that has already
             # recovered, for the whole TTL.
             if isinstance(result, dict) and result.get("errors"):
-                return result
+                return pair if encoded else result
             try:
-                snapshot = copy.deepcopy(result)
-            except Exception:
+                snapshot = copy.deepcopy(result) if not encoded else result
+            except (TypeError, ValueError, copy.Error):
                 _log.exception("sidebar response could not be cached")
-                return result
+                return pair if encoded else result
             with cache_lock:
-                cache[key] = (time.monotonic() + ttl, snapshot, current_fp)
+                cache[key] = [time.monotonic() + ttl, snapshot, current_fp, pair]
                 cache.move_to_end(key)
                 while len(cache) > _SIDEBAR_CACHE_MAX_ENTRIES:
                     cache.popitem(last=False)
-            return result
+            return pair if encoded else result
 
+    @functools.wraps(func)
+    def wrapped(*args, **kwargs):
+        return _run_or_cache(args, kwargs, encoded=False)
+
+    def _encoded(*args, **kwargs):
+        return _run_or_cache(args, kwargs, encoded=True)
+
+    wrapped._encoded = _encoded
     return wrapped
 
 
@@ -575,31 +610,32 @@ class _ListRowFilter:
                 and not (pinned is not None and pinned(row)))
 
 
-@sessions_router.get("/api/profiles/sessions")
-def get_profiles_sessions(
-    request: Request,
-    # ``le=500`` caps the page size — this endpoint fans out across EVERY profile's state.db.
-    # 500 (not 100) because desktop callers use limit=200 and the electron remote-merge
-    # over-fetches ``limit + offset``.
-    limit: int = Query(20, ge=0, le=500), offset: int = Query(0, ge=0), min_messages: int = 0,
+def _profiles_sessions_fingerprint(arguments: dict[str, Any]) -> Any:
+    if (
+        _read_profile_db is not _DEFAULT_READ_PROFILE_DB
+        or _session_rows is not _DEFAULT_SESSION_ROWS
+        or _session_count is not _DEFAULT_SESSION_COUNT
+        or _corrupt_profile_stores is not _DEFAULT_CORRUPT_PROFILE_STORES
+        or _profile_targets is not _DEFAULT_PROFILE_TARGETS
+        or subagent_listing_scope is not _DEFAULT_SUBAGENT_LISTING_SCOPE
+    ):
+        return object()
+    profile = arguments.get("profile")
+    return _sidebar_targets_fingerprint(
+        "GET /api/profiles/sessions",
+        profile if profile and profile != "all" else None,
+        include_storage_state=True,
+    )
+
+
+@_sidebar_singleflight_cache(fingerprint=_profiles_sessions_fingerprint)
+def _profiles_sessions_payload(
+    limit: int = 20, offset: int = 0, min_messages: int = 0,
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
-    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
-    """Unified, read-only session list aggregated across ALL profiles: opens each profile's
-    ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
-    ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
-    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
-    ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
-
-    Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
-    treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
-    validator answered 304 with zero bytes."""
-    if archived not in ("exclude", "only", "include"):
-        raise HTTPException(status_code=400, detail="archived must be one of: exclude, only, include")
-    if order not in ("created", "recent"):
-        raise HTTPException(status_code=400, detail="order must be one of: created, recent")
-
+    search: str | None = None, active_before: float | None = None, max_messages: int | None = None,
+    exclude_pinned: bool = False,
+) -> dict[str, Any]:
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 
@@ -656,16 +692,59 @@ def get_profiles_sessions(
         window = _pinned_window(merged, offset, limit)
     if not full:
         _strip_session_list_rows(window)
+    return {
+        "sessions": window, "total": sum(totals.values()), "profile_totals": totals,
+        "limit": limit, "offset": offset, "errors": errors,
+        "storage": _corrupt_profile_stores(targets),
+        **({"search": row_filter.search} if row_filter.search else {}),
+    }
+
+
+_DEFAULT_READ_PROFILE_DB = _read_profile_db
+_DEFAULT_SESSION_ROWS = _session_rows
+_DEFAULT_SESSION_COUNT = _session_count
+_DEFAULT_CORRUPT_PROFILE_STORES = _corrupt_profile_stores
+_DEFAULT_PROFILE_TARGETS = _profile_targets
+_DEFAULT_SUBAGENT_LISTING_SCOPE = subagent_listing_scope
+
+
+@sessions_router.get("/api/profiles/sessions")
+def get_profiles_sessions(
+    request: Request,
+    # ``le=500`` caps the page size — this endpoint fans out across EVERY profile's state.db.
+    # 500 (not 100) because desktop callers use limit=200 and the electron remote-merge
+    # over-fetches ``limit + offset``.
+    limit: int = Query(20, ge=0, le=500), offset: int = Query(0, ge=0), min_messages: int = 0,
+    archived: str = "exclude", order: str = "recent", profile: str = "all",
+    source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
+    search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
+    exclude_pinned: bool = False):
+    """Unified, read-only session list aggregated across ALL profiles: opens each profile's
+    ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
+    ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
+    projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
+    ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
+    treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
+    validator answered 304 with zero bytes."""
+    if archived not in ("exclude", "only", "include"):
+        raise HTTPException(status_code=400, detail="archived must be one of: exclude, only, include")
+    if order not in ("created", "recent"):
+        raise HTTPException(status_code=400, detail="order must be one of: created, recent")
+
     # Function-level import: the same sibling-router pattern files.py uses for
     # sessions.py (no module-level edge between the two routers).
-    from hermes_cli.web_routers.sessions import _conditional_list_response
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded
 
-    return _conditional_list_response(
-        request,
-        {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
-         "limit": limit, "offset": offset, "errors": errors,
-         "storage": _corrupt_profile_stores(targets),
-         **({"search": row_filter.search} if row_filter.search else {})})
+    body, etag = _profiles_sessions_payload._encoded(
+        limit=limit, offset=offset, min_messages=min_messages,
+        archived=archived, order=order, profile=profile,
+        source=source, sources=sources, exclude_sources=exclude_sources, full=full,
+        search=search, active_before=active_before, max_messages=max_messages,
+        exclude_pinned=exclude_pinned,
+    )
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)
@@ -822,17 +901,20 @@ def get_profiles_sessions_sidebar(
     changed nothing answers 304 off the cached payload: zero bytes, no profile re-scan.
     An in-process call without a request keeps the plain dict contract.
     """
-    body = _sidebar_sessions_payload(
+    if request is None:
+        return _sidebar_sessions_payload(
+            recents_profile=recents_profile, recents_limit=recents_limit,
+            recents_exclude=recents_exclude, cron_limit=cron_limit,
+            messaging_limit=messaging_limit, messaging_exclude=messaging_exclude)
+    # Function-level import: the same sibling-router pattern files.py uses for
+    # sessions.py (no module-level edge between the two routers).
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded
+
+    body, etag = _sidebar_sessions_payload._encoded(
         recents_profile=recents_profile, recents_limit=recents_limit,
         recents_exclude=recents_exclude, cron_limit=cron_limit,
         messaging_limit=messaging_limit, messaging_exclude=messaging_exclude)
-    if request is None:
-        return body
-    # Function-level import: the same sibling-router pattern files.py uses for
-    # sessions.py (no module-level edge between the two routers).
-    from hermes_cli.web_routers.sessions import _conditional_list_response
-
-    return _conditional_list_response(request, body)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _merge_by_id(into: dict[str, dict[str, Any]], entries: list[dict[str, Any]], child_key: str) -> None:
@@ -898,21 +980,8 @@ def _merge_profile_tree(
         existing["previewSessions"] = previews[:preview_limit]
 
 
-@sessions_router.get("/api/profiles/projects/tree")
 @_sidebar_singleflight_cache(fingerprint=_sidebar_projects_tree_fingerprint)
-def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
-    """Project tree for every profile at once, for the all-profiles sidebar.
-
-    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
-    same builder once per profile against its ``state.db``, scoping the other inputs
-    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
-    off: a repo with zero sessions is the same repo in every profile (the disk scan would
-    multiply empty lanes by the profile count), and discovery is the one part of the builder
-    that writes (policy reconciliation), which a read-only fan-out must not do.
-
-    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
-    the Desktop merges one such read per profile by each project's ``mergeKey``.
-    """
+def _profiles_projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
     from tui_gateway import server as gateway_server
     merged: dict[str, dict[str, Any]] = {}
     scoped_session_ids: list[str] = []
@@ -932,6 +1001,32 @@ def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
+
+
+@sessions_router.get("/api/profiles/projects/tree")
+def get_profiles_projects_tree(
+    preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None, request: Request = None
+):
+    """Project tree for every profile at once, for the all-profiles sidebar.
+
+    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
+    same builder once per profile against its ``state.db``, scoping the other inputs
+    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
+    off: a repo with zero sessions is the same repo in every profile (the disk scan would
+    multiply empty lanes by the profile count), and discovery is the one part of the builder
+    that writes (policy reconciliation), which a read-only fan-out must not do.
+
+    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
+    the Desktop merges one such read per profile by each project's ``mergeKey``.
+    """
+    if request is None:
+        return _profiles_projects_tree_payload(
+            preview_limit=preview_limit, session_limit=session_limit, profile=profile)
+    from hermes_cli.web_routers.sessions import _conditional_response_from_encoded
+
+    body, etag = _profiles_projects_tree_payload._encoded(
+        preview_limit=preview_limit, session_limit=session_limit, profile=profile)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 # `gh pr create` prints the PR url and nothing else, so a tool result whose whole output IS a
@@ -1012,9 +1107,91 @@ def _unfinished_delete_rows() -> list[dict[str, str]]:
     return rows
 
 
+_DEFAULT_PROFILE_TO_DICT = _profile_to_dict
+_PROFILES_LIST_CACHE_TTL_S = 2.0
+_PROFILES_LIST_CACHE_LOCK = threading.Lock()
+# (fingerprint, monotonic_ts, body_bytes, etag)
+_PROFILES_LIST_CACHE: Optional[tuple[Any, float, bytes, str]] = None
+
+
+def _invalidate_profiles_list_cache() -> None:
+    global _PROFILES_LIST_CACHE
+    with _PROFILES_LIST_CACHE_LOCK:
+        _PROFILES_LIST_CACHE = None
+
+
+def _profiles_stat_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _profiles_list_fingerprint() -> Optional[tuple[Any, ...]]:
+    """Cheap stat fingerprint of profile roster metadata; returns None if monkeypatched."""
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli import profiles_remove
+    if _profile_to_dict is not _DEFAULT_PROFILE_TO_DICT:
+        return None
+    if getattr(profiles_mod.list_profiles, "__module__", None) != "hermes_cli.profiles":
+        return None
+    if getattr(profiles_remove.delete_incomplete_message, "__module__", None) != "hermes_cli.profiles_remove":
+        return None
+    if getattr(profiles_remove.unfinished_deletes, "__module__", None) != "hermes_cli.profiles_remove":
+        return None
+    default_home = str(profiles_mod.get_profile_dir("default"))
+    process_home = str(get_process_hermes_home())
+    launch_scope = isolated_launch_profile()
+    profiles_dir = os.path.join(default_home, "profiles")
+    sub_sigs: list[tuple[str, Optional[tuple[int, int]], Optional[tuple[int, int]], Optional[tuple[int, int]], Optional[tuple[int, int]]]] = []
+    try:
+        with os.scandir(profiles_dir) as it:
+            entries = sorted((e.name, e.path) for e in it if e.is_dir(follow_symlinks=False))
+    except OSError:
+        entries = []
+    for ename, epath in entries:
+        sub_sigs.append((
+            ename,
+            _profiles_stat_sig(os.path.join(epath, "profile.json")),
+            _profiles_stat_sig(os.path.join(epath, "config.yaml")),
+            _profiles_stat_sig(os.path.join(epath, "gateway_state.json")),
+            _profiles_stat_sig(os.path.join(epath, ".deleted")),
+        ))
+    return (
+        default_home,
+        process_home,
+        launch_scope,
+        _profiles_stat_sig(os.path.join(default_home, "active_profile")),
+        _profiles_stat_sig(os.path.join(default_home, "profile.json")),
+        _profiles_stat_sig(os.path.join(default_home, "config.yaml")),
+        _profiles_stat_sig(os.path.join(default_home, "gateway_state.json")),
+        _profiles_stat_sig(profiles_dir),
+        tuple(sub_sigs),
+    )
+
+
 @router.get("/api/profiles")
-async def list_profiles_endpoint():
-    return await _read_profiles()
+async def list_profiles_endpoint(request: Request = None):
+    global _PROFILES_LIST_CACHE
+    if request is None:
+        return await _read_profiles()
+    from hermes_cli.web_routers.sessions import (
+        _conditional_list_response, _conditional_response_from_encoded, _encode_conditional_list,
+    )
+    fp = _profiles_list_fingerprint()
+    if fp is None:
+        return _conditional_list_response(request, await _read_profiles())
+    now = time.monotonic()
+    with _PROFILES_LIST_CACHE_LOCK:
+        cached = _PROFILES_LIST_CACHE
+    if cached is not None and cached[0] == fp and (now - cached[1]) < _PROFILES_LIST_CACHE_TTL_S:
+        return _conditional_response_from_encoded(request, cached[2], cached[3])
+    payload = await _read_profiles()
+    body, etag = _encode_conditional_list(payload)
+    with _PROFILES_LIST_CACHE_LOCK:
+        _PROFILES_LIST_CACHE = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.post("/api/profiles")
@@ -1044,6 +1221,7 @@ async def create_profile_endpoint(body: ProfileCreate):
         # Off the loop: creation asks a live multiplexer to serve the profile now over its control
         # socket, and on the gateway's own listener (the Webapp) that socket answers on this loop.
         result = await asyncio.to_thread(provision_profile, request)
+    _invalidate_profiles_list_cache()
     path = result.path
 
     # Hub installs spawn async, scoped via `-p <name>` (a fresh subprocess re-binds
@@ -1093,6 +1271,7 @@ async def set_active_profile_endpoint(body: ProfileActiveUpdate):
     with _profile_errors("POST /api/profiles/active failed"):
         # Stats the target, creates the state directory, writes via temp file + replace.
         await run_in_threadpool(profiles_mod.set_active_profile, body.name)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "active": profiles_mod.normalize_profile_name(body.name)}
 
 
@@ -1147,6 +1326,7 @@ async def rename_profile_endpoint(name: str, body: ProfileRename):
         # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
         # provider re-key its state and regenerates the wrapper script.
         path = await run_in_threadpool(profiles_mod.rename_profile, name, body.new_name)
+    _invalidate_profiles_list_cache()
     # For the default profile the rename lands as a presentation-only display_name; the
     # canonical id ("default") is always returned so callers keying on `name` stay correct.
     try:
@@ -1174,8 +1354,10 @@ async def delete_profile_endpoint(name: str):
             # loop that parks every request past the desktop's 10 s WebSocket ready-probe.
             path = await run_in_threadpool(profiles_mod.delete_profile, name, yes=True)
     except ProfileIdentitySettlementPending as exc:
+        _invalidate_profiles_list_cache()
         return {"ok": True, "path": str(exc.path), "identity_settled": False,
                 "settlement_pending": True, "retry_command": exc.retry_command}
+    _invalidate_profiles_list_cache()
     return {"ok": True, "path": str(path)}
 
 
@@ -1227,6 +1409,7 @@ async def update_profile_description_endpoint(name: str, body: ProfileDescriptio
                          not_found=(), bad_request=()):
         await run_in_threadpool(
             profiles_mod.write_profile_meta, profile_dir, description=text, description_auto=False)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "description": text, "description_auto": False}
 
 
@@ -1243,6 +1426,7 @@ async def update_profile_model_endpoint(name: str, body: ProfileModelUpdate):
     with _profile_errors("PUT /api/profiles/%s/model failed", name,
                          not_found=(), bad_request=(ModelAssignmentRejected,)):
         await run_in_threadpool(_write_profile_model, profile_dir, provider, model)
+    _invalidate_profiles_list_cache()
     return {"ok": True, "provider": provider, "model": model}
 
 
@@ -1272,6 +1456,7 @@ async def describe_profile_auto_endpoint(name: str, body: ProfileDescribeAuto):
                          not_found=(), bad_request=()):
         # A synchronous LLM round-trip with a 60 s ceiling; on the loop it stalls everything.
         outcome = await run_in_threadpool(_run)
+    _invalidate_profiles_list_cache()
     # description_auto mirrors ok: a failed sweep leaves any existing description untouched.
     return {"ok": bool(outcome.ok), "reason": outcome.reason, "description": outcome.description,
             "description_auto": bool(outcome.ok)}
@@ -1368,6 +1553,7 @@ async def import_profile_endpoint(body: ProfileImport):
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
             profiles_mod.import_profile, archive, name=(body.name or "").strip() or None)
+    _invalidate_profiles_list_cache()
 
     imported = profile_dir.name
 

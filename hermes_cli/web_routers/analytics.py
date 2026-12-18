@@ -5,11 +5,17 @@ Extracted from ``hermes_cli.web_server``; app state and helpers are late-bound t
 """
 
 import asyncio
+import hashlib
+import json
+import os
+import sys
+import threading
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import hermes_yaml as yaml
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from hermes_cli.config import get_config_path, read_raw_config
 from hermes_cli.web_deps import late
@@ -30,8 +36,28 @@ save_config = late("save_config", "hermes_cli.config")
 # ── Raw YAML config ──────────────────────────────────────────────────────────
 
 
+_RAW_CONFIG_CACHE_LOCK = threading.Lock()
+_RAW_CONFIG_CACHE_TTL_S = 5.0
+_RAW_CONFIG_CACHE_MAX = 16
+# (hermes_home_str, profile_key) -> (fingerprint, monotonic_ts, body_bytes, etag)
+_RAW_CONFIG_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _invalidate_raw_config_cache() -> None:
+    with _RAW_CONFIG_CACHE_LOCK:
+        _RAW_CONFIG_CACHE.clear()
+
+
+def _raw_config_sig(path_str: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path_str)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 @router.get("/api/config/raw")
-async def get_config_raw(profile: Optional[str] = None):
+async def get_config_raw(profile: Optional[str] = None, request: Request = None):
     """Raw config.yaml text plus its resolved path.
 
     ``path`` is resolved inside ``_profile_scope`` so the Config page header
@@ -39,6 +65,18 @@ async def get_config_raw(profile: Optional[str] = None):
     ``config_path`` is machine-global and always reports the dashboard
     process's own profile, which is wrong under the global profile switcher.
     """
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _RAW_CONFIG_CACHE_LOCK:
+            cached = _RAW_CONFIG_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _RAW_CONFIG_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if (cached_fp[0], _raw_config_sig(cached_fp[0])) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
     def _run():
         from hermes_cli.config_backend import supports_file_tooling
         if not supports_file_tooling():
@@ -46,11 +84,23 @@ async def get_config_raw(profile: Optional[str] = None):
             raise HTTPException(status_code=409, detail="This config backend has no raw config file")
         with _profile_scope(profile):
             path = get_config_path()
-        if not path.exists():  # config-reader: ok — file tooling (gated above)
-            return {"yaml": "", "path": str(path)}
-        return {"yaml": path.read_text(encoding="utf-8-sig"), "path": str(path)}  # config-reader: ok — file tooling (gated above)
+        path_str = str(path)
+        sig = _raw_config_sig(path_str)
+        if sig is None:  # config-reader: ok — file tooling (gated above)
+            payload = {"yaml": "", "path": path_str}
+        else:
+            payload = {"yaml": path.read_text(encoding="utf-8-sig"), "path": path_str}  # config-reader: ok — file tooling (gated above)
+        return payload, (path_str, sig)
 
-    return await asyncio.to_thread(_run)
+    payload, fp = await asyncio.to_thread(_run)
+    if request is None:
+        return payload
+    body, etag = _encode_conditional_list(payload)
+    with _RAW_CONFIG_CACHE_LOCK:
+        if len(_RAW_CONFIG_CACHE) >= _RAW_CONFIG_CACHE_MAX:
+            _RAW_CONFIG_CACHE.clear()
+        _RAW_CONFIG_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.put("/api/config/raw")
@@ -69,6 +119,9 @@ async def update_config_raw(body: RawConfigUpdate, profile: Optional[str] = None
             # See #62723.
             approvals_mode_changed = _approval_mode_of(parsed) != _approval_mode_of(read_raw_config())
             save_config(parsed, merge_existing=False)
+        _invalidate_raw_config_cache()
+        from hermes_cli.web_routers.config_env import _invalidate_config_read_caches
+        _invalidate_config_read_caches()
         # Same indicator refresh as the schema-driven save.
         if approvals_mode_changed and not _is_other_profile(body.profile or profile):
             _broadcast_gateway_session_info()
@@ -113,8 +166,21 @@ def _get_usage_analytics(days: int = 30, profile: Optional[str] = None):
         persistence.close()
 
 
+_USAGE_ANALYTICS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_USAGE_ANALYTICS_TTL_S = 5.0
+
+
+def _stat_pair(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 @router.get("/api/analytics/usage")
 async def get_usage_analytics(
+    request: Request,
     days: int = Query(30, ge=1, le=365),
     profile: Optional[str] = None,
 ):
@@ -122,8 +188,30 @@ async def get_usage_analytics(
     values would force expensive full-history SQL and InsightsEngine work, or
     produce empty/inverted time windows. The UI only offers 7/30/90-day
     presets."""
-    with corrupt_store_as_status(_session_db_path_for_profile(profile)):
-        return await asyncio.to_thread(_get_usage_analytics, days, profile)
+    db_path = _session_db_path_for_profile(profile)
+    with corrupt_store_as_status(db_path):
+        p = Path(db_path)
+        wal = Path(f"{db_path}-wal")
+        ws_mod = sys.modules.get("hermes_cli.web_server_sessions")
+        open_fn = getattr(ws_mod, "_open_session_db_for_profile", None) if ws_mod else None
+        key = (str(p), _stat_pair(p), _stat_pair(wal), days, profile or "", id(open_fn))
+        now = time.monotonic()
+        cached = _USAGE_ANALYTICS_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _USAGE_ANALYTICS_TTL_S:
+            _, body, etag = cached
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers={"ETag": etag})
+            return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+        payload = await asyncio.to_thread(_get_usage_analytics, days, profile)
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        if len(_USAGE_ANALYTICS_CACHE) >= 16:
+            _USAGE_ANALYTICS_CACHE.clear()
+        _USAGE_ANALYTICS_CACHE[key] = (time.monotonic(), body, etag)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=body, media_type="application/json", headers={"ETag": etag})
 
 
 _USAGE_KEYS = (
@@ -330,11 +418,38 @@ def _get_models_analytics(days: int = 30, profile: Optional[str] = None):
         persistence.close()
 
 
+_MODELS_ANALYTICS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_MODELS_ANALYTICS_TTL_S = 5.0
+
+
 @router.get("/api/analytics/models")
 async def get_models_analytics(
+    request: Request,
     days: int = Query(30, ge=1, le=365),
     profile: Optional[str] = None,
 ):
     """Return model analytics without blocking the serving event loop."""
-    with corrupt_store_as_status(_session_db_path_for_profile(profile)):
-        return await asyncio.to_thread(_get_models_analytics, days, profile)
+    db_path = _session_db_path_for_profile(profile)
+    with corrupt_store_as_status(db_path):
+        p = Path(db_path)
+        wal = Path(f"{db_path}-wal")
+        ws_mod = sys.modules.get("hermes_cli.web_server_sessions")
+        open_fn = getattr(ws_mod, "_open_session_db_for_profile", None) if ws_mod else None
+        key = (str(p), _stat_pair(p), _stat_pair(wal), days, profile or "", id(open_fn))
+        now = time.monotonic()
+        cached = _MODELS_ANALYTICS_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _MODELS_ANALYTICS_TTL_S:
+            _, body, etag = cached
+            if request.headers.get("if-none-match") == etag:
+                return Response(status_code=304, headers={"ETag": etag})
+            return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+        payload = await asyncio.to_thread(_get_models_analytics, days, profile)
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        if len(_MODELS_ANALYTICS_CACHE) >= 16:
+            _MODELS_ANALYTICS_CACHE.clear()
+        _MODELS_ANALYTICS_CACHE[key] = (time.monotonic(), body, etag)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=body, media_type="application/json", headers={"ETag": etag})

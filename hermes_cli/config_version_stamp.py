@@ -7,9 +7,14 @@ raw stamp directly. ``_coerce_config_version`` stays module-private here.
 
 from __future__ import annotations
 
+import threading
 from typing import Optional, Tuple
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+_STAMP_CACHE_MAX = 64
+_stamp_cache_lock = threading.Lock()
+_stamp_cache: dict[tuple[str, object], tuple[Optional[int], int]] = {}
 
 
 def _coerce_config_version(value) -> int:
@@ -30,12 +35,20 @@ def read_config_version_stamp(*, raise_on_parse_error: bool = False) -> tuple[Op
     the legacy-key steps). A missing file, or malformed YAML under a tolerant caller, reads as
     ``latest`` exactly as ``check_config_version()`` always reported it."""
     from hermes_cli.config import InvalidUserConfigError, _warn_config_parse_failure, get_config_path
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_cache_version_or_none, config_exists, read_config_doc
 
     latest = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
     config_path = get_config_path()
     if not config_exists(config_path):
         return latest, latest
+
+    cache_ver = None if raise_on_parse_error else config_cache_version_or_none(config_path)
+    cache_key = (str(config_path), cache_ver) if cache_ver is not None else None
+    if cache_key is not None:
+        with _stamp_cache_lock:
+            cached = _stamp_cache.get(cache_key)
+        if cached is not None and cached[1] == latest:
+            return cached
 
     try:
         config = read_config_doc(config_path)
@@ -59,8 +72,15 @@ def read_config_version_stamp(*, raise_on_parse_error: bool = False) -> tuple[Op
             )
         config = {}
     if "_config_version" not in config:
-        return None, latest
-    return _coerce_config_version(config.get("_config_version")), latest
+        result: tuple[Optional[int], int] = (None, latest)
+    else:
+        result = (_coerce_config_version(config.get("_config_version")), latest)
+    if cache_key is not None:
+        with _stamp_cache_lock:
+            if len(_stamp_cache) >= _STAMP_CACHE_MAX:
+                _stamp_cache.clear()
+            _stamp_cache[cache_key] = result
+    return result
 
 
 def newer_stamp_message(stamp: int) -> str:

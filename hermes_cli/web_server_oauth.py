@@ -14,7 +14,6 @@ from datetime import datetime, timezone, UTC
 from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
-from hermes_cli.cloud_agents import machines as cloud_machines
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -428,6 +427,7 @@ def _nous_sign_in_poller(session_id: str, sess: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             gen.close()     # unwinds the suspended HTTP client if we leave early
     if completed:
+        from hermes_cli.cloud_agents import machines as cloud_machines
         cloud_machines.start_discovery("cloud-list-after-sign-in")
 
 

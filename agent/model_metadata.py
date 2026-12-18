@@ -41,18 +41,15 @@ from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
-# Snapshot for callers inspecting this constant; prefix routing queries the registry live.
-try:
-    from providers import list_providers as _list_providers
-except Exception:
-    def _list_providers():
-        return []
+from agent.status_constants import compute_provider_prefixes, extend_url_to_provider_map, list_providers_lazy as _list_providers
 
-_PROVIDER_PREFIXES: frozenset[str] = frozenset(
-    value.lower()
-    for profile in _list_providers()
-    for value in (profile.name, *profile.aliases)
-)
+
+def __getattr__(name: str) -> Any:
+    if name == "_PROVIDER_PREFIXES":
+        prefixes = compute_provider_prefixes()
+        globals()["_PROVIDER_PREFIXES"] = prefixes
+        return prefixes
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 _OLLAMA_TAG_PATTERN = re.compile(r"^(\d+\.?\d*b|latest|stable|q\d|fp?\d|instruct|chat|coder|vision|text)", re.IGNORECASE)
 # Tailscale CGNAT (RFC 6598): `ipaddress.is_private` excludes it, yet Ollama
 # reached over Tailscale must count as local (timeout auto-bumps).
@@ -466,14 +463,15 @@ _URL_TO_PROVIDER: dict[str, str] = {
     "ollama.com": "ollama-cloud",
 }
 
-# Auto-extend with provider-profile hostnames not already mapped.
-try:
-    for _pp in _list_providers():
-        _host = _pp.get_hostname()
-        if _host and _host not in _URL_TO_PROVIDER:
-            _URL_TO_PROVIDER[_host] = _pp.name
-except Exception:
-    pass
+_URL_TO_PROVIDER_EXTENDED = False
+
+
+def _ensure_url_to_provider_extended() -> None:
+    global _URL_TO_PROVIDER_EXTENDED
+    if _URL_TO_PROVIDER_EXTENDED:
+        return
+    _URL_TO_PROVIDER_EXTENDED = True
+    extend_url_to_provider_map(_URL_TO_PROVIDER)
 
 
 def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optional[str]:
@@ -484,6 +482,7 @@ def _infer_provider_from_url(base_url: str, *, metadata: bool = True) -> Optiona
     from providers import profile_for_host
     if (profile := profile_for_host(base_url, metadata=metadata)) is not None:  # profile claims beat table rows
         return profile.name
+    _ensure_url_to_provider_extended()
     for domain, provider in _URL_TO_PROVIDER.items():
         if base_url_host_matches(host, domain):
             return provider

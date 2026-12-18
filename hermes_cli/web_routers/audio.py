@@ -7,16 +7,19 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 import base64
 import binascii
 import contextlib
+import hashlib
 import logging
 import queue
 import tempfile
 import threading
+import time
 import asyncio
 import json
 import os
 import urllib.parse
 import urllib.request
-from fastapi import APIRouter
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
 from hermes_cli.web_deps import late
@@ -24,7 +27,6 @@ from hermes_cli.web_server_chat import _ws_auth_ok, _ws_request_is_allowed
 from hermes_cli.web_server_gateway import _read_dashboard_json_response, _split_text_for_speak_stream
 from hermes_cli.web_server_surface import policy
 from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREAM_SOCKET
-from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
     STTLeaseRequest,
@@ -150,6 +152,62 @@ async def transcribe_audio_upload(
     }
 
 
+_AUDIO_CACHE_LOCK = threading.Lock()
+_VOICE_CONFIG_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_VOICE_LIVE_STATUS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_AUDIO_CACHE_TTL_S = 5.0
+_VOICE_ENV_KEYS = (
+    "OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "XAI_API_KEY",
+    "GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+    "ELEVENLABS_API_KEY", "GROQ_API_KEY", "DEEPGRAM_API_KEY", "NOUS_API_KEY",
+)
+
+
+def _audio_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _audio_env_sig() -> tuple:
+    # Include presence/hash of relevant env keys so monkeypatch.setenv() in tests
+    # and live env rotations immediately invalidate cached voice readiness.
+    return tuple(
+        (k, hashlib.sha256(v.encode("utf-8")).hexdigest()[:8])
+        for k in _VOICE_ENV_KEYS
+        if (v := os.environ.get(k))
+    )
+
+
+def _audio_cache_get(cache: dict, key: tuple) -> Optional[tuple[bytes, str]]:
+    now = time.monotonic()
+    with _AUDIO_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is not None and (now - entry[0]) < _AUDIO_CACHE_TTL_S:
+            return entry[1], entry[2]
+    return None
+
+
+def _audio_cache_put(cache: dict, key: tuple, payload: Any) -> tuple[bytes, str]:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+    with _AUDIO_CACHE_LOCK:
+        if len(cache) >= 16:
+            cache.clear()
+        cache[key] = (time.monotonic(), body, etag)
+    return body, etag
+
+
+def _audio_json_response(request: Optional[Request], body: bytes, etag: str):
+    if request is None:
+        return json.loads(body)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+
 @router.get("/api/audio/voice-config")
 async def get_client_voice_config(request: Request, profile: Optional[str] = None):
     """The active profile's STT/TTS config for CLIENT-DIRECT voice.
@@ -169,8 +227,34 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
     """
     from speech.voice.client_config import resolve_client_voice_config
     client_direct = policy(request.app.state).client_direct_voice
+
+    def _read():
+        from agent import secret_scope
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+        from hermes_constants import get_hermes_home
+
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            bool(client_direct),
+            bool(getattr(secret_scope, "_MULTIPLEX_ACTIVE", False)),
+            _audio_stat_sig(home / "config.yaml"),
+            _audio_stat_sig(home / ".env"),
+            _audio_stat_sig(home / "auth.json"),
+            _audio_env_sig(),
+            id(resolve_client_voice_config),
+        )
+        hit = _audio_cache_get(_VOICE_CONFIG_CACHE, key)
+        if hit is not None:
+            return hit
+
+        with secret_snapshot_batch():
+            result = resolve_client_voice_config(client_direct)
+        return _audio_cache_put(_VOICE_CONFIG_CACHE, key, {"ok": True, **result})
+
     try:
-        result = await _run_config_scoped(profile, lambda: resolve_client_voice_config(client_direct))
+        body, etag = await _run_config_scoped(profile, _read)
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a reason to fall back to relay
     except Exception:
@@ -178,18 +262,43 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
         fallback = {"mode": "relay", "reason": "resolution error"}
         return {"ok": True, "stt": fallback, "tts": dict(fallback)}
 
-    return {"ok": True, **result}
+    return _audio_json_response(request, body, etag)
 
 
 @router.get("/api/audio/voice-live/status")
-async def get_voice_live_status(profile: Optional[str] = None):
+async def get_voice_live_status(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     """The profile's voice chat mode (``selected``; ``auto`` resolved into ``mode``) and every
     live engine's readiness under that profile's keys. Non-secret: the desktop decides which
     conversation engine to mount, and which engine rows to enable, from this."""
     from speech.voice.live_engines import resolve_voice_live_status
+
+    def _read():
+        from agent import secret_scope
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+        from hermes_constants import get_hermes_home
+
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            bool(getattr(secret_scope, "_MULTIPLEX_ACTIVE", False)),
+            _audio_stat_sig(home / "config.yaml"),
+            _audio_stat_sig(home / ".env"),
+            _audio_stat_sig(home / "auth.json"),
+            _audio_env_sig(),
+            id(resolve_voice_live_status),
+        )
+        hit = _audio_cache_get(_VOICE_LIVE_STATUS_CACHE, key)
+        if hit is not None:
+            return hit
+
+        with secret_snapshot_batch():
+            result = resolve_voice_live_status()
+        return _audio_cache_put(_VOICE_LIVE_STATUS_CACHE, key, {"ok": True, **result})
+
     with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
-        result = await _run_config_scoped(profile, resolve_voice_live_status)
-    return {"ok": True, **result}
+        body, etag = await _run_config_scoped(profile, _read)
+    return _audio_json_response(request, body, etag)
 
 
 @router.post("/api/audio/voice-live/session")

@@ -947,7 +947,14 @@ _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, 
 # ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
 _PROBE_COST_BACKOFF_FACTOR = 20.0
 _MAX_PROBE_BACKOFF_S = 60.0
-_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {
+    "skills.changed": 30.0,
+    "pet.changed": 8.0,
+    "platforms.changed": 8.0,
+    "pairing.changed": 8.0,
+    "model_catalog.changed": 10.0,
+    "projects.changed": 6.0,
+}
 
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
@@ -1028,10 +1035,15 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
+_CONFIG_POLL_INTERVAL_S = 2.0
+_last_config_poll_at = 0.0
+
+
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
     clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    global _last_config_poll_at
     clock = time.monotonic if now is None else (lambda: now)
     for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
         check_now = clock()
@@ -1041,8 +1053,11 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
         _process_watch_event(
             event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
         )
-    with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
-        _push_approval_mode_changes()
+    poll_now = clock()
+    if now is not None or poll_now - _last_config_poll_at >= _CONFIG_POLL_INTERVAL_S:
+        _last_config_poll_at = poll_now
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
+            _push_approval_mode_changes()
 
 
 def _push_approval_mode_changes() -> None:
@@ -1073,12 +1088,16 @@ def _ensure_skin_watcher() -> None:
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:
+        last_skin_check = 0.0
         while True:
             time.sleep(0.5)
+            now = time.monotonic()
             # A failed skin pass or wake must never end this thread: every push (skin, sessions,
             # groups...) runs on it.
-            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
-                _broadcast_skin_if_changed()
+            if now - last_skin_check >= _CONFIG_POLL_INTERVAL_S:
+                last_skin_check = now
+                with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+                    _broadcast_skin_if_changed()
             _broadcast_watched_changes()
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
                 _wake_room_drivers()

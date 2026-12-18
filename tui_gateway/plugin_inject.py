@@ -12,6 +12,7 @@ Bodies are rebound onto ``server.py`` globals at install time
 from __future__ import annotations
 
 import atexit
+import sys
 
 from .method_ctx import bind_module
 
@@ -94,6 +95,39 @@ def clear_tui_message_injector(manager=None) -> None:
         clear_published_tui_message_host(_TUI_INJECT_OWNER)
         manager = get_plugin_manager()
     manager.clear_tui_message_injector(_TUI_INJECT_OWNER)
+
+
+def _lazy_inject_tui_session_message(*, session_key: str, content: str, plugin_id: str = "") -> bool:
+    """Proxy to ``tui_gateway.server.inject_tui_session_message`` without importing ``server`` at boot.
+
+    When ``tui_gateway.server`` has not been imported yet, this process owns zero live TUI
+    sessions, so returning ``False`` is identical to scanning an empty ``_sessions`` dict.
+    """
+    server = sys.modules.get("tui_gateway.server")
+    if server is None:
+        return False
+    return server.inject_tui_session_message(
+        session_key=session_key, content=content, plugin_id=plugin_id
+    )
+
+
+def install_lazy_tui_message_injector(manager=None) -> None:
+    """Install the TUI message injector without forcing ``tui_gateway.server`` into memory at boot."""
+    from hermes_cli.plugins import get_plugin_manager, publish_tui_message_host
+
+    global _atexit_registered
+    if manager is None:
+        publish_tui_message_host(_TUI_INJECT_OWNER, _lazy_inject_tui_session_message)
+        manager = get_plugin_manager()
+        if not _atexit_registered:
+            atexit.register(clear_lazy_tui_message_injector)
+            _atexit_registered = True
+    manager.set_tui_message_injector(_TUI_INJECT_OWNER, _lazy_inject_tui_session_message)
+
+
+def clear_lazy_tui_message_injector(manager=None) -> None:
+    """Drop the lazy TUI message injector host."""
+    clear_tui_message_injector(manager)
 
 
 def register(server) -> None:

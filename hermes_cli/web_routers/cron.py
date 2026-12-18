@@ -7,8 +7,11 @@ late-binding seam so ``monkeypatch.setattr(web_server_cron, ...)`` keeps working
 
 import asyncio
 import functools
+import hashlib
+import json
 import math
 import re
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime
@@ -16,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 
 from hermes_cli.web_deps import late
@@ -796,9 +799,107 @@ def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None):
 _CRON_FIRE_RETRY_AFTER_SECONDS = 60
 
 
+_CRON_CACHE_LOCK = threading.Lock()
+_CRON_JOBS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_CRON_BLUEPRINTS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_CRON_DELIVERY_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_CRON_JOBS_TTL_S = 3.0
+_CRON_META_TTL_S = 5.0
+
+
+def _cron_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _invalidate_cron_jobs_cache() -> None:
+    with _CRON_CACHE_LOCK:
+        _CRON_JOBS_CACHE.clear()
+
+
+def _cron_cache_get(cache: dict, key: tuple, ttl: float) -> Optional[tuple[bytes, str]]:
+    now = time.monotonic()
+    with _CRON_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is not None and (now - entry[0]) < ttl:
+            return entry[1], entry[2]
+    return None
+
+
+def _cron_cache_put(cache: dict, key: tuple, payload: Any) -> tuple[bytes, str]:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+    with _CRON_CACHE_LOCK:
+        if len(cache) >= 24:
+            cache.clear()
+        cache[key] = (time.monotonic(), body, etag)
+    return body, etag
+
+
+def _cron_json_response(request: Optional[Request], body: bytes, etag: str):
+    if request is None:
+        return json.loads(body)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+
+def _list_cron_jobs_cached_sync(profile: str = "all") -> tuple[bytes, str]:
+    requested = (profile or "all").strip()
+    call_id = id(_call_cron_for_profile._resolve())
+    dicts_id = id(_cron_profile_dicts._resolve())
+    home_id = id(_cron_profile_home._resolve())
+
+    if requested.lower() != "all":
+        try:
+            pname, phome = _cron_profile_home(requested)
+            stat_key: Any = (
+                pname,
+                str(phome),
+                _cron_stat_sig(Path(phome) / "cron" / "jobs.json"),
+                _cron_stat_sig(Path(phome) / "cron" / "runs.db"),
+            )
+        except (OSError, RuntimeError, ValueError, TypeError):
+            stat_key = None
+    else:
+        rows = scope_to_launch_profile(_cron_profile_dicts(), lambda row: row.get("name"))
+        sigs = []
+        for item in rows:
+            name = str(item.get("name") or "")
+            if not name:
+                continue
+            try:
+                _, phome = _cron_profile_home(name)
+                sigs.append((
+                    name,
+                    str(phome),
+                    _cron_stat_sig(Path(phome) / "cron" / "jobs.json"),
+                    _cron_stat_sig(Path(phome) / "cron" / "runs.db"),
+                ))
+            except (OSError, RuntimeError, ValueError, TypeError):
+                sigs.append((name, None, None, None))
+        stat_key = tuple(sigs)
+
+    cache_key = (requested, stat_key, call_id, dicts_id, home_id)
+    if stat_key is not None:
+        hit = _cron_cache_get(_CRON_JOBS_CACHE, cache_key, _CRON_JOBS_TTL_S)
+        if hit is not None:
+            return hit
+
+    payload = _list_cron_jobs_sync(profile)
+    if stat_key is not None:
+        return _cron_cache_put(_CRON_JOBS_CACHE, cache_key, payload)
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8")
+    return body, f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+
+
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all"):
-    return await _run_cron_dashboard_io(_list_cron_jobs_sync, profile)
+async def list_cron_jobs(profile: str = "all", request: Request = None):  # type: ignore[assignment]
+    body, etag = await _run_cron_dashboard_io(_list_cron_jobs_cached_sync, profile)
+    return _cron_json_response(request, body, etag)
 
 
 @router.get("/api/cron/jobs/{job_id}")
@@ -813,7 +914,10 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
 
 @router.post("/api/cron/jobs")
 async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+    try:
+        return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 def _paused_route(profile: str) -> dict[str, str]:
@@ -846,11 +950,37 @@ async def create_paused_cron_job(
         target = await _run_cron_dashboard_io(_paused_route, profile)
         if target != {"profile": expected_profile, "install_id": expected_install}:
             raise HTTPException(status_code=409, detail="The target machine or profile has changed.")
-    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
+    try:
+        return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
+    finally:
+        _invalidate_cron_jobs_cache()
+
+
+def _cron_delivery_targets_cached_sync(profile: Optional[str]) -> tuple[bytes, str]:
+    from hermes_cli.secret_snapshot import secret_snapshot_batch
+    from cron.scheduler_delivery import cron_delivery_targets
+
+    with _config_profile_scope(profile):
+        home = Path(_get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _cron_stat_sig(home / "config.yaml"),
+            _cron_stat_sig(home / ".env"),
+            id(cron_delivery_targets),
+        )
+        hit = _cron_cache_get(_CRON_DELIVERY_CACHE, key, _CRON_META_TTL_S)
+        if hit is not None:
+            return hit
+
+        targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]
+        with secret_snapshot_batch():
+            targets.extend(cron_delivery_targets())
+        return _cron_cache_put(_CRON_DELIVERY_CACHE, key, {"targets": targets})
 
 
 @router.get("/api/cron/delivery-targets")
-async def get_cron_delivery_targets(profile: Optional[str] = None):
+async def get_cron_delivery_targets(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     """Delivery targets for the cron dropdown: implicit ``local`` plus the
     configured gateway platforms (a platform without a cron home channel is
     still listed with ``home_target_set: false`` so the UI can say so).
@@ -862,49 +992,64 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
     inside the profile scope, exactly like the sibling cron routes — otherwise
     the poll raises ``UnscopedSecretError`` on every tick and the dropdown
     silently loses every configured platform."""
-    targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]
     try:
-        from cron.scheduler_delivery import cron_delivery_targets
-
-        with _config_profile_scope(profile):
-            targets.extend(cron_delivery_targets())
+        body, etag = await _run_cron_dashboard_io(_cron_delivery_targets_cached_sync, profile)
+        return _cron_json_response(request, body, etag)
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a missing platform list
     except Exception:
         _log.exception("GET /api/cron/delivery-targets failed")
-    return {"targets": targets}
+        return {"targets": [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]}
 
 
 @router.put("/api/cron/jobs/{job_id}")
 async def update_cron_job(job_id: str, body: CronJobUpdate, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile)
+    try:
+        return await _run_cron_dashboard_io(_update_cron_job_sync, job_id, body, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/pause")
 async def pause_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile)
+    try:
+        return await _run_cron_dashboard_io(_pause_cron_job_sync, job_id, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/resume")
 async def resume_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile)
+    try:
+        return await _run_cron_dashboard_io(_resume_cron_job_sync, job_id, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
 async def trigger_cron_job(job_id: str, profile: Optional[str] = None,
                            request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
-    return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
-                                        request.app if request is not None else None)
+    try:
+        return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
+                                            request.app if request is not None else None)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")
 async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile)
+    try:
+        return await _run_cron_dashboard_io(_cancel_cron_job_sync, job_id, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.delete("/api/cron/jobs/{job_id}")
 async def delete_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
+    try:
+        return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
+    finally:
+        _invalidate_cron_jobs_cache()
 
 
 @router.post("/api/cron/fire")
@@ -1025,11 +1170,35 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
     return entries
 
 
+def _blueprint_catalog_cached_sync(profile: Optional[str]) -> tuple[bytes, str]:
+    from hermes_cli.secret_snapshot import secret_snapshot_batch
+    from cron.blueprint_catalog import list_blueprints
+
+    with _config_profile_scope(profile):
+        home = Path(_get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _cron_stat_sig(home / "config.yaml"),
+            _cron_stat_sig(home / ".env"),
+            _cron_stat_sig(home / "plugins"),
+            id(list_blueprints),
+        )
+        hit = _cron_cache_get(_CRON_BLUEPRINTS_CACHE, key, _CRON_META_TTL_S)
+        if hit is not None:
+            return hit
+
+        with secret_snapshot_batch():
+            entries = _blueprint_catalog_sync(profile)
+        return _cron_cache_put(_CRON_BLUEPRINTS_CACHE, key, {"blueprints": entries})
+
+
 @router.get("/api/cron/blueprints")
-async def list_cron_blueprints(profile: Optional[str] = None):
+async def list_cron_blueprints(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     """Blueprint catalog (built-ins + the profile's plugin blueprints) as form schemas."""
     try:
-        return {"blueprints": await _run_cron_dashboard_io(_blueprint_catalog_sync, profile)}
+        body, etag = await _run_cron_dashboard_io(_blueprint_catalog_cached_sync, profile)
+        return _cron_json_response(request, body, etag)
     except HTTPException:
         raise
     except Exception as e:
@@ -1069,6 +1238,7 @@ async def instantiate_blueprint(body: AutomationBlueprintInstantiate, profile: s
         created = await _run_cron_dashboard_io(_create)
         # Reconcile the profile-scoped provider (file I/O + NAS calls) off-loop.
         await _run_cron_dashboard_io(_notify_cron_provider_for_profile, profile)
+        _invalidate_cron_jobs_cache()
         return created
     except HTTPException:
         raise

@@ -362,8 +362,8 @@ def _model_level_key_env(provider_id: str) -> str:
     so credential resolution must consult it (#106336).
     """
     try:
-        from hermes_cli.config import load_config
-        model_cfg = (load_config() or {}).get("model")
+        from hermes_cli.config import load_config_for_batch_read
+        model_cfg = (load_config_for_batch_read() or {}).get("model")
     except Exception:
         return ""
     if not isinstance(model_cfg, dict):
@@ -545,7 +545,7 @@ _auth_target_lock_holders_guard = threading.Lock()
 
 def _same_path(left: Path, right: Path) -> bool:
     try:
-        return left.resolve(strict=False) == right.resolve(strict=False)
+        return __import__("hermes_cli._perf_helpers", fromlist=["same_path_cached"]).same_path_cached(left, right)
     except Exception:
         return left == right
 
@@ -715,50 +715,44 @@ def _empty_auth_store() -> dict[str, Any]:
 
 
 def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
+    from hermes_cli._perf_helpers import auth_store_batch_get, auth_store_batch_put
     auth_file = auth_file or _auth_file_path()
+    if (cached := auth_store_batch_get(auth_file)) is not None:
+        return cached
     if not auth_file.exists():
-        return _empty_auth_store()
+        return auth_store_batch_put(auth_file, _empty_auth_store())
     try:
-        raw = json.loads(read_store_text(auth_file))  # rides out a Windows reader colliding with a save
+        raw = json.loads(read_store_text(auth_file))
     except OSError:
-        # Still unreadable (EMFILE, EACCES, EIO, stalled mount): contents are not bad, and this module
-        # read-modify-writes everywhere, so an empty store here would erase every credential. Fail loudly.
         logger.warning(
-            "auth: could not read %s, leaving the store on disk untouched "
-            "rather than degrading to an empty one",
+            "auth: could not read %s, leaving the store on disk untouched rather than degrading to an empty one",
             auth_file, exc_info=True)
         raise
     except Exception as exc:
-        # Genuine corruption: unparseable JSON or non-UTF-8 bytes. Preserve a copy, but never
-        # advertise a backup that was not written.
         corrupt_path = auth_file.with_suffix(".json.corrupt")
         try:
             shutil.copy2(auth_file, corrupt_path)
             preserved = True
         except Exception:
             preserved = False
-            logger.debug("auth: could not preserve a copy of the corrupt store at %s", corrupt_path,
-                         exc_info=True)
+            logger.debug("auth: could not preserve a copy of the corrupt store at %s", corrupt_path, exc_info=True)
         logger.warning(
             "auth: failed to parse %s (%s), starting with empty store. %s %s",
-            auth_file, exc,
-            "Corrupt file preserved at" if preserved else "A copy could NOT be preserved at",
+            auth_file, exc, "Corrupt file preserved at" if preserved else "A copy could NOT be preserved at",
             corrupt_path)
         return _empty_auth_store()
-
     if isinstance(raw, dict) and (
         isinstance(raw.get("providers"), dict) or isinstance(raw.get("credential_pool"), dict)):
         raw.setdefault("providers", {})
         if isinstance(raw.get("providers"), dict):
             _migrate_stale_nous_portal_url(raw["providers"])
-        return raw
-
-    if isinstance(raw, dict) and isinstance(raw.get("systems"), dict):  # legacy "systems" format
+        return auth_store_batch_put(auth_file, raw)
+    if isinstance(raw, dict) and isinstance(raw.get("systems"), dict):
         systems = raw["systems"]
         providers = {"nous": systems["nous_portal"]} if "nous_portal" in systems else {}
-        return {**_empty_auth_store(), "providers": providers,
-                "active_provider": "nous" if providers else None}
-    return _empty_auth_store()
+        return auth_store_batch_put(
+            auth_file, {**_empty_auth_store(), "providers": providers, "active_provider": "nous" if providers else None})
+    return auth_store_batch_put(auth_file, _empty_auth_store())
 
 
 def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **dump_kwargs: Any) -> None:
@@ -777,6 +771,8 @@ def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = N
     auth_store["version"] = AUTH_STORE_VERSION
     auth_store["updated_at"] = datetime.now(UTC).isoformat()
     _save_private_json(auth_file, auth_store, fsync_dir=True)
+    from hermes_cli.secret_snapshot import invalidate_auth_store_batch
+    invalidate_auth_store_batch()
     if target_path is not None:
         # A write-through to the global root must not be masked by the mtime memo: on coarse-mtime
         # filesystems a read-after-write in the same tick would keep serving the pre-write store.
@@ -1312,8 +1308,8 @@ def _keyless_provider_has_explicit_config(normalized: str) -> bool:
         from agent.vertex_adapter import has_explicit_vertex_config
         return bool(has_explicit_vertex_config())
     if normalized == "bedrock":
-        from hermes_cli.config import load_config
-        bedrock_cfg = load_config().get("bedrock")
+        from hermes_cli.config import load_config_for_batch_read
+        bedrock_cfg = load_config_for_batch_read().get("bedrock")
         return isinstance(bedrock_cfg, dict) and bool(str(bedrock_cfg.get("region") or "").strip())
     return False
 
@@ -1525,8 +1521,8 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
     dashboard's Ink chat parked every session on Setup Required while ``hermes chat`` worked
     (#108383)."""
     try:
-        from hermes_cli.config import load_config
-        model_cfg = (load_config() or {}).get("model")
+        from hermes_cli.config import load_config_for_batch_read
+        model_cfg = (load_config_for_batch_read() or {}).get("model")
         provider = model_cfg.get("provider") if isinstance(model_cfg, dict) else None
         provider = provider.strip().lower() if isinstance(provider, str) else ""
         provider = _plugin_aliases().get(provider, provider)

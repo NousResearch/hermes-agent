@@ -15,9 +15,6 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Optional
 
 from gateway.user_device_bridge import SessionDeviceRoute, note_connection, session_route
-from tools.user_device.binding import bind_turn_route, unbind_turn_route
-from tools.user_device.descriptor import agent_user_device, device_fingerprint, user_device_build_scope
-from tools.user_device.routes import DeviceRequestError
 from tui_gateway import server_requests
 from tui_gateway.transport import FanoutTransport
 
@@ -41,6 +38,8 @@ class SidecarDeviceRoute(SessionDeviceRoute):
 
     def request(self, method: str, params: dict, *, timeout: float,
                 cancelled: Callable[[], bool] = lambda: False) -> dict:
+        from tools.user_device.routes import DeviceRequestError
+
         if self.withdrawn:
             raise DeviceRequestError(0, "the user turned off Execution on this computer")
         if not self.connected():
@@ -88,6 +87,8 @@ def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:
 
 def agent_is_stale(sid: str, agent: Any, transport: Any) -> bool:
     """True when sidecar session *sid* can now reach a different computer than *agent* was built for."""
+    from tools.user_device.descriptor import agent_user_device, device_fingerprint
+
     return device_fingerprint(note(sid, transport)) != device_fingerprint(agent_user_device(agent))
 
 
@@ -106,6 +107,8 @@ def sync_agent(sid: str, session: dict, rebuild: Callable[[], Any]) -> None:
 
 def build_scope(sid: str, transport: Any):
     """The agent-build scope for sidecar session *sid*: built for its device (``user_device_build_scope``)."""
+    from tools.user_device.descriptor import user_device_build_scope
+
     return user_device_build_scope(note(sid, transport))
 
 
@@ -114,8 +117,16 @@ def bind(sid: str, task_id: str, transport: Any):
     token goes to :func:`release`."""
     note(sid, transport)
     route = session_route(_OWNER, sid)
-    return bind_turn_route(task_id, route) if route is not None and task_id else None
+    if route is None or not task_id:
+        return None
+    from tools.user_device.binding import bind_turn_route
+
+    return bind_turn_route(task_id, route)
 
 
 def release(token) -> None:
+    if token is None:
+        return
+    from tools.user_device.binding import unbind_turn_route
+
     unbind_turn_route(token)

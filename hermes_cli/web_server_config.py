@@ -3,9 +3,9 @@
 
 import logging
 import os
+import threading
 from fastapi import HTTPException
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
-from agent.process_transport import is_local_server
 from hermes_cli.config import (
     DEFAULT_CONFIG,
     cfg_get,
@@ -15,15 +15,14 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
-from hermes_cli.plugins_cmd_toggle import _discover_context_engines
-from plugins.context_engine import configured_engine, is_turned_off
-from hermes_cli.web_server_memory import _normalize_memory_provider_name
-from speech.transcription.settings import STT_MODEL_CATALOG
-from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
-from speech.voice.live_engines import VOICE_CHAT_MODES
-from speech.voice.live_auth import AUTH_MODES
-from speech.wake_word.listener import _PROVIDER_PREFERENCE
+from hermes_cli.web_deps import late
 from utils import same_base_url_origin
+
+is_local_server = late("is_local_server", "agent.process_transport")
+_discover_context_engines = late("_discover_context_engines", "hermes_cli.plugins_cmd_toggle")
+configured_engine = late("configured_engine", "plugins.context_engine")
+is_turned_off = late("is_turned_off", "plugins.context_engine")
+_normalize_memory_provider_name = late("_normalize_memory_provider_name", "hermes_cli.web_server_memory")
 
 if TYPE_CHECKING:
     from hermes_cli.model_switch import ModelSwitchResult
@@ -69,202 +68,216 @@ def _select(description: str, *options: str, **extra: Any) -> dict[str, Any]:
     return {"type": "select", "description": description, "options": list(options), **extra}
 
 
-# Manual overrides for fields that need select options or custom types.
-_SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
-    "timezone": _select(
-        "IANA timezone (e.g. America/New_York). Blank uses the system timezone.",
-        *_timezone_options(), searchable=True, clearable=True,
-    ),
-    "memory.provider": _select("Memory provider plugin", *_memory_provider_options()),
-    "model": {
-        "type": "string",
-        "description": "Default model (e.g. anthropic/claude-sonnet-4.6)",
-        "category": "general",
-    },
-    "model_context_length": {
-        "type": "number",
-        "description": "Context window override (0 = auto-detect from model metadata)",
-        "category": "general",
-    },
-    "terminal.backend": _select(
-        "Terminal execution backend",
-        "local", "docker", "ssh", "modal", "daytona", "vercel_sandbox",
-    ),
-    # sync with _SUPPORTED_VERCEL_RUNTIMES in terminal_tool.py
-    "terminal.vercel_image": {
-        "type": "string",
-        "description": "Vercel Sandbox image: a Vercel managed image (vercel/sandbox/universal:latest) or a VCR repository[:tag]",
-    },
-    "terminal.vercel_runtime": _select(
-        "Legacy Vercel Sandbox runtime (deprecated by Vercel; a pinned runtime overrides the image; clear to use the image)",
-        "node24", "node22", "python3.13", clearable=True),
-    "terminal.modal_mode": _select("Modal sandbox mode", "sandbox", "function"),
-    "proxy.enabled": {
-        "type": "boolean",
-        "description": (
-            "Docker-only egress credential firewall. Requires `hermes egress setup` "
-            "and `hermes egress start`; Modal/SSH/Daytona are not wired yet."
+_SCHEMA_LOCK = threading.RLock()
+
+
+def _build_schema_overrides() -> dict[str, dict[str, Any]]:
+    """Build manual overrides for fields that need select options or custom types.
+
+    Built lazily on first schema access so importing ``web_server`` / ``web_server_config``
+    does not eagerly import ``speech.*`` / ``plugins.*`` or walk the system timezone tree.
+    """
+    from speech.transcription.settings import STT_MODEL_CATALOG
+    from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
+    from speech.voice.live_auth import AUTH_MODES
+    from speech.voice.live_engines import VOICE_CHAT_MODES
+    from speech.wake_word.listener import _PROVIDER_PREFERENCE
+
+    return {
+        "timezone": _select(
+            "IANA timezone (e.g. America/New_York). Blank uses the system timezone.",
+            *_timezone_options(), searchable=True, clearable=True,
         ),
-        "category": "security",
-    },
-    "proxy.credential_source": _select(
-        "Where iron-proxy loads real upstream secrets at start time", "env", "bitwarden", category="security"
-    ),
-    "proxy.enforce_on_docker": {
-        "type": "boolean",
-        "description": "Refuse Docker sandboxes when egress is enabled but not configured/running",
-        "category": "security",
-    },
-    "auth.adopt_external_logins": {
-        "type": "boolean",
-        "description": (
-            "Borrow and refresh the Codex CLI / Claude Code logins when Hermes has no usable login of its own. "
-            "Off: Hermes uses only its own logins (`hermes auth add <provider>`)."
+        "memory.provider": _select("Memory provider plugin", *_memory_provider_options()),
+        "model": {
+            "type": "string",
+            "description": "Default model (e.g. anthropic/claude-sonnet-4.6)",
+            "category": "general",
+        },
+        "model_context_length": {
+            "type": "number",
+            "description": "Context window override (0 = auto-detect from model metadata)",
+            "category": "general",
+        },
+        "terminal.backend": _select(
+            "Terminal execution backend",
+            "local", "docker", "ssh", "modal", "daytona", "vercel_sandbox",
         ),
-        "category": "security",
-    },
-    "wake_word.provider": _select(
-        "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
-        "auto", *_PROVIDER_PREFERENCE,
-    ),
-    "tts.provider": _select(
-        "Text-to-speech provider",
-        "edge", "elevenlabs", "openai", "xai", "minimax", "mistral", "gemini", "neutts", "kittentts", "piper",
-        "deepinfra",
-    ),
-    "stt.provider": _select(
-        "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
-    "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
-    "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
-    "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
-    "stt.openai.streaming_model": _select("OpenAI live transcription model (stt.streaming)", "gpt-live-transcribe",
-                                          "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"),
-    "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
-    "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
-    "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
-    "voice.voice_chat_mode": _select("Desktop voice conversation engine", *VOICE_CHAT_MODES),
-    "voice.greeting": {
-        "type": "boolean",
-        "description": "The live voice greets you when a call connects",
-    },
-    "voice.gpt_live.auth": _select(
-        "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
-        *AUTH_MODES),
-    "voice.gpt_live.model": {
-        "type": "string",
-        "description": "OpenAI GPT-Live voice model",
-    },
-    "voice.gpt_live.voice": {
-        "type": "string",
-        "description": "OpenAI GPT-Live voice name",
-    },
-    "voice.gpt_live.instructions": {
-        "type": "string",
-        "description": "Extra persona instructions appended for GPT-Live",
-    },
-    "voice.grok_live.auth": _select(
-        "Grok Voice runs on: auto (SuperGrok / X Premium+ sign-in first, then the xAI API key), subscription, "
-        "or api_key", *AUTH_MODES),
-    "voice.grok_live.model": {
-        "type": "string",
-        "description": "xAI Grok Voice realtime model",
-    },
-    "voice.grok_live.voice": {
-        "type": "string",
-        "description": "xAI Grok Voice voice name",
-    },
-    "voice.grok_live.instructions": {
-        "type": "string",
-        "description": "Extra persona instructions appended for Grok Voice",
-    },
-    "voice.gemini_live.model": {
-        "type": "string",
-        "description": "Google Gemini Live voice model",
-    },
-    "voice.gemini_live.voice": {
-        "type": "string",
-        "description": "Google Gemini Live prebuilt voice name",
-    },
-    "voice.gemini_live.instructions": {
-        "type": "string",
-        "description": "Extra persona instructions appended for Gemini Live",
-    },
-    "voice.gemini_live.google_search": {
-        "type": "boolean",
-        "description": "Allow Gemini Live built-in Google Search grounding",
-    },
-    "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
-    "voice.elevenlabs_live.voice": {
-        "type": "string",
-        "description": "ElevenLabs Realtime voice name",
-    },
-    "voice.elevenlabs_live.instructions": {
-        "type": "string",
-        "description": "Extra persona instructions appended for ElevenLabs Realtime",
-    },
-    "voice.gemini_live.turn_detection": _select(
-        "Gemini Live end-of-speech turn detection sensitivity",
-        "patient", "balanced", "snappy",
-    ),
-    "stt.gemini.model": _select("Gemini transcription model", *STT_MODEL_CATALOG["gemini"]),
-    "stt.gemini.mode": _select("Gemini transcription mode (smart drops fillers and applies spoken corrections)",
-                               "verbatim", "smart"),
-    "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
-    "dashboard.theme": _select(
-        "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"
-    ),
-    "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
-    "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
-    "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
-    "context.engine": _select("Context management engine", "compressor"),
-    "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
-    "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
-    "agent.service_tier": _select(
-        "Fast mode: fast = always, auto = first N seconds of each turn, cold = first turn only",
-        "", "normal", "fast", "auto", "cold",
-    ),
-    "delegation.reasoning_effort": _select(
-        "Reasoning effort for delegated subagents",
-        "", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
-    ),
-    "updates.non_interactive_local_changes": _select(
-        "When the chat app / gateway updates Hermes (no terminal prompt), "
-        "what to do with uncommitted local source edits. 'stash' keeps them "
-        "and re-applies them after the update; 'discard' throws them away. "
-        "Terminal updates always ask, regardless of this setting.",
-        "stash", "discard",
-    ),
-    "updates.refresh_cua_driver": {
-        "type": "boolean",
-        "description": (
-            "Refresh an already-installed cua-driver during hermes update. "
-            "Disable this on non-admin macOS accounts where /Applications is "
-            "not writable."
+        # sync with _SUPPORTED_VERCEL_RUNTIMES in terminal_tool.py
+        "terminal.vercel_image": {
+            "type": "string",
+            "description": "Vercel Sandbox image: a Vercel managed image (vercel/sandbox/universal:latest) or a VCR repository[:tag]",
+        },
+        "terminal.vercel_runtime": _select(
+            "Legacy Vercel Sandbox runtime (deprecated by Vercel; a pinned runtime overrides the image; clear to use the image)",
+            "node24", "node22", "python3.13", clearable=True),
+        "terminal.modal_mode": _select("Modal sandbox mode", "sandbox", "function"),
+        "proxy.enabled": {
+            "type": "boolean",
+            "description": (
+                "Docker-only egress credential firewall. Requires `hermes egress setup` "
+                "and `hermes egress start`; Modal/SSH/Daytona are not wired yet."
+            ),
+            "category": "security",
+        },
+        "proxy.credential_source": _select(
+            "Where iron-proxy loads real upstream secrets at start time", "env", "bitwarden", category="security"
         ),
-    },
-    "browser.headed": {
-        "type": "boolean",
-        "description": "Run the local browser in headed mode (visible window). Also keeps the window open between turns; idle sessions are still reaped after browser.inactivity_timeout.",
-    },
-    "plugins.hook_callback_timeout": {
-        "type": "number",
-        "description": (
-            "Wall-clock cap (seconds) for timeout-bounded in-process Python "
-            "plugin hook callbacks (hot-path observers + pre_tool_call). "
-            "Timed-out pre_tool_call fails closed. 0 disables the cap; "
-            "values above 600 are clamped. Caller-thread hooks such as "
-            "subagent_stop are never moved onto a timeout worker."
+        "proxy.enforce_on_docker": {
+            "type": "boolean",
+            "description": "Refuse Docker sandboxes when egress is enabled but not configured/running",
+            "category": "security",
+        },
+        "auth.adopt_external_logins": {
+            "type": "boolean",
+            "description": (
+                "Borrow and refresh the Codex CLI / Claude Code logins when Hermes has no usable login of its own. "
+                "Off: Hermes uses only its own logins (`hermes auth add <provider>`)."
+            ),
+            "category": "security",
+        },
+        "wake_word.provider": _select(
+            "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
+            "auto", *_PROVIDER_PREFERENCE,
         ),
-    },
-    "plugins.load_timeout_seconds": {
-        "type": "number",
-        "description": (
-            "Deadline (seconds) for one plugin's import + register() at load. A plugin that "
-            "overruns it is skipped with the reason 'load timed out' and the rest keep loading. "
-            "0 disables the deadline; values above 600 are clamped."
+        "tts.provider": _select(
+            "Text-to-speech provider",
+            "edge", "elevenlabs", "openai", "xai", "minimax", "mistral", "gemini", "neutts", "kittentts", "piper",
+            "deepinfra",
         ),
-    },
-}
+        "stt.provider": _select(
+            "Speech-to-text provider", "local", "groq", "openai", "mistral", "xai", "elevenlabs", "deepinfra", "gemini"),
+        "stt.local.model": _select("Local faster-whisper model size", *STT_MODEL_CATALOG["local"]),
+        "stt.groq.model": _select("Groq Whisper model", *STT_MODEL_CATALOG["groq"]),
+        "stt.openai.model": _select("OpenAI transcription model", *STT_MODEL_CATALOG["openai"]),
+        "stt.openai.streaming_model": _select("OpenAI live transcription model (stt.streaming)", "gpt-live-transcribe",
+                                              "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"),
+        "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
+        "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
+        "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+        "voice.voice_chat_mode": _select("Desktop voice conversation engine", *VOICE_CHAT_MODES),
+        "voice.greeting": {
+            "type": "boolean",
+            "description": "The live voice greets you when a call connects",
+        },
+        "voice.gpt_live.auth": _select(
+            "GPT-Live runs on: auto (ChatGPT sign-in first, then the OpenAI API key), subscription, or api_key",
+            *AUTH_MODES),
+        "voice.gpt_live.model": {
+            "type": "string",
+            "description": "OpenAI GPT-Live voice model",
+        },
+        "voice.gpt_live.voice": {
+            "type": "string",
+            "description": "OpenAI GPT-Live voice name",
+        },
+        "voice.gpt_live.instructions": {
+            "type": "string",
+            "description": "Extra persona instructions appended for GPT-Live",
+        },
+        "voice.grok_live.auth": _select(
+            "Grok Voice runs on: auto (SuperGrok / X Premium+ sign-in first, then the xAI API key), subscription, "
+            "or api_key", *AUTH_MODES),
+        "voice.grok_live.model": {
+            "type": "string",
+            "description": "xAI Grok Voice realtime model",
+        },
+        "voice.grok_live.voice": {
+            "type": "string",
+            "description": "xAI Grok Voice voice name",
+        },
+        "voice.grok_live.instructions": {
+            "type": "string",
+            "description": "Extra persona instructions appended for Grok Voice",
+        },
+        "voice.gemini_live.model": {
+            "type": "string",
+            "description": "Google Gemini Live voice model",
+        },
+        "voice.gemini_live.voice": {
+            "type": "string",
+            "description": "Google Gemini Live prebuilt voice name",
+        },
+        "voice.gemini_live.instructions": {
+            "type": "string",
+            "description": "Extra persona instructions appended for Gemini Live",
+        },
+        "voice.gemini_live.google_search": {
+            "type": "boolean",
+            "description": "Allow Gemini Live built-in Google Search grounding",
+        },
+        "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
+        "voice.elevenlabs_live.voice": {
+            "type": "string",
+            "description": "ElevenLabs Realtime voice name",
+        },
+        "voice.elevenlabs_live.instructions": {
+            "type": "string",
+            "description": "Extra persona instructions appended for ElevenLabs Realtime",
+        },
+        "voice.gemini_live.turn_detection": _select(
+            "Gemini Live end-of-speech turn detection sensitivity",
+            "patient", "balanced", "snappy",
+        ),
+        "stt.gemini.model": _select("Gemini transcription model", *STT_MODEL_CATALOG["gemini"]),
+        "stt.gemini.mode": _select("Gemini transcription mode (smart drops fillers and applies spoken corrections)",
+                                   "verbatim", "smart"),
+        "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
+        "dashboard.theme": _select(
+            "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"
+        ),
+        "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
+        "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
+        "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
+        "context.engine": _select("Context management engine", "compressor"),
+        "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
+        "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
+        "agent.service_tier": _select(
+            "Fast mode: fast = always, auto = first N seconds of each turn, cold = first turn only",
+            "", "normal", "fast", "auto", "cold",
+        ),
+        "delegation.reasoning_effort": _select(
+            "Reasoning effort for delegated subagents",
+            "", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ),
+        "updates.non_interactive_local_changes": _select(
+            "When the chat app / gateway updates Hermes (no terminal prompt), "
+            "what to do with uncommitted local source edits. 'stash' keeps them "
+            "and re-applies them after the update; 'discard' throws them away. "
+            "Terminal updates always ask, regardless of this setting.",
+            "stash", "discard",
+        ),
+        "updates.refresh_cua_driver": {
+            "type": "boolean",
+            "description": (
+                "Refresh an already-installed cua-driver during hermes update. "
+                "Disable this on non-admin macOS accounts where /Applications is "
+                "not writable."
+            ),
+        },
+        "browser.headed": {
+            "type": "boolean",
+            "description": "Run the local browser in headed mode (visible window). Also keeps the window open between turns; idle sessions are still reaped after browser.inactivity_timeout.",
+        },
+        "plugins.hook_callback_timeout": {
+            "type": "number",
+            "description": (
+                "Wall-clock cap (seconds) for timeout-bounded in-process Python "
+                "plugin hook callbacks (hot-path observers + pre_tool_call). "
+                "Timed-out pre_tool_call fails closed. 0 disables the cap; "
+                "values above 600 are clamped. Caller-thread hooks such as "
+                "subagent_stop are never moved onto a timeout worker."
+            ),
+        },
+        "plugins.load_timeout_seconds": {
+            "type": "number",
+            "description": (
+                "Deadline (seconds) for one plugin's import + register() at load. A plugin that "
+                "overruns it is skipped with the reason 'load timed out' and the rest keep loading. "
+                "0 disables the deadline; values above 600 are clamped."
+            ),
+        },
+    }
 
 # Small categories fold into a bigger tab to avoid one-field orphan tabs. Several sources
 # (models_dev, onboarding, mcp, computer_use, telemetry, plugins, doctor, runtime, session,
@@ -328,7 +341,7 @@ def _build_schema_from_config(config: dict[str, Any], prefix: str = "") -> dict[
             "description": full_key.replace(".", " → ").replace("_", " ").title(),
             "category": prefix.split(".")[0] if prefix else "general",
         }
-        entry.update(_SCHEMA_OVERRIDES.get(full_key, {}))
+        entry.update(_get_schema_overrides().get(full_key, {}))
         entry["category"] = _CATEGORY_MERGE.get(entry["category"], entry["category"])
         schema[full_key] = entry
     return schema
@@ -337,15 +350,45 @@ def _build_schema_from_config(config: dict[str, Any], prefix: str = "") -> dict[
 def _config_schema_with_virtual_fields() -> dict[str, dict[str, Any]]:
     """DEFAULT_CONFIG schema plus the virtual ``model_context_length`` field, inserted right
     after ``model`` so it renders adjacent in the frontend."""
+    overrides = _get_schema_overrides()
     ordered: dict[str, dict[str, Any]] = {}
     for key, entry in _build_schema_from_config(DEFAULT_CONFIG).items():
         ordered[key] = entry
         if key == "model":
-            ordered["model_context_length"] = _SCHEMA_OVERRIDES["model_context_length"]
+            ordered["model_context_length"] = overrides["model_context_length"]
     return ordered
 
 
-CONFIG_SCHEMA = _config_schema_with_virtual_fields()
+def _get_schema_overrides() -> dict[str, dict[str, Any]]:
+    existing = globals().get("_SCHEMA_OVERRIDES")
+    if existing is not None:
+        return existing
+    with _SCHEMA_LOCK:
+        existing = globals().get("_SCHEMA_OVERRIDES")
+        if existing is None:
+            existing = _build_schema_overrides()
+            globals()["_SCHEMA_OVERRIDES"] = existing
+        return existing
+
+
+def _get_config_schema() -> dict[str, dict[str, Any]]:
+    existing = globals().get("CONFIG_SCHEMA")
+    if existing is not None:
+        return existing
+    with _SCHEMA_LOCK:
+        existing = globals().get("CONFIG_SCHEMA")
+        if existing is None:
+            existing = _config_schema_with_virtual_fields()
+            globals()["CONFIG_SCHEMA"] = existing
+        return existing
+
+
+def __getattr__(name: str) -> Any:
+    if name == "CONFIG_SCHEMA":
+        return _get_config_schema()
+    if name == "_SCHEMA_OVERRIDES":
+        return _get_schema_overrides()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _is_command_provider_block(value: Any) -> bool:
@@ -444,7 +487,7 @@ def _context_engine_schema_options(cfg: dict[str, Any]) -> list[str]:
 
 
 def _schema_select_options(key: str) -> Optional[list[str]]:
-    entry = CONFIG_SCHEMA.get(key)
+    entry = _get_config_schema().get(key)
     options = entry.get("options") if isinstance(entry, dict) else None
     return options if isinstance(options, list) else None
 
@@ -452,7 +495,7 @@ def _schema_select_options(key: str) -> Optional[list[str]]:
 def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
     """CONFIG_SCHEMA with per-request discovery-driven ``*.provider`` options merged.
 
-    ``_SCHEMA_OVERRIDES`` freezes option lists at import time, so a provider installed after
+    ``_SCHEMA_OVERRIDES`` freezes option lists on first build, so a provider installed after
     the server started never appears. Recomputing at request time reflects the CURRENT
     (possibly profile-scoped) config.yaml and mid-session plugin installs for every surface
     that reads the schema. ``CONFIG_SCHEMA`` is never mutated; changed entries are
@@ -460,10 +503,11 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
     """
     from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
     from hermes_cli.config import load_config
+    config_schema = _get_config_schema()
     try:
         cfg = load_config()
     except Exception:  # pragma: no cover - schema must survive config errors
-        return CONFIG_SCHEMA
+        return config_schema
 
     try:
         from hermes_cli.plugins import discover_plugins
@@ -474,8 +518,8 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
     overlay: dict[str, dict[str, Any]] = {}
 
     def merge(key: str, options: list[str]) -> None:
-        if _schema_select_options(key) is not None and options != CONFIG_SCHEMA[key]["options"]:
-            overlay[key] = {**CONFIG_SCHEMA[key], "options": options}
+        if _schema_select_options(key) is not None and options != config_schema[key]["options"]:
+            overlay[key] = {**config_schema[key], "options": options}
 
     for kind in ("tts", "stt"):
         existing = _schema_select_options(f"{kind}.provider")
@@ -484,7 +528,7 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
         elif cfg_get(cfg, kind, "provider"):
             # ``stt.provider`` has no seeded default (unset = autodetect), so it is not in
             # CONFIG_SCHEMA. Once set, the frontends show it, so serve its merged options.
-            base = _SCHEMA_OVERRIDES[f"{kind}.provider"]
+            base = _get_schema_overrides()[f"{kind}.provider"]
             overlay[f"{kind}.provider"] = {
                 **base, "category": _CATEGORY_MERGE.get(kind, kind),
                 "options": _custom_provider_options(kind, list(base["options"]), cfg)}
@@ -501,7 +545,7 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
         if plugin_names:
             merge("terminal.backend", [*tb_options, *plugin_names])
 
-    return {**CONFIG_SCHEMA, **overlay} if overlay else CONFIG_SCHEMA
+    return {**config_schema, **overlay} if overlay else config_schema
 
 
 def _validated_main_model_selection(

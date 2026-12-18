@@ -261,14 +261,26 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
     all-exhausted/dead pool is not authenticated. ``for_picker`` (human-facing pickers) also
     accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
     one, and limits are per-model for many providers, so another model may still work."""
+    from hermes_cli.secret_snapshot import _POOL_USABLE_BATCH
+    batch = _POOL_USABLE_BATCH.get()
+    bkey: Optional[tuple[str, str, bool, bool]] = None
+    if batch is not None:
+        from hermes_constants import get_hermes_home
+        bkey = (str(get_hermes_home()), provider, raw_pool_present, for_picker)
+        cached = batch.get(bkey)
+        if cached is not None:
+            return cached
+    result = raw_pool_present
     try:
         from agent.credential_pool import load_pool
         pool = load_pool(provider)
         if pool.has_credentials():
-            return not _oauth_expiry(pool.entries()) and (for_picker or pool.has_available())
+            result = not _oauth_expiry(pool.entries()) and (for_picker or pool.has_available())
     except Exception:
         pass
-    return raw_pool_present
+    if batch is not None and bkey is not None:
+        batch[bkey] = result
+    return result
 
 
 def prewarm_picker_cache_async() -> Optional[_threading.Thread]:
@@ -1190,8 +1202,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         default_model = b.current_model
     else:
         try:
-            from hermes_cli.config import load_config
-            cfg_model = load_config().get("model")
+            from hermes_cli.config import load_config_for_batch_read
+            cfg_model = load_config_for_batch_read().get("model")
         except Exception:  # health: allow BLE001 -- config.yaml may be user-edited or mid-migration; a read failure must degrade to "no row", never crash the picker
             cfg_model = None
         # config.model can be a bare string in older configs (see load_picker_context);
@@ -1212,8 +1224,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     native_catalog_empty = False
     try:
         from hermes_cli.auth_declared_providers import custom_catalog_probe_api_key
-        from hermes_cli.config import load_config
-        cfg_model = load_config().get("model")
+        from hermes_cli.config import load_config_for_batch_read
+        cfg_model = load_config_for_batch_read().get("model")
         probe_key = custom_catalog_probe_api_key(cfg_model if isinstance(cfg_model, dict) else {}, api_url, minted=False)
         discovered, native_catalog_empty = _discover_endpoint_models(
             probe_key, api_url, "custom", False, headers=None, api_mode=None,
@@ -1587,10 +1599,10 @@ def _attach_window_model_notes(providers: list[dict]) -> None:
 
 def _saved_entry_on_other_origin(name: str, base_url: str) -> bool:
     """True when the saved ``providers.<name>`` points at another origin than *base_url*."""
-    from hermes_cli.config import load_config
+    from hermes_cli.config import load_config_for_batch_read
     from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
 
-    saved = (load_config().get("providers") or {}).get(name)
+    saved = (load_config_for_batch_read().get("providers") or {}).get(name)
     if not isinstance(saved, dict):
         return False
     old_urls = (str(saved.get(field) or "").strip() for field in ENDPOINT_ADDRESS_FIELDS)

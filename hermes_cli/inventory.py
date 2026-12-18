@@ -125,25 +125,27 @@ def build_models_payload(
     custom-endpoint discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps
     the coupling, ``False`` retains the full 5s budget (#103843)."""
     from hermes_cli.model_switch import list_authenticated_providers
+    from hermes_cli.secret_snapshot import secret_snapshot_batch
 
-    rows = list_authenticated_providers(
-        current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
-        current_model=ctx.current_model, user_providers=ctx.user_providers,
-        custom_providers=ctx.custom_providers, force_fresh_nous_tier=force_fresh_nous_tier,
-        max_models=max_models, refresh=refresh, probe_custom_providers=probe_custom_providers,
-        probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
-        excluded_providers=ctx.excluded_providers or [],
-        non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
-    )
+    with secret_snapshot_batch():
+        rows = list_authenticated_providers(
+            current_provider=ctx.current_provider, current_base_url=ctx.current_base_url,
+            current_model=ctx.current_model, user_providers=ctx.user_providers,
+            custom_providers=ctx.custom_providers, force_fresh_nous_tier=force_fresh_nous_tier,
+            max_models=max_models, refresh=refresh, probe_custom_providers=probe_custom_providers,
+            probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
+            excluded_providers=ctx.excluded_providers or [],
+            non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        )
 
-    rows, local_row = inject_local_runtime_row(rows, ctx)
+        rows, local_row = inject_local_runtime_row(rows, ctx)
 
-    moa_row = _moa_provider_row(ctx.current_provider)
-    if moa_row is not None:
-        rows = [moa_row] + _without_slug(rows, "moa")
+        moa_row = _moa_provider_row(ctx.current_provider)
+        if moa_row is not None:
+            rows = [moa_row] + _without_slug(rows, "moa")
 
-    if explicit_only:
-        rows = _filter_explicit_provider_rows(rows, ctx)
+        if explicit_only:
+            rows = _filter_explicit_provider_rows(rows, ctx)
         # If the current provider lost its credential, list_authenticated_providers() omits it; keep
         # that one row so the UI shows the saved selection + a re-auth affordance instead of appearing
         # to jump providers. Exception: a "custom" current on the managed local server is already

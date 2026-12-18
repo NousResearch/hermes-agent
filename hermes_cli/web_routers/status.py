@@ -6,7 +6,9 @@ Extracted from ``hermes_cli.web_server``; app state and helpers are late-bound t
 """
 
 import concurrent.futures
+import hashlib
 import importlib
+import json
 import logging
 import re
 import asyncio
@@ -14,11 +16,10 @@ import os
 import sys
 import threading
 import time
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request, Response
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _display_system_platform
 from starlette.concurrency import run_in_threadpool
-from fastapi import HTTPException, Request
 from gateway.status import (
     derive_gateway_busy, derive_gateway_drainable, normalize_updated_at, parse_active_agents,
     profile_platforms_from_multiplexer, resolve_gateway_liveness,
@@ -351,18 +352,22 @@ async def _resolve_gateway_status(profile_dir: Optional[Path], health_url) -> di
     """
     local_runtime = (read_runtime_status(path=profile_dir / "gateway_state.json")
                      if profile_dir else read_runtime_status())
-    liveness = await run_in_threadpool(lambda: resolve_gateway_liveness(
-        profile_dir=profile_dir, runtime=local_runtime,
-        health_probe=_bounded_health_probe if health_url else None,
-        pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
-        runtime_pid_probe=get_runtime_status_running_pid))
+
+    def _probe_liveness_and_platforms():
+        liv = resolve_gateway_liveness(
+            profile_dir=profile_dir, runtime=local_runtime,
+            health_probe=_bounded_health_probe if health_url else None,
+            pid_probe=get_running_pid_cached, runtime_reader=read_runtime_status,
+            runtime_pid_probe=get_runtime_status_running_pid)
+        try:
+            cfg_plats = _load_configured_gateway_platforms()
+        except (OSError, RuntimeError, ValueError, TypeError):
+            cfg_plats = None
+        return liv, cfg_plats
+
+    liveness, configured = await run_in_threadpool(_probe_liveness_and_platforms)
     gateway_running = liveness.running
     remote_health_body: dict | None = liveness.health_body
-
-    try:
-        configured = await run_in_threadpool(_load_configured_gateway_platforms)
-    except Exception:
-        configured = None
 
     # Prefer the detailed health endpoint response (has full state) when the local runtime
     # status file is absent or stale (cross-container).
@@ -521,6 +526,46 @@ def _nous_session_validity() -> str:
         return "unknown"
 
 
+_STORAGE_PROBE_CACHE_TTL_S = 2.0
+_storage_probe_cache: dict[str, tuple[float, object, dict[str, Any]]] = {}
+_fts_none_cache: dict[str, object] = {}
+
+
+def _status_db_sig(db_path: Path) -> object:
+    try:
+        st = os.stat(db_path)
+    except OSError:
+        return None
+    wal_mtime = None
+    wal_size = None
+    try:
+        wst = os.stat(f"{db_path}-wal")
+        wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+    except OSError:
+        pass
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
+
+
+def _probe_state_db_cached(home: Path) -> dict[str, Any]:
+    from gateway.readiness import _probe_state_db
+    db_path = Path(home) / "state.db"
+    sig = _status_db_sig(db_path)
+    now = time.monotonic()
+    key = str(db_path)
+    cached = _storage_probe_cache.get(key)
+    if (sig is not None and cached is not None
+            and cached[1] == sig and now - cached[0] < _STORAGE_PROBE_CACHE_TTL_S):
+        return cached[2]
+    res = _probe_state_db(home)
+    if sig is not None and res.get("status") == "ok":
+        if len(_storage_probe_cache) >= 32:
+            _storage_probe_cache.clear()
+        _storage_probe_cache[key] = (now, sig, res)
+    else:
+        _storage_probe_cache.pop(key, None)
+    return res
+
+
 async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
     """Component-level health rollup: counts and status enums only (public payload — no
     messages, paths or other detail that could carry secrets). The storage probe reuses the
@@ -534,8 +579,7 @@ async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
             "state": gateway_state or ("running" if gateway_running else "stopped")},
         "dashboard": DASHBOARD_HEALTH.snapshot()}
     try:
-        from gateway.readiness import _probe_state_db
-        storage_check = await run_in_threadpool(_probe_state_db, get_hermes_home())
+        storage_check = await run_in_threadpool(_probe_state_db_cached, get_hermes_home())
         components["storage"] = {"status": storage_check.get("status", "degraded")}
         # The one reason enum consumers key off; same latch as readiness and the session lists.
         if storage_check.get("detail") == "corrupt":
@@ -553,27 +597,31 @@ async def _component_health(gateway: dict[str, Any]) -> dict[str, Any]:
     return components
 
 
+def _advisory_pressure_sync(home: Path) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, mod_name, fn_name in (("memory", "gateway.memory_status", "collect_memory_status"),
+                                   ("disk", "gateway.disk_status", "collect_disk_status")):
+        try:
+            collect = getattr(importlib.import_module(mod_name), fn_name)
+            out[key] = collect(home)
+        except (ImportError, AttributeError, OSError, RuntimeError, ValueError, TypeError):
+            out[key] = {"pressure": "unknown"}
+    try:
+        _rebuild = _fts_rebuild_status()
+        if _rebuild is not None:
+            out["fts_rebuild"] = _rebuild
+    except (OSError, RuntimeError, ValueError, TypeError):
+        logging.getLogger(__name__).debug("Could not read FTS rebuild status", exc_info=True)
+    return out
+
+
 async def _advisory_pressure(status: dict[str, Any], home: Path) -> None:
     """Memory / disk pressure rollups + deferred FTS rebuild progress (coarse numbers/enums
     only; public payload). Deliberately NOT folded into components/overall: pressure is
     advisory, not a liveness verdict, and flipping ``overall`` on it would page NAS's
     availability sweep for a condition the valve is already handling. Read-only, never raise.
     """
-    for key, mod_name, fn_name in (("memory", "gateway.memory_status", "collect_memory_status"),
-                                   ("disk", "gateway.disk_status", "collect_disk_status")):
-        try:
-            collect = getattr(importlib.import_module(mod_name), fn_name)
-            status[key] = await run_in_threadpool(collect, home)
-        except Exception:
-            status[key] = {"pressure": "unknown"}
-
-    try:
-        # SQLite open + read: off the loop like the rest of the probe.
-        _rebuild = await run_in_threadpool(_fts_rebuild_status)
-        if _rebuild is not None:
-            status["fts_rebuild"] = _rebuild
-    except Exception:
-        pass
+    status.update(await run_in_threadpool(_advisory_pressure_sync, home))
 
 
 def _status_local_reads() -> dict[str, Any]:
@@ -619,12 +667,22 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
     """Deferred FTS rebuild progress of this home's state.db (read-only open), or None."""
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists
     scope = profile_scope()
+    db_path = Path(scope.profile_dir) / "state.db"
+    sig = _status_db_sig(db_path)
+    key = str(db_path)
+    if sig is not None and _fts_none_cache.get(key) == sig:
+        return None
     if not store_exists(scope):
         return None
     with open_persistence_reader(scope.profile_dir) as _store:
         _rebuild = _store.search.search_index_rebuild_status()
     if _rebuild is None:
+        if sig is not None:
+            if len(_fts_none_cache) >= 32:
+                _fts_none_cache.clear()
+            _fts_none_cache[key] = sig
         return None
+    _fts_none_cache.pop(key, None)
     return {"pending": True, "total": _rebuild.total, "indexed": _rebuild.indexed,
             "percent": min(100, int(100 * _rebuild.indexed / _rebuild.total))}
 
@@ -686,14 +744,37 @@ async def get_status(profile: Optional[str] = None,
         status_scope.__enter__()
 
     try:
-        local = await run_in_threadpool(_status_local_reads)
+        def _read_terminal_cfg():
+            from hermes_cli import config as _cfg_mod
+            cfg_fn = getattr(load_config, "_resolve", None)
+            resolved = cfg_fn() if callable(cfg_fn) else load_config
+            cfg = (_cfg_mod.load_config_readonly()
+                   if resolved is _cfg_mod.load_config
+                   else load_config())
+            return dict((cfg or {}).get("terminal") or {})
+
+        def _status_sync_bundle():
+            loc = _status_local_reads()
+            topo = _collect_profile_gateway_topology_cached()
+            drain = _resolve_restart_drain_timeout()
+            iid = get_install_id()
+            if verified:
+                blk = real_profile_blocker()
+                tcfg = _read_terminal_cfg()
+            else:
+                blk = None
+                tcfg = None
+            return loc, topo, drain, iid, blk, tcfg
+
+        local, topology, restart_drain_timeout, install_id, blocker, terminal_cfg = (
+            await run_in_threadpool(_status_sync_bundle)
+        )
         gateway = await _resolve_gateway_status(profile_dir, _GATEWAY_HEALTH_URL)
         gateway_running, gateway_state = gateway["gateway_running"], gateway["gateway_state"]
 
-        # Topology (cached, TTL 10s) is fetched before the platform rollup so per-profile
-        # gateway failures fold into the machine-level view (see
+        # Topology (cached, TTL 10s) is folded into the platform rollup so per-profile
+        # gateway failures show up in the machine-level view (see
         # _merge_profile_gateway_platforms); a ``?profile=`` request is left unmerged.
-        topology = await run_in_threadpool(_collect_profile_gateway_topology_cached)
         if not requested_profile:
             gateway["gateway_platforms"] = _merge_profile_gateway_platforms(
                 gateway["gateway_platforms"], topology.get("profile_platforms") or {})
@@ -704,9 +785,6 @@ async def get_status(profile: Optional[str] = None,
         # count + liveness via gateway.status. Liveness keys off gateway_running, NEVER
         # gateway_updated_at — a stale heartbeat is reported separately, not treated as death.
         active_agents = parse_active_agents((gateway["runtime"] or {}).get("active_agents", 0))
-        # Off-loop: on a cold Windows install the first import of hermes_cli.gateway blocks
-        # 15-30s (.pyc compilation + Defender), exceeding the desktop handshake's 15s timeout.
-        restart_drain_timeout = await run_in_threadpool(_resolve_restart_drain_timeout)
         auth_registrations = _auth_registrations()
         auth = _auth_gate_status(auth_registrations)
 
@@ -740,7 +818,6 @@ async def get_status(profile: Optional[str] = None,
 
         # Stable per-install identity (first call may touch disk). Omitted (not null) when
         # unpersistable so older-client behavior and the no-identity fallback stay identical.
-        install_id = await run_in_threadpool(get_install_id)
         if install_id:
             status["install_id"] = install_id
 
@@ -757,14 +834,12 @@ async def get_status(profile: Optional[str] = None,
             # file, refuse there, so a client disables them up front instead of failing mid-run.
             # The backend shape is deployment detail, and every client that reads it is signed in.
             status["config_file_tooling"] = supports_file_tooling()
-            blocker = await run_in_threadpool(real_profile_blocker)
             status["real_browser_profile"] = blocker is None
             if blocker:
                 status["real_browser_profile_blocker"] = blocker
             # Server-backed File Browser rename (POST /api/fs/rename): clients check this before
             # enabling inline rename so older gateways and unsupported sandboxes keep the F2 guard.
-            terminal_cfg = await run_in_threadpool(lambda: dict(load_config().get("terminal") or {}))
-            backend_kind = str(terminal_cfg.get("backend") or "local").strip().lower()
+            backend_kind = str((terminal_cfg or {}).get("backend") or "local").strip().lower()
             if backend_kind == "local":
                 status["fs_rename"] = True
             elif backend_kind == "ssh":
@@ -834,8 +909,13 @@ async def get_status(profile: Optional[str] = None,
             status_scope.__exit__(*sys.exc_info())
 
 
+_CPU_PERCENT_LOCK = threading.Lock()
+_CPU_PERCENT_CACHE: Optional[tuple[float, float]] = None
+_CPU_PERCENT_TTL_SECONDS = 1.0
+
+
 @router.get("/api/system/stats")
-def get_system_stats():  # sync: FastAPI runs it on a worker (psutil.cpu_percent blocks 100 ms)
+def get_system_stats():  # sync: FastAPI runs it on a worker
     """Host + process system stats for the System page (stdlib identity; psutil CPU/memory/
     disk/uptime when available). Non-sensitive: no env values, no paths beyond hermes home."""
     import platform as _platform
@@ -854,7 +934,20 @@ def get_system_stats():  # sync: FastAPI runs it on a worker (psutil.cpu_percent
         info["disk"] = {"total": du.total, "used": du.used, "free": du.free, "percent": du.percent}
 
     def _cpu():
-        info["cpu_percent"] = psutil.cpu_percent(interval=0.1)
+        global _CPU_PERCENT_CACHE
+        now = time.monotonic()
+        with _CPU_PERCENT_LOCK:
+            cached = _CPU_PERCENT_CACHE
+        if cached is not None and (now - cached[0]) < _CPU_PERCENT_TTL_SECONDS:
+            info["cpu_percent"] = cached[1]
+        else:
+            # First call primes psutil with a short 50ms window; subsequent calls
+            # use non-blocking interval=None (returns exact CPU% since last sample)
+            # instead of blocking a worker thread for 100ms on every request.
+            val = psutil.cpu_percent(interval=0.05 if cached is None else None)
+            with _CPU_PERCENT_LOCK:
+                _CPU_PERCENT_CACHE = (time.monotonic(), val)
+            info["cpu_percent"] = val
         la = getattr(psutil, "getloadavg", None)
         if la:
             info["load_avg"] = list(la())
@@ -933,26 +1026,57 @@ def _spawn_action(argv: list, name: str, prefix: str, profile: Optional[str] = N
     return {"ok": True, "pid": proc.pid, "name": name}
 
 
+_LEARNING_GRAPH_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_LEARNING_GRAPH_TTL_S = 5.0
+
+
+def _learning_dir_sig(home: Path) -> tuple:
+    out = []
+    for rel in ("skills", "memories", "memory"):
+        try:
+            st = (home / rel).stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
 @router.post("/api/curator/run")
 async def run_curator(profile: Optional[str] = None):
     """Trigger a curator review now (backgrounded; tail via action status). The curator
     archives and rewrites skills, so an unnamed target is refused while this backend
     serves several profiles."""
+    _LEARNING_GRAPH_CACHE.clear()
     return _spawn_action(["curator", "run"], "curator-run", "Failed to run curator",
                          destructive_profile(profile, "POST /api/curator/run"))
 
 
 @router.get("/api/learning/graph")
-async def get_learning_graph(profile: Optional[str] = None):
+async def get_learning_graph(request: Request, profile: Optional[str] = None):
     """Learning graph for the desktop panel: profile-scoped learned skills + memory chunks."""
     def _run():
         from agent.learning_graph import build_learning_graph
-        return build_learning_graph()
+        home = Path(get_hermes_home())
+        key = (str(home), profile or "", _learning_dir_sig(home), id(build_learning_graph))
+        now = time.monotonic()
+        cached = _LEARNING_GRAPH_CACHE.get(key)
+        if cached is not None and (now - cached[0]) < _LEARNING_GRAPH_TTL_S:
+            return cached[1], cached[2]
+        payload = build_learning_graph()
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+        if len(_LEARNING_GRAPH_CACHE) >= 16:
+            _LEARNING_GRAPH_CACHE.clear()
+        _LEARNING_GRAPH_CACHE[key] = (time.monotonic(), body, etag)
+        return body, etag
 
     try:
         # _profile_scope takes _SKILLS_PROFILE_LOCK and the graph build reads skills/memories
         # from disk — keep it off the event loop.
-        return await scoped_to_thread(profile, _run)
+        body, etag = await scoped_to_thread(profile, _run)
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return Response(content=body, media_type="application/json", headers={"ETag": etag})
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not a graph failure
     except Exception:
@@ -963,6 +1087,7 @@ async def get_learning_graph(profile: Optional[str] = None):
 async def _learning_mutation(profile: Optional[str], fn, status: int, fallback: str):
     """Run a learning_mutations call under ``_profile_scope`` off-loop; a non-ok result
     becomes ``HTTPException(status, message)``."""
+    _LEARNING_GRAPH_CACHE.clear()
     res = await scoped_to_thread(profile, fn)
     if not res.get("ok"):
         raise HTTPException(status_code=status, detail=res.get("message", fallback))
@@ -998,11 +1123,65 @@ async def update_learning_node(body: LearningNodeEdit, profile: Optional[str] = 
 # Portal — Nous Portal auth + Tool Gateway routing status (read-only).
 
 
+_PORTAL_CACHE_LOCK = threading.Lock()
+_PORTAL_CACHE_TTL_S = 5.0
+_PORTAL_CACHE_MAX = 16
+# (hermes_home_str, profile_key) -> (fingerprint, monotonic_ts, body_bytes, etag)
+_PORTAL_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _portal_path_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _portal_fingerprint(home_str: str) -> tuple[Any, ...]:
+    return (
+        home_str,
+        _portal_path_sig(os.path.join(home_str, "config.yaml")),
+        _portal_path_sig(os.path.join(home_str, ".env")),
+        _portal_path_sig(os.path.join(home_str, "auth.json")),
+        hash(tuple(sorted(os.environ.items()))),
+        id(load_config._resolve()),
+    )
+
+
 @router.get("/api/portal")
-async def get_portal_status(profile: Optional[str] = None):
+async def get_portal_status(profile: Optional[str] = None, request: Request = None):
     # load_config() + auth/subscription snapshots are disk reads on a polled endpoint —
     # keep them off the event loop.
-    return await config_scoped_to_thread(profile, _get_portal_status_sync)
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _PORTAL_CACHE_LOCK:
+            cached = _PORTAL_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _PORTAL_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _portal_fingerprint(cached_fp[0]) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
+    def _read():
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+        from hermes_constants import get_hermes_home
+        scoped_home = str(get_hermes_home())
+        with secret_snapshot_batch():
+            return _get_portal_status_sync(), scoped_home
+
+    payload, scoped_home = await config_scoped_to_thread(profile, _read)
+    if request is None:
+        return payload
+    fp = _portal_fingerprint(scoped_home)
+    body, etag = _encode_conditional_list(payload)
+    with _PORTAL_CACHE_LOCK:
+        if len(_PORTAL_CACHE) >= _PORTAL_CACHE_MAX:
+            _PORTAL_CACHE.clear()
+        _PORTAL_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 def _feature_state(feat) -> str:

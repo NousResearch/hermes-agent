@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
@@ -111,14 +112,38 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
         return out
     if not binary:
         return out
-    with suppress(Exception):
-        out["version"] = (_run(binary, "--version", timeout=5).stdout or "").strip() or None
-    doctor = _doctor(binary)
+    # Run independent cua-driver probes in parallel instead of serially
+    # (~4.5s sequential -> ~1.5-2s parallel on cold calls).
+    def _probe_version() -> Optional[str]:
+        with suppress(Exception):
+            return (_run(binary, "--version", timeout=5).stdout or "").strip() or None
+        return None
+
+    def _probe_mac_perms() -> dict[str, Any]:
+        sub: dict[str, Any] = {"error": None}
+        _ensure_pinned_daemon(binary)  # `permissions status` would otherwise launch /Applications/CuaDriver.app
+        _mac_permissions(binary, sub)
+        return sub
+
+    max_workers = 3 if plat == "darwin" else 2
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        f_ver = pool.submit(_probe_version)
+        f_doc = pool.submit(_doctor, binary)
+        f_mac = pool.submit(_probe_mac_perms) if plat == "darwin" else None
+        out["version"] = f_ver.result()
+        doctor = f_doc.result()
+        mac_res = f_mac.result() if f_mac is not None else None
+
     if doctor is not None:
         out["checks"] = doctor["checks"]
-    if plat == "darwin":
-        _ensure_pinned_daemon(binary)  # `permissions status` would otherwise launch /Applications/CuaDriver.app
-        _mac_permissions(binary, out)
+    if plat == "darwin" and mac_res is not None:
+        for k in _BOOLS:
+            if k in mac_res:
+                out[k] = mac_res[k]
+        if "source" in mac_res:
+            out["source"] = mac_res["source"]
+        if mac_res.get("error") is not None:
+            out["error"] = mac_res["error"]
         if out["error"] is None:
             out["ready"] = out["accessibility"] is True and out["screen_recording"] is True
     elif doctor is not None:

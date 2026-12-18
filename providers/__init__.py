@@ -445,6 +445,22 @@ def bound_profile_resolver():
 
 def _home_layer(*, force_stamp_check: bool = False) -> _HomeLayer:
     """The layer for the home bound right now, importing plugin dirs it has not seen yet."""
+    if not force_stamp_check:
+        try:
+            from hermes_cli.secret_snapshot import _HOME_LAYER_BATCH
+            batch = _HOME_LAYER_BATCH.get()
+        except (ImportError, LookupError, RuntimeError):
+            batch = None
+        if batch is not None:
+            from hermes_constants import get_hermes_home
+            hkey = str(get_hermes_home())
+            cached = batch.get(hkey)
+            if cached is not None:
+                return cached
+            layer, home, key = _bound_home_layer()
+            _refresh_home_layer(layer, home, key, force=False)
+            batch[hkey] = layer
+            return layer
     layer, home, key = _bound_home_layer()
     _refresh_home_layer(layer, home, key, force=force_stamp_check)
     return layer

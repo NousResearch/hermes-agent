@@ -120,13 +120,21 @@ def activation_predicate(
         blocks |= _legacy_gateway_json_names(home)
     env = _env_names(home)
     upper_env = {e.upper() for e in env}
+    # Pre-build underscore-terminated prefixes once so each platform check is
+    # an O(1) set lookup instead of scanning every env var per platform.
+    env_prefixes: set[str] = set()
+    for e in upper_env:
+        idx = e.find("_")
+        while idx != -1:
+            env_prefixes.add(e[: idx + 1])
+            idx = e.find("_", idx + 1)
     pools = _credential_pool_names(home)
 
     def has_evidence(name: str) -> bool:
         if _matches(name, blocks) or _matches(name, pools):
             return True
         prefix = name.upper().replace("-", "_") + "_"
-        if any(e.startswith(prefix) for e in upper_env):
+        if prefix in env_prefixes:
             return True
         declared = registry.activation_env(name) if registry is not None else frozenset()
         return any(d.upper() in upper_env for d in declared)

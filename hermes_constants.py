@@ -295,6 +295,9 @@ def reset_hermes_home_key_cache() -> None:
     _HOME_KEY_CACHE.clear()
 
 
+_PROCESS_HOME_CACHE: dict[tuple[str, str], Path] = {}
+
+
 def get_process_hermes_home() -> Path:
     """Hermes home of the running process, ignoring task overrides.
 
@@ -304,7 +307,17 @@ def get_process_hermes_home() -> Path:
     :func:`get_routing_process_hermes_home` instead (#119242).
     """
     val = os.environ.get("HERMES_HOME", "").strip()
-    return _expand_hermes_home(val) if val else _get_platform_default_hermes_home()
+    if val:
+        home_env = os.environ.get("HOME", "") if val.startswith("~") else ""
+        key = (val, home_env)
+        cached = _PROCESS_HOME_CACHE.get(key)
+        if cached is not None:
+            return cached
+        res = _expand_hermes_home(val)
+        if len(_PROCESS_HOME_CACHE) < 64:
+            _PROCESS_HOME_CACHE[key] = res
+        return res
+    return _get_platform_default_hermes_home()
 
 
 # Host-pinned identity of the profile this process serves as its own (None: follow HERMES_HOME).

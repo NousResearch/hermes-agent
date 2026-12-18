@@ -7,17 +7,20 @@ reached through the late-binding seam (cycle-safe).
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import re
 import secrets
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -159,13 +162,56 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
     }
 
 
+_WEBHOOKS_CACHE_LOCK = threading.Lock()
+_WEBHOOKS_CACHE_TTL_S = 5.0
+_WEBHOOKS_CACHE_MAX = 16
+_WEBHOOKS_CACHE: dict[tuple[str, str], tuple[Any, float, bytes, str]] = {}
+
+
+def _invalidate_webhooks_cache() -> None:
+    with _WEBHOOKS_CACHE_LOCK:
+        _WEBHOOKS_CACHE.clear()
+
+
+def _webhooks_path_sig(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _webhooks_fingerprint(home_str: str) -> tuple[Any, ...]:
+    return (
+        home_str,
+        _webhooks_path_sig(os.path.join(home_str, "config.yaml")),
+        _webhooks_path_sig(os.path.join(home_str, "webhooks.json")),
+        _webhooks_path_sig(os.path.join(home_str, "gateway.json")),
+        hash(tuple(sorted(os.environ.items()))),
+    )
+
+
 @router.get("/api/webhooks")
-async def list_webhooks(profile: Optional[str] = None):
+async def list_webhooks(profile: Optional[str] = None, request: Request = None):
+    if request is not None:
+        from hermes_constants import get_hermes_home
+        from hermes_cli.web_routers.sessions import _conditional_response_from_encoded, _encode_conditional_list
+        cache_key = (str(get_hermes_home()), (profile or "").strip())
+        now = time.monotonic()
+        with _WEBHOOKS_CACHE_LOCK:
+            cached = _WEBHOOKS_CACHE.get(cache_key)
+        if cached is not None and (now - cached[1]) < _WEBHOOKS_CACHE_TTL_S:
+            cached_fp, _ts, body, etag = cached
+            if _webhooks_fingerprint(cached_fp[0]) == cached_fp:
+                return _conditional_response_from_encoded(request, body, etag)
+
     def _run():
         import hermes_cli.webhook as wh
+        from hermes_constants import get_hermes_home
 
+        scoped_home = str(get_hermes_home())
         base_url = wh._get_webhook_base_url()
-        return {
+        payload = {
             "enabled": wh._is_webhook_enabled(),
             "base_url": base_url,
             "subscriptions": [
@@ -173,8 +219,18 @@ async def list_webhooks(profile: Optional[str] = None):
                 for name, route in wh._load_subscriptions().items()
             ],
         }
+        return payload, scoped_home
 
-    return await config_scoped_to_thread(profile, _run)
+    payload, scoped_home = await config_scoped_to_thread(profile, _run)
+    if request is None:
+        return payload
+    fp = _webhooks_fingerprint(scoped_home)
+    body, etag = _encode_conditional_list(payload)
+    with _WEBHOOKS_CACHE_LOCK:
+        if len(_WEBHOOKS_CACHE) >= _WEBHOOKS_CACHE_MAX:
+            _WEBHOOKS_CACHE.clear()
+        _WEBHOOKS_CACHE[cache_key] = (fp, time.monotonic(), body, etag)
+    return _conditional_response_from_encoded(request, body, etag)
 
 
 @router.post("/api/webhooks/enable")
@@ -186,6 +242,7 @@ async def enable_webhooks(profile: Optional[str] = None):
 
     with http_failure("Failed to enable webhook platform from dashboard", 500, detail="Failed to enable webhook platform."):
         await asyncio.to_thread(_run)
+    _invalidate_webhooks_cache()
     restart_result = _restart_gateway_after(profile, what="enabling webhooks", label="Webhook enable")
     return {
         "ok": True,
@@ -261,6 +318,7 @@ async def create_webhook(body: WebhookCreate, profile: Optional[str] = None):
         return _webhook_route_summary(name, published, wh._get_webhook_base_url())
 
     summary = await config_scoped_to_thread(profile, _save)
+    _invalidate_webhooks_cache()
     summary["secret"] = secret  # surfaced exactly once, on create
     return summary
 
@@ -286,6 +344,7 @@ async def delete_webhook(name: str, profile: Optional[str] = None):
         wh._mutate_subscriptions(remove)
 
     await config_scoped_to_thread(profile, _run)
+    _invalidate_webhooks_cache()
     return {"ok": True}
 
 
@@ -304,6 +363,7 @@ async def set_webhook_enabled(name: str, body: WebhookEnabledToggle, profile: Op
         return wh._mutate_subscriptions(toggle)
 
     key = await config_scoped_to_thread(profile, _run)
+    _invalidate_webhooks_cache()
     return {"ok": True, "name": key, "enabled": bool(body.enabled)}
 
 
@@ -366,33 +426,98 @@ def _pool_entry_summary(entry: Any, index: int) -> dict[str, Any]:
     }
 
 
+_OPS_CACHE_LOCK = threading.Lock()
+_MEMORY_STATUS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_CREDENTIAL_POOL_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_OPS_HOOKS_CACHE: dict[tuple, tuple[float, bytes, str]] = {}
+_OPS_CACHE_TTL_S = 5.0
+
+
+def _ops_stat_sig(p: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = p.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _invalidate_ops_cache(cache: dict) -> None:
+    with _OPS_CACHE_LOCK:
+        cache.clear()
+
+
+def _ops_cache_get(cache: dict, key: tuple) -> Optional[tuple[bytes, str]]:
+    now = time.monotonic()
+    with _OPS_CACHE_LOCK:
+        entry = cache.get(key)
+        if entry is not None and (now - entry[0]) < _OPS_CACHE_TTL_S:
+            return entry[1], entry[2]
+    return None
+
+
+def _ops_cache_put(cache: dict, key: tuple, payload: Any) -> tuple[bytes, str]:
+    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+    with _OPS_CACHE_LOCK:
+        if len(cache) >= 16:
+            cache.clear()
+        cache[key] = (time.monotonic(), body, etag)
+    return body, etag
+
+
+def _ops_json_response(request: Optional[Request], body: bytes, etag: str):
+    if request is None:
+        return json.loads(body)
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    return Response(content=body, media_type="application/json", headers={"ETag": etag})
+
+
 @router.get("/api/credentials/pool")
-async def list_credential_pool(profile: Optional[str] = None):
+async def list_credential_pool(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     from agent.credential_pool import load_pool
     from hermes_cli.auth import read_credential_pool
 
     def _run():
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _ops_stat_sig(home / "auth.json"),
+            _ops_stat_sig(home / ".env"),
+            _ops_stat_sig(home / "config.yaml"),
+            id(load_pool),
+            id(read_credential_pool),
+        )
+        hit = _ops_cache_get(_CREDENTIAL_POOL_CACHE, key)
+        if hit is not None:
+            return hit
+
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+
         providers = []
         # read_credential_pool(None) lists every provider with pooled entries;
         # load_pool() gives the rich PooledCredential objects per provider.
-        for provider_id in sorted(read_credential_pool().keys()):
-            try:
-                pool = load_pool(provider_id)
-            except Exception:
-                _log.exception("load_pool(%s) failed", provider_id)
-                continue
-            entries = pool.entries()
-            if entries:
-                providers.append({
-                    "provider": provider_id,
-                    "entries": [_pool_entry_summary(e, i) for i, e in enumerate(entries, start=1)],
-                })
-        return {"providers": providers}
+        with secret_snapshot_batch():
+            for provider_id in sorted(read_credential_pool().keys()):
+                try:
+                    pool = load_pool(provider_id)
+                except Exception:
+                    _log.exception("load_pool(%s) failed", provider_id)
+                    continue
+                entries = pool.entries()
+                if entries:
+                    providers.append({
+                        "provider": provider_id,
+                        "entries": [_pool_entry_summary(e, i) for i, e in enumerate(entries, start=1)],
+                    })
+        return _ops_cache_put(_CREDENTIAL_POOL_CACHE, key, {"providers": providers})
 
     # A named profile reads only its own auth.json (#111724), and the store path
     # resolves at call time — so the pool the dashboard shows is the one the
     # requested profile's agent would actually use.
-    return await config_scoped_to_thread(profile, _run)
+    body, etag = await config_scoped_to_thread(profile, _run)
+    return _ops_json_response(request, body, etag)
 
 
 @router.post("/api/credentials/pool")
@@ -447,6 +572,7 @@ async def add_credential_pool_entry(body: CredentialPoolAdd, profile: Optional[s
                         unsuppress_credential_source(provider, src)
                 except Exception:
                     _log.exception("unsuppress after pool add failed (non-fatal)")
+            _invalidate_ops_cache(_CREDENTIAL_POOL_CACHE)
             return {"ok": True, "provider": provider, "count": len(pool.entries())}
         except HTTPException:
             raise
@@ -504,6 +630,7 @@ async def remove_credential_pool_entry(provider: str, index: int, profile: Optio
                     suppress_credential_source(provider, removed.source)
                 except Exception:
                     _log.exception("suppress_credential_source failed")
+        _invalidate_ops_cache(_CREDENTIAL_POOL_CACHE)
         return {"ok": True, "provider": provider, "count": len(pool.entries()), "cleaned": cleaned, "hints": hints}
 
     return await config_scoped_to_thread(
@@ -518,19 +645,40 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 
 
 @router.get("/api/memory")
-async def get_memory_status(profile: Optional[str] = None):
+async def get_memory_status(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
-        cfg = load_config()
-        mem = cfg.get("memory")
-        active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
-        mem_dir = get_hermes_home() / "memories"
-        files = {}  # sizes so the UI can show what a reset would erase
-        for fname, key in _MEMORY_FILES:
-            path = mem_dir / fname
-            files[key] = path.stat().st_size if path.exists() else 0
-        return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        home = Path(get_hermes_home())
+        mem_dir = home / "memories"
+        key = (
+            str(home),
+            profile or "",
+            _ops_stat_sig(home / "config.yaml"),
+            _ops_stat_sig(home / ".env"),
+            _ops_stat_sig(mem_dir / "MEMORY.md"),
+            _ops_stat_sig(mem_dir / "USER.md"),
+            _ops_stat_sig(home / "plugins"),
+            id(load_config._resolve()),
+            id(_discover_memory_provider_statuses._resolve()),
+        )
+        hit = _ops_cache_get(_MEMORY_STATUS_CACHE, key)
+        if hit is not None:
+            return hit
 
-    return await config_scoped_to_thread(profile, _run)
+        from hermes_cli.secret_snapshot import secret_snapshot_batch
+
+        with secret_snapshot_batch():
+            cfg = load_config()
+            mem = cfg.get("memory")
+            active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
+            files = {}  # sizes so the UI can show what a reset would erase
+            for fname, key_name in _MEMORY_FILES:
+                path = mem_dir / fname
+                files[key_name] = path.stat().st_size if path.exists() else 0
+            payload = {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        return _ops_cache_put(_MEMORY_STATUS_CACHE, key, payload)
+
+    body, etag = await config_scoped_to_thread(profile, _run)
+    return _ops_json_response(request, body, etag)
 
 
 @router.put("/api/memory/provider")
@@ -550,6 +698,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
                 cfg["memory"] = {}
             cfg["memory"]["provider"] = provider
             save_config(cfg)
+        _invalidate_ops_cache(_MEMORY_STATUS_CACHE)
         return {"ok": True, "active": provider}
 
     return await asyncio.to_thread(_run)
@@ -573,6 +722,7 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
                     deleted.append(fname)
                 except OSError as exc:
                     raise HTTPException(status_code=500, detail=f"Could not delete {fname}: {exc}")
+        _invalidate_ops_cache(_MEMORY_STATUS_CACHE)
         return {"ok": True, "deleted": deleted}
 
     return await config_scoped_to_thread(profile, _run)
@@ -746,12 +896,25 @@ async def _stage_import_upload(file: StarletteUploadFile, force: bool, profile: 
 
 
 @router.get("/api/ops/hooks")
-async def list_hooks(profile: Optional[str] = None):
+async def list_hooks(profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]
     """Configured shell hooks with consent (allowlist) status, whether the
     script is currently executable, and the valid hook events for the form."""
     def _run():
         from hermes_cli.config import load_config as _load_config
         from agent import shell_hooks
+
+        home = Path(get_hermes_home())
+        key = (
+            str(home),
+            profile or "",
+            _ops_stat_sig(home / "config.yaml"),
+            _ops_stat_sig(home / "hook_approvals.json"),
+            id(_load_config),
+            id(shell_hooks.iter_configured_hooks),
+        )
+        hit = _ops_cache_get(_OPS_HOOKS_CACHE, key)
+        if hit is not None:
+            return hit
 
         valid_events = []
         with contextlib.suppress(Exception):
@@ -781,9 +944,10 @@ async def list_hooks(profile: Optional[str] = None):
                 "approved_at": (entry or {}).get("approved_at"),
                 "executable": executable,
             })
-        return {"hooks": out, "valid_events": valid_events}
+        return _ops_cache_put(_OPS_HOOKS_CACHE, key, {"hooks": out, "valid_events": valid_events})
 
-    return await config_scoped_to_thread(profile, _run)
+    body, etag = await config_scoped_to_thread(profile, _run)
+    return _ops_json_response(request, body, etag)
 
 
 def _hook_body_fields(body) -> tuple[str, str]:
@@ -841,6 +1005,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
                 approved = True
             except Exception:
                 _log.exception("hook consent record failed")
+        _invalidate_ops_cache(_OPS_HOOKS_CACHE)
         return {"ok": True, "event": event, "command": command, "approved": approved}
 
     return await config_scoped_to_thread(profile, _run)
@@ -875,6 +1040,7 @@ async def delete_hook(body: HookDelete, profile: Optional[str] = None):
         # Revoke consent regardless so a re-add re-prompts.
         with contextlib.suppress(Exception):
             shell_hooks.revoke(command)
+        _invalidate_ops_cache(_OPS_HOOKS_CACHE)
         return removed
 
     if not await config_scoped_to_thread(profile, _run):

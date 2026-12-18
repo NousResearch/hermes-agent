@@ -27,9 +27,8 @@ import logging
 import threading
 import urllib.parse
 import weakref
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import AnyHttpUrl
@@ -38,6 +37,9 @@ from starlette.background import BackgroundTask
 from hermes_cli import webapp_relay_target as reach
 from hermes_cli.gateway_connections_ssh_transport import WINDOWS_MUX_REQUIRED
 from hermes_cli.web_server_session_relay import _reason_text
+
+if TYPE_CHECKING:
+    import httpx
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -84,6 +86,7 @@ def relay_client(state):
     held = getattr(state, "webapp_relay_client", None)
     if held is not None and held[0] is loop:
         return held[1]
+    import httpx
     no_cookies = http.cookiejar.CookieJar(policy=http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
     client = httpx.AsyncClient(follow_redirects=False, trust_env=False, cookies=no_cookies,
                                timeout=httpx.Timeout(connect=15.0, read=None, write=60.0, pool=15.0))
@@ -218,6 +221,7 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
             if len(pins) != 1 or _transfer_base(pins[0]) != checked:
                 raise _TransferTargetChanged
             base = checked.rstrip("/")
+        import httpx
         try:
             upstream = client.build_request(method, f"{base}{target}", headers={**headers, **to.headers},
                                             content=request.stream() if has_body else None)
@@ -281,6 +285,7 @@ async def relay_http(request: Request, connection_id: str, path: str):
     headers = {k: v for k, v in request.headers.items()
                if k.lower() not in _DROP_REQUEST and not k.lower().startswith("x-forwarded-")}
     has_body = method not in {"GET", "HEAD", "OPTIONS"} or request.headers.get("content-length") not in (None, "0")
+    import httpx
     try:
         sent = await _send(request, row, method, target, headers, has_body)
     except _TransferTargetChanged:
@@ -457,6 +462,7 @@ async def relay_ws(ws: WebSocket, connection_id: str, path: str) -> None:
     raw_target = _target(ws.scope, connection_id, drop_query=_CREDENTIAL_QUERY)
     admitted, plugin_subprotocol, bound_profile = _admit_browser(ws, connection_id, path, raw_target)
     plugin_name = _relay_plugin_name(path, raw_target) if plugin_subprotocol else ""
+    import httpx
     try:
         if admitted is not None and path == "api/host-terminal":
             if await serve_ssh_terminal(ws, connection_id, admitted):

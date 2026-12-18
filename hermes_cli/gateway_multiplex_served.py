@@ -10,10 +10,24 @@ is invisible to it, and an allowlist edited after start flips the guess before t
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from pathlib import Path
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+
+_LIVE_PID_CACHE_TTL_S = 1.0
+_live_pid_cache_lock = threading.Lock()
+_live_pid_cache: Optional[tuple[float, tuple, Optional[int]]] = None
+
+
+def _sig_or_none(path: Path) -> Optional[tuple[int, int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
 def live_default_gateway_pid() -> Optional[int]:
@@ -25,9 +39,34 @@ def live_default_gateway_pid() -> Optional[int]:
     recycled by an unrelated process must not make its ``served_profiles`` authoritative. Never key this
     off the record's ``updated_at``: an idle gateway never advances it.
     """
+    global _live_pid_cache
     from hermes_constants import get_default_hermes_root
-    from gateway.status import live_gateway_pid_for_home
-    return live_gateway_pid_for_home(get_default_hermes_root())
+    from gateway import status as gateway_status
+
+    default_root = get_default_hermes_root()
+    can_cache = gateway_status.live_gateway_pid_for_home is _DEFAULT_LIVE_GATEWAY_PID_FOR_HOME
+    if can_cache:
+        key = (
+            str(default_root),
+            _sig_or_none(default_root / "gateway.pid"),
+            _sig_or_none(default_root / "gateway_state.json"),
+        )
+        now = time.monotonic()
+        with _live_pid_cache_lock:
+            cached = _live_pid_cache
+            if cached is not None and cached[1] == key and (now - cached[0]) < _LIVE_PID_CACHE_TTL_S:
+                return cached[2]
+        pid = gateway_status.live_gateway_pid_for_home(default_root)
+        with _live_pid_cache_lock:
+            _live_pid_cache = (time.monotonic(), key, pid)
+        return pid
+    return gateway_status.live_gateway_pid_for_home(default_root)
+
+
+try:
+    from gateway.status import live_gateway_pid_for_home as _DEFAULT_LIVE_GATEWAY_PID_FOR_HOME
+except (ImportError, AttributeError):  # pragma: no cover
+    _DEFAULT_LIVE_GATEWAY_PID_FOR_HOME = None
 
 
 def recorded_served_profiles(default_root: Optional[Path] = None) -> Optional[list[str]]:

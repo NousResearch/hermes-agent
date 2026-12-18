@@ -21,10 +21,12 @@ process loaded from them is already in the launch env a caller passes.
 from __future__ import annotations
 
 import enum
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Collection, Mapping, Optional
+from typing import Any, Callable, Collection, Iterator, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
 
@@ -112,6 +114,79 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
     return ProfileSecretSnapshot(home, values, provenance)
 
 
+_SNAPSHOT_BATCH: ContextVar[Optional[dict[tuple[str, bool, Optional[str]], ProfileSecretSnapshot]]] = ContextVar(
+    "profile_secret_snapshot_batch", default=None
+)
+_ENV_FILE_BATCH: ContextVar[Optional[dict[tuple[str, bool], dict[str, str]]]] = ContextVar(
+    "profile_env_file_batch", default=None
+)
+_AUTH_STORE_BATCH: ContextVar[Optional[dict[str, dict[str, Any]]]] = ContextVar(
+    "profile_auth_store_batch", default=None
+)
+_RESOLVED_PATH_BATCH: ContextVar[Optional[dict[str, Path]]] = ContextVar(
+    "profile_resolved_path_batch", default=None
+)
+_HOME_LAYER_BATCH: ContextVar[Optional[dict[str, Any]]] = ContextVar(
+    "profile_home_layer_batch", default=None
+)
+_CONFIG_LOAD_BATCH: ContextVar[Optional[dict[tuple[str, bool, bool], dict[str, Any]]]] = ContextVar(
+    "profile_config_load_batch", default=None
+)
+_ENV_POLICY_NOTED_BATCH: ContextVar[Optional[set[str]]] = ContextVar(
+    "profile_env_policy_noted_batch", default=None
+)
+_POOL_USABLE_BATCH: ContextVar[Optional[dict[tuple[str, str, bool, bool], bool]]] = ContextVar(
+    "profile_pool_usable_batch", default=None
+)
+
+
+def invalidate_auth_store_batch() -> None:
+    batch = _AUTH_STORE_BATCH.get()
+    if batch is not None:
+        batch.clear()
+    pbatch = _POOL_USABLE_BATCH.get()
+    if pbatch is not None:
+        pbatch.clear()
+
+
+def invalidate_config_load_batch() -> None:
+    batch = _CONFIG_LOAD_BATCH.get()
+    if batch is not None:
+        batch.clear()
+
+
+@contextmanager
+def secret_snapshot_batch() -> Iterator[None]:
+    """Memoize profile secret/env/auth/config/provider-layer lookups across
+    a read-only multi-provider fan-out.
+
+    Nested calls reuse the outer batch; standalone callers outside this context
+    still rebuild fresh on every call.
+    """
+    if _SNAPSHOT_BATCH.get() is not None:
+        yield
+        return
+    t1 = _SNAPSHOT_BATCH.set({})
+    t2 = _ENV_FILE_BATCH.set({})
+    t3 = _AUTH_STORE_BATCH.set({})
+    t4 = _RESOLVED_PATH_BATCH.set({})
+    t5 = _HOME_LAYER_BATCH.set({})
+    t6 = _CONFIG_LOAD_BATCH.set({})
+    t7 = _ENV_POLICY_NOTED_BATCH.set(set())
+    t8 = _POOL_USABLE_BATCH.set({})
+    try:
+        yield
+    finally:
+        _POOL_USABLE_BATCH.reset(t8)
+        _ENV_POLICY_NOTED_BATCH.reset(t7)
+        _CONFIG_LOAD_BATCH.reset(t6)
+        _HOME_LAYER_BATCH.reset(t5)
+        _RESOLVED_PATH_BATCH.reset(t4)
+        _AUTH_STORE_BATCH.reset(t3)
+        _ENV_FILE_BATCH.reset(t2)
+        _SNAPSHOT_BATCH.reset(t1)
+
+
 def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     """The snapshot of the profile this code runs for: the active secret scope's home, else ``get_hermes_home()``.
     Empty in a frozen-policy worker, whose installed scope is its only source. Under multiplexing with no scope
@@ -123,15 +198,28 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
     from hermes_constants import get_hermes_home
 
+    scope = current_secret_scope()
     home = Path(current_secret_scope_home() or get_hermes_home())
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
-    if is_multiplex_active() and current_secret_scope() is None:
+    multiplex = is_multiplex_active()
+    batch = _SNAPSHOT_BATCH.get()
+    batch_key: Optional[tuple[str, bool, Optional[str]]] = None
+    if batch is not None:
+        batch_key = (str(home), multiplex, str(scope) if scope is not None else None)
+        cached = batch.get(batch_key)
+        if cached is not None:
+            return cached
+    if multiplex and scope is None:
         own = profile_env.load_env_file(home / ".env")
-        return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    owned = _owns(home, None)
-    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
-    return _walk(home, layers, process_home=owned, template_env=None)
+        snap = ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    else:
+        owned = _owns(home, None)
+        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+        snap = _walk(home, layers, process_home=owned, template_env=None)
+    if batch is not None and batch_key is not None:
+        batch[batch_key] = snap
+    return snap
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],

@@ -18,17 +18,18 @@ import http.cookiejar
 import json
 import logging
 import urllib.parse
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
-from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE, unknown_profile_body
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.peer_pass import PEER_PREFIX
 from hermes_cli.dashboard_auth.request_utils import client_ip
+
+if TYPE_CHECKING:
+    import httpx
 
 _log = logging.getLogger(__name__)
 router = APIRouter()
@@ -93,8 +94,6 @@ _KEEP_RESPONSE = frozenset({"content-type", "content-length", "content-encoding"
                             "idempotency-replayed", "x-hermes-completed", "x-hermes-partial", "x-hermes-error"})
 #: Request headers replaced when this route sends a body it read.
 _BODY_HEADERS = frozenset({"content-length", "content-type", "content-encoding"})
-#: Failures before the request reached the gateway (asleep, restarting, off): safe to retry.
-_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 def _route(method: str, segments: list[str]) -> Optional[tuple[str, str]]:
@@ -127,6 +126,7 @@ def _upstream(profile: Optional[str]) -> Optional[tuple[str, str]]:
     profile this dashboard serves), or None when this host has no such profile. The prefix reads as
     the api_server reads it: the default profile's handle ``hermes`` is the default profile unless a
     profile has that name. Reads config and .env files: call it off the event loop."""
+    from gateway.platforms.api_server_profile_prefix import DEFAULT_PROFILE_HANDLE
     from hermes_cli import profiles
     from hermes_cli import web_server_cron as cron
     if profile is None:
@@ -144,6 +144,7 @@ def _gateway_client(state) -> httpx.AsyncClient:
     """One client per event loop: no redirects, no proxy settings from the environment, no read
     deadline (run events and chat streams last as long as the turn), and no cookie jar, since every
     pass holder's requests share it."""
+    import httpx
     loop = asyncio.get_running_loop()
     held = getattr(state, "peer_gateway_client", None)
     if held is not None and held[0] is loop:
@@ -213,6 +214,7 @@ async def _run_session(client: httpx.AsyncClient, base: str, key: str,
                        run_id: str) -> tuple[str, Optional[JSONResponse]]:
     """``(session id, None)`` of an existing run, from its status on the gateway, or ``("", refusal)``.
     A run with no session (or none the gateway knows) is outside the Bot Chat."""
+    import httpx
     try:
         found = await client.get(f"{base}/v1/runs/{urllib.parse.quote(run_id, safe='')}",
                                  headers={"Authorization": f"Bearer {key}"})
@@ -240,6 +242,7 @@ async def _outside_the_bot_chat(client: httpx.AsyncClient, base: str, key: str, 
     Chat (other chats' titles and previews, turns in them, a session of its own), or None. A
     session id is checked by its title on the gateway itself, which keeps that title unique."""
     from bots.roster_probe import BOT_CHAT_TITLE
+    import httpx
     if template == "api/sessions" and body is None:  # the listing: only the exact-title lookup
         titles = [value for name, value in query if name == "title"]
         return None if titles and all(title.strip() == BOT_CHAT_TITLE for title in titles) else _bot_chat_only()
@@ -308,6 +311,7 @@ async def peer_forward(request: Request, path: str):
 
     upstream_target = await asyncio.to_thread(_upstream, profile)
     if upstream_target is None:
+        from gateway.platforms.api_server_profile_prefix import unknown_profile_body
         return JSONResponse(unknown_profile_body(), status_code=404)
     base, key = upstream_target
     if not key:
@@ -338,10 +342,12 @@ async def peer_forward(request: Request, path: str):
         content = request.stream() if has_body else None
     upstream = client.build_request(method, f"{base}{target}" + (f"?{query}" if query else ""),
                                     headers=headers, content=content)
+    import httpx
+    not_sent = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
     response: Optional[httpx.Response] = None
     try:
         response = await client.send(upstream, stream=True)
-    except _NOT_SENT as exc:
+    except not_sent as exc:
         return _unreachable(base, exc)
     except httpx.HTTPError as exc:  # sent, then the connection broke: the action may have run
         _log.warning("peer route: gateway api_server at %s dropped %s %s: %s", base, method, target, exc)

@@ -10,7 +10,6 @@ import re
 from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from cron.job_definition import PausedDraftConflict, create_paused_draft
 from hermes_cli.config import cfg_get
 from hermes_cli.web_models import CronJobCreate
 
@@ -232,6 +231,7 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
     profile_name, home = _cron_profile_home(target_profile)
     with _cron_store_scope(home) as cron_jobs:
         if func_name == "create_paused_draft":
+            from cron.job_definition import create_paused_draft
             result = create_paused_draft(*args, **kwargs)
         elif func_name == "create_job":
             from cron.scheduler import create_job_with_scheduler_registration
@@ -349,9 +349,10 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
                if key in body.model_fields_set})
     except HTTPException:
         raise
-    except PausedDraftConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
     except Exception as e:
+        from cron.job_definition import PausedDraftConflict
+        if isinstance(e, PausedDraftConflict):
+            raise HTTPException(status_code=409, detail=str(e)) from e
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/jobs failed")
         raise HTTPException(status_code=400, detail=str(e))

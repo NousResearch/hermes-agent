@@ -1,15 +1,15 @@
 name: relaycade
 repo: https://github.com/tinyguardgit/hermes-plugin-relaycade
-sha: ed89f730ae7935116b1b80e62aa6798581ba96ce
-description: Browse Relaycade's community browser-game charts and prepare a Relaycade listing for creator review.
+sha: 77c050d3491ce1f9f5c9b3997577f4224a6aa869
+description: Browse Relaycade's community browser-game charts and publish browser games on Relaycade for creator review.
 maintainer: tinyguardgit
 tier: community
 category: web
 docs_url: "https://relaycade.com/agents"
-version: "0.2.0"
+version: "0.3.0"
 readme: true
 capabilities:
-  provides_tools: [relaycade_chart, relaycade_submission]
+  provides_tools: [relaycade_chart, relaycade_submit, relaycade_my_games]
   provides_hooks: []
   provides_middleware: []
   requires_env: []

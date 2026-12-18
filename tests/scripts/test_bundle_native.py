@@ -52,11 +52,9 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         shutil.copytree(Path(sys._base_executable).resolve().parents[1],
                         source_python.parents[1], dirs_exist_ok=True)
     # Exercise the real pinned fetch and staging without contacting GitHub.
-    pack_repo = tmp_path / "pack"
+    pack_repo = canonical.parent / "language-packs.git"
     pack_files = _pack_files()
     repo = _payload(tmp_path, _commit(pack_repo, pack_files))
-    monkeypatch.setattr(language_packs, "stage_language_packs",
-                        partial(language_packs.stage_language_packs, remote=str(pack_repo)))
     source = Path(__file__).resolve().parents[2]
     shutil.copytree(source / "pm", repo / "pm", ignore=shutil.ignore_patterns("__pycache__"))
     (repo / "hermes_cli").mkdir()

@@ -18,6 +18,14 @@ has its own picker and uses the official pack's dashboard translations.
 What a pack translates is the **static UI text**. Agent responses, tool output, logs and slash-command
 *names* stay as they are; to make the agent itself answer in another language, say so in your prompt.
 
+## Contributing translations
+
+Add new UI copy in English in Hermes. For a correction to an official translation,
+open a PR in [Hermes Language Packs](https://github.com/NousResearch/hermes-language-packs#contributing-translations),
+not in this repository. Keep placeholders intact and follow the instructions there
+to protect the correction from automated translation. For community languages,
+use the provider repository listed in the plugin catalog.
+
 ## Where languages come from
 
 When Hermes looks up a string it walks these layers, top first, and takes the first hit:

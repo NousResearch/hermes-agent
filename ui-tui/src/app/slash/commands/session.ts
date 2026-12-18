@@ -542,7 +542,7 @@ export const sessionCommands: SlashCommand[] = [
               const current = getLocale()
 
               const rows = (r.languages ?? [])
-                .filter(l => l.id === current || l.source === 'bundled' || l.surfaces.includes('tui'))
+                .filter(l => l.id === current || l.source === 'bundled' || (l.surfaces ?? []).includes('tui'))
                 .map(l => {
                   const offered = l.source === 'catalog' ? ` ${t('slashCmd.session.language.offered')}` : ''
 

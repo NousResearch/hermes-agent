@@ -471,7 +471,10 @@ def _prepare_native(*, out: Path, ref: str, source: Path, cache: Path,
         snapshot(source, revision, repo_dir, exclude=INERT_SNAPSHOT_DIRS)
     from scripts.bundles.language_packs import stage_language_packs
     with _phase("staging the reviewed language-pack data"):
-        pack = stage_language_packs(repo_dir)
+        # Both isolated drivers put the tool store under the build cache. Keep
+        # the optional Git mirror beside that store, never in the payload.
+        mirror = Path(tools).parent / "language-packs.git" if tools is not None else None
+        pack = stage_language_packs(repo_dir, remote=str(mirror.resolve()) if mirror and mirror.exists() else None)
     print(f"✓ language packs {pack.sha} ({len(pack.locales)} locales, data only)", flush=True)
     # PM's provider code reads its adjacent lock. Never combine that tool graph
     # with a revision selecting different pins.

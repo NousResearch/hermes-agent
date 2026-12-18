@@ -12,6 +12,8 @@ const LANGUAGES = [
   { endonym: 'English', id: 'en', rtl: false, source: 'bundled', surfaces: ['core'] },
   { endonym: 'Deutsch', id: 'de', rtl: false, source: 'catalog', surfaces: ['core', 'tui', 'desktop'] },
   { endonym: 'Ελληνικά', id: 'el', rtl: false, source: 'catalog', surfaces: ['core', 'desktop'] },
+  // Older backends may omit the surface list.
+  { endonym: 'Italiano', id: 'it', rtl: false, source: 'catalog' },
   { endonym: 'Polski', id: 'pl', rtl: false, source: 'plugin:hermes-lang-pl', surfaces: ['core', 'tui'] }
 ]
 

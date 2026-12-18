@@ -1,9 +1,7 @@
-"""Pluggable-language JSON-RPC handlers: ``i18n.languages``, ``i18n.catalog`` and ``i18n.install``.
+"""Profile-scoped language discovery, catalog lookup, installation and restore.
 
-All three are profile-scoped: the user overlay dir (``<home>/locales``) and ``display.language`` belong
-to the profile the client is looking at. Plugin packs are process-wide (one PluginManager per home
-registers them under the same registry), so a pack installed in profile A is visible to every
-profile — a language switcher lists it everywhere, exactly like a bundled locale.
+The native snapshot is shared. Installed packs, user overrides and the saved
+language belong to the profile selected by each RPC.
 
 Bodies are rebound onto server.py's globals (method_ctx.bind_module) and reference them bare.
 """

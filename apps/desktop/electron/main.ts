@@ -14477,9 +14477,7 @@ registerProfileBackendIpc(ipcMain, {
   teardownSsh: scope => teardownSshConnection(scope || null),
   writeConfig: writeDesktopConnectionConfig
 })
-ipcMain.handle('hermes:connection-config:apply', (_event, payload) =>
-  applyDesktopConnectionConfig(payload).catch(cloudSelectionFailure)
-)
+ipcMain.handle('hermes:connection-config:apply', (_event, payload) => applyDesktopConnectionConfig(payload).catch(cloudSelectionFailure))
 async function applyDesktopConnectionConfig(payload: any) {
   assertCanMutateManagedPrimaryRouting()
   const selection = isLightVariant() && payload?.cloudSelection
@@ -14500,9 +14498,7 @@ async function applyDesktopConnectionConfig(payload: any) {
     ? selection(previousRegistry)
     : key ? previousRegistry : registerGlobalRoute(reconcileAppliedGlobalConnection(previousRegistry, config), config, { select: true })
 
-  // A profile-less reconnect reads the window's recorded route (#92352).
-  // Repoint it only after a successful primary commit, never on rollback
-  // or on a per-profile override.
+  // Profile-less reconnects read this route (#92352). Repoint only on successful global apply.
   const applyPrimaryRoute = () => {
     const win = mainWindow
 

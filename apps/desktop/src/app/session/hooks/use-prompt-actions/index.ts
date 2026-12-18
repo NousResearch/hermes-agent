@@ -17,7 +17,6 @@ import { setMutableRef } from '@/lib/mutable-ref'
 import { assertOwnerSttEnabled } from '@/lib/stt-gate'
 import { normalize } from '@/lib/text'
 import type { VoiceAside } from '@/lib/voice-aside'
-import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -82,7 +81,7 @@ import {
   sealAcceptedCorrection,
   type SurvivorUserRowIds
 } from './rewind'
-import { useSlashCommand } from './slash'
+import type { SlashCommandOptions } from './slash'
 import { captureSteeringSession } from './steering-session'
 import {
   beginStop,
@@ -752,27 +751,60 @@ export function usePromptActions({
     [activeSessionIdRef, appendSessionTextMessage, copy, requestGateway]
   )
 
-  const executeSlashCommand = useSlashCommand({
-    activeSessionIdRef,
-    appendSessionTextMessage,
-    branchCurrentSession,
-    busyRef,
-    copy,
-    createBackendSessionForSend,
-    getRoutedStoredSessionId,
-    getRuntimeIdForStoredSession,
-    handleSkinCommand,
-    handoffSession,
-    openMemoryGraph,
-    refreshSessions,
-    requestGateway,
-    resumeStoredSession,
-    selectedStoredSessionIdRef,
-    startFreshSessionDraft,
-    submitPromptText,
-    syncAttachmentsForSubmit,
-    updateSessionState
-  })
+  const slashCompressInFlightRef = useRef(new Set<string>())
+  const executeSlashCommand = useCallback(
+    async (rawCommand: string, options?: SlashCommandOptions) => {
+      const { executeSlashCommand: runSlashCommand } = await import('./slash')
+
+      return runSlashCommand(
+        {
+          activeSessionIdRef,
+          appendSessionTextMessage,
+          branchCurrentSession,
+          busyRef,
+          copy,
+          createBackendSessionForSend,
+          getRoutedStoredSessionId,
+          getRuntimeIdForStoredSession,
+          handleSkinCommand,
+          handoffSession,
+          openMemoryGraph,
+          refreshSessions,
+          requestGateway,
+          resumeStoredSession,
+          selectedStoredSessionIdRef,
+          startFreshSessionDraft,
+          submitPromptText,
+          syncAttachmentsForSubmit,
+          updateSessionState
+        },
+        slashCompressInFlightRef,
+        rawCommand,
+        options
+      )
+    },
+    [
+      activeSessionIdRef,
+      appendSessionTextMessage,
+      branchCurrentSession,
+      busyRef,
+      copy,
+      createBackendSessionForSend,
+      getRoutedStoredSessionId,
+      getRuntimeIdForStoredSession,
+      handleSkinCommand,
+      handoffSession,
+      openMemoryGraph,
+      refreshSessions,
+      requestGateway,
+      resumeStoredSession,
+      selectedStoredSessionIdRef,
+      startFreshSessionDraft,
+      submitPromptText,
+      syncAttachmentsForSubmit,
+      updateSessionState
+    ]
+  )
 
   const submitText = useCallback(
     async (rawText: string, options?: SubmitTextOptions) => {
@@ -835,6 +867,7 @@ export function usePromptActions({
       // the relay would fail identically, just slower. `owner` is the
       // recording's owner, resolved when the mic opened: the config lookup and
       // the relay decode on the backend its STT warm-up targeted.
+      const { transcribeAudioClientDirect } = await import('@/lib/voice-client-direct')
       const direct = await transcribeAudioClientDirect(audio, owner)
 
       if (direct !== null) {

@@ -14,8 +14,6 @@ import { atom } from 'nanostores'
 import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
-import { RightSidebarPane } from '@/app/right-sidebar'
-import { ReviewPane } from '@/app/right-sidebar/review'
 import type { GroupSetter } from '@/app/shell/group-setter'
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import type { TitlebarTool } from '@/app/shell/titlebar-controls'
@@ -124,10 +122,20 @@ function previewFile(path: string) {
 // and titlebar clearance are per-wrapper concerns.
 const ZONE_CONTENT = 'h-full [&>aside]:h-full [&>aside]:w-full [&>aside]:pt-0'
 
+const RightSidebarPaneBody = lazy(async () => ({
+  default: (await import('@/app/right-sidebar')).RightSidebarPane
+}))
+
+const ReviewPaneBody = lazy(async () => ({
+  default: (await import('@/app/right-sidebar/review')).ReviewPane
+}))
+
 export function FilesPane() {
   return (
     <div className={ZONE_CONTENT}>
-      <RightSidebarPane onActivateFile={previewFile} onActivateFolder={previewFile} />
+      <Suspense fallback={null}>
+        <RightSidebarPaneBody onActivateFile={previewFile} onActivateFolder={previewFile} />
+      </Suspense>
     </div>
   )
 }
@@ -165,7 +173,9 @@ export function ReviewPaneContent() {
   // diff state instead of showing the previous repo's files.
   return (
     <div className={cn(ZONE_CONTENT, 'flex min-h-0 flex-col [&>aside]:min-h-0 [&>aside]:flex-1')}>
-      <ReviewPane key={cwd || 'no-cwd'} />
+      <Suspense fallback={null}>
+        <ReviewPaneBody key={cwd || 'no-cwd'} />
+      </Suspense>
     </div>
   )
 }

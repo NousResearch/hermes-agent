@@ -1,5 +1,5 @@
 import { host, useI18n, useValue } from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 
 import { BotRow } from './bot-row'
 import {
@@ -36,7 +36,6 @@ import {
   useRoster
 } from './data'
 import { $groupChats, $groupChatWorkspace, $groupClarify, $groupNeedsYou } from './group-chat'
-import { GroupChatWorkspace, openGroupChat } from './group-chat-view'
 import { groupChatMemberBots } from './group-membership'
 import { $groupMainTabsRev, groupOpenOrigin, shouldRenderGroupChatInPane } from './group-panes'
 import { $activeGroupMemberKeys } from './group-presence'
@@ -64,6 +63,14 @@ import {
 import { useEscapeCancelsBotDrag } from './user-sections-ui'
 
 // ── roster pane ──────────────────────────────────────────────────────────────
+
+const LazyGroupChatWorkspace = lazy(() =>
+  import('./group-chat-view').then(m => ({ default: m.GroupChatWorkspace }))
+)
+
+function openGroupChatLazy(target: string, origin: 'key' | 'name'): void {
+  void import('./group-chat-view').then(m => m.openGroupChat(target, origin))
+}
 
 export function selectedRosterBot(roster: RosterRow[], key: string): RosterRow | null {
   return (Array.isArray(roster) ? roster : []).find(bot => botRosterKey(bot) === key) || null
@@ -427,7 +434,15 @@ export function BotsPane() {
   const groupChatMembers = groupChatName ? groupChatMemberBots(groupChatName, roster, allMeta) : []
 
   if (shouldRenderGroupChatInPane(groupChatName) && groupChatMembers.length) {
-    return <GroupChatWorkspace group={groupChatName} members={groupChatMembers} origin={groupOpenOrigin(groupChatName)} />
+    return (
+      <Suspense fallback={null}>
+        <LazyGroupChatWorkspace
+          group={groupChatName}
+          members={groupChatMembers}
+          origin={groupOpenOrigin(groupChatName)}
+        />
+      </Suspense>
+    )
   }
 
   const renderBotRow = (bot: RosterRow, keyPrefix = '') => (
@@ -449,7 +464,7 @@ export function BotsPane() {
     <CanonicalGroupRow
       active={groupChatName === gateway.key}
       key={gateway.key}
-      onOpen={() => openGroupChat(bindGatewayGroupRoom(gateway), 'key')}
+      onOpen={() => openGroupChatLazy(bindGatewayGroupRoom(gateway), 'key')}
       room={gateway}
     />
   ) : (
@@ -464,7 +479,7 @@ export function BotsPane() {
       members={row.members}
       onDisband={setDeletingGroup}
       onNewSection={target => setSectionDialog({ group: target, mode: 'create' })}
-      onOpen={group => openGroupChat(group, 'name')}
+      onOpen={group => openGroupChatLazy(group, 'name')}
       sortedGroupRows={desktopGroupRows}
     />
   )

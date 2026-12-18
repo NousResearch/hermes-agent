@@ -60,7 +60,7 @@ import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceRecorder } from './use-voice-recorder'
 import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
-interface UseComposerVoiceArgs {
+export interface UseComposerVoiceArgs {
   busy: boolean
   clearDraft: () => void
   disabled: boolean

@@ -26,6 +26,7 @@ import {
   translateNow
 } from '@hermes/plugin-sdk'
 import type { ChatEmptyProps, PluginContext, ProfileGroupRoute } from '@hermes/plugin-sdk'
+import { lazy, Suspense } from 'react'
 
 import { startFaceClock, stopFaceClock } from './avatar'
 import {
@@ -36,13 +37,13 @@ import {
   $selectedBot,
   $selectedRosterHydrated,
   $selectedRosterKey,
+  bindProfileSync,
   focusedMentionProfile
 } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
 import { BotChatEmpty } from './chat-empty'
 import { botChatHeaderIdentityContribution } from './chat-header-identity'
-import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
   $lastRoster,
@@ -72,10 +73,9 @@ import {
 import { hydrateDurableGroupChatRoom } from './group-chat-record'
 import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
-import { BOTS_LOCALES, botsText } from './i18n'
+import { botsText, registerBotsLocales } from './i18n'
 import { displayName } from './labels'
 import { buildOfferMentionTags } from './mention-match'
-import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts } from './roster-actions'
 import {
@@ -94,6 +94,10 @@ import { bumpBotOpenGeneration, getBotOpenGeneration, ID, setPluginCtx } from '.
 import { TeammateWaits } from './teammate-waits'
 import type { GroupChat, RosterRow } from './types'
 import { loadBotSections } from './user-sections'
+
+const LazyRoutinesPane = lazy(async () => ({
+  default: (await import('./cron')).RoutinesPane
+}))
 
 // ── plugin ───────────────────────────────────────────────────────────────────
 
@@ -132,7 +136,7 @@ export default {
     // The user's own roster sections. Read once at register; every mutation
     // writes through.
     loadBotSections()
-    const disposeLocales = ctx.i18n.register(BOTS_LOCALES, { redesign: BOTS_REDESIGN_WORDING })
+    const disposeLocales = registerBotsLocales(ctx)
     setGroupChatSyncDisposed(false)
     startFaceClock()
     // The cross-connection relay rides every gateway socket this Desktop
@@ -591,7 +595,11 @@ export default {
           defaultCollapsed: true,
           width: '250px'
         },
-        render: () => <RoutinesPane />
+        render: () => (
+          <Suspense fallback={null}>
+            <LazyRoutinesPane />
+          </Suspense>
+        )
       })
 
       // The pane's ✕ remembers a Close across launches, and nothing else ever

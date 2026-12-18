@@ -9,8 +9,6 @@
  * Capabilities ▸ Plugins and registers nothing until the user flips the switch.
  */
 
-import './kanban.css'
-
 import {
   cn,
   Codicon,
@@ -29,11 +27,15 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
+import { lazy, Suspense } from 'react'
 
 import { $boardSlug, bindApi, boardKey, fetchBoard, useKanbanScope } from './api'
-import { KanbanBoardPage } from './board'
 import { KANBAN_LOCALES } from './i18n'
 import { $newTaskLane, useKanban } from './ui'
+
+const KanbanBoardPage = lazy(async () => ({
+  default: (await import('./board')).KanbanBoardPage
+}))
 
 // Live "N running / ready" pill — one glance at fleet activity from anywhere,
 // clicks through to the board. Shares the board query (one cache, one poll with
@@ -109,7 +111,11 @@ const plugin: HermesPlugin = {
         id: 'page',
         area: ROUTES_AREA,
         data: { path: '/kanban' } satisfies RouteContribution,
-        render: () => <KanbanBoardPage />
+        render: () => (
+          <Suspense fallback={null}>
+            <KanbanBoardPage />
+          </Suspense>
+        )
       },
       {
         id: 'count',

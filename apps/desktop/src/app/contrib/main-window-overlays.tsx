@@ -1,14 +1,17 @@
-import type { ComponentProps } from 'react'
+import { type ComponentProps, lazy, Suspense } from 'react'
 
-import { DesktopInstallOverlay } from '@/components/desktop-install-overlay'
 import { FreeTierSignInDialog } from '@/components/free-tier/sign-in-dialog'
-import { DesktopOnboardingOverlay } from '@/components/onboarding'
+import { DesktopOnboardingHost, type DesktopOnboardingHostProps } from '@/components/onboarding/host'
 import { OnboardingEnd } from '@/components/onboarding/onboarding-end'
 import { SharedMetricsConsentDialog } from '@/components/shared-metrics/consent-dialog'
 import { isAuxiliaryWindow } from '@/store/windows'
 
+const LazyDesktopInstallOverlay = lazy(() =>
+  import('@/components/desktop-install-overlay').then(m => ({ default: m.DesktopInstallOverlay }))
+)
+
 type MainWindowOverlaysProps = Pick<
-  ComponentProps<typeof DesktopOnboardingOverlay>,
+  DesktopOnboardingHostProps,
   'enabled' | 'profile' | 'requestGateway' | 'onCompleted'
 > &
   Pick<ComponentProps<typeof FreeTierSignInDialog>, 'onSelectModel'>
@@ -25,10 +28,17 @@ export function MainWindowOverlays({
     return null
   }
 
+  const hasDesktopBootstrap =
+    typeof window !== 'undefined' && typeof window.hermesDesktop?.getBootstrapState === 'function'
+
   return (
     <>
-      <DesktopInstallOverlay />
-      <DesktopOnboardingOverlay
+      {hasDesktopBootstrap && (
+        <Suspense fallback={null}>
+          <LazyDesktopInstallOverlay />
+        </Suspense>
+      )}
+      <DesktopOnboardingHost
         enabled={enabled}
         onCompleted={onCompleted}
         profile={profile}

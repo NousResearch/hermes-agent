@@ -8,7 +8,7 @@
  */
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
+import { type ComponentProps, lazy, memo, type ReactNode, Suspense, useMemo, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
@@ -23,8 +23,10 @@ import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { ChatView } from '../chat'
-import { ChatSidebar } from '../chat/sidebar'
+import type { ChatSidebar as ChatSidebarComponent } from '../chat/sidebar'
 import { PortalSidebar } from '../chat/sidebar/portal/portal-sidebar'
+
+const LazyChatSidebar = lazy(() => import('../chat/sidebar').then(m => ({ default: m.ChatSidebar })))
 import { SplashCoveredRoutes } from '../discovery/splash-layer'
 import { type PageFrameKind, WorkspacePageFallback } from '../overlays/page-header-skeleton'
 import {
@@ -50,9 +52,14 @@ import {
 import { backupSettingsHrefForLegacy } from '../settings/backup-palette'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
 import { useStatusbarItems } from '../shell/hooks/use-statusbar-items'
-import { ModelMenuPanel } from '../shell/model-menu-panel'
-import { ReasoningMenuPanel } from '../shell/reasoning-menu-panel'
 import { type SetStatusbarItemGroup, StatusbarControls } from '../shell/statusbar-controls'
+
+const LazyModelMenuPanel = lazy(() =>
+  import('../shell/model-menu-panel').then(mod => ({ default: mod.ModelMenuPanel }))
+)
+const LazyReasoningMenuPanel = lazy(() =>
+  import('../shell/reasoning-menu-panel').then(mod => ({ default: mod.ReasoningMenuPanel }))
+)
 
 import { latestChatActions, latestSidebarActions } from './latest-actions'
 import { setStatusbarItemGroup, useStatusbarContributions } from './panes'
@@ -120,12 +127,11 @@ export const SidebarSurface = memo(function SidebarSurface({
   currentView
 }: {
   actions: SidebarActions
-  currentView: ComponentProps<typeof ChatSidebar>['currentView']
+  currentView: ComponentProps<typeof ChatSidebarComponent>['currentView']
 }) {
   const latestActions = useMemo(() => latestSidebarActions(actions), [actions])
 
   const portal = usePortalShell()
-  const Sidebar = portal ? PortalSidebar : ChatSidebar
   // Under a route overlay the redesign's sidebar is covered, and beside a page it is collapsed, but
   // never gone (route-cover.tsx, NavigationWithChatSidebar): it keeps the view it was showing, so moving
   // between pages and overlays never re-renders it.
@@ -137,7 +143,17 @@ export const SidebarSurface = memo(function SidebarSurface({
     setShownView(currentView)
   }
 
-  return <Sidebar currentView={covered ? shownView : currentView} {...latestActions} />
+  const effectiveView = covered ? shownView : currentView
+
+  if (portal) {
+    return <PortalSidebar currentView={effectiveView} {...latestActions} />
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyChatSidebar currentView={effectiveView} {...latestActions} />
+    </Suspense>
+  )
 })
 
 export const TerminalSurface = memo(function TerminalSurface() {
@@ -234,14 +250,16 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
   const modelMenuContent = useMemo(
     () =>
       gatewayState === 'open' ? (
-        <ModelMenuPanel
-          gateway={gateway || undefined}
-          onFollowDefaultModel={actions.followDefaultModel}
-          onSelectModel={actions.selectModel}
-          ownerConnectionId={activeConnectionId || undefined}
-          profile={activeGatewayProfile}
-          requestGateway={actions.requestGateway}
-        />
+        <Suspense fallback={null}>
+          <LazyModelMenuPanel
+            gateway={gateway || undefined}
+            onFollowDefaultModel={actions.followDefaultModel}
+            onSelectModel={actions.selectModel}
+            ownerConnectionId={activeConnectionId || undefined}
+            profile={activeGatewayProfile}
+            requestGateway={actions.requestGateway}
+          />
+        </Suspense>
       ) : null,
     [actions, activeConnectionId, activeGatewayProfile, gateway, gatewayState]
   )
@@ -249,13 +267,15 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({ actions }: { 
   const reasoningMenuContent = useMemo(
     () =>
       gatewayState === 'open' ? (
-        <ReasoningMenuPanel
-          gateway={gateway || undefined}
-          onSelectModel={actions.selectModel}
-          ownerConnectionId={activeConnectionId || undefined}
-          profile={activeGatewayProfile}
-          requestGateway={actions.requestGateway}
-        />
+        <Suspense fallback={null}>
+          <LazyReasoningMenuPanel
+            gateway={gateway || undefined}
+            onSelectModel={actions.selectModel}
+            ownerConnectionId={activeConnectionId || undefined}
+            profile={activeGatewayProfile}
+            requestGateway={actions.requestGateway}
+          />
+        </Suspense>
       ) : null,
     [actions, activeConnectionId, activeGatewayProfile, gateway, gatewayState]
   )

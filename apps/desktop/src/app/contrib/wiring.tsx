@@ -10,7 +10,18 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ComponentProps, type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import {
+  type ComponentProps,
+  type CSSProperties,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
@@ -23,7 +34,6 @@ import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shel
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
-import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
@@ -35,12 +45,18 @@ import { isMessagingSource } from '@/lib/session-source'
 import { clearAgentPluginRestartsForConnectionSwitch } from '@/store/agent-plugin-restart'
 import { $billingSettingsRequest } from '@/store/billing-block'
 import { $desktopBoot } from '@/store/boot'
+import { $commandPaletteOpen } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { $cronReviewRequest, setCronFocusJobId } from '@/store/cron'
+import { $fileActionDialog } from '@/store/file-actions'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $interfaceMode, $showsAdvancedChrome, shownInMode } from '@/store/interface-mode'
 import { $pinnedSessionIds, pinSession, restoreWorktree, unpinSession } from '@/store/layout'
+import { $mcpInstallRequest } from '@/store/mcp-deeplink-install'
+import { $modelVisibilityOpen } from '@/store/model-visibility'
 import { notifyError } from '@/store/notifications'
+import { $petGenerateOpen } from '@/store/pet-generate'
+import { $pluginInstallRequest } from '@/store/plugin-install-request'
 import { $portalStatusBarOpen } from '@/store/portal-status-bar'
 import { $previewTarget } from '@/store/preview'
 import {
@@ -53,6 +69,7 @@ import {
 } from '@/store/profile'
 import { $startWorkSessionRequest, followActiveSessionCwd } from '@/store/projects'
 import { $backendRestartRequest, $routeRequest } from '@/store/recovery-requests'
+import { $sendDiagnostics } from '@/store/send-diagnostics'
 import {
   $activeSessionId,
   $connection,
@@ -61,9 +78,11 @@ import {
   $gatewayState,
   $messages,
   $messagingSessions,
+  $modelPickerOpen,
   $resumeExhaustedSessionId,
   $resumeFailedSessionId,
   $selectedStoredSessionId,
+  $sessionPickerOpen,
   $sessionResumeRequest,
   $sessions,
   forgetSessionOwnerHintsForSession,
@@ -78,9 +97,11 @@ import {
 } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
+import { $switcherOpen } from '@/store/session-switcher'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
+import { $updateOverlayOpen } from '@/store/updates'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -89,7 +110,6 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
-import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
 import { NewVersionNotice } from '../discovery/new-version-notice'
@@ -99,8 +119,8 @@ import { useGatewayRequest } from '../gateway/hooks/use-gateway-request'
 import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
-import { ModelPickerOverlay } from '../model-picker-overlay'
-import { ModelVisibilityOverlay } from '../model-visibility-overlay'
+import type { ModelPickerOverlay } from '../model-picker-overlay'
+import type { ModelVisibilityOverlay } from '../model-visibility-overlay'
 import {
   mainChatOccupied,
   openSession,
@@ -119,10 +139,8 @@ import {
   StarmapView,
   WebhooksView
 } from '../page-views'
-import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
-import { FileActionDialogs } from '../right-sidebar/file-actions'
 import { RemoteFolderPicker } from '../right-sidebar/files/remote-picker'
 import { resetProjectTreeState } from '../right-sidebar/files/use-project-tree'
 import { closeAllTerminals } from '../right-sidebar/terminal/terminals'
@@ -133,9 +151,6 @@ import {
   SETTINGS_ROUTE,
   syncWorkspaceRoute
 } from '../routes'
-import { SessionImportView } from '../session-import'
-import { SessionPickerOverlay } from '../session-picker-overlay'
-import { SessionSwitcher } from '../session-switcher'
 import { useBackgroundQueueDrain } from '../session/hooks/use-background-queue-drain'
 import { useContextSuggestions } from '../session/hooks/use-context-suggestions'
 import { useCwdActions } from '../session/hooks/use-cwd-actions'
@@ -155,7 +170,6 @@ import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
-import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -173,7 +187,6 @@ import { TitlebarControls, TitlebarSessionTab } from '../shell/titlebar-controls
 import { useTouchTitlebar } from '../shell/use-touch-titlebar'
 import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
-import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
@@ -193,7 +206,6 @@ import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
 import { MainWindowOverlays } from './main-window-overlays'
-import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
@@ -454,17 +466,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const creatingSessionRef = useRef(false)
   const activeTranscriptSignatureRef = useRef(new Map<string, string>())
   const activeTranscriptRequestSequenceRef = useRef(0)
-  // Stable identity for the whole callback surface (see WiringActions). Mutated
-  // in place each render so memoized surfaces never re-render on churn.
+  // Stable identity for WiringActions; mutated in place each render so memoized surfaces never re-render on churn.
   const actionsRef = useRef<WiringActions | null>(null)
-
   const gatewayState = useStore($gatewayState)
   const activeSessionId = useStore($activeSessionId)
   const currentCwd = useStore($currentCwd)
   useRouteRequestNavigation(navigate)
   useRecoveryRequestToasts()
   useEffect(() => preloadRailPagesInRedesign(), [])
-
   const freshDraftReady = useStore($freshDraftReady)
   const resumeFailedSessionId = useStore($resumeFailedSessionId)
   const resumeExhaustedSessionId = useStore($resumeExhaustedSessionId)
@@ -1331,30 +1340,30 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           profile={activeGatewayProfile}
           requestGateway={requestGateway}
         />
-        <ModelPickerOverlay
+        <LazyModelPickerHost
           gateway={gateway || undefined}
           onSelect={selectModel}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
           requestGateway={requestGateway}
         />
-        <SessionPickerOverlay onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
-        <ModelVisibilityOverlay
+        <LazySessionPickerHost onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
+        <LazyModelVisibilityHost
           gateway={gateway || undefined}
           onOpenProviders={openProviderSettings}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
         />
-        <UpdatesOverlay />
+        <LazyUpdatesOverlayHost />
         <GatewayConnectingOverlay />
         <StartupOverlay />
         <UpdateHoldOverlay />
-        <CommandPalette />
-        <PluginInstallModal />
-        <PetGenerateOverlay />
-        <SessionSwitcher />
-        <FileActionDialogs />
-        <McpInstallDeepLinkDialog />
+        <LazyCommandPaletteHost />
+        <LazyPluginInstallHost />
+        <LazyPetGenerateHost />
+        <LazySessionSwitcherHost />
+        <LazyFileActionDialogsHost />
+        <LazyMcpInstallDeepLinkHost />
         <RemoteFolderPicker />
         <FindBar />
         {settingsOpen && (
@@ -1378,15 +1387,17 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {currentView === 'session-import' && (
-          <SessionImportView
-            key={`${activeConnectionId}:${activeGatewayProfile}`}
-            onClose={closeOverlayToPreviousRoute}
-            onOpenSession={sessionId => {
-              closeOverlayToPreviousRoute()
-              openSession(sessionId, navigate, 'stack')
-            }}
-            owner={{ connectionId: activeConnectionId || 'local', profile: activeGatewayProfile }}
-          />
+          <Suspense fallback={<PageFrameFallback frame="page" onClose={closeOverlayToPreviousRoute} />}>
+            <LazySessionImportView
+              key={`${activeConnectionId}:${activeGatewayProfile}`}
+              onClose={closeOverlayToPreviousRoute}
+              onOpenSession={sessionId => {
+                void closeOverlayToPreviousRoute()
+                void openSession(sessionId, navigate, 'stack')
+              }}
+              owner={{ connectionId: activeConnectionId || 'local', profile: activeGatewayProfile }}
+            />
+          </Suspense>
         )}
 
         {commandCenterOpen && (
@@ -1440,7 +1451,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics
           (error card action); renders nothing until requested. */}
-        <SendDiagnosticsHost />
+        <LazySendDiagnosticsHost />
 
         {/* Fallback modal when opening an external URL fails — carries the URL
           so a dead system-browser click is never silent. */}
@@ -1456,5 +1467,239 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
+  )
+}
+
+const loadCommandPalette = () => import('../command-palette').then(mod => ({ default: mod.CommandPalette }))
+const LazyCommandPalette = lazy(loadCommandPalette)
+
+function LazyCommandPaletteHost() {
+  const open = useStore($commandPaletteOpen)
+
+  // Warm the command-palette chunk once the app is well past cold boot so
+  // cold launch skips parsing ⌘K + settings-manifest + cmdk while the first
+  // ⌘K press stays instant.
+  useEffect(() => {
+    if (open) {
+      return
+    }
+
+    let idleId: number | null = null
+    const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback
+
+    const timer = window.setTimeout(() => {
+      if (idle) {
+        idleId = idle(() => void loadCommandPalette(), { timeout: 3000 })
+      } else {
+        void loadCommandPalette()
+      }
+    }, 5000)
+
+    return () => {
+      window.clearTimeout(timer)
+
+      if (idleId !== null) {
+        ;(window as unknown as { cancelIdleCallback?: (handle: number) => void }).cancelIdleCallback?.(idleId)
+      }
+    }
+  }, [open])
+
+  if (!open) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyCommandPalette />
+    </Suspense>
+  )
+}
+
+const LazyModelPickerOverlay = lazy(() =>
+  import('../model-picker-overlay').then(mod => ({ default: mod.ModelPickerOverlay }))
+)
+const LazyModelVisibilityOverlay = lazy(() =>
+  import('../model-visibility-overlay').then(mod => ({ default: mod.ModelVisibilityOverlay }))
+)
+const LazySessionPickerOverlay = lazy(() =>
+  import('../session-picker-overlay').then(mod => ({ default: mod.SessionPickerOverlay }))
+)
+const LazyUpdatesOverlay = lazy(() => import('../updates-overlay').then(mod => ({ default: mod.UpdatesOverlay })))
+const LazyPluginInstallModal = lazy(() =>
+  import('../settings/plugin-install-modal').then(mod => ({ default: mod.PluginInstallModal }))
+)
+const LazyPetGenerateOverlay = lazy(() =>
+  import('../pet-generate/pet-generate-overlay').then(mod => ({ default: mod.PetGenerateOverlay }))
+)
+const LazySessionSwitcher = lazy(() => import('../session-switcher').then(mod => ({ default: mod.SessionSwitcher })))
+const LazyMcpInstallDeepLinkDialog = lazy(() =>
+  import('./mcp-install-deeplink-dialog').then(mod => ({ default: mod.McpInstallDeepLinkDialog }))
+)
+const LazySendDiagnosticsDialog = lazy(() =>
+  import('@/components/send-diagnostics-dialog').then(mod => ({ default: mod.SendDiagnosticsHost }))
+)
+const LazySessionImportView = lazy(() =>
+  import('../session-import').then(mod => ({ default: mod.SessionImportView }))
+)
+
+function LazyModelPickerHost(props: ComponentProps<typeof ModelPickerOverlay>) {
+  const open = useStore($modelPickerOpen)
+  const gatewayOpen = useStore($gatewayState) === 'open'
+
+  if (!open || !gatewayOpen) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyModelPickerOverlay {...props} />
+    </Suspense>
+  )
+}
+
+function LazyModelVisibilityHost(props: ComponentProps<typeof ModelVisibilityOverlay>) {
+  const open = useStore($modelVisibilityOpen)
+  const gatewayOpen = useStore($gatewayState) === 'open'
+
+  if (!open || !gatewayOpen) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyModelVisibilityOverlay {...props} />
+    </Suspense>
+  )
+}
+
+function LazySessionPickerHost({ onResume }: { onResume: (sessionId: string) => void }) {
+  const open = useStore($sessionPickerOpen)
+  const gatewayOpen = useStore($gatewayState) === 'open'
+
+  if (!open || !gatewayOpen) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazySessionPickerOverlay onResume={onResume} />
+    </Suspense>
+  )
+}
+
+function LazyUpdatesOverlayHost() {
+  const open = useStore($updateOverlayOpen)
+  const [mounted, setMounted] = useState(open)
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true)
+    }
+  }, [open])
+
+  if (!mounted) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyUpdatesOverlay />
+    </Suspense>
+  )
+}
+
+function LazyPluginInstallHost() {
+  const request = useStore($pluginInstallRequest)
+  const [mounted, setMounted] = useState(Boolean(request))
+
+  useEffect(() => {
+    if (request) {
+      setMounted(true)
+    }
+  }, [request])
+
+  if (!mounted) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyPluginInstallModal />
+    </Suspense>
+  )
+}
+
+function LazyPetGenerateHost() {
+  const open = useStore($petGenerateOpen)
+
+  if (!open) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyPetGenerateOverlay />
+    </Suspense>
+  )
+}
+
+function LazySessionSwitcherHost() {
+  const open = useStore($switcherOpen)
+
+  if (!open) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazySessionSwitcher />
+    </Suspense>
+  )
+}
+
+function LazyMcpInstallDeepLinkHost() {
+  const request = useStore($mcpInstallRequest)
+
+  if (!request) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyMcpInstallDeepLinkDialog />
+    </Suspense>
+  )
+}
+
+const LazyFileActionDialogs = lazy(async () => ({
+  default: (await import('../right-sidebar/file-actions')).FileActionDialogs
+}))
+
+function LazyFileActionDialogsHost() {
+  const dialog = useStore($fileActionDialog)
+
+  if (!dialog) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazyFileActionDialogs />
+    </Suspense>
+  )
+}
+
+function LazySendDiagnosticsHost() {
+  const state = useStore($sendDiagnostics)
+
+  if (!state || state.inline) {
+    return null
+  }
+
+  return (
+    <Suspense fallback={null}>
+      <LazySendDiagnosticsDialog />
+    </Suspense>
   )
 }

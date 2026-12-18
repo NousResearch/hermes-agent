@@ -35,8 +35,7 @@ const RAIL_PAGE_PRELOADS: Record<string, (() => Promise<unknown>)[]> = {
     async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
   ],
   capabilities: [
-    CapabilitiesView.preload,
-    async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
+    CapabilitiesView.preload
   ],
   // Only the chunk: the item index reads chat transcripts, which waits until Library opens (it paints
   // the kept index at once and refreshes it from there).
@@ -85,10 +84,13 @@ export function preloadRailPagesWhenIdle(): () => void {
     cancelSlice = whenIdle(() => void run().then(next, next))
   }
 
-  next()
+  // Wait 3s after boot so initial render + first clicks don't compete with
+  // background chunk evaluations and RPC prefetches (hover preloading stays instant).
+  const bootTimer = setTimeout(next, 3_000)
 
   return () => {
     cancelled = true
+    clearTimeout(bootTimer)
     cancelSlice()
   }
 }

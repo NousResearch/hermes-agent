@@ -5,6 +5,7 @@ import { StatusLabel } from '@/app/redesign/status-label'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { type Translations, useI18n } from '@/i18n'
+import { engineShortName } from '@/lib/voice-live-copy'
 import {
   engineKeyRoute,
   fetchVoiceLiveStatus,
@@ -15,8 +16,7 @@ import {
   type LiveCredentialKind,
   type LiveEngineMode,
   type VoiceLiveStatus
-} from '@/lib/voice-live'
-import { engineShortName } from '@/lib/voice-live-copy'
+} from '@/lib/voice-live-meta'
 import { activeGatewayProfileKey } from '@/store/gateway'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'

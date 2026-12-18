@@ -9,8 +9,11 @@ import { openClientDirectSpeechSession } from '@/lib/voice-direct-speech'
 import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
-  $voicePlayback,
+  isVoicePlaybackActive,
+  markVoicePlaybackInterrupted,
+  registerVoicePlaybackStopper,
   setVoicePlaybackState,
+  takeVoicePlaybackInterrupted,
   type VoicePlaybackSource,
   type VoicePlaybackState
 } from '@/store/voice-playback'
@@ -903,27 +906,6 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
   }
 }
 
-export function isVoicePlaybackActive() {
-  return $voicePlayback.get().status !== 'idle'
-}
+export { isVoicePlaybackActive, markVoicePlaybackInterrupted, takeVoicePlaybackInterrupted }
 
-// ---------------------------------------------------------------------------
-// Interruption latch — the next prompt.submit carries `interrupted: true` so
-// the model knows its spoken reply was cut off (it can react: "rude!").
-// Marked by the barge-in paths (VAD, typing over playback); TTL'd so a stale
-// barge never annotates an unrelated message minutes later.
-// ---------------------------------------------------------------------------
-
-const INTERRUPT_TTL_MS = 120_000
-let interruptedAt: null | number = null
-
-export function markVoicePlaybackInterrupted() {
-  interruptedAt = Date.now()
-}
-
-export function takeVoicePlaybackInterrupted(): boolean {
-  const at = interruptedAt
-  interruptedAt = null
-
-  return at !== null && Date.now() - at < INTERRUPT_TTL_MS
-}
+registerVoicePlaybackStopper(stopVoicePlayback)

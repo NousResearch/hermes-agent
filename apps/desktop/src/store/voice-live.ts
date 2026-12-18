@@ -2,6 +2,8 @@ import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import type { OwnerScope, ProfileScope } from '@/api/client'
+import { LIVE_ENGINES } from '@/lib/voice-live-engines'
+import { clearLiveGrants } from '@/lib/voice-live-grant'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
@@ -13,9 +15,7 @@ import {
   type LiveHistoryMessage,
   type VoiceChatMode,
   type VoiceLiveStatus
-} from '@/lib/voice-live'
-import { LIVE_ENGINES } from '@/lib/voice-live-engines'
-import { clearLiveGrants } from '@/lib/voice-live-grant'
+} from '@/lib/voice-live-meta'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 import { $desktopOnboarding, startManualProviderOAuth } from '@/store/onboarding'

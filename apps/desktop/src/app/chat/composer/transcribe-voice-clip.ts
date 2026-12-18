@@ -1,7 +1,6 @@
 import { blobToDataUrl } from '@/app/session/hooks/use-prompt-actions/utils'
 import { type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { assertOwnerSttEnabled } from '@/lib/stt-gate'
-import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 
 /** One dictation clip to text for a surface with no transcription of its own
  *  (a session tile, a plugin's text field): client-direct first (the profile's
@@ -12,6 +11,7 @@ import { transcribeAudioClientDirect } from '@/lib/voice-client-direct'
 export async function transcribeVoiceClip(audio: Blob, owner?: ResolvedOwner): Promise<string> {
   await assertOwnerSttEnabled(owner)
 
+  const { transcribeAudioClientDirect } = await import('@/lib/voice-client-direct')
   const direct = await transcribeAudioClientDirect(audio, owner)
 
   if (direct !== null) {

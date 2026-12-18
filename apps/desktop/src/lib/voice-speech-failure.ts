@@ -1,7 +1,7 @@
 import type { ResolvedOwner } from '@/api/client'
 import { $voiceSpeechFailure, type VoiceSpeechFailure } from '@/store/voice-speech-failure'
 
-import { TtsProviderError } from './voice-client-direct'
+import { TtsProviderError } from './voice-tts-error'
 
 // Provider names as they appear in a relayed error message → the name the notice shows.
 const PROVIDER_NAMES: ReadonlyArray<readonly [RegExp, string]> = [

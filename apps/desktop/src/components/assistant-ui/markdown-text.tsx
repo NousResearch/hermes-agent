@@ -16,7 +16,9 @@ import {
   type ReactNode,
   useContext,
   useDeferredValue,
-  useMemo
+  useEffect,
+  useMemo,
+  useState
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
@@ -38,7 +40,7 @@ import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
-import { createMemoizedMathPlugin } from '@/lib/katex-memo'
+import type { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
@@ -70,24 +72,31 @@ import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
 import { paragraphPlainText, TranscriptDirectiveLeaf, useResolvedParagraph } from './transcript-directive'
 
-// Math rendering plugin (KaTeX). Configured once at module scope — the
-// plugin is stateless beyond its internal cache so re-creating per-render
-// would needlessly thrash. We use a memoizing wrapper around rehype-katex
-// (see lib/katex-memo.ts) so that during streaming we re-katex only the
-// equations whose source actually changed since the last token. With the
-// stock @streamdown/math plugin every equation re-renders on every token,
-// which throttles UI updates badly for math-heavy responses; the memoized
-// plugin keeps the steady-state work proportional to "new equations
-// arriving" rather than "equations × tokens-per-second".
-//
-// `singleDollarTextMath: true` enables `$x^2$` for inline math (de-facto
-// LLM convention). The default false-setting only accepts `$$...$$`.
-const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
+// Math rendering plugin (KaTeX) — lazy-loaded on the first message whose text
+// actually contains a math delimiter (`$`, `\(`, `\[`, or ```math) so chats
+// without equations never download/parse the ~253 KB KaTeX bundle on cold boot.
+// Once loaded, the memoized plugin stays cached at module scope (see katex-memo.ts).
+type MathPlugin = ReturnType<typeof createMemoizedMathPlugin>
 
-// No Streamdown code plugin: the `SyntaxHighlighter` override below replaces
-// Streamdown's code renderer, so fenced code is highlighted by our own lazy
-// highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
-const PLUGINS = { math: mathPlugin }
+const EMPTY_PLUGINS: Record<string, never> = {}
+let cachedMathPlugins: { math: MathPlugin } | null = null
+let mathPluginLoader: Promise<{ math: MathPlugin }> | null = null
+
+function loadMathPlugins(): Promise<{ math: MathPlugin }> {
+  if (!mathPluginLoader) {
+    mathPluginLoader = import('@/lib/katex-memo').then(({ createMemoizedMathPlugin }) => {
+      cachedMathPlugins = { math: createMemoizedMathPlugin({ singleDollarTextMath: true }) }
+
+      return cachedMathPlugins
+    })
+  }
+
+  return mathPluginLoader
+}
+
+function textMayContainMath(text: string): boolean {
+  return text.includes('$') || text.includes('\\(') || text.includes('\\[') || text.includes('```math')
+}
 
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
@@ -713,6 +722,28 @@ function MarkdownTextSurface({
   )
 
   const isStreaming = status.type === 'running'
+  const wantsMath = textMayContainMath(text)
+  const [mathPlugins, setMathPlugins] = useState<{ math: MathPlugin } | null>(() => cachedMathPlugins)
+
+  useEffect(() => {
+    if (!wantsMath || mathPlugins !== null) {
+      return
+    }
+
+    let cancelled = false
+
+    void loadMathPlugins().then(loaded => {
+      if (!cancelled) {
+        setMathPlugins(loaded)
+      }
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [mathPlugins, wantsMath])
+
+  const plugins = wantsMath && mathPlugins ? mathPlugins : EMPTY_PLUGINS
 
   const components = useMemo(
     () =>
@@ -861,7 +892,7 @@ function MarkdownTextSurface({
             parseMarkdownIntoBlocksFn={
               isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
             }
-            plugins={PLUGINS}
+            plugins={plugins}
             preprocess={preprocessWithTailRepair}
             remarkPlugins={REMARK_PLUGINS}
           />

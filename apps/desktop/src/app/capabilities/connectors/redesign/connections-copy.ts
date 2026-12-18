@@ -1,9 +1,7 @@
 import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { redesignCopyLazy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
-import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
-import { de, es, fr } from './connections-copy-latin'
 import type { ToolFacet } from './filter-logic'
 import type { ConnectionCategoryId, ConnectionSubgroupId } from './taxonomy'
 
@@ -481,16 +479,31 @@ export const en: ConnectionsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, ConnectionsCopy> = {
-  ar,
-  de,
-  en,
-  es,
-  fr,
-  ja,
-  ru,
-  zh,
-  'zh-hant': zhHant
+type NonEnglishBundledLocale = Exclude<BundledLocale, 'en'>
+
+async function loadConnectionsLocale(locale: NonEnglishBundledLocale): Promise<ConnectionsCopy> {
+  switch (locale) {
+    case 'de':
+    case 'es':
+    case 'fr': {
+      const mod = await import('./connections-copy-latin')
+
+      return mod[locale]
+    }
+    case 'ar':
+    case 'ja':
+    case 'ru':
+    case 'zh': {
+      const mod = await import('./connections-copy-intl')
+
+      return mod[locale]
+    }
+    case 'zh-hant': {
+      const mod = await import('./connections-copy-intl')
+
+      return mod.zhHant
+    }
+  }
 }
 
 /** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes
@@ -501,7 +514,7 @@ function catalogLocaleOf(locale: string): string {
   return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : normalized
 }
 
-export const connectionsCopyResolver = redesignCopy('connections', COPY)
+export const connectionsCopyResolver = redesignCopyLazy('connections', en, loadConnectionsLocale)
 
 export function connectionsCopy(locale: string): ConnectionsCopy {
   return connectionsCopyResolver(catalogLocaleOf(locale))

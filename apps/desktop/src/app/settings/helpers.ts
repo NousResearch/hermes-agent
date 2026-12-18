@@ -1,6 +1,6 @@
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
-import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
+import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live-meta'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 

@@ -22,7 +22,6 @@ import { isStaleBotChatTile, notifyBotOpenFailure, openBotCanonicalChat, prepare
 import type { BotChatOpenIntent } from './canonical-chat'
 import { $botMeta, $lastRoster, botActivitySession, botRosterKey, botSelectionKey } from './data'
 import { $groupChats, $groupChatWorkspace } from './group-chat'
-import { openGroupChat } from './group-chat-view'
 import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab, groupOpenOrigin } from './group-panes'
 import { displayName } from './labels'
@@ -365,8 +364,14 @@ export async function openRosterBot(
     $groupChatWorkspace.set(null)
   }
 
-  const restorePreviousGroup = () => {
+  const restorePreviousGroup = async () => {
     if (!previousGroupRef || $groupChatWorkspace.get()) {
+      return
+    }
+
+    const { openGroupChat } = await import('./group-chat-view')
+
+    if (generation !== getBotOpenGeneration() || $groupChatWorkspace.get()) {
       return
     }
 
@@ -430,7 +435,7 @@ export async function openRosterBot(
   } catch (error) {
     if (generation === getBotOpenGeneration()) {
       $openBotChat.set(null)
-      restorePreviousGroup()
+      await restorePreviousGroup()
       notifyBotOpenFailure(error, bot, 'reach', label ? { botName: label, explain: true } : undefined)
     }
 
@@ -493,7 +498,7 @@ export async function openRosterBot(
   } catch (error) {
     if (generation === getBotOpenGeneration()) {
       $openBotChat.set(null)
-      restorePreviousGroup()
+      await restorePreviousGroup()
       notifyBotOpenFailure(error, bot, 'open', { botName: label || displayName(bot, meta), explain: Boolean(label) })
     }
 

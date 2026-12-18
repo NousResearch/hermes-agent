@@ -15,7 +15,7 @@ import { LocalSetupMenuRow } from './local-setup-menu-row'
 import { ModelCatalogMenu } from './model-catalog-menu'
 import { type ModelMenuHostProps, useModelMenuController } from './use-model-menu-controller'
 
-export { ModelMenuCloseContext } from './model-catalog-menu'
+export { ModelMenuCloseContext } from './model-menu-close-context'
 export type { ModelSelection } from './use-model-menu-controller'
 
 interface ModelMenuPanelProps extends ModelMenuHostProps {

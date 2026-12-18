@@ -179,6 +179,9 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
             continue
         if row_mark:
             (payload.append(line[len(row_mark):]) if line.startswith(row_mark) else diagnostics.append(line))
+        # A NUL-framed rg match row (``--null``) is payload whatever its file name holds.
+        elif _NULL_MATCH_LINE_RE.match(line):
+            payload.append(line)
         # Prefix check first: a match path can contain "-<digit>" (".../pytest-686/...").
         elif line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
             diagnostics.append(line)
@@ -444,6 +447,8 @@ def _maybe_warn_line_oriented_newline_pattern(result: SearchResult, pattern: str
 # Match lines are "file:lineno:content". Windows paths carry a drive letter
 # ("C:\path"), so a naive split(":") breaks — the regex handles both.
 _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
+# rg ``--null`` rows end the path at NUL, so a name holding ":<digits>:" (an ISO time) stays whole.
+_NULL_MATCH_LINE_RE = re.compile(r'^([^\0]+)\0(\d+):(.*)$')
 
 # Output-mode → engine flag (identical for rg and grep).
 _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
@@ -542,6 +547,11 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     matches = []
     for line in lines:
         if line == "--":
+            continue
+        m = _NULL_MATCH_LINE_RE.match(line)
+        if m:
+            matches.append(SearchMatch(path=m.group(1), line_number=int(m.group(2)),
+                                       content=m.group(3)[:_PREVIEW_CHARS]))
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
@@ -1476,6 +1486,8 @@ class Searcher:
             cmd_parts.append("--multiline")
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
+        elif output_mode == "content":
+            cmd_parts.append("--null")  # path ends at NUL: file names may hold ":<digits>:"
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self.shell.quote(file_glob)])

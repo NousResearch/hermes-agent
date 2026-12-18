@@ -923,7 +923,7 @@ See also the broader status summary command [`/platforms`](../../reference/slash
 
 ### A platform still installing its dependencies at startup
 
-When an enabled platform's dependencies are missing at gateway start, its install runs in the background and the other platforms connect without waiting for it. Until the install finishes, `/platforms list` and `hermes status` show that platform as `retrying` (0 attempts). When the install succeeds, the platform connects by itself; when it fails, the platform is flagged as needing attention and is not retried (the gateway log names the missing requirement): fix it, then restart the gateway. Installs run one at a time. A platform you `/platforms pause` while it installs stays paused after the install; `/platforms resume <name>` starts it.
+When an enabled platform's dependencies are missing at gateway start, its install runs in the background and the other platforms connect without waiting for it. Until the install finishes, `/platforms list` and `hermes status` show that platform as `retrying` (0 attempts). When the install succeeds, the platform connects by itself; when it fails, the platform is flagged as needing attention and is not retried (the gateway log names the missing requirement): fix it, then restart the gateway. Installs run one at a time. A multiplexing gateway does the same for each profile it serves (that profile's entry reads `<profile>:<platform>`). A platform you `/platforms pause` while it installs stays paused after the install; `/platforms resume <name>` starts it.
 
 ### Disabling a platform whose credentials are still in `.env`
 

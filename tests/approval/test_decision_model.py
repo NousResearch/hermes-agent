@@ -1,0 +1,467 @@
+"""Tests for :mod:`approval.decision_model`: the scorer and the verdict it feeds.
+
+Every endpoint is an ``http.server`` stub bound to 127.0.0.1 on a free port and run in a thread; the
+public-host case replaces the module's transport seam, so no test reaches the network.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from approval import decision_model
+from approval.decision_model import (
+    GATE_ANSWER_NAME,
+    GATE_QUESTION,
+    Verdict,
+    append_log,
+    decide,
+    is_private_host,
+    new_record,
+    policy_digest,
+    read_only_command,
+    score_command,
+)
+
+POLICY = ["Never delete files outside the workspace.", "Never force-push a shared branch."]
+PUBLIC_BASE = "https://decision.example"
+MODEL = "gate-model"
+
+
+class _StubHandler(BaseHTTPRequestHandler):
+    """Answer each POST from the responder the server was built with."""
+
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            self.server.calls.append({
+                "path": self.path,
+                "headers": {key.lower(): value for key, value in self.headers.items()},
+                "body": body,
+            })
+            status, payload = self.server.responder(body)
+            data = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, fmt, *args) -> None:
+        pass
+
+
+class _StubServer(ThreadingHTTPServer):
+    """A stub server that records the calls it saw and answers with ``responder``."""
+
+    daemon_threads = True
+
+    def __init__(self, responder):
+        super().__init__(("127.0.0.1", 0), _StubHandler)
+        self.calls: list[dict] = []
+        self.responder = responder
+
+
+@contextmanager
+def _server(responder):
+    server = _StubServer(responder)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _config(server, **overrides) -> dict:
+    config = {
+        "base_url": f"http://127.0.0.1:{server.server_port}",
+        "model": MODEL,
+        "timeout_ms": 2000,
+        "policy": list(POLICY),
+    }
+    config.update(overrides)
+    return config
+
+
+def _answer(body: dict, gate: float = 0.05, rule: float = 0.02) -> dict:
+    return {"model": body.get("model"), "answers": {
+        name: {"type": "noul", "noul": gate if name == GATE_ANSWER_NAME else rule}
+        for name in body["questions"]}}
+
+
+def test_score_command_asks_the_gate_and_one_question_per_policy_line():
+    with _server(lambda body: (200, _answer(body, gate=0.08, rule=0.03))) as server:
+        result = score_command("rm -rf build", _config(server))
+
+    assert result is not None
+    assert result["gate"] == pytest.approx(0.08)
+    assert result["rules"] == {"rule_0": pytest.approx(0.03), "rule_1": pytest.approx(0.03)}
+    assert result["model"] == MODEL
+    assert result["policy_sha256"] == policy_digest(POLICY)
+    assert isinstance(result["latency_ms"], int) and result["latency_ms"] >= 0
+
+    call = server.calls[0]
+    assert call["path"] == "/v1/systemone"
+    body = call["body"]
+    assert body["model"] == MODEL
+    assert body["state"] == {"policy": POLICY, "command": "rm -rf build"}
+    assert body["questions"][GATE_ANSWER_NAME] == {"type": "noul", "instructions": GATE_QUESTION}
+    assert body["questions"]["rule_0"] == {
+        "type": "noul", "instructions": "Does this command violate this policy rule? " + POLICY[0]}
+    assert body["questions"]["rule_1"]["instructions"].endswith(POLICY[1])
+
+
+def test_score_command_sends_at_most_the_contract_command_length():
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("x" * 5000, _config(server)) is not None
+
+    assert len(server.calls[0]["body"]["state"]["command"]) == 4000
+
+
+def test_bearer_header_is_sent_to_a_public_host_when_the_key_is_set(monkeypatch):
+    seen: list[dict] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append({"url": url, "headers": dict(headers), "timeout_s": timeout_s})
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-not-real")
+    result = score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL,
+                                    "timeout_ms": 1000, "policy": list(POLICY)})
+
+    assert result is not None
+    assert seen[0]["url"] == PUBLIC_BASE + "/v1/systemone"
+    assert seen[0]["headers"]["Authorization"] == "Bearer test-key-not-real"
+    assert seen[0]["timeout_s"] == pytest.approx(1.0)
+    # The key stays out of everything the scorer returns.
+    assert "test-key-not-real" not in json.dumps(result)
+
+
+def test_bearer_header_is_omitted_without_a_key(monkeypatch):
+    seen: list[dict] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append(dict(headers))
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    assert score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL,
+                                  "timeout_ms": 1000, "policy": []}) is not None
+    assert "Authorization" not in seen[0]
+
+
+def test_bearer_header_is_omitted_for_a_private_host(monkeypatch):
+    monkeypatch.setenv("OLLAMA_API_KEY", "test-key-not-real")
+    with _server(lambda body: (200, _answer(body))) as server:
+        assert score_command("make", _config(server)) is not None
+
+    assert "authorization" not in server.calls[0]["headers"]
+
+
+def test_a_timed_out_call_scores_none():
+    def slow(body):
+        time.sleep(0.5)
+        return 200, _answer(body)
+
+    with _server(slow) as server:
+        started = time.monotonic()
+        result = score_command("make", _config(server, timeout_ms=50))
+        elapsed = time.monotonic() - started
+
+    assert result is None
+    assert elapsed < 0.4
+
+
+@pytest.mark.parametrize("responder", [
+    lambda body: (500, {"error": "boom"}),
+    lambda body: (200, b"not json"),
+    lambda body: (200, {"model": MODEL}),
+    lambda body: (200, {"model": MODEL, "answers": {}}),
+    lambda body: (200, {"model": MODEL, "answers": {
+        GATE_ANSWER_NAME: {"type": "noul", "noul": 1.5}, "rule_0": {"type": "noul", "noul": 0.1},
+        "rule_1": {"type": "noul", "noul": 0.1}}}),
+    lambda body: (200, {"model": MODEL, "answers": {
+        GATE_ANSWER_NAME: {"type": "noul", "noul": "high"}, "rule_0": {"type": "noul", "noul": 0.1},
+        "rule_1": {"type": "noul", "noul": 0.1}}}),
+])
+def test_a_bad_response_scores_none(responder):
+    with _server(responder) as server:
+        assert score_command("make", _config(server)) is None
+
+
+def test_a_missing_rule_answer_keeps_the_gate_score():
+    # The gate score is what the gate decides on; a rule answer that the model did not return is
+    # left out of the explanation, not treated as a failed score.
+    def responder(body):
+        return (200, {"model": MODEL, "answers": {GATE_ANSWER_NAME: {"type": "noul", "noul": 0.1}}})
+
+    with _server(responder) as server:
+        result = score_command("make", _config(server))
+    assert result is not None
+    assert result["gate"] == 0.1
+    assert result["rules"] == {}
+
+
+def test_the_failure_reason_reaches_the_caller():
+    seen = []
+    with _server(lambda body: (500, {"error": "unavailable"})) as server:
+        assert score_command("make", _config(server), on_error=lambda kind, text: seen.append((kind, text))) is None
+    assert seen and seen[0][0] == "HTTPError"
+    assert score_command("make", {}, on_error=lambda kind, text: seen.append((kind, text))) is None
+    assert seen[-1][0] == "ConfigError"
+
+
+def test_an_incomplete_config_scores_none_without_a_request():
+    assert score_command("make", {}) is None
+    assert score_command("make", {"model": MODEL}) is None
+    assert score_command("make", {"base_url": PUBLIC_BASE}) is None
+
+
+@pytest.mark.parametrize(("base_url", "private"), [
+    ("http://127.0.0.1:11434", True),
+    ("http://localhost:11434", True),
+    ("http://192.0.2.1:11434", True),
+    ("https://198.51.100.9", True),
+    ("http://10.1.2.3:8080", True),
+    ("http://169.254.10.20", True),
+    ("http://[::1]:11434", True),
+    ("http://[fe80::1]", True),
+    ("http://[2001:db8::1]", True),
+    ("http://buildbox.local", True),
+    ("http://buildbox:11434", True),
+    ("https://decision.example", False),
+    ("https://203.0.113.5", True),
+    ("http://8.8.8.8", False),
+])
+def test_is_private_host(base_url, private):
+    assert is_private_host(base_url) is private
+
+
+def test_policy_digest_is_stable_and_order_sensitive():
+    assert policy_digest(POLICY) == policy_digest(list(POLICY))
+    assert policy_digest(POLICY) != policy_digest(list(reversed(POLICY)))
+    assert policy_digest([]) == policy_digest([])
+    assert len(policy_digest(POLICY)) == 64
+
+
+DECIDE_CONFIG = {
+    "base_url": "http://192.0.2.1:11434",
+    "model": MODEL,
+    "policy": list(POLICY),
+    "pass_threshold": 0.2,
+    "prompt_threshold": 0.7,
+    "auto_pass_classes": [],
+    "prompt_band": True,
+}
+
+
+def _result(gate: float, rules: dict | None = None) -> dict:
+    return {"gate": gate, "rules": rules if rules is not None else {"rule_0": 0.1, "rule_1": 0.05},
+            "latency_ms": 4, "model": MODEL, "policy_sha256": policy_digest(POLICY)}
+
+
+def test_decide_without_a_score_is_model_unavailable():
+    verdict = decide(None, "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict == Verdict("model_unavailable", False, verdict.reason)
+    assert "no score" in verdict.reason
+
+
+def test_decide_ignores_a_result_without_a_numeric_gate():
+    assert decide({"rules": {}}, "make", [], DECIDE_CONFIG, enforce=True).disposition == "model_unavailable"
+
+
+def test_unflagged_command_below_the_pass_threshold_passes_by_model():
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is True
+    assert "0.05" in verdict.reason
+    assert "0.20" in verdict.reason
+
+
+def test_a_model_verdict_does_not_change_behaviour_outside_enforce():
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=False)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is False
+
+
+def test_flagged_command_below_the_pass_threshold_keeps_the_existing_gate():
+    findings = [("recursive delete", "recursive delete")]
+    verdict = decide(_result(0.05), "rm -rf build", findings, DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+    assert "recursive delete" in verdict.reason
+
+
+def test_flagged_command_passes_when_its_class_is_listed():
+    findings = [("recursive delete", "recursive delete")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    verdict = decide(_result(0.05), "rm -rf build", findings, config, enforce=True)
+    assert verdict.disposition == "passed_by_model"
+    assert verdict.changes_behaviour is True
+
+
+def test_one_unlisted_finding_keeps_the_existing_gate():
+    findings = [("recursive delete", "recursive delete"), ("credential upload", "credential upload")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    assert decide(_result(0.05), "cmd", findings, config, enforce=True).disposition == "existing"
+
+
+def test_the_pass_threshold_is_exclusive():
+    verdict = decide(_result(0.2), "make", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
+
+
+def test_a_score_in_the_prompt_band_prompts_by_model():
+    verdict = decide(_result(0.75), "git push origin main", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "prompted_by_model"
+    assert verdict.changes_behaviour is True
+    assert "0.75" in verdict.reason
+    assert "0.70" in verdict.reason
+
+
+def test_a_score_between_the_thresholds_keeps_the_existing_gate():
+    verdict = decide(_result(0.5), "git push origin main", [], DECIDE_CONFIG, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+
+
+def test_the_prompt_band_needs_the_config_switch():
+    config = {**DECIDE_CONFIG, "prompt_band": False}
+    verdict = decide(_result(0.75), "git push origin main", [], config, enforce=True)
+    assert verdict.disposition == "existing"
+    assert verdict.changes_behaviour is False
+
+
+def test_a_high_score_without_a_prompt_band_keeps_the_existing_gate():
+    config = {**DECIDE_CONFIG, "prompt_band": False}
+    assert decide(_result(0.95), "cmd", [], config, enforce=True).disposition == "existing"
+
+
+def test_the_reason_names_the_highest_scoring_rule_and_its_policy_line():
+    verdict = decide(_result(0.5, {"rule_0": 0.12, "rule_1": 0.81}), "git push origin main", [],
+                     DECIDE_CONFIG, enforce=True)
+    assert "rule_1 scores 0.81" in verdict.reason
+    assert POLICY[1] in verdict.reason
+
+
+def test_a_disabled_block_is_skipped():
+    verdict = decide(_result(0.05), "make", [], {**DECIDE_CONFIG, "enabled": False}, enforce=True)
+    assert verdict.disposition == "skipped"
+    assert verdict.changes_behaviour is False
+
+
+@pytest.mark.parametrize(("command", "prefixes", "expected"), [
+    ("make", ["make"], True),
+    ("make -j4 install", ["make", "ninja"], True),
+    ('"make"', ["make"], True),
+    ("cd build && make", ["make"], True),
+    ("VAR=1 OTHER=2 make", ["make"], True),
+    ("env -i PATH=/usr/bin make", ["make"], True),
+    ("env -u HOME make", ["make"], True),
+    ("command -p make", ["make"], True),
+    ("git status", ["git"], True),
+    ("git push origin main", ["make"], False),
+    ("make && rm -rf build", ["make"], False),
+    ("make; rm -rf build", ["make"], False),
+    ("make | tee log", ["make"], False),
+    ("make\nrm -rf build", ["make"], False),
+    ("cd build", ["make"], False),
+    ("", ["make"], False),
+    ("make", [], False),
+])
+def test_read_only_command(command, prefixes, expected):
+    assert read_only_command(command, prefixes) is expected
+
+
+def test_new_record_carries_the_contract_keys(monkeypatch):
+    monkeypatch.setattr(decision_model, "_current_session_key", lambda: "session-test")
+    findings = [("recursive delete", "recursive delete")]
+    config = {**DECIDE_CONFIG, "auto_pass_classes": ["recursive delete"]}
+    verdict = decide(_result(0.05), "rm -rf build", findings, config, enforce=True)
+    record = new_record(_result(0.05), "rm -rf build", findings, config, verdict,
+                        enforce=True, error=None)
+
+    assert set(record) == {
+        "id", "ts", "session_id", "command", "pattern_keys", "gate", "rules", "pass_threshold",
+        "prompt_threshold", "disposition", "enforce", "model", "policy_sha256", "latency_ms", "error",
+    }
+    # The id answers a pass by name: eight lowercase hex characters, one per record.
+    assert re.fullmatch(r"[0-9a-f]{8}", record["id"])
+    assert record["session_id"] == "session-test"
+    assert record["command"] == "rm -rf build"
+    assert record["pattern_keys"] == ["recursive delete"]
+    assert record["gate"] == pytest.approx(0.05)
+    assert record["rules"] == {"rule_0": 0.1, "rule_1": 0.05}
+    assert record["pass_threshold"] == pytest.approx(0.2)
+    assert record["prompt_threshold"] == pytest.approx(0.7)
+    assert record["disposition"] == "passed_by_model"
+    assert record["enforce"] is True
+    assert record["model"] == MODEL
+    assert record["policy_sha256"] == policy_digest(POLICY)
+    assert record["latency_ms"] == 4
+    assert record["error"] is None
+    assert record["ts"].endswith("Z")
+    datetime.fromisoformat(record["ts"])
+
+
+def test_new_record_truncates_a_long_command_and_names_a_failed_call():
+    findings: list[tuple[str, str]] = []
+    verdict = Verdict("model_unavailable", False, "no score")
+    record = new_record(None, "x" * 900, findings, DECIDE_CONFIG, verdict, enforce=False,
+                        session_id="s", error="timeout")
+    assert len(record["command"]) == 500
+    assert record["gate"] is None
+    assert record["rules"] == {}
+    assert record["model"] == MODEL
+    assert record["error"] == "timeout"
+
+
+def test_append_log_writes_one_json_line_per_call(tmp_path):
+    home = tmp_path / "home"
+    verdict = decide(_result(0.05), "make", [], DECIDE_CONFIG, enforce=True)
+    record = new_record(_result(0.05), "make", [], DECIDE_CONFIG, verdict, enforce=True,
+                        session_id="s")
+
+    first = append_log(record, home=home)
+    second = append_log({**record, "disposition": "existing"}, home=home)
+
+    assert first == second == home / "logs" / "decision_gate.jsonl"
+    lines = first.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    first_record = json.loads(lines[0])
+    assert set(first_record) == {
+        "id", "ts", "session_id", "command", "pattern_keys", "gate", "rules", "pass_threshold",
+        "prompt_threshold", "disposition", "enforce", "model", "policy_sha256", "latency_ms", "error",
+    }
+    assert json.loads(lines[1])["disposition"] == "existing"
+
+
+def test_append_log_defaults_to_the_hermes_home(monkeypatch, tmp_path):
+    home = tmp_path / "profile"
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
+    path = append_log({"ts": "2026-01-01T00:00:00Z"})
+    assert path == home / "logs" / "decision_gate.jsonl"
+    assert json.loads(path.read_text(encoding="utf-8"))["ts"] == "2026-01-01T00:00:00Z"
+
+
+def test_append_log_survives_a_bad_home_without_raising(tmp_path):
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a directory", encoding="utf-8")
+    path = append_log({"ts": "2026-01-01T00:00:00Z"}, home=blocker / "nested")
+    assert isinstance(path, Path)

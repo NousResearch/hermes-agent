@@ -203,11 +203,17 @@ Function TakeLock()
   Next
 End Function
 
-Function GrantRelaunch()
+Function GrantRelaunch(expected)
   ' The rolling cap every chainer of this launcher shares: prune to the last hour, record now.
+  ' Rechecked under the lock (taking it can wait): a stop, an update or an uninstall meanwhile
+  ' cancels the relaunch before it is recorded.
   Dim nowS, kept, count, line, f, tmp
   GrantRelaunch = False
   If Not TakeLock() Then Exit Function
+  If Generation() <> expected Or UpdateRunning() Or Not fso.FileExists(target) Then
+    fso.DeleteFolder lockDir, True
+    Exit Function
+  End If
   On Error Resume Next
   nowS = UnixNow()
   kept = ""
@@ -290,7 +296,7 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         # A stop since this launch, an update (it relaunches after the swap), a removed install.
         "  If Generation() <> gen Or UpdateRunning() Or Not fso.FileExists(target) Then Exit Do",
         # Only a relaunch that will happen spends the budget (a cancelled one must not).
-        "  If Not GrantRelaunch() Then Exit Do",
+        "  If Not GrantRelaunch(gen) Then Exit Do",
         "Loop",
         "WScript.Quit code",
     ]

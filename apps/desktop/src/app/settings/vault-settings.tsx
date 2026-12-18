@@ -68,6 +68,7 @@ export interface VaultItem {
   label: string
   origin: null | string
   created_at: string
+  revision?: null | number
   identifier?: null | string
   identifier_type?: null | string
   backend?: VaultSourceName
@@ -448,7 +449,7 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   })
 
   const updateMutation = useMutation({
-    mutationFn: async (payload: { id: string; label: string; origin: string }) => {
+    mutationFn: async (payload: { id: string; expected_revision?: number; label: string; origin: string }) => {
       const secret = pendingSecret.current
       pendingSecret.current = null
 
@@ -467,8 +468,16 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     },
     // An older backend has no vault.update: say so and keep the draft. Nothing was written, and
     // a delete + re-add fallback could lose the item, so the user decides.
-    onError: (err, _payload, sent) =>
+    onError: (err, _payload, sent) => {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 5195) {
+        void invalidate()
+        saveFailed(err, v.editOutdated, sent)
+
+        return
+      }
+
       saveFailed(err, isMissingRpcMethod(err) ? v.editUnsupported : String(err instanceof Error ? err.message : err), sent)
+    }
   })
 
   const submitAdd = useCallback(() => {
@@ -483,7 +492,13 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
 
     if (editing) {
       pendingSecret.current = buildEditSecret(form)
-      updateMutation.mutate({ id: editing.id, label: form.label.trim(), origin })
+      updateMutation.mutate({
+        id: editing.id,
+        // Gateways that predate revisions reject unknown update parameters.
+        ...(editing.revision == null ? {} : { expected_revision: editing.revision }),
+        label: form.label.trim(),
+        origin
+      })
 
       return
     }

@@ -18,7 +18,11 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
-      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
+      updateUpToDate: 'محدّث',
+      updateAvailableShort: 'يتوفر تحديث',
+      updateAllNothing: 'كل النسخ محدّثة.',
+      updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
     },
     memoryLayers: arMemoryLayers,
     personalities: arPersonalities,
@@ -191,6 +195,7 @@ export const arSettings = {
       saving: 'جارٍ الحفظ…',
       updated: 'تم تحديث العنصر المحفوظ',
       keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editOutdated: 'تغيّر هذا العنصر. أغلقه ثم افتحه مجددًا لتعديل أحدث إصدار.',
       editUnsupported:
         'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
@@ -325,7 +330,9 @@ export const arSettings = {
         'يكتم تنبيهات الاكتمال وكلمة التنبيه والتفكير التلقائية والاستجابة اللمسية وأصوات إشعارات النظام. تظل معاينات الصوت والردود المنطوقة مسموعة.',
       completionSoundTitle: 'صوت الاكتمال',
       completionSoundDesc: 'يُشغّل عند انتهاء دور الوكيل. اختر إعدادا مسبقا وعاينه هنا.',
-      completionSoundPreview: 'معاينة'
+      completionSoundPreview: 'معاينة',
+      completionSoundVolumeTitle: 'مستوى صوت الاكتمال',
+      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.'
     },
     sections: {
       model: 'النموذج',
@@ -403,6 +410,10 @@ export const arSettings = {
       },
       backdropTitle: 'خلفية النافذة',
       backdropDesc: 'اختيار مقدار مزج خلفية سطح المكتب مع سطح Hermes.',
+      edgeHoverRevealTitle: 'إظهار الأشرطة الجانبية المخفية عند التحويم على الحافة',
+      edgeHoverRevealDesc: 'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
+      composerAutopredictTitle: 'التنبؤ التلقائي في حقل الكتابة',
+      composerAutopredictDesc: 'إظهار إكمالات نصية شبحية من الطلبات السابقة واقتراحات الرسالة التالية أثناء الكتابة.',
       userBubbleTitle: 'فقاعة الرسالة',
       userBubbleDesc: 'مدى شفافية رسائلك. معتمة عند 0؛ يبقى الإطار فقط عند 100.',
       textDirectionTitle: 'اتجاه النص',
@@ -490,7 +501,7 @@ export const arSettings = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': 'وضع المحادثة الصوتية',
+      'voice.voiceChatMode': 'نوع المكالمة',
       'voice.gptLive.voice': 'صوت GPT-Live',
       'voice.gptLive.instructions': 'شخصية GPT-Live',
       'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',
@@ -756,7 +767,29 @@ export const arSettings = {
       shortcutDesc: 'يحتاج إلى مفتاح تعديل واحد على الأقل، مثل CommandOrControl+Shift+Space.',
       active: 'الاختصار مفعّل.',
       takenBy: 'يستخدم تطبيق آخر هذا الاختصار — اختر اختصارا مختلفا.',
-      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.'
+      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.',
+      ask: 'اسأل Hermes…',
+      disconnected: 'غير متصل. افتح Hermes لإعادة الاتصال.',
+      sendTo: 'إرسال إلى',
+      targetSession: 'الجلسة المستهدفة',
+      currentChat: 'المحادثة الحالية',
+      newSession: 'جلسة جديدة',
+      captureExpired: 'انتهت صلاحية لقطة النافذة.',
+      unconfirmed: 'لم يتأكد الإرسال. تحقق من المحادثة قبل إعادة الإرسال. اضغط Esc للإغلاق.',
+      sendFailed: 'تعذّر إرسال الطلب.',
+      wrongChat: 'ربما وصل الطلب إلى محادثة أخرى. تحقق قبل إعادة الإرسال.',
+      attachWindow: 'نافذة…',
+      windowSearch: 'ابحث عن نافذة بالاسم',
+      windowNone: 'لا توجد نافذة مفتوحة مطابقة.',
+      windowRemove: 'إزالة النافذة',
+      windowCaptureFailed: 'تلك النافذة مغلقة أو تعذر التقاطها. لم يُرفق شيء.',
+      windowExpired: 'قائمة النوافذ قديمة. ابحث مرة أخرى.',
+      windowPermission: 'اسمح لـ Hermes بتسجيل الشاشة لالتقاط نافذة تطبيق آخر.',
+      windowOwnerUnavailable: 'تعذّر تحديد التطبيق المالك لهذه النوافذ. اختر نافذة في تطبيق آخر.',
+      windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
+      windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
+      windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',
@@ -902,7 +935,7 @@ export const arSettings = {
         title: 'التنفيذ على هذا الحاسوب',
         description:
           'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
-        modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
+        overviewDescription: 'تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات على هذا الحاسوب',
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
           'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
@@ -1146,6 +1179,9 @@ export const arSettings = {
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
     backup: {
+      restoreUnknown:
+        'تعذّر التأكد من اكتمال الاستعادة. يظل الوكيل محجوزًا. يقرأ «تحقّق مجددًا» الحالة دون إعادة بدء الاستعادة.',
+      sourceChanged: 'تغيّر عنوان المصدر أو تعذّر التحقق منه. ابدأ من جديد لتأكيد المصدر قبل النقل.',
       unavailableHere:
         'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'
     },

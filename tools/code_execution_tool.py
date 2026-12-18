@@ -31,7 +31,7 @@ from tools.registry import registry, tool_error
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
 from tools.results import head_tail_split, truncation_notice
 
@@ -614,7 +614,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     serve file-RPC from a polling thread, run, clean up."""
     sandbox_dir = f"{_env_temp_dir(env)}/hermes_exec_{uuid.uuid4().hex[:12]}"
     quoted_sandbox_dir = shlex.quote(sandbox_dir)
-    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], [], threading.Event(), None
+    tool_call_counter, tool_call_log, stop_event, rpc_thread = [0], RpcLog(), threading.Event(), None
     try:
         # Private dirs: the sandbox lives under a shared temp dir and carries the
         # RPC token (in req files) and tool results. Fail closed on setup
@@ -803,7 +803,7 @@ def execute_code(
     _mode = _get_execution_mode()
     _child_cwd, _missing_cwd = _child_cwd_ladder(_mode, "", task_id=task_id or "")
     return record_execution_backend("code", "local", execute_in_session_kernel(
-        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode),
+        code, task_id=task_id or "", mode=_mode, child_python=_resolve_child_python(_mode, _child_cwd),
         child_cwd=_child_cwd, missing_cwd=_missing_cwd,
         sandbox_tools=frozenset(_sandbox_tools_for(enabled_tools)),
         timeout=_cfg.get("timeout", DEFAULT_TIMEOUT),

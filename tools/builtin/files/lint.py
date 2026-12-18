@@ -4,7 +4,6 @@
 constants and in-process linters are pure functions importable from this module.
 """
 
-import ast
 import concurrent.futures
 import json
 import logging
@@ -126,11 +125,12 @@ def _lint_toml_inproc(content: str) -> tuple[bool, str]:
 
 
 def _lint_python_inproc(content: str) -> tuple[bool, str]:
-    """In-process Python syntax check via ast.parse (py_compile's scope, no subprocess). Parses the
-    bytes, as py_compile does, so a legacy ``coding:`` cookie is honoured for a file the edit paths
-    read with surrogateescape."""
+    """Compile without executing: parsing alone misses errors such as break outside a loop.
+
+    Check the original bytes so Python honors the file's encoding declaration.
+    """
     try:
-        ast.parse(content.encode("utf-8", "surrogateescape"))
+        compile(content.encode("utf-8", "surrogateescape"), "<edit>", "exec", dont_inherit=True)
         return True, ""
     except SyntaxError as e:
         loc = f" (line {e.lineno}, column {e.offset})" if e.lineno else ""

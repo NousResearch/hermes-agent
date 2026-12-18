@@ -5,6 +5,18 @@ const RESPONSE_ACK_MS = 2_500
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
 
+/**
+ * What a turn we ask the model for is: a `progress` line (a hand-off's restatement too), the
+ * `close` of a long answer (restates Hermes' text), or a `nudge` to answer the user now.
+ */
+export type TurnKind = 'close' | 'nudge' | 'progress'
+
+/** A turn waiting for the slot: `run` sends its instruction and asks for its response together. */
+interface DeferredTurn {
+  kind: TurnKind
+  run: () => void
+}
+
 /** How the turn scheduler reaches the socket. */
 export interface ResponseTurnsIO {
   /** Send the vendor events that make the voice say `text`. */
@@ -31,8 +43,8 @@ export class ResponseTurns {
   /** The response being asked for reads out text Hermes handed over, and the responses that did. */
   private requestingRelayed = false
   private readonly relayedResponses = new Set<string>()
-  /** Sent once the response in progress is done and the user is not talking. */
-  private readonly afterResponse: Array<() => void> = []
+  /** Turns started one at a time, in order, once the slot is free and the user is not talking. */
+  private readonly deferred: DeferredTurn[] = []
   private userSpeaking = false
   /**
    * The user's turn after they stop talking: `awaiting` the server's answer (up to
@@ -142,6 +154,13 @@ export class ResponseTurns {
       return
     }
 
+    // Hermes' answer is here: a progress line (or a hand-off's restatement) still waiting would be
+    // said after it, as if the task were still running, and restate the answer from its notes. A
+    // long answer's close and a nudge to answer the user are not stale: they still run.
+    if (relayed) {
+      this.dropDeferred('progress')
+    }
+
     if (!this.canStartTurn() || this.speechQueue.length > 0) {
       this.speechQueue.push({ relayed, text: trimmed })
 
@@ -151,25 +170,57 @@ export class ResponseTurns {
     this.sayLine(trimmed, relayed)
   }
 
-  /** Ask the model for a turn now, or once the slot is free and the user is not talking. `relayed`:
-   *  the turn restates text Hermes handed over (a long answer's close). */
-  requestResponse(relayed = false): void {
-    const create = () => {
-      this.reserveSlot(relayed)
+  /** Ask the model for a turn now, or once the slot is free and the user is not talking. `note`
+   *  sends the instruction the turn answers, always right before its own response: a waiting
+   *  turn's instruction never pairs with another turn's response, and one dropped or skipped
+   *  never reaches the model. Waiting turns run one at a time, in the order asked. */
+  requestResponse(kind: TurnKind = 'progress', note: () => void = () => {}): void {
+    const run = () => {
+      note()
+      this.reserveSlot(kind === 'close')
       this.io.create()
     }
 
-    if (!this.canStartTurn()) {
-      this.afterResponse.splice(0, this.afterResponse.length, create)
-    } else {
-      create()
+    if (this.canStartTurn()) {
+      run()
+
+      return
     }
+
+    // A waiting nudge or close already makes the model speak: a progress line must not add a turn.
+    if (kind === 'progress' && this.deferred.some(turn => turn.kind !== 'progress')) {
+      return
+    }
+
+    // A second "respond now" while one already waits answers the same utterance: one reply, not two.
+    if (kind === 'nudge' && this.deferred.some(turn => turn.kind === 'nudge')) {
+      return
+    }
+
+    // Only the newest progress line waits; a turn that answers the user or closes an answer makes it stale.
+    this.dropDeferred('progress')
+    this.deferred.push({ kind, run })
+  }
+
+  /** The request was replaced: its sentences, and the close of its long answer, still waiting for
+   *  the slot are never said. */
+  dropRelayed(): void {
+    const kept = this.speechQueue.filter(entry => !entry.relayed)
+    this.speechQueue.splice(0, this.speechQueue.length, ...kept)
+
+    this.dropDeferred('close')
   }
 
   dispose(): void {
     window.clearTimeout(this.ackTimer)
     window.clearTimeout(this.settleTimer)
     this.speechQueue.length = 0
+    this.deferred.length = 0
+  }
+
+  private dropDeferred(kind: TurnKind): void {
+    const kept = this.deferred.filter(turn => turn.kind !== kind)
+    this.deferred.splice(0, this.deferred.length, ...kept)
   }
 
   private reserveSlot(relayed = false): void {
@@ -198,7 +249,8 @@ export class ResponseTurns {
     return this.slot === 'free' && !this.userSpeaking && this.userTurn === 'idle'
   }
 
-  /** Start what waited: queued speech first, then deferred turns (progress lines, a hand-off's restatement). */
+  /** Start what waited: queued speech first, then the oldest deferred turn. Each holds the slot,
+   *  so the next one starts when its response is done. */
   private pump(): void {
     if (!this.canStartTurn()) {
       return
@@ -212,9 +264,7 @@ export class ResponseTurns {
       return
     }
 
-    for (const next of this.afterResponse.splice(0)) {
-      next()
-    }
+    this.deferred.shift()?.run()
   }
 
   private sayLine(text: string, relayed: boolean): void {

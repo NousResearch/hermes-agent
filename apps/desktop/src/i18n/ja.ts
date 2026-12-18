@@ -28,6 +28,7 @@ import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
+import { jaReportExport } from './ja_report_export'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
@@ -158,8 +159,6 @@ export const jaOverrides = {
   boot: jaBoot.boot,
 
   notifications: {
-    sharedProfileWarning:
-      '別の Hermes インストールがこのプロファイルを使用しています。両方が設定とデータを共有しているため、変更が競合する可能性があります。このまま続けるか、変更する前にもう一方を終了してください。',
     region: '通知',
     hide: '非表示',
     show: '表示',
@@ -213,7 +212,13 @@ export const jaOverrides = {
       openaiRejectedApiKey: 'OpenAI が API キーを拒否しました。',
       openaiTtsNeedsKey: 'OpenAI TTS には VOICE_TOOLS_OPENAI_KEY または OPENAI_API_KEY が必要です。',
       codeSkewRestartRequired:
-        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。'
+        'アップデート後、このバックエンドは古いコードのままです。再起動して新しいコードを読み込んでください。',
+      gatewayNoReply: 'Hermes の応答に時間がかかっています。混み合っている可能性があります。少し待ってから再度お試しください。',
+      gatewayDisconnected: 'Hermes との接続が切れました。自動的に再接続します。少し待ってから再度お試しください。',
+      gatewayConnectionChanged: '処理中に Hermes が再接続しました。再度お試しください。',
+      gatewayNotConnected: 'Hermes はまだ接続されていません。少し待ってから再度お試しください。',
+      gatewayUnreachable: 'Hermes に接続できません。起動していることを確認してから再度お試しください。',
+      gatewayRestarting: 'Hermes を再起動しています。少し待ってから再度お試しください。'
     },
     voice: {
       configureSpeechToText: '音声モードを使用するには音声認識を設定してください。',
@@ -221,6 +226,7 @@ export const jaOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} はお使いの ${vendor} アカウントで開始できなかったため、この通話では自動で${next}を使います。`,
       authFallbackQuota: (engine, account, vendor) => `${account} の音声枠を使い切ったため、この ${engine} 通話は ${vendor} API キーで行います（分単位で課金）。`,
       authFallbackRefused: (engine, account, vendor) => `${account} プランで ${engine} が拒否されたため、この通話は ${vendor} API キーで行います（分単位で課金）。`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `${vendor} API キーではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。` : `${account} プランではこの ${engine} 通話を受けられなかったため、Nous クレジットで通話します（秒単位で課金）。`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${engine} を ${vendor} API キーに切り替えてください。` : `${account} プランで ${engine} を開始できませんでした。音声枠を使い切ったか、プランに音声が含まれていません。続けるには ${vendor} API キーを追加してください。`,
       useApiKey: vendor => `${vendor} API キーを使う`,
       microphoneAccessDenied: 'マイクへのアクセスが拒否されました。',
@@ -253,6 +259,7 @@ export const jaOverrides = {
       speechFailed: p => `返答を読み上げられません: ${p} でエラーが発生しました。返答はチャットに残ります。設定 > 音声 を確認してください。`,
       speechKeyRejected: p => `返答を読み上げられません: ${p} がキーを拒否しました。設定 > 音声 で修正してください。`,
       speechProviderUnknown: '音声プロバイダー',
+      speechUnavailable: '返答を読み上げられません: このエージェントには音声が設定されていません。返答はチャットに残ります。',
       recordingFailed: '音声録音に失敗しました',
       sayStopToEnd: phrase => `「${phrase}」と言うと音声チャットを終了できます。`,
       transcriptionFailed: '音声文字起こしに失敗しました',
@@ -349,7 +356,11 @@ export const jaOverrides = {
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',
-      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています'
+      updateSkippedTargetChanged: '更新されていません: 確認したアドレスとは別のアドレスを指しています',
+      updateUpToDate: '最新',
+      updateAvailableShort: 'アップデートあり',
+      updateAllNothing: 'すべてのインスタンスが最新です。',
+      updateAllUnknown: '確認できないため、そのままにします'
     },
     memoryLayers: jaMemoryLayers,
     personalities: jaPersonalities,
@@ -552,6 +563,7 @@ export const jaOverrides = {
       saving: '保存中…',
       updated: '保存済み項目を更新しました',
       keepSecretPlaceholder: '空欄で現在の値を保持',
+      editOutdated: '項目が変更されました。いったん閉じてから開き直し、最新版を編集してください。',
       editUnsupported:
         'このバージョンの Hermes では保存済み項目をまだ編集できません。Hermes を更新するか、この項目を削除して追加し直してください。',
       otpField: '認証キー',
@@ -687,6 +699,10 @@ export const jaOverrides = {
       },
       backdropTitle: 'チャット背景',
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
+      edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
+      edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
+      composerAutopredictTitle: '入力欄の自動予測',
+      composerAutopredictDesc: '入力中に、過去のプロンプトからの続きと次のメッセージの候補をゴーストテキストで表示します。',
       userBubbleTitle: 'メッセージの吹き出し',
       userBubbleDesc: '自分のメッセージの透け具合。0 で不透明、100 で枠線だけが残ります。',
       textDirectionTitle: 'テキストの方向',
@@ -783,7 +799,7 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
-      'voice.voiceChatMode': '音声チャットモード',
+      'voice.voiceChatMode': '通話の種類',
       'voice.gptLive.voice': 'GPT-Live の音声',
       'voice.gptLive.instructions': 'GPT-Live ペルソナ',
       'voice.clientDirect': '音声プロバイダーに直接接続',
@@ -1175,7 +1191,29 @@ export const jaOverrides = {
       shortcutDesc: '修飾キーが 1 つ以上必要です（例: CommandOrControl+Shift+Space）。',
       active: 'ショートカットは有効です。',
       takenBy: 'このショートカットは他のアプリが使用しています。別のものを選んでください。',
-      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。'
+      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。',
+      ask: 'Hermes に質問…',
+      disconnected: '未接続です。Hermes を開いて再接続してください。',
+      sendTo: '送信先',
+      targetSession: '送信先のセッション',
+      currentChat: '現在のチャット',
+      newSession: '新しいセッション',
+      captureExpired: 'ウィンドウのキャプチャの有効期限が切れました。',
+      unconfirmed: '送信を確認できません。再送前にチャットを確認してください。Esc で閉じます。',
+      sendFailed: 'プロンプトを送信できませんでした。',
+      wrongChat: '別のチャットに送信された可能性があります。再送前に確認してください。',
+      attachWindow: 'ウィンドウ…',
+      windowSearch: '名前でウィンドウを検索',
+      windowNone: '一致する開いているウィンドウはありません。',
+      windowRemove: 'ウィンドウを削除',
+      windowCaptureFailed: 'そのウィンドウは閉じられたか、キャプチャできませんでした。何も添付されていません。',
+      windowExpired: 'ウィンドウの一覧が古くなっています。もう一度検索してください。',
+      windowPermission: '他のアプリのウィンドウをキャプチャするには、Hermes に画面収録を許可してください。',
+      windowOwnerUnavailable: 'ウィンドウを所有するアプリを確認できません。別のアプリのウィンドウをお試しください。',
+      windowX11FrameUnavailable: 'X11 のウィンドウ枠を確認できません。各ウィンドウに個別の枠を割り当てるウィンドウマネージャーを使うか、テキストのみを送信してください。',
+      windowX11Unavailable: 'ウィンドウを一覧表示できません。X11 または XWayland が動作中で、xprop と xwininfo がインストールされているか確認してください。',
+      windowListFailed: '開いているウィンドウを一覧表示できませんでした。',
+      windowReattach: 'ウィンドウの画像は送信されませんでした。含めるにはウィンドウをもう一度添付してください。'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',
@@ -1452,6 +1490,9 @@ export const jaOverrides = {
       clearDirFailed: 'デフォルトディレクトリをクリアできませんでした'
     },
     backup: {
+      restoreUnknown:
+        '復元が完了したか確認できませんでした。エージェントは引き続き予約されています。「再確認」では復元を再開せず、状態のみを確認します。',
+      sourceChanged: '転送元のアドレスが変更されたか、確認できませんでした。最初からやり直して、転送前に転送元を確認してください。',
       unavailableHere:
         'このエージェントでは使用できません。設定はマシン上の設定ファイルではなくリモート構成に保存されており、バックアップと転送はそのファイルをコピーするためです。'
     },
@@ -2533,6 +2574,9 @@ export const jaOverrides = {
     noMatch: query => `"${query}" に一致するセッションがありません。`,
     results: '結果',
     pinned: 'ピン留め',
+    resizePinned: 'ピン留めのサイズを変更（ダブルクリックでリセット）',
+    hidePinnedDetails: 'プロファイルとゲートウェイを隠す',
+    showPinnedDetails: 'プロファイルとゲートウェイを表示',
     sessions: 'セッション',
     terminal: 'ターミナル',
     files: 'ファイル',
@@ -2647,6 +2691,7 @@ export const jaOverrides = {
     placeholderStarting: 'Hermes を起動中...',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
+    useSuggestion: '提案を使う',
     browseAllSessions: 'すべてのセッションを表示…',
     newSessionPlaceholders: [
       '何を作りますか？',
@@ -2688,23 +2733,33 @@ export const jaOverrides = {
     voiceControls: '音声',
     sessionControls: 'セッション設定',
     voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
-    voiceEngineLiveNeedsKey: 'GPT-Live: サインインするか OpenAI API キーを追加してください',
+    voiceEngineLiveNeedsKey: 'GPT-Live: Nous か ChatGPT にサインインするか、OpenAI API キーを追加してください',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: Gemini API キーを追加してください',
-    voiceEngineNotInNous: 'ライブ音声はご自身の OpenAI・xAI・Google・ElevenLabs アカウントで動作し、Nous のサブスクリプションには含まれません。音声認識 + Hermes 音声は Nous で使えます。',
-    voiceAccessDescription: 'ライブ音声はサブスクリプションのサインインかご自身の API キーで動作します。両方ある場合はサブスクリプションを先に使い、プランの音声枠を使い切ると API キーに切り替わります。',
+    voiceEngineNotInNous: 'GPT-Live は Nous アカウント（有料アクセス）、ChatGPT へのサインイン、または OpenAI キーで動作します。その他のライブ音声はご自身の xAI・Google・ElevenLabs アカウントで動作します。音声認識 + Hermes の音声は Nous で使えます。',
+    voiceAccessDescription: 'ライブ音声はサブスクリプションのサインイン、ご自身の API キー、または（GPT-Live）Nous アカウントで動作します。自動では、まずご自身のサインイン、次に API キー、最後に Nous クレジットを使い、前のものが通話を受けられないときに次へ移ります。',
     voiceAccessUse: engine => `${engine} の接続方法`,
     voiceAccessAuto: 'サブスクリプション優先、次に API キー',
+    voiceAccessAutoNous: 'サブスクリプション優先、次に API キー、最後に Nous',
     voiceAccessSubscriptionOnly: 'サブスクリプションのみ',
     voiceAccessApiKeyOnly: vendor => `${vendor} API キーのみ`,
+    voiceAccessNousOnly: 'Nous クレジットのみ',
     voiceAccessSignedIn: account => `${account} サインイン: 接続済み`,
     voiceAccessNotSignedIn: account => `${account} サインイン: 未接続`,
     voiceAccessNoSubscription: (engine, vendor) =>
       `${engine} にはサインインの選択肢がありません。${vendor} API キーで動作します。`,
     voiceAccessKeyAdded: vendor => `${vendor} API キー: 追加済み`,
     voiceAccessKeyMissing: vendor => `${vendor} API キー: 未追加`,
+    voiceAccessNous: held => (held ? 'Nous クレジット: 利用可能（有料 Nous アカウント）' : 'Nous クレジット: 利用不可（有料 Nous アカウントが必要）'),
+    voiceAccessNousRefresh: 'Nous クレジット: 通話開始時に Nous のログインが更新されます',
     voiceAccessAddKey: 'API キーを追加',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `次の通話: ${account} プラン（使い切ったら API キー）` : `次の通話: ${account} プラン`),
+    voiceAccessNextSubscription: account => `次の通話: ${account} プラン`,
+    voiceAccessNextChain: steps => `次の通話: ${steps}（前のものが通話を受けられないときに次を使用）`,
+    voiceAccessThen: (before, after) => `${before} → ${after}`,
+    voiceAccessStepPlan: account => `${account} プラン`,
+    voiceAccessStepApiKey: vendor => `${vendor} API キー`,
+    voiceAccessStepNous: 'Nous クレジット',
     voiceAccessNextApiKey: vendor => `次の通話: ${vendor} API キー（分単位で課金）`,
+    voiceAccessNextNous: '次の通話: Nous クレジット（秒単位で課金）',
     voiceAccessNextNone: '次の通話: まだ利用できません。',
     voiceAccessNextPinned: '次の通話: この設定では利用できません。サインインするか、上で別の項目を選んでください。',
     voiceEngineGeminiLiveShort: 'Gemini Live',
@@ -2929,6 +2984,7 @@ export const jaOverrides = {
       criterionLabel: '基準',
       pauseGoal: 'ゴールを一時停止',
       resumeGoal: 'ゴールを再開',
+      continueGoal: turns => `さらに ${turns} ターン続ける`,
       resumeNow: '今すぐ再開',
       clearGoal: 'ゴールをクリア',
       clearGoalConfirmTitle: 'ゴールをクリアしますか？',
@@ -2976,6 +3032,9 @@ export const jaOverrides = {
       stopLoopConfirmTitle: 'ループを停止しますか？',
       stopLoopConfirmBody: 'このループを停止してもよろしいですか？',
       dismissLoop: 'ループを閉じる',
+      dismissGoal: 'ゴールを閉じる',
+      goalIdleHours: hours => `${hours}時間アイドル`,
+      goalIdleDays: days => `${days}日間アイドル`,
       loopPromptLabel: 'プロンプト',
       loopCadenceLabel: 'ペース',
       loopUntilLabel: '終了条件',
@@ -3357,6 +3416,7 @@ export const jaOverrides = {
       xhigh: '特高',
       max: '最大',
       ultra: 'ウルトラ',
+      persistent: '持続',
       sendsOnRoute: (level: string) => `このルートでは ${level} を送信`,
       updateFailed: 'モデルオプションの更新に失敗しました',
       fastFailed: '高速モードの更新に失敗しました',
@@ -3384,6 +3444,7 @@ export const jaOverrides = {
       machineStatus: (machine, status) => `${machine} の状態: ${status}`,
 
       address: 'アドレス',
+      cloudMachine: 'Hermes Cloud マシン',
       deviceActions: device => `${device} のデバイス詳細と操作`,
       expandAgentsFor: device => `${device} のエージェントを展開`,
       collapseAgentsFor: device => `${device} のエージェントを折りたたむ`,
@@ -3476,6 +3537,16 @@ export const jaOverrides = {
         toggle: 'システムリソース'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `使用量を更新できませんでした（次回の試行 ${when}）`,
+          freshChat: 'このプランのすべてのチャットで共有されます。新しいチャットで空くのはコンテキストで、利用枠ではありません。',
+          lastRead: ago => `最終取得 ${ago}（ライブではありません）。`,
+          resetsIn: when => `${when}後にリセット`,
+          throttled: when => `使用量の取得が制限されています（次回の試行 ${when}）`,
+          title: 'プランの利用枠',
+          unavailable: '現在、利用状況を取得できません',
+          used: percent => `${percent} 使用`
+        },
         categories: {
           conversation: '会話',
           mcp: 'MCP',
@@ -3600,9 +3671,9 @@ export const jaOverrides = {
     binaryTitle: 'これはバイナリファイルのようです',
     binaryBody: label => `${label} をプレビューすると読み取り不能なテキストが表示される場合があります。`,
     largeTitle: 'このファイルは大きいです',
-    largeBody: (label, size) => `${label} は ${size} です。Hermes は最初の 512 KB のみを表示します。`,
+    largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
-    truncated: '最初の 512 KB を表示しています。',
+    truncated: 'サイズ上限でプレビューを省略しています。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,
     edit: '編集',
@@ -3635,7 +3706,8 @@ export const jaOverrides = {
       sentTitle: 'チャットに送信しました',
       sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
     },
-    web: jaPreviewWeb
+    web: jaPreviewWeb,
+    reportExport: jaReportExport
   },
 
   interfaceMode: {
@@ -3885,6 +3957,10 @@ export const jaOverrides = {
       errorChooseModelLink: '別のモデルを選ぶ',
       errorRetryAtResetShort: time => `${time} に再試行`,
       errorRateLimitResetBody: (provider, time) => `${provider} のレート制限に達しました。${time} にリセットされます。`,
+      errorRateLimitQuotaTitle: provider => `${provider} の利用上限に達しました`,
+      errorRateLimitQuotaResetBody: provider =>
+        `${provider} の利用上限がリセットされました。再試行すると再送信します。`,
+      errorResolvedNote: title => `${title} · 解決済み：その後の返信は届きました。`,
       errorRetry: '再試行',
       errorSwitchToModel: (model, note) => (note ? `${model} に切り替え（${note}）` : `${model} に切り替え`),
       errorSwitchModelFailed: 'モデルを切り替えられませんでした',
@@ -4123,10 +4199,8 @@ export const jaOverrides = {
     promptFailed: 'プロンプトに失敗しました',
     providerCredentialRequired: '最初のメッセージを送信する前にプロバイダー認証情報を追加してください。',
     emptySlashCommand: '空のスラッシュコマンド',
-    slashCommandIgnoredTitle: 'コマンドが送信されませんでした',
-    slashCommandIgnoredBody:
-      'スラッシュコマンドと添付ファイルを同時に使用することはできません。添付ファイルを削除するか、コマンドを別途送信してください。',
-    steerAttachmentsIgnoredBody: 'ステアには添付ファイルを含められません。/queue を使うか、ターン終了後に送信してください。',
+    slashCommandIgnoredTitle: '添付ファイルは未送信です',
+    slashCommandIgnoredBody: 'このコマンドでは添付ファイルは送信されませんでした。入力欄に残っています。',
     desktopCommands: 'デスクトップコマンド',
     skillCommandsAvailable: count => `${count} 件のスキルコマンドが利用可能です。`,
     warningLine: message => `警告: ${message}`,
@@ -4142,6 +4216,7 @@ export const jaOverrides = {
     newChatsProfile: name => `新しいチャットはプロファイル ${name} を使用します。`,
     setProfileFailed: 'プロファイルの設定に失敗しました',
     sttDisabled: '音声認識は設定で無効になっています。',
+    sttCheckFailed: 'このエージェントで音声認識が有効か確認できませんでした。もう一度お試しください。',
     stopFailed: '停止に失敗しました',
     stopRetry: '再試行',
     regenerateFailed: '再生成に失敗しました',

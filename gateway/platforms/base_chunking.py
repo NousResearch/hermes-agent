@@ -3,7 +3,17 @@
 from typing import Callable, Optional
 
 from gateway.platforms.helpers import (
-    fence_state_after, table_header_to_repeat, table_rollback_point, table_row_start)
+    fence_state_after, is_table_row, table_header_to_repeat, table_rollback_point, table_row_start)
+
+
+def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure):
+    """Ignore a cut line's tail without joining the old separator to a new row."""
+    if mid_line:
+        chunk = body.partition("\n")[2]
+        if (carried and is_table_row(remaining.partition("\n")[0])
+                and all(is_table_row(line) for line in chunk.splitlines())):
+            return carried
+    return table_header_to_repeat(chunk, remaining, limit, measure)
 
 
 def _open_link_bracket(text: str) -> int:
@@ -12,6 +22,8 @@ def _open_link_bracket(text: str) -> int:
     Escaped brackets are plain text: platform formatters (Telegram MarkdownV2) escape
     literal ``[]()`` in prose, so an unescaped ``[...](…)`` run really is a link.
     """
+    if "[" not in text:
+        return -1
     i, open_at, in_dest = 0, -1, False
     while i < len(text):
         ch = text[i]
@@ -52,6 +64,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
     remaining = content
     carry_lang: Optional[str] = None  # language tag ("" ok) when previous chunk ended mid-fence
     carry_header: Optional[str] = None  # table header + separator when it ended mid-table
+    mid_line = False  # ``remaining`` opens with the tail of a line cut by the previous split
     while remaining:
         prefix = f"```{carry_lang}\n" if carry_lang is not None else ""
         if carry_header:
@@ -122,12 +135,18 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
             split_at = table_rollback_point(
                 remaining, split_at, lambda t: _len(t) <= max_length - INDICATOR_RESERVE)
         chunk_body = remaining[:split_at]
-        remaining = remaining[split_at:].lstrip()
+        rest = remaining[split_at:]
+        remaining = rest.lstrip()
         full_chunk = prefix + chunk_body
         # Walk only chunk_body (not the prepended prefix) for the fence state.
         in_code, lang = fence_state_after(chunk_body, carry_lang is not None, carry_lang or "")
         carry_lang = lang if in_code else None
-        carry_header = None if in_code else table_header_to_repeat(full_chunk, remaining, max_length // 4, _len)
+        # A blank line ends the table, even when the split falls between its two newlines.
+        boundary = rest[:len(rest) - len(remaining)]
+        breaks = boundary.count("\n") + chunk_body.endswith("\n")
+        carry_header = None if in_code or breaks > 1 else _next_table_header(
+            chunk_body, full_chunk, mid_line, carry_header, remaining, max_length // 4, _len)
+        mid_line = not breaks
         # Close the orphaned fence so the chunk stands alone.
         chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)
     if len(chunks) > 1:

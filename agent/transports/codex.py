@@ -4,6 +4,7 @@ Owns format conversion/normalization on top of agent/codex_responses_adapter.py 
 NOT client lifecycle, streaming, or the _run_codex_stream() call path.
 """
 
+from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ from typing import Any, Callable, Optional
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
     XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
+    is_gpt63_astra_model, route_supports_persistent_reasoning,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -98,14 +100,20 @@ _PERPLEXITY_RESERVED_TOOL_NAMES = (
 # for their native Tool Search ("Function 'tool_search.tool_search' not allowed in reserved
 # namespace 'tool_search'", #83122 / #95003).
 _XAI_RESERVED_TOOL_NAMES = ("tool_search",)
+_PERSISTENT_RESERVED_TOOL_NAMES = ("clock",)
 _OPENAI_RESPONSES_HOSTS = frozenset({"api.openai.com", "chatgpt.com"})
+_PUBLIC_OPENAI_RESPONSES_HOSTS = frozenset({"api.openai.com", "us.api.openai.com", "eu.api.openai.com"})
+_PERSISTENT_DEADLINE = "24h"
 _RESERVED_TOOL_ALIAS_PREFIX = "hermes_"
 
 # Reverse map used ONLY when normalize_response runs on a transport that never
 # built a request; real requests carry request-local ``_last_wire_aliases``.
 _LEGACY_ALIAS_FALLBACK = {
     f"{_RESERVED_TOOL_ALIAS_PREFIX}{name}": name
-    for name in (*_OPENCODE_RESERVED_TOOL_NAMES, *_PERPLEXITY_RESERVED_TOOL_NAMES, *_XAI_RESERVED_TOOL_NAMES)
+    for name in (
+        *_OPENCODE_RESERVED_TOOL_NAMES, *_PERPLEXITY_RESERVED_TOOL_NAMES,
+        *_XAI_RESERVED_TOOL_NAMES, *_PERSISTENT_RESERVED_TOOL_NAMES,
+    )
 }
 _LEGACY_ALIAS_FALLBACK[_XAI_CLIENT_WEB_SEARCH_ALIAS] = "web_search"
 
@@ -292,6 +300,62 @@ _UNPROJECTABLE_DISABLE_WARNED: set[str] = set()
 _PROMPT_CACHE_OPTIONS_DROP_WARNED = False
 
 
+def _ensure_clock_tool(response_tools: Any) -> list[dict[str, Any]]:
+    """Return a copy of ``response_tools`` guaranteed to include the hosted ``clock`` tool once."""
+    tools = list(response_tools) if isinstance(response_tools, list) else []
+    if not any(isinstance(t, dict) and t.get("type") == "clock" for t in tools):
+        tools.append({"type": "clock"})
+    return tools
+
+
+def _attach_persistent_clock_tool(
+    response_tools: Any, wire_aliases: dict[str, str], persistent_mode: Optional[str],
+) -> Any:
+    """Attach the hosted ``clock`` tool (aliasing any client ``clock`` function) for Responses API Persistent mode."""
+    if persistent_mode != "responses_api":
+        return response_tools
+    if response_tools:
+        response_tools, clock_aliases = _alias_reserved_tools(response_tools, _PERSISTENT_RESERVED_TOOL_NAMES)
+        wire_aliases.update(clock_aliases)
+    return _ensure_clock_tool(response_tools)
+
+
+def _is_persistent_reasoning_payload(reasoning: Any) -> bool:
+    """True when ``reasoning`` carries the Responses API ``experimental.persistent`` object."""
+    if not isinstance(reasoning, dict):
+        return False
+    experimental = reasoning.get("experimental")
+    return isinstance(experimental, dict) and isinstance(experimental.get("persistent"), dict)
+
+
+def _persistent_wire_mode(model: str, params: dict[str, Any]) -> Optional[str]:
+    """Protocol for an explicit ``reasoning_config.effort == 'persistent'`` on GPT-6.3 Astra:
+
+    - ``"codex_oauth"`` on the ChatGPT Codex backend (Codex CLI ``rust-v0.177.3`` maps
+      local ``persistent`` to wire ``reasoning.effort = "disabled"``).
+    - ``"responses_api"`` on the public OpenAI Responses API (omits ``reasoning.effort``,
+      sets ``reasoning.experimental.persistent.deadline = "24h"``, and attaches ``{"type": "clock"}``).
+    - ``None`` on every other model or route (falls through to normal effort clamping).
+    """
+    if params.get("is_xai_responses") is True or not is_gpt63_astra_model(model):
+        return None
+    reasoning_config = params.get("reasoning_config")
+    if not isinstance(reasoning_config, dict) or reasoning_config.get("enabled") is False:
+        return None
+    if str(reasoning_config.get("effort") or "").strip().lower() != "persistent":
+        return None
+    base_url = str(params.get("base_url") or "").strip()
+    provider = str(params.get("provider") or "").strip().lower()
+    # A provider label alone is not evidence that a custom relay implements this mode.
+    if not route_supports_persistent_reasoning(provider, model, "codex_responses", base_url):
+        return None
+    if is_official_codex_base_url(base_url) or (provider == "openai-codex" and not base_url):
+        return "codex_oauth"
+    if _is_public_openai_responses_origin(base_url) or (provider in {"openai", "openai-api"} and not base_url):
+        return "responses_api"
+    return None
+
+
 def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     """``(effort, enabled)`` for the request, effort clamped (never escalated) to the endpoint's vocabulary.
 
@@ -301,6 +365,12 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
     resolves to ``("none", False)`` so the disable goes on the wire instead of being omitted — omitting
     it re-enables the model's default effort (gpt-5.6 defaults to ``medium``, #75227).
     """
+    persistent_mode = _persistent_wire_mode(model, params)
+    if persistent_mode == "codex_oauth":
+        return "disabled", True
+    if persistent_mode == "responses_api":
+        return "persistent", True
+
     reasoning_effort, reasoning_enabled = "medium", True
     reasoning_config = params.get("reasoning_config")
     if reasoning_config and isinstance(reasoning_config, dict):
@@ -323,9 +393,9 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
         is_codex_backend = params.get("is_codex_backend") is True
         # OpenAI's own origins have a known per-model ladder; a profile declaration speaks for
         # endpoints the transport cannot know (a custom relay, a catalog-driven router), never
-        # for a ``custom:`` entry that merely points at api.openai.com.
+        # for a ``custom:`` entry that merely points at api.openai.com or its residency hosts.
         declared = None
-        if not (is_codex_backend or _is_openai_api_origin(base_url)):
+        if not (is_codex_backend or _is_public_openai_responses_origin(base_url)):
             declared = _profile_declared_efforts(params.get("provider"), model, base_url)
         supported = declared if declared is not None else _codex_efforts_for_route(
             model, base_url, is_codex_backend=is_codex_backend)
@@ -384,13 +454,17 @@ def _is_openai_api_origin(base_url: Any) -> bool:
     return base_url_hostname(str(base_url or "")).lower() == "api.openai.com"
 
 
-def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
-    """Strict Astra/GPT-6.2 API contract, plus GPT-6.2 on official Codex and residency hosts."""
+def _is_public_openai_responses_origin(base_url: Any) -> bool:
+    """Official public OpenAI Responses hosts (direct + US/EU residency), excluding ChatGPT Codex."""
     from utils import base_url_hostname
 
-    if is_gpt62_model(str(model or "")):
-        return (_is_openai_api_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
-                or base_url_hostname(str(base_url or "")) in {"us.api.openai.com", "eu.api.openai.com"})
+    return base_url_hostname(str(base_url or "")).lower() in _PUBLIC_OPENAI_RESPONSES_HOSTS
+
+
+def _is_official_openai_responses_route(model: Any, base_url: Any) -> bool:
+    """Strict Astra/GPT-6.2/GPT-6.3 API contract, plus GPT-6.2/6.3 on official Codex and residency hosts."""
+    if is_gpt62_model(str(model or "")) or is_gpt63_astra_model(str(model or "")):
+        return _is_public_openai_responses_origin(base_url) or is_official_codex_base_url(str(base_url or ""))
     return is_astra_model(model) and _is_openai_api_origin(base_url)
 
 
@@ -426,18 +500,79 @@ def _data_use_provider_policy(params: dict[str, Any], model: str, data_use: froz
     return dict(policy) if isinstance(policy, dict) else {}
 
 
-def _sanitize_astra_request_kwargs(kwargs: dict[str, Any], model: Any, base_url: Any) -> None:
-    """Astra/GPT-6.2's official-API contract, applied AFTER overrides so they can't put a
-    rejected field back on the wire: ``reasoning.effort`` is ``low..max`` only (``none``/``minimal``
-    400), sampling and logprob knobs are rejected, and the legacy cache-retention knob is
-    dropped here; the SDK-unsupported top-level ``prompt_cache_options`` is already
-    stripped on every route by ``build_kwargs``)."""
+def _strip_experimental_persistent(reasoning: dict[str, Any]) -> None:
+    """Remove ``experimental.persistent`` (and an empty ``experimental`` dict) from ``reasoning``."""
+    experimental = reasoning.get("experimental")
+    if isinstance(experimental, dict):
+        experimental.pop("persistent", None)
+        if not experimental:
+            reasoning.pop("experimental", None)
+
+
+def _activate_public_persistent_kwargs(
+    kwargs: dict[str, Any], reasoning: dict[str, Any], wire_aliases: Optional[dict[str, str]],
+) -> None:
+    """Ensure public Responses API persistent shape: no fixed effort/context, deadline 24h, aliased + hosted clock."""
+    reasoning.pop("effort", None)
+    reasoning.pop("context", None)
+    experimental = dict(reasoning["experimental"]) if isinstance(reasoning.get("experimental"), dict) else {}
+    persistent = dict(experimental["persistent"]) if isinstance(experimental.get("persistent"), dict) else {}
+    if not str(persistent.get("deadline") or "").strip():
+        persistent["deadline"] = _PERSISTENT_DEADLINE
+    experimental["persistent"] = persistent
+    reasoning["experimental"] = experimental
+    aliases = wire_aliases if wire_aliases is not None else {}
+    kwargs["tools"] = _attach_persistent_clock_tool(kwargs.get("tools"), aliases, "responses_api")
+    kwargs.setdefault("tool_choice", "auto")
+    kwargs.setdefault("parallel_tool_calls", True)
+
+
+def _sanitize_astra_reasoning(
+    kwargs: dict[str, Any], reasoning: dict[str, Any], model: Any, base_url: Any,
+    wire_aliases: Optional[dict[str, str]] = None,
+) -> None:
+    """Enforce Astra/GPT-6.2/GPT-6.3 reasoning wire shape after overrides."""
+    requested = str(reasoning.get("effort") or "").strip().lower()
+    is_gpt63 = is_gpt63_astra_model(model)
+    is_codex = is_official_codex_base_url(str(base_url or ""))
+    is_public_openai = _is_public_openai_responses_origin(base_url)
+    has_persistent = _is_persistent_reasoning_payload(reasoning)
+    if has_persistent and is_gpt63 and is_public_openai:
+        _activate_public_persistent_kwargs(kwargs, reasoning, wire_aliases)
+        return
+    if has_persistent:
+        _strip_experimental_persistent(reasoning)
+        if is_gpt63 and is_codex:
+            reasoning.pop("context", None)
+            reasoning["effort"] = "disabled"
+            return
+    if requested in {"disabled", "persistent"} and is_gpt63 and is_codex:
+        reasoning.pop("context", None)
+        reasoning["effort"] = "disabled"
+    elif requested == "persistent" and is_gpt63 and is_public_openai:
+        _activate_public_persistent_kwargs(kwargs, reasoning, wire_aliases)
+    else:
+        reasoning["effort"] = clamp_effort(requested, CODEX_ASTRA_EFFORTS) if requested else "low"
+
+
+def _sanitize_astra_request_kwargs(
+    kwargs: dict[str, Any], model: Any, base_url: Any,
+    wire_aliases: Optional[dict[str, str]] = None,
+) -> None:
+    """Astra/GPT-6.2/GPT-6.3 official-API contract, applied AFTER overrides so they can't put a
+    rejected field back on the wire: fixed ``reasoning.effort`` is ``low..max`` only
+    (``none``/``minimal`` 400), Persistent mode preserves its per-protocol wire shape
+    (``experimental.persistent`` without ``effort``/``context`` plus hosted ``clock`` on public
+    Responses API; ``effort: "disabled"`` on Codex OAuth for GPT-6.3 Astra), sampling and logprob
+    knobs are rejected, and the legacy cache-retention knob is dropped here; the SDK-unsupported
+    top-level ``prompt_cache_options`` is already stripped on every route by ``build_kwargs``)."""
     if not _is_official_openai_responses_route(model, base_url):
         return
     reasoning = kwargs.get("reasoning")
     if isinstance(reasoning, dict):
-        requested = str(reasoning.get("effort") or "").strip().lower()
-        reasoning["effort"] = clamp_effort(requested, CODEX_ASTRA_EFFORTS) if requested else "low"
+        # Never mutate the saved override when projecting one destination.
+        kwargs["reasoning"] = deepcopy(reasoning)
+        _sanitize_astra_reasoning(kwargs, kwargs["reasoning"], model, base_url, wire_aliases)
     for key in ("temperature", "top_p", "top_logprobs", "logprobs", "prompt_cache_retention"):
         kwargs.pop(key, None)
     include = kwargs.get("include")
@@ -599,6 +734,21 @@ def _native_compaction_active(context_management: Any) -> bool:
     return isinstance(context_management, list) and bool(context_management)
 
 
+def _carries_video_items(items: Any) -> bool:
+    """True when converted input holds a video reference or a replayed video call (the tool must be declared)."""
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("type") or "").startswith("video_"):
+            return True
+        content = item.get("content")
+        if isinstance(content, list) and any(
+            isinstance(p, dict) and p.get("type") == "input_video_reference" for p in content
+        ):
+            return True
+    return False
+
+
 def _coerce_timeout(timeout: Any) -> Optional[float]:
     """Finite positive number -> float; anything else (None, bool, str, inf) -> None."""
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < float(timeout) < float("inf"):
@@ -621,6 +771,7 @@ def _sends_all_turns(model: Any, params: dict[str, Any]) -> bool:
 def _reasoning_fields(
     model: str, params: dict[str, Any], *, effort: Any, enabled: bool, replay_encrypted_reasoning: bool,
     is_xai_responses: bool, profile_reasoning: bool, all_turns: bool = False,
+    persistent_mode: Optional[str] = None,
 ) -> dict[str, Any]:
     """``reasoning`` / ``include`` request fields for the endpoint family.
 
@@ -630,6 +781,8 @@ def _reasoning_fields(
     ``effort="none"`` is sent as ``{"effort": "none"}`` — the wire has no other way to switch
     a reasoning model's default effort off (#75227). ``all_turns`` adds ``context: "all_turns"``
     so the model renders replayed reasoning from earlier user turns (``_sends_all_turns``).
+    When ``persistent_mode == "responses_api"`` (public OpenAI Responses API), ``reasoning.effort``
+    is omitted and ``reasoning.experimental.persistent.deadline`` is set to ``"24h"`` instead.
     """
     include = ["reasoning.encrypted_content"] if replay_encrypted_reasoning else []
     fields: dict[str, Any] = {}
@@ -647,6 +800,12 @@ def _reasoning_fields(
                 # Hermes persists empty reasoning/thinking content — the same loss the generic branch
                 # below avoids (#46527).
                 fields["reasoning"] = {**params["profile_reasoning"], "summary": "auto"}
+        elif persistent_mode == "responses_api":
+            fields["reasoning"] = {
+                "experimental": {"persistent": {"deadline": _PERSISTENT_DEADLINE}},
+                "summary": "auto",
+            }
+            fields["include"] = include
         else:
             fields["reasoning"] = {"effort": effort, "summary": "auto", **({"context": "all_turns"} if all_turns else {})}
             fields["include"] = include
@@ -731,6 +890,7 @@ class ResponsesApiTransport(ProviderTransport):
             current_issuer_kind=self._resolve_issuer_kind(kwargs, endpoint),
             current_issuer_model=self._last_issuer_model,
             native_compaction_eligible=_native_compaction_active(kwargs.get("context_management")),
+            client_video_read=kwargs.get("client_video_read") is True,
         )
 
     def convert_tools(self, tools: Optional[list[dict[str, Any]]]) -> Any:
@@ -792,16 +952,24 @@ class ResponsesApiTransport(ProviderTransport):
         context_management = params.get("context_management")
         native_compaction_active = _native_compaction_active(context_management)
 
-        reasoning_effort, reasoning_enabled = _resolve_reasoning(model, params)
-        response_tools, self._last_wire_aliases = _alias_wire_tools(
-            self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
-        )
-
         # Lazy: provider plugins import this transport during model_metadata init.
         from agent.model_metadata import strip_codex_context_variant_suffix as _strip_ctx_variant
         request_overrides = params.get("request_overrides") or {}
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
         wire_model = _strip_ctx_variant(request_overrides.get("model", model))
+
+        persistent_mode = _persistent_wire_mode(wire_model, params)
+        reasoning_effort, reasoning_enabled = _resolve_reasoning(wire_model, params)
+        response_tools, self._last_wire_aliases = _alias_wire_tools(
+            self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
+        )
+        response_tools = _attach_persistent_clock_tool(response_tools, self._last_wire_aliases, persistent_mode)
+
+        # GPT-6.3 Astra's client video_read tool exists only on the OpenAI API (the Codex backend 400s it).
+        from agent.transports.video_read import WIRE_TOOL, model_reads_video
+        client_video_read = (
+            not is_codex_backend and _is_openai_api_origin(params.get("base_url")) and model_reads_video(wire_model)
+        )
         kwargs: dict[str, Any] = {
             # ``-900k`` picker variants are Hermes-side aliases; the backend knows only the base slug.
             "model": wire_model,
@@ -810,9 +978,12 @@ class ResponsesApiTransport(ProviderTransport):
                 payload_messages, is_xai_responses=is_xai_responses, endpoint=endpoint,
                 replay_encrypted_reasoning=replay_encrypted_reasoning, base_url=params.get("base_url"),
                 is_codex_backend=is_codex_backend, context_management=context_management, model=wire_model,
+                client_video_read=client_video_read,
             ),
             "store": False,
         }
+        if client_video_read and _carries_video_items(kwargs["input"]):
+            response_tools = [*(response_tools or []), dict(WIRE_TOOL)]
         # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.
         if response_tools:
             kwargs["tools"] = response_tools
@@ -836,13 +1007,14 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs.setdefault("prompt_cache_retention", cache_retention)
 
         self._last_sent_all_turns = (
-            reasoning_enabled and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
+            reasoning_enabled and persistent_mode is None
+            and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
         )
         kwargs.update(_reasoning_fields(
-            model, params, effort=reasoning_effort, enabled=reasoning_enabled,
+            wire_model, params, effort=reasoning_effort, enabled=reasoning_enabled,
             replay_encrypted_reasoning=replay_encrypted_reasoning,
             is_xai_responses=is_xai_responses, profile_reasoning=endpoint.profile_reasoning,
-            all_turns=self._last_sent_all_turns,
+            all_turns=self._last_sent_all_turns, persistent_mode=persistent_mode,
         ))
         # agent.text_verbosity -> top-level ``text.verbosity`` (#20203). Unset sends nothing;
         # xAI's /responses rejects unknown top-level fields, same as service_tier below.
@@ -872,7 +1044,9 @@ class ResponsesApiTransport(ProviderTransport):
                     "(use request_overrides={'extra_body': ...} for wire-only fields)."
                 )
 
-        _sanitize_astra_request_kwargs(kwargs, model, params.get("base_url"))
+        _sanitize_astra_request_kwargs(
+            kwargs, wire_model, params.get("base_url"), wire_aliases=self._last_wire_aliases,
+        )
 
         _bound_prompt_cache_key_field(kwargs)
 
@@ -992,7 +1166,9 @@ class ResponsesApiTransport(ProviderTransport):
         status = str(getattr(response, "status", "") or "").strip().lower()
         details = getattr(response, "incomplete_details", None)
         raw_reason = details.get("reason") if isinstance(details, dict) else getattr(details, "reason", "")
-        return status == "incomplete" and str(raw_reason or "").strip().lower() == "content_filter"
+        return status == "incomplete" and str(raw_reason or "").strip().lower() in {
+            "content_filter", "reasoning_deadline_exceeded",
+        }
 
     def preflight_kwargs(
         self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,

@@ -70,6 +70,12 @@ def test_inproc_python_matches_ast_parse(src):
     assert ok is expected
 
 
+def test_python_lint_checks_scope_without_running_the_module():
+    assert _lint_python("raise RuntimeError('not executed')\n") == (True, "")
+    ok, error = _lint_python("def export():\n    break\n")
+    assert not ok and "break" in error and "line 2" in error
+
+
 def test_inproc_parsers_cover_errors_coding_cookies_and_missing_yaml(monkeypatch):
     # JSON error reports line and column.
     ok, err = _lint_json('{\n  "a": \n}')

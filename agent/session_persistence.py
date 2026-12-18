@@ -314,6 +314,15 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if uid is not None:
                 store_uids.add(uid)
             continue
+        if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
+                and msg.get("role") == "assistant" and msg.get("display_kind") is None):
+            # Own blank tool tails too: their later content-only CAS repair cannot
+            # change presentation metadata. Never claim a redactor's hidden row.
+            from agent.reply_delivery import reply_admission
+            msg["display_kind"] = "hidden"
+            msg["display_metadata"] = {**(msg.get("display_metadata") or {}),
+                                       "pending_silence_turn": agent._current_turn_id,
+                                       "silence_admission_id": reply_admission.get()}
         if getattr(agent, "_mute_notification_reply", False) and not is_history:
             # Only new rows, never the cached history prefix. Keep evidence/model
             # context intact while transcript pollers omit unsolicited presentation.
@@ -511,8 +520,10 @@ class SessionPersistenceMixin:
             msg["platform_message_id"] = platform_id
 
     def _persist_session(self, messages: list[dict], conversation_history: list[dict] | None = None):
-        """Save to SQLite on any exit path. Trailing empty-response scaffolding is dropped from
-        the live list; the persist override is applied to the DB row only.
+        """Save to SQLite on any exit path -> the flush's answer: False when rows could not be written
+        (they stay unmarked, so the next flush retries them), None when this agent does not persist.
+        Trailing empty-response scaffolding is dropped from the live list; the persist override is
+        applied to the DB row only.
 
         The persist user-message *override* is NOT applied here — it is resolved inside
         ``_flush_messages_to_session_db`` and written only to the DB row, never mutating the live message
@@ -526,13 +537,14 @@ class SessionPersistenceMixin:
             # the reason to record.
             self._drop_trailing_empty_response_scaffolding(messages)
             self._session_messages = messages
-            self._flush_messages_to_session_db(messages, conversation_history)
+            saved = self._flush_messages_to_session_db(messages, conversation_history)
             # Drain async token-accounting deltas at every persist point; cheap no-op when nothing queued.
             if (store := agent_interface(self)) is not None:
                 store.usage.flush_usage()
             elif self._session_db is not None:
                 self._session_db.flush_token_counts()
             note_turn_persisted(self)
+            return saved
 
     def _drop_trailing_empty_response_scaffolding(self, messages: list[dict]) -> None:
         """Pop empty-response retry scaffolding from the tail. The

@@ -8,6 +8,7 @@ import { readDraftRetry } from '@/store/composer-draft-retry'
 import { DRAFT_PERSIST_DEBOUNCE_MS, type QueueEditState } from '../composer-utils'
 import { composerPlainText, RICH_INPUT_SLOT } from '../rich-editor'
 
+import type { returnSlashFiles } from './return-slash-files'
 import { useComposerDraft } from './use-composer-draft'
 import { useComposerSubmit } from './use-composer-submit'
 
@@ -48,6 +49,7 @@ vi.mock('@/store/composer-outbox-landed', () => ({ sendLanded: async () => false
 const SCOPE = 'accept-clear-session'
 const OTHER = 'accept-clear-other'
 const queueEditRef = { current: null as QueueEditState | null }
+let returnUnconsumed: ReturnType<typeof returnSlashFiles> | undefined
 let lastSubmissionId: string | undefined
 let submitDraft: () => void
 let accept: (accepted: boolean) => void
@@ -75,6 +77,7 @@ function Harness({ scope }: { scope: string }) {
     onSteerHidden: async () => true,
     onSubmit: (_text, options) => {
       lastSubmissionId = options?.submission_id
+      returnUnconsumed = options?.onAttachmentsUnconsumed
 
       return new Promise<boolean>(resolve => (accept = resolve))
     },
@@ -212,6 +215,23 @@ it.each([false, true])(
     expect(readDraftRetry(SCOPE)?.id).toBe(sentId)
   }
 )
+
+it('keeps text typed before the next frame when a slash command returns its draft', async () => {
+  const { getByTestId } = render(<Harness scope={SCOPE} />)
+  const editor = getByTestId('editor')
+  const text = '/steer check this'
+  typeAndSave(editor, text)
+  act(() => submitDraft())
+
+  // The editor already has the next draft, but the coalesced input flush has not run yet.
+  editor.textContent = 'next message'
+  await act(async () => {
+    returnUnconsumed?.([], { prefill: true, text })
+    accept(true)
+  })
+
+  expect(composerPlainText(editor).trim()).toBe(`next message\n${text}`)
+})
 
 it('preserves an attachment added to the empty editor before a late rejection', async () => {
   const { getByTestId } = render(<Harness scope={SCOPE} />)

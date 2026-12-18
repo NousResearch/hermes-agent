@@ -462,6 +462,70 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1)
     expect(hook.result.current.status).toBe('listening')
   })
+
+  // Recorded live (lvf-s2-04): Gemini called ask_hermes, then the same request again 0.92 s later
+  // while the turn ran. The second one interrupted the first ("Your request was not processed")
+  // and the chat showed the request twice.
+  it('the same request handed off twice while its turn runs is that turn, not a newer one', async () => {
+    vi.useFakeTimers()
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          mode: 'gemini-live',
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    try {
+      await act(async () => {
+        await hook.result.current.start()
+      })
+      const handlers = transport.geminiHandlers[0]
+      const heard = [
+        { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: "What's the weather like in Tokyo right now?" }
+      ]
+      transport.context = heard
+
+      act(() => {
+        handlers.onDelegation('gemini_del_1', heard, {
+          action: 'ask',
+          request: 'What is the current weather in Tokyo?'
+        })
+      })
+      hook.rerender({ busy: true })
+      act(() => {
+        vi.advanceTimersByTime(920)
+      })
+      act(() => {
+        handlers.onDelegation('gemini_del_2', heard, {
+          action: 'ask',
+          request: 'What is the current weather in Tokyo? '
+        })
+      })
+
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(onInterrupt).not.toHaveBeenCalled()
+
+      // A different request still supersedes the running one.
+      act(() => {
+        handlers.onDelegation('gemini_del_3', heard, { action: 'ask', request: 'What about Osaka?' })
+      })
+
+      expect(onInterrupt).toHaveBeenCalledTimes(1)
+      expect(onSubmit).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('Grok Voice delegation → Hermes turn', () => {
@@ -1158,6 +1222,97 @@ describe('Live voice while Hermes works', () => {
     hook.rerender({ busy: false })
     await wait(3_000)
     expect(session.speak.mock.calls).toEqual([['d1', 'Saturday is the better day.']])
+  })
+
+  it.each([
+    ["Use Rome. How's it going?", [['Use Rome.']]],
+    ["Thanks. How's it going?", []]
+  ])('a short change said with a status question mid-task still reaches Hermes: %s', async (said, asides) => {
+    // Review of the status split: judged on the change alone, a 2-word correction was too short to
+    // read as one and was lost; a reaction plus a status question is still the voice's to answer.
+    const onAside = vi.fn(async () => true)
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onAside,
+        onSubmit: vi.fn(),
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    act(() => handlers.onTranscript?.(fragment('user', said)))
+    transport.context = [fragment('user', said), fragment('assistant', 'Still on it.')]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600)
+      void handlers.onDelegation('d1', transport.context, { action: 'aside', request: said })
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onAside.mock.calls).toEqual(asides)
+  })
+
+  it('a status question said right after a change mid-task reaches Hermes without the status question', async () => {
+    // Live (GPT-Live, lvf-gpt-02 / lvf-s3-01): "Actually, swap Paris for Rome." then "How's it going?"
+    // 1.4 s later settle as ONE aside; the whole of it went to Hermes, which answered "I'm doing well".
+    const onAside = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onAside,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+    const said = "Actually swap Paris for Rome. How's it going?"
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+    act(() => handlers.onTranscript?.(fragment('user', said)))
+    transport.context = [fragment('user', said), fragment('assistant', 'Still on it, checking Rome now.')]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_600)
+      void handlers.onDelegation('d1', transport.context, { action: 'aside', request: said })
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+
+    expect(onAside.mock.calls).toEqual([['Actually swap Paris for Rome.']])
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // Grok Voice delegates the same breath (lvf-s3-02): the change is the request, not the question.
+    act(() => {
+      void handlers.onDelegation('d2', [fragment('user', "Actually, swap Paris for Madrid. How's it going?")])
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    expect(onSubmit).toHaveBeenLastCalledWith('Actually, swap Paris for Madrid.', expect.any(String))
   })
 
   it('a running turn\'s partial answer is not carried into the request that supersedes it', async () => {

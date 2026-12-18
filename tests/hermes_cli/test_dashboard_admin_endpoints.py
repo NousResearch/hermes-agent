@@ -886,6 +886,22 @@ class TestUpdateCheckEndpoint:
         assert refused["error"] == "dashboard_update_managed_externally"
         assert refused["update_command"] == ""
 
+    def test_launcher_named_install_state_offers_no_update(self, monkeypatch, tmp_path):
+        """Its update is refused at admission, so the status offers no Update button either."""
+        monkeypatch.setattr(_cfg_mod, "detect_install_method", lambda *a, **k: "git")
+        monkeypatch.setattr("hermes_cli.source_check.check_for_updates", lambda **kw: {"behind": 5, "commits": []})
+        monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+
+        body = self.client.get("/api/hermes/update/check").json()
+        assert body["can_apply"] is False
+        assert body["update_available"] is False
+        assert body["update_command"] == ""
+        assert "HERMES_INSTALL_STATE_DIR" in body["message"]
+
+        refused = self.client.post("/api/hermes/update").json()
+        assert refused["ok"] is False
+        assert "HERMES_INSTALL_STATE_DIR" in refused["message"]
+
 
 class TestDebugShareEndpoint:
     """POST /api/ops/debug-share is the System page's ``hermes debug share --nous``: the redacted

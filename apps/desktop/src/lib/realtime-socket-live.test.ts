@@ -273,6 +273,18 @@ afterEach(() => {
 })
 
 describe('RealtimeSocketLiveSession (Grok Voice)', () => {
+  it('ignores inherited and non-string event names before handling a valid event', async () => {
+    installApi()
+    const { session, socket } = await connect()
+
+    socket.receive({ type: '__proto__' })
+    socket.receive({ type: ['session.updated'] })
+    expect(forced(socket)).toEqual([])
+    socket.receive({ type: 'session.updated' })
+    expect(forced(socket)).toEqual(['Hey, what can I do?'])
+    session.close()
+  })
+
   it('dials with the minted token and sends the server-built session.update first', async () => {
     const api = installApi()
     const { session, socket } = await connect()
@@ -370,6 +382,43 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     session.close()
   })
 
+  it("a 'Respond now' nudge waiting behind the voice still runs when Hermes' answer arrives", async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    // The user taps "stop turn" while the voice is still talking: the nudge waits for the slot.
+    session.instruct('The user has finished speaking. Respond now to what they said.')
+    session.speak('call_1', 'Lisbon will be warmest this weekend.')
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+    expect(forced(socket)).toEqual(['Lisbon will be warmest this weekend.'])
+    socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
+    socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
+
+    expect(creates()).toBe(1)
+    session.close()
+  })
+
+  it("a progress line asked for behind a waiting nudge neither replaces it nor steers its turn", async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    session.instruct('The user has finished speaking. Respond now to what they said.')
+    session.progress('call_1', 'Still working, nothing is finished yet. Now searching the web.')
+    session.speak('call_1', 'Lisbon will be warmest this weekend.')
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+    socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
+    socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
+
+    expect(creates()).toBe(1)
+    // The one turn answers the user: the skipped progress line's instruction never reached the model.
+    const sent = JSON.stringify(socket.sent)
+    expect(sent).toContain('Respond now to what they said.')
+    expect(sent).not.toContain('Now searching the web.')
+    session.close()
+  })
+
   it('a hand-off the model already acknowledged out loud asks for no extra turn', async () => {
     installApi('')
     const { session, socket } = await connect()
@@ -410,6 +459,23 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
 
     expect(h.onDelegation).toHaveBeenLastCalledWith('c1', [], { action: 'steer', request: 'make it 8pm' })
     expect(socket.sent.at(-1)).toEqual({ type: 'response.create' })
+    session.close()
+  })
+
+  it('a steer the model already confirmed out loud asks for no second turn (it narrated the tool)', async () => {
+    installApi('')
+    const { h, session, socket } = await connect()
+    finishCall(socket, { args: { request: 'ideas for Tokyo tonight' }, callId: 'c1', name: 'ask_hermes' })
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    const before = creates()
+    socket.receive({ response: { id: 'resp_steer' }, type: 'response.created' })
+    socket.receive({ delta: 'Going with just the top pick.', type: 'response.output_audio_transcript.delta' })
+    finishCall(socket, { args: { message: 'just the top pick' }, callId: 'c2', name: 'steer_hermes' }, 'completed', 'resp_steer')
+
+    expect(h.onDelegation).toHaveBeenLastCalledWith('c1', expect.any(Array), { action: 'steer', request: 'just the top pick' })
+    expect(creates()).toBe(before)
     session.close()
   })
 
@@ -879,7 +945,8 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       expect(forced(socket)).toEqual(['Found it.'])
       socket.receive({ response: { id: 'resp_forced' }, type: 'response.created' })
       socket.receive({ response: { id: 'resp_forced', status: 'completed' }, type: 'response.done' })
-      expect(creates()).toBe(1)
+      // The progress line asked for before the answer arrived is stale once it has been said.
+      expect(creates()).toBe(0)
       session.close()
     } finally {
       vi.useRealTimers()

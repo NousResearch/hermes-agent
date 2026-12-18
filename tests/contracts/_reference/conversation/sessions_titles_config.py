@@ -23,6 +23,7 @@ from persistence.conversation.sessions import (
     RuntimeLock,
     SessionLineageKind,
     SessionRecord,
+    SessionTitleRef,
     TitleConflict,
     TitleSource,
     sanitize_title,
@@ -185,6 +186,15 @@ class SessionTitlesConfigMixin:
         scope = self._backend.scope
         row = self._table(scope).get(session_id)
         return None if row is None or row["title"] is None else row["title_source"]
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        table = self._table(self._backend.scope)
+        row = table.get(session_id) if session_id else None
+        if row is None and session_key:
+            keyed = [r for r in table.values() if r["session_key"] == session_key]
+            row = max(keyed, key=lambda r: r["last_activity_at"] if r["last_activity_at"] is not None else r["started_at"].timestamp(), default=None)
+        return None if row is None else SessionTitleRef(session_id=SessionId(row["session_id"]), title=row["title"])
 
     def _titled(self, scope: ProfileScope, title: str) -> Optional[dict[str, Any]]:
         """The row holding ``title``; a retired canonical Bot Chat reads as absent."""

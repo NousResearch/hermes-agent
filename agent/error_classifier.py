@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.retry_utils import reset_delay_from_message
 
 logger = logging.getLogger(__name__)
@@ -48,7 +49,7 @@ class FailoverReason(enum.Enum):
     timeout = "timeout"                  # Connection/read timeout — rebuild client + retry
     ssl_cert_verification = "ssl_cert_verification"  # Deterministic TLS chain failure — fail fast with guidance
     context_overflow = "context_overflow"  # Context too large — compress, not failover
-    payload_too_large = "payload_too_large"  # 413 — compress payload
+    payload_too_large = "payload_too_large"  # request body over a byte cap (413) — shrink images, then compress
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
@@ -206,13 +207,9 @@ _USAGE_LIMIT_TRANSIENT_SIGNALS = (
     "wait", "requests remaining", "periodic", "window", "per minute", "per second",
 )
 
-# 413 detected from message text (proxies embed the status or re-wrap
-# Anthropic's "request_too_large" type without one).
+# 413 from message text: proxies embed the status or re-wrap Anthropic's "request_too_large" without one.
 _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request entity too large", "payload too large", "error code: 413", "request_too_large",
-    # Normally arrives with an HTTP 413 status (handled by the status path), but aggregators/proxies can
-    # re-wrap it into a plain message with no status attribute — route it to the same compression recovery.
-    # (port of anomalyco/opencode#37848)
     "request exceeds the maximum size",
 )
 
@@ -228,15 +225,18 @@ _BYTE_SIZE_SUBJECT = re.compile(
     # parameter page_size exceeds the maximum of 100") is not the body.
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
-    # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
-    r"|\b(?:decoded|request) body exceeds \d+ bytes)"
+    # OpenCode Go ("decoded body exceeds N bytes"), hosted 400 ("The message size (N bytes) exceeds 30.000MB limit."), NVIDIA NIM.
+    r"|\b(?:decoded|request) body exceeds \d+ bytes"
+    r"|\bthe message size (?:\(\d+ bytes?\) )?(?:is )?exceeds? \d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b"
+    r"|make sure your payload is below)"
 )
-_BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big")
-# A size subject that counts tokens is a token cap ("Request body too large for gpt-4.1 model. Max size:
-# 8000 tokens." from GitHub Models / Azure AI Inference), so it keeps the token rules; only the
-# context-overflow path adopts a quoted limit, and the byte path would compress against the old window.
-_TOKEN_COUNT = re.compile(r"\btokens?\b")
+_BYTE_SIZE_OVERFLOW = re.compile(r"exceed|too large|too big|payload is below")
+# Token-cap / TPM wording (not a bare mention of "tokens" inside a byte cap like "Reduce images or tokens").
+_TOKEN_COUNT = re.compile(r"\(tpm\)|\b(?:\d[\d,]*[km]?\s*tokens?|tokens?\s*(?:per minute|/min|limit)|too many tokens|prompt is too long|(?:maximum )?context (?:length|size)|maximum context)\b")
+_NON_BYTE_MAX_SIZE = re.compile(r"maximum size (?:allowed for\b|of \d+\s+(?!bytes?\b|[kmg]i?b\b))")
 _REQUEST_WORDS = {"request", "requestsize", "byte", "bytes"}
+# A 413 naming bytes stays a byte cap even with token/throttle words ("error code: 413" rides on every proxied 413).
+_BYTE_QUANTITY = re.compile(r"\b\d+(?:\.\d+)?\s*(?:bytes?|[kmg]i?b)\b")
 
 
 def _is_byte_size_limit_message(error_msg: str) -> bool:
@@ -259,16 +259,14 @@ def _is_byte_size_limit_message(error_msg: str) -> bool:
 # tile-patch budget (ceil(w/32)×ceil(h/32)) exceeds its 30000-patch ceiling
 # with wording that names no image-size vocabulary — without this pattern it
 # fell to format_error (non-retryable), bypassing the shrink recovery (#106337).
-# Byte caps enforced with a 400 instead of a 413 (#112473): NVIDIA NIM caps the whole
-# payload ("Please make sure your payload is below 26214400 bytes in size"); Alibaba
-# DashScope caps the base64 image string via Jackson ("String value length (N) exceeds the
-# maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)"). Only an inline
-# image reaches those sizes, so shrinking is the recovery; the method-scoped Jackson token
-# is used because the bare class name also appears when Jackson caps a *token* length.
+# Alibaba DashScope caps the base64 image string with a 400 via Jackson (#112473): "String value
+# length (N) exceeds the maximum allowed (M, from `StreamReadConstraints.getMaxStringLength()`)".
+# Only an inline image reaches that size, so shrinking is the recovery; the method-scoped Jackson
+# token is used because the bare class name also appears when Jackson caps a *token* length.
 _IMAGE_TOO_LARGE_PATTERNS = (
     "image exceeds", "image too large", "image_too_large", "image size exceeds", "image dimensions exceed",
     "dimensions exceed max allowed size", "max allowed size: 8000", "media exceeds", "media too large",
-    "patches after processing", "make sure your payload is below", "streamreadconstraints.getmaxstringlength",
+    "patches after processing", "streamreadconstraints.getmaxstringlength",
 )
 
 # Undecodable image bytes → strip-and-retry, never shrink. xAI wordings
@@ -372,8 +370,6 @@ def _error_info_reasons(c: _Ctx) -> set[str]:
     parsed = getattr(c.error, "details", None)
     return reasons | {str(parsed["reason"])} if isinstance(parsed, dict) and parsed.get("reason") else reasons
 
-# Last entry: OpenRouter 404 when no endpoint supports tool calling —
-# model_not_found triggers fallback instead of burning retries.
 # Codex ChatGPT-account entitlement 400 — the account can never use the named slug (#71970, #106475).
 CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using codex with a chatgpt account"
 
@@ -387,16 +383,6 @@ _ACCOUNT_GATED_MODEL_RE = re.compile(
 _ROUTE_MODEL_REJECTION_PATTERNS = (
     "model is not supported", "model_not_supported", "does not support this model",
     "is not supported when using", "not supported with this", "not supported for this account",
-)
-
-_MODEL_NOT_FOUND_PATTERNS = (
-    "is not a valid model", "invalid model", "model not found", "model_not_found", "does not exist",
-    "no such model", "unknown model", "unsupported model", "no endpoints found that support tool use",
-    "openrouter catalog",
-    # Nous 404 when the provider retires a :free route — the slug is dead for every
-    # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
-    # billing wording, the account's balance/tier is not what rejected the call.
-    "is no longer free",
 )
 
 # Qwen/vLLM chat-template "No user query found". Shared by the invalid-body
@@ -781,10 +767,10 @@ def _billing_hints(error_msg: str) -> Verdict:
     return {**_V_BILLING, "error_context": ctx}
 
 
-def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[str], Any]]) -> Optional[Verdict]:
-    """Verdict of the first rule whose pattern list hits ``error_msg``."""
+def _first_match(error_msg: str, rules: Sequence[tuple[Sequence[Any], Any]]) -> Optional[Verdict]:
+    """Verdict of the first rule whose pattern list hits ``error_msg`` (a substring, or a compiled regex)."""
     for patterns, verdict in rules:
-        if any(p in error_msg for p in patterns):
+        if any((p.search(error_msg) if isinstance(p, re.Pattern) else p in error_msg) for p in patterns):
             return verdict(error_msg) if callable(verdict) else verdict
     return None
 
@@ -807,13 +793,13 @@ _OVERFLOW_AS_5XX_RULES = (
 # Free Tier (billing, not missing model); policy block before model_not_found.
 _404_RULES = (
     (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
-    (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
+    (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
 )
 
 # 400 tail after the deterministic request-shape checks. Some providers return
 # model-not-found / rate-limit / billing as 400 instead of 404/429/402.
 _400_TAIL_RULES = _OVERFLOW_AS_5XX_RULES + (
-    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
+    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_BILLING_PATTERNS, _billing_hints),
 )
 
@@ -834,7 +820,7 @@ _MESSAGE_TAIL_RULES = (
     (_OVERLOADED_PATTERNS, _V_OVERLOADED), (_ACCOUNT_WALL_PATTERNS, _billing_hints),
     (_RATE_LIMIT_PATTERNS, _V_RATE_LIMIT), (_EMPTY_PROVIDER_RESPONSE_PATTERNS, _V_SERVER_ERROR),
     (_CONTEXT_OVERFLOW_PATTERNS, _V_CONTEXT_OVERFLOW), (_AUTH_PATTERNS, _V_AUTH_ROTATE),
-    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_PATTERNS, _V_MODEL_NOT_FOUND),
+    (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED), (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
     (_TIMEOUT_MESSAGE_PATTERNS, _V_TIMEOUT), (_CONNECTION_MESSAGE_PATTERNS, _V_TIMEOUT),
 )
 
@@ -1589,17 +1575,16 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_ROLE_ALTERNATION
     # Body byte cap before the invalid-body and token-overflow rules: Novita tags it
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
-    if _is_byte_size_limit_message(msg):
+    if (any(p in msg for p in _PAYLOAD_TOO_LARGE_PATTERNS) and not _TOKEN_COUNT.search(msg) and not _NON_BYTE_MAX_SIZE.search(msg)) or _is_byte_size_limit_message(msg):
         return _V_PAYLOAD_TOO_LARGE
-    # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
-    # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
-    # request-validation and the generic format_error tail, which neither rotate the pool nor name the key.
-    # OpenRouter's "Provider returned error" wrapper carries the UPSTREAM's key rejection in metadata.raw:
-    # the OpenRouter key is healthy, so it must not be rotated out.
+    # A 400 can mean invalid credentials (xAI, Google). Rotate before validation, except for
+    # an upstream key rejection in OpenRouter metadata.raw: the OpenRouter key is healthy.
     if (any(p in msg for p in _400_AUTH_PATTERNS) or _error_info_reasons(c) & _400_AUTH_ERROR_INFO_REASONS) \
             and not _is_openrouter_upstream_error(c.body, c.provider_slug):
         return _V_AUTH_ROTATE
-    # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
+    # Before overflow: a bad type or below-minimum max_tokens cannot be fixed by shrinking the prompt.
+    if code in {"invalid_type", "integer_below_min_value"} and _error_payload(c.body).get("param") == "max_tokens":
+        return _V_FORMAT_ERROR
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
     if code in _CONTEXT_OVERFLOW_ERROR_CODES:
@@ -1696,7 +1681,10 @@ def _status_401(c: _Ctx) -> Verdict:
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
-    403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
+    403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT,
+    413: lambda c: (_V_PAYLOAD_TOO_LARGE if _BYTE_QUANTITY.search(c.msg) or any(p in c.msg for p in _PAYLOAD_TOO_LARGE_PATTERNS if p != "error code: 413")
+                    else _V_CONTEXT_OVERFLOW if _TOKEN_COUNT.search(c.msg)  # token wording compacts (Groq 413 TPM)
+                    else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
     503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,

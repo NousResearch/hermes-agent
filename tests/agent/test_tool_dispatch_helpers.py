@@ -132,6 +132,23 @@ class TestUntrustedWrapping:
 
 class TestMakeToolResultMessage:
 
+    @pytest.mark.parametrize(("name", "content", "wrapped"), [
+        ("connectors__artifacts__READ", SAMPLE_LONG_TEXT, True),
+        ("connectors__artifacts__LIST", SAMPLE_LONG_TEXT, True),
+        ("connectors__artifacts__DB", SAMPLE_LONG_TEXT, True),
+        ("connectors__artifacts__COMMENTS", SAMPLE_LONG_TEXT, True),
+        ("connectors__ARTIFACTS__READ", SAMPLE_LONG_TEXT, True),
+        ("connectors__artifacts__ARTIFACTS_DB", SAMPLE_LONG_TEXT, True),
+        ("connectors__artifacts__READ", '{"rows": []}', False),
+        ("connectors__artifacts__PUBLISH", SAMPLE_LONG_TEXT, False),
+        ("connectors__artifacts__SEND_FEEDBACK", SAMPLE_LONG_TEXT, False),
+        ("connectors__linear__READ", SAMPLE_LONG_TEXT, False),
+    ])
+    def test_artifacts_tools_that_return_other_peoples_text_are_wrapped(self, name, content, wrapped):
+        result = make_tool_result_message(name, content, "call_artifacts")["content"]
+        assert result.startswith(f'<untrusted_tool_result source="{name}">') is wrapped
+        assert content in result
+
     def test_message_is_timestamped_when_result_is_created(self, monkeypatch):
         monkeypatch.setattr("agent.message_metadata.wall_time", lambda: 123.5)
 

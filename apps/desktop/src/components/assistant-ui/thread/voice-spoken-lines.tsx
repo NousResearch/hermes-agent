@@ -1,13 +1,17 @@
 import { useStore } from '@nanostores/react'
 import { memo } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { AudioLines, Mic } from '@/lib/icons'
+import { cn } from '@/lib/utils'
 import {
   $voiceSpokenLines,
+  VOICE_CALL_TURN,
   type VoiceSpokenLinePlacement,
-  voiceSpokenLinesFor
+  voiceSpokenLinesFor,
+  voiceTurnKey
 } from '@/store/voice-spoken-lines'
 
 /**
@@ -19,11 +23,13 @@ import {
  */
 export const VoiceSpokenLines = memo(function VoiceSpokenLines({
   asides = 0,
+  className,
   placement,
   turnId
 }: {
   /** The lines said after this many of the turn's voice-aside rows (they follow that row). */
   asides?: number
+  className?: string
   placement: VoiceSpokenLinePlacement
   turnId: string
 }) {
@@ -40,7 +46,7 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
   return (
     <ul
       aria-label={t.assistant.thread.saidAloud}
-      className="flex min-w-0 flex-col gap-0.5"
+      className={cn('flex min-w-0 flex-col gap-0.5', className)}
       data-asides={asides || undefined}
       data-conversation-scaffold=""
       data-placement={placement}
@@ -63,4 +69,16 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
       ))}
     </ul>
   )
+})
+
+/** What was said in this chat before its first prompt (`VOICE_CALL_TURN`): a call the voice
+ *  answered itself, which opens the chat. */
+export const VoiceCallLines = memo(function VoiceCallLines() {
+  const chatId = useStore(useSessionView().$transcriptStoredId)
+
+  return chatId ? <VoiceSpokenLines
+      className="mb-(--conversation-turn-gap)"
+      placement="work"
+      turnId={voiceTurnKey(chatId, VOICE_CALL_TURN)}
+    /> : null
 })

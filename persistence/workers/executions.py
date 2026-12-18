@@ -144,7 +144,6 @@ class DetachedHoldVerdict:
     """Result of re-checking one durable unverified detached-worker hold."""
 
     status: Literal["alive", "dead", "unverified", "missing"]
-    hold: DetachedWorkerHold | None = None
     reservation: DetachedWorkerReservation | None = None
     check_window_expired: bool = False
 

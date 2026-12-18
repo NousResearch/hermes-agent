@@ -112,8 +112,7 @@ class ReservationVerbs:
                 worker.pop('detached_hold', None)
                 return DetachedHoldVerdict(status='missing')
             return DetachedHoldVerdict(
-                status='unverified', hold=dict(hold),
-                check_window_expired=rows.now() >= float(hold['check_deadline_at']),
+                status='unverified', check_window_expired=rows.now() >= float(hold['check_deadline_at']),
             )
 
     def reserve_for_admission(self, *, epoch: AuthorityEpoch, admission_id: Any, principal_id: str, profile_id: str, pid: int, birth: float, secret: str,

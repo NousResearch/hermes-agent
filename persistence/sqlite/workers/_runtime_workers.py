@@ -10,7 +10,7 @@ from persistence.core.errors import AuthorityRefusal
 from persistence.workers.executions import DetachedHoldVerdict, DetachedWorkerHold, DetachedWorkerReservation
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
-from ..authority._runtime import _epoch
+from ..authority._runtime import _epoch, _execution_rows
 
 
 DETACHED_RECORD_PREFIX = 'gateway.detached_worker.v1.'
@@ -193,17 +193,28 @@ def _reservation_from_hold(record: DetachedWorkerHold) -> DetachedWorkerReservat
     }
 
 
+def _move_execution(conn, admission_id, epoch, old_epoch, status) -> bool:
+    """Start every member of the admission's execution under *epoch*. A grouped claim runs its head and
+    siblings on one worker at one generation: moving only the head would leave the siblings on the old
+    epoch, where recovery fences them ``unknown`` and the head's settlement does not find them."""
+    head = conn.execute('SELECT * FROM session_admissions WHERE admission_id=? AND status=? AND owner_epoch=?',
+                        (admission_id, status, old_epoch)).fetchone()
+    if head is None:
+        return False
+    members = [member for member in _execution_rows(conn, head) if member['status'] == status]
+    moved = sum(conn.execute(
+        "UPDATE session_admissions SET status='started',owner_epoch=? WHERE admission_id=? AND status=? AND owner_epoch=?",
+        (epoch, member['admission_id'], status, old_epoch)).rowcount for member in members)
+    return moved == len(members)
+
+
 def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_status) -> DetachedWorkerReservation:
     new_worker_status = 'terminal' if worker_status == 'terminal' else 'running'
     moved_worker = conn.execute(
         'UPDATE worker_executions SET owner_epoch=?,status=? WHERE execution_id=? AND owner_epoch=?',
         (epoch, new_worker_status, record['execution_id'], old_epoch),
     ).rowcount
-    moved_admission = conn.execute(
-        "UPDATE session_admissions SET status='started',owner_epoch=? WHERE admission_id=? AND status='unknown' AND owner_epoch=?",
-        (epoch, record['admission_id'], old_epoch),
-    ).rowcount
-    if moved_worker != 1 or moved_admission != 1:
+    if moved_worker != 1 or not _move_execution(conn, record['admission_id'], epoch, old_epoch, 'unknown'):
         raise AuthorityRefusal('stale_generation')
     conn.execute(
         "UPDATE worker_executions SET owner_epoch=?,status=CASE WHEN status='unknown' THEN 'running' ELSE status END "
@@ -254,9 +265,7 @@ def transfer_detached_workers(conn, epoch):
             continue
         moved_worker = conn.execute('UPDATE worker_executions SET owner_epoch=? WHERE execution_id=?',
                                     (epoch, record['execution_id'])).rowcount
-        moved_admission = conn.execute('UPDATE session_admissions SET owner_epoch=? WHERE admission_id=?',
-                                       (epoch, record['admission_id'])).rowcount
-        if moved_worker != 1 or moved_admission != 1:
+        if moved_worker != 1 or not _move_execution(conn, record['admission_id'], epoch, link[0], 'started'):
             raise AuthorityRefusal('stale_generation')  # Roll back the entire recovery write.
         # Child execution IDs encode their reserving ancestry. Move only the verified root's
         # descendants from the old epoch; terminal children move for exact receipts, not writes.

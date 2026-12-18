@@ -114,7 +114,7 @@ describe('an older build\'s saved settings', () => {
 
   afterAll(() => fs.rmSync(dir, { force: true, recursive: true }))
 
-  it('reads Always allow as On, Ask every time as not asked yet, and keeps Off', () => {
+  it('reads Ask every time and Always allow as not asked yet, and keeps Off', () => {
     electron.userData = dir
     const key = (profile: string) => JSON.stringify(['spark', profile])
 
@@ -134,9 +134,9 @@ describe('an older build\'s saved settings', () => {
         profile
       })
 
-    expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('always')]: 'on', [key('quiet')]: 'off' } }))
+    expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('quiet')]: 'off' } }))
     expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
-    expect(authorize('always')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(authorize('always')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
 
     api.dispose()

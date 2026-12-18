@@ -40,8 +40,9 @@ When it is **On**, the agent's actions on your computer go through the same
 decides which commands wait for you, and `/yolo` (approvals off) skips them, exactly as on the agent's
 own machine. There is no separate card per action. To keep an agent off your computer entirely (a
 shared code-review agent on Hermes Cloud, say), switch that agent **Off**; your other agents keep their
-own setting. An older Desktop build's **Always allow** reads as **On** and its **Ask every time** as not
-asked yet.
+own setting. Updating from a build where agents were **On** by default (or had **Ask every time** /
+**Always allow**) resets every agent to not asked yet, so each asks once; an agent you had switched
+**Off** stays Off.
 
 The setting is stored by the Desktop app on this computer, never on the agent's machine, so an agent
 cannot change it. It only appears in the Desktop app (never in the web dashboard) and only for an

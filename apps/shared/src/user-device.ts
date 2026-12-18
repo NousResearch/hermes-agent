@@ -80,14 +80,11 @@ export const isUserDeviceMode = (value: unknown): value is UserDeviceMode =>
   typeof value === 'string' && (USER_DEVICE_MODES as readonly string[]).includes(value)
 
 /**
- * A saved setting; null when unreadable or not answered. An older build's `always` reads as On and its
- * `ask` (Ask every time) as not answered yet, so that user is asked once.
+ * A saved answer; null when unreadable or not answered. Builds before the first-use question never saved
+ * an On (it was the default), and an older build's `ask` / `always` are not answers to it either: every
+ * one of those agents is asked once. A saved Off stays Off.
  */
 export function savedUserDeviceMode(value: unknown): null | UserDeviceMode {
-  if (value === 'always') {
-    return 'on'
-  }
-
   return isUserDeviceMode(value) ? value : null
 }
 

@@ -70,3 +70,19 @@ async def test_failed_detached_start_withdraws_hot_served_profile(hot_serve, mon
     assert runner.session_authorities.for_home(home) is None
     assert runner.session_runtime_descriptor['served_profiles'] == []
     assert not runner.session_ticket_store.profile_ids
+
+
+@pytest.mark.asyncio
+async def test_hosted_service_start_failure_does_not_retire_the_served_profile(hot_serve, monkeypatch):
+    """Only the detached resume start retires a freshly served profile when it fails: a failure to
+    start hosted services propagates without taking the profile's served authority down with it."""
+    runner, authority, home = hot_serve
+
+    def fail(_runner):
+        raise RuntimeError('hosted service start failed')
+
+    monkeypatch.setattr('gateway.session_hosted_service.start_ready_hosted_services', fail)
+    with pytest.raises(RuntimeError, match='hosted service start failed'):
+        await run_runtime.serve_profile_runtime(runner, 'secondary', home)
+    assert not authority.retiring
+    assert registry_contains(runner, authority, home)

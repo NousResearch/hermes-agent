@@ -6,6 +6,7 @@ import { HermesGateway } from '@/hermes'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { $desktopBoot, $webappSignedOut } from '@/store/boot'
 import { $gateway, closeSecondaryGateways, setPrimaryGateway } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 import { endGatewaySwitch } from '@/store/gateway-switch'
 import { clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
@@ -208,8 +209,9 @@ afterEach(() => {
 })
 
 describe('useGatewayBoot primary request recovery', () => {
-  it('does not re-mint after sign-out, including on focus', async () => {
-    const fixture = mountBootWithRequesters({ onMint: async () => `${oauthConn.wsUrl}&desktop_login=primary` })
+  it('blocks focus after sign-out but lets explicit Reconnect dial a fresh login', async () => {
+    let login = 'primary'
+    const fixture = mountBootWithRequesters({ onMint: async () => `${oauthConn.wsUrl}&desktop_login=${login}` })
     let end!: (id: string) => void
     Object.assign(window.hermesDesktop, { onRemoteLogout: (callback: typeof end) => { end = callback } })
     await flushAsync()
@@ -222,6 +224,14 @@ describe('useGatewayBoot primary request recovery', () => {
     })
     expect($gatewayState.get()).toBe('closed')
     expect(fixture.getMintCalls()).toBe(1)
+    login = 'fresh'
+    await act(async () => {
+      const reconnected = reconnectGateway()
+      await vi.advanceTimersByTimeAsync(0)
+      await reconnected
+    })
+    expect(fixture.getMintCalls()).toBe(2)
+    expect($gatewayState.get()).toBe('open')
   })
 
   it('coalesces concurrent useGatewayRequest recoveries and paired tab wakes behind one primary ticket mint', async () => {

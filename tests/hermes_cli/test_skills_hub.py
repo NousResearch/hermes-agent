@@ -1333,6 +1333,16 @@ def test_install_refusal_quotes_control_characters(hub_env, monkeypatch, surface
     assert "--force" in message
 
 
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_keeps_long_path(hub_env, monkeypatch, surface):
+    name = "some" + "-more" * 22 + "-notes"
+    query = _unmanaged_notes(hub_env, monkeypatch, name)
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert repr(name) in message
+    assert "--force" in message
+
+
 def test_install_resolves_catalog_name_once(hub_env, monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub import HubLockFile

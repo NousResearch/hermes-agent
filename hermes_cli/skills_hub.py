@@ -949,7 +949,7 @@ def _install_target_refusal(c: Console, bundle, category: str, force: bool, rein
     tracked = existing and existing.get("install_path") == target
     if not force and not tracked and (install_dir / "SKILL.md").is_file():
         c.print(f"Error: Hub does not manage the skill at {target!r}. Move it first or use --force "
-                "to replace it and all its files.", markup=False, emoji=False)
+                "to replace it and all its files.", markup=False, emoji=False, soft_wrap=True)
         attempt["failure_class"] = "other"
         return existing, (bundle, None if existing else "failed", False)
     if existing:

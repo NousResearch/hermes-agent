@@ -2323,12 +2323,13 @@ def _rejects_stream_options(exc: BaseException) -> bool:
         k in body for k in ("extra", "not supported", "unrecognized", "unexpected", "unknown"))
 
 
-def _wait_stream_retry_backoff(agent, delay: float) -> None:
+def _wait_stream_retry_backoff(agent, delay: float, cancelled=None) -> None:
     """Sleep ``delay`` seconds in 0.1s steps, returning early as soon as the agent
-    is interrupted (so /stop is never held hostage by a backoff; the retry loop's
-    own interrupt check then ends the call)."""
+    is interrupted or ``cancelled()`` reports the request cancelled (so /stop or a
+    failed monitor is never held hostage by a backoff; the retry loop's own check
+    then ends the call)."""
     deadline = time.monotonic() + max(0.0, delay)
-    while not getattr(agent, "_interrupt_requested", False):
+    while not getattr(agent, "_interrupt_requested", False) and not (cancelled and cancelled()):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -3453,7 +3454,8 @@ class _StreamingCall(StreamingWaitMonitor):
         # hammer a provider that just dropped us). Interruptible: /stop exits at once.
         from agent.retry_utils import jittered_backoff
         _wait_stream_retry_backoff(
-            self.agent, jittered_backoff(attempt + 1, base_delay=1.0, max_delay=4.0, jitter_ratio=0.0))
+            self.agent, jittered_backoff(attempt + 1, base_delay=1.0, max_delay=4.0, jitter_ratio=0.0),
+            cancelled=lambda: self._request_cancelled["value"])
         # The backoff is not the dead attempt's silence: restart the stale clock so the
         # stale monitor cannot kill (and strike) a stream that has not reopened yet.
         self.last_chunk_time["t"] = time.time()
@@ -3818,10 +3820,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # A failed monitor cannot leave an unobserved retry or a blocked reader.
             # Inline monitors also have to ferry the original failure to the owner.
             self._monitor_error = error
+            # The reconnect backoff polls the cancel flag, so the worker exits without a fixed wait.
             self._abort_stream_worker()
-            if self.worker is not None:
-                # Reconnect sleep is bounded at four seconds and polls only /stop.
-                self.worker.join(timeout=4.5)
 
     # ── orchestration ───────────────────────────────────────────────────
 

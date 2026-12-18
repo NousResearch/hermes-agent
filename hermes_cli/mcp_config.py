@@ -1333,7 +1333,8 @@ def _cmd_mcp_trial(args, name: str, cfg: dict) -> int:
     details: dict[str, Any] = {}
     try:
         _probe_single_server(name, cfg, details=details)
-    except Exception as exc:
+    except Exception as exc:  # the probe already redacts what it raises
+        logger.debug("MCP trial: listing tools of '%s' failed", name, exc_info=True)
         _trial_note(f"✗ Connection failed: {_probe_failure_reason(exc)}")
         _trial_note(_probe_failure_next_step(name, exc))
         return 1
@@ -1360,7 +1361,8 @@ def _cmd_mcp_trial(args, name: str, cfg: dict) -> int:
         return 1
     try:
         outcome = _run_trial_call(name, cfg, tool, arguments or {}, digest)
-    except Exception as exc:
+    except Exception as exc:  # the probe already redacts what it raises
+        logger.debug("MCP trial: test call on '%s' failed", name, exc_info=True)
         _trial_note(f"✗ The call failed: {_probe_failure_reason(exc)}. No receipt.")
         return 1
     if outcome.get("changed"):

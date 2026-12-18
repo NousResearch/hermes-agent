@@ -23,6 +23,7 @@ _MAX_LISTED_NAMES = 20
 _MAX_NAME_CHARS = 120
 _INLINE_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)  # bzip2/LZMA/zstd decompress whole blocks past any read bound
 _UNSAFE_NAME_CHARS = re.compile(r"[^\w.\-/ ]")
+_ZIP_MIME_TYPES = ("application/zip", "application/x-zip-compressed")
 _TRUNCATED = "\n[... truncated]"
 
 
@@ -103,12 +104,15 @@ def _plain_text(path: str, name: str) -> tuple[str, bool]:
     return (block, True) if block is not None else (f"[{name} looks binary and was skipped]", False)
 
 
-def document_text(path: str, filename: str) -> tuple[str, bool]:
+def document_text(path: str, filename: str, media_type: str = "") -> tuple[str, bool]:
     """``(text, inlined)`` for one cached document: the text to hand the agent (empty when there is nothing
-    to add) and whether it carries a ``[Content of ...]`` block. Never raises."""
+    to add) and whether it carries a ``[Content of ...]`` block. The sender's MIME type decides when the file
+    name has no telling extension. Never raises."""
     name = _safe_name(filename)
-    is_zip = os.path.splitext(filename)[1].lower() == ".zip"
-    if not is_zip and os.path.splitext(filename)[1].lower() not in TEXT_INJECT_EXTENSIONS:
+    extension = os.path.splitext(filename)[1].lower()
+    mime = media_type.split(";")[0].strip().lower()
+    is_zip = extension == ".zip" or mime in _ZIP_MIME_TYPES
+    if not is_zip and extension not in TEXT_INJECT_EXTENSIONS and not mime.startswith("text/"):
         return "", False
     try:
         return _zip_text(path, name) if is_zip else _plain_text(path, name)
@@ -123,7 +127,7 @@ async def documents_text(attachments) -> tuple[str, list[bool]]:
     Returns the joined text and one flag per attachment: True when a ``[Content of ...]`` block was produced for it.
     """
     results = await asyncio.gather(*(
-        asyncio.to_thread(document_text, item.path, item.display_name) if item.kind == "document" else asyncio.sleep(0, ("", False))
+        asyncio.to_thread(document_text, item.path, item.display_name, item.media_type) if item.kind == "document" else asyncio.sleep(0, ("", False))
         for item in attachments
     ))
     return "\n\n".join(text for text, _ in results if text), [inlined for _, inlined in results]

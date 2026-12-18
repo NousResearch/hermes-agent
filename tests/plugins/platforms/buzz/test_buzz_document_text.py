@@ -1,7 +1,9 @@
 """Text documents and the text files inside a .zip reach the agent as content."""
 
+import hashlib
 import os
 import zipfile
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -284,3 +286,54 @@ async def test_command_caption_keeps_file_text_out_of_the_command(tmp_path):
 
     assert events[0].text == "/whoami"
     assert events[0].media_text_inlined == [False]
+
+
+def test_plain_text_is_read_by_mime_type_when_the_name_has_no_extension(tmp_path):
+    path = tmp_path / "attachment.bin"
+    path.write_bytes(b"hola")
+
+    assert dt.document_text(str(path), "attachment.bin", "text/plain; charset=utf-8") == ("[Content of attachment.bin]:\nhola", True)
+    assert dt.document_text(str(path), "attachment.bin", "application/octet-stream")[0] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mime", ["application/zip", "application/x-zip-compressed"])
+async def test_imeta_without_filename_opens_the_archive_by_mime_type(tmp_path, monkeypatch, mime):
+    import httpx
+
+    payload = Path(_zip(tmp_path, "src.zip", [("deploy.sh", b"echo from-mime\n")])).read_bytes()
+    real_async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_async_client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, content=payload, headers={"content-length": str(len(payload))})
+            ),
+            **kwargs,
+        ),
+    )
+    adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={"relay_url": "https://test.relay"}))
+    adapter._self_pubkey = SELF_PUBKEY
+    adapter._display_name = "Chip"
+    adapter._user_names[SENDER_PUBKEY] = "Sender"
+    adapter.set_authorization_check(lambda *_args: True)
+    adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
+    dispatched = []
+
+    async def capture(**kwargs):
+        dispatched.append(kwargs)
+
+    adapter._dispatch_message = capture
+    event = {
+        "id": "e1", "pubkey": SENDER_PUBKEY, "content": "@Chip look", "created_at": 1, "kind": 9,
+        "tags": [["h", CHANNEL], [
+            "imeta", "url https://test.relay/media/a", f"m {mime}", "x " + hashlib.sha256(payload).hexdigest(),
+            f"size {len(payload)}",
+        ]],
+    }
+
+    await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
+
+    assert "echo from-mime" in dispatched[0]["document_text"]
+    assert dispatched[0]["media_text_inlined"] == [True]

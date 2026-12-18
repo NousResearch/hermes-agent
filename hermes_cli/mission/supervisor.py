@@ -390,12 +390,14 @@ class Supervisor:
         """
         next_no = self.store.next_directive_no()
         query_file = self.store.run / f"eval_prompt_d{next_no:04d}.md"
+        staged_path = self.store.staged_directive_path(next_no)
         query_file.write_text(
             EVALUATOR_PROMPT.format(
                 mission_dir=self.store.root,
                 cycle=self.state["cycle"],
                 trigger=trigger,
                 next_directive=next_no,
+                staged_path=staged_path,
             ),
             encoding="utf-8",
         )
@@ -405,9 +407,10 @@ class Supervisor:
             argv = [str(query_file)]
         budget = float(self.state.get("eval_run_budget_seconds", 1200))
         for attempt in range(1, self.evaluator_retries + 1):
-            # A retry starts clean: staged artifacts from a failed attempt
-            # are never authority (and never reach the executor).
-            self.store.discard_staging(next_no)
+            # A retry stages into its own directory: artifacts from a failed
+            # attempt are never authority (and never reach the executor),
+            # even if cleanup could not remove them.
+            self.store.discard_staging(next_no, attempt)
             self._set_in_flight("evaluator", directive=next_no, attempt=attempt)
             self._log(
                 "evaluator-start",
@@ -419,21 +422,27 @@ class Supervisor:
                 f"d{next_no:04d}-a{attempt}",
                 hard_timeout=budget + self.HARD_TIMEOUT_MARGIN,
             )
-            if self.interrupted_stop:
-                # The stop ladder had to signal the evaluator: the gateway
-                # turn's settlement is unconfirmed. No retry, no continuation.
-                self._log("uncertain-stop", "evaluator interrupted; pausing")
+            # Uncertainty is classified by HOW the child stopped, not only by
+            # who stopped it: any death by signal — our ladder, an external
+            # kill, the gateway — leaves settlement unconfirmed.
+            if self.interrupted_stop or rc < 0 or rc in (130, 143):
+                self._log(
+                    "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
+                )
+                self.state["last_stop"] = "interrupted"
+                self.state["in_flight"] = None
+                self.store.save_state(self.state)
                 self.escalate(
-                    "evaluator was interrupted mid-run — settlement "
-                    "unconfirmed; manual resume required"
+                    "evaluator stopped mid-run (interrupt or signal death) — "
+                    "settlement unconfirmed; manual resume required"
                 )
                 return None
             if not self._cleanup_confirmed:
                 self.escalate("evaluator process group cleanup could not be confirmed")
                 return None
-            verdict = self._validated_verdict(rc, out, next_no)
+            verdict = self._validated_verdict(rc, out, next_no, attempt)
             if verdict:
-                promoted = self.store.promote_staged_directive(next_no)
+                promoted = self.store.promote_staged_directive(next_no, attempt)
                 self.state["last_directive"] = f"{next_no:04d}"
                 self.state["in_flight"] = None
                 self.store.save_state(self.state)
@@ -442,31 +451,40 @@ class Supervisor:
                     f"{verdict} (directive {next_no:04d} <- {promoted.name})",
                 )
                 return verdict
-            self.store.discard_staging(next_no)
+            self.store.discard_staging(next_no, attempt)
             self._log("evaluator-failed", f"rc={rc} no valid staged verdict")
         self.state["in_flight"] = None
         self.store.save_state(self.state)
         return None
 
-    def _validated_verdict(self, rc: int, output: str, number: int) -> str | None:
+    def _validated_verdict(
+        self, rc: int, output: str, number: int, attempt: int = 1
+    ) -> str | None:
         """Fail closed: staged artifact + stdout markers must agree.
 
         rc must be 0; the staged directive must validate to exactly one
-        known verdict; stdout markers (if any) must all be known, agree with
-        each other, and agree with the staged verdict.
+        bare known verdict; every stdout ``MISSION-VERDICT:`` line must be
+        well-formed with a known verdict, all agree, and agree with the
+        staged verdict.
         """
         if rc != 0:
             return None
-        staged_verdict = self.store.validate_staged_directive(number)
+        staged_verdict = self.store.validate_staged_directive(number, attempt)
         if staged_verdict is None:
             return None
-        marker_lines = VERDICT_RE.findall(output)
-        if marker_lines:
-            if any(v not in VERDICTS for v in marker_lines):
-                return None  # an unknown marker means a misbehaving evaluator
-            if len(set(marker_lines)) > 1:
+        # EVERY marker line must be a bare known verdict on its own line.
+        declarations = [
+            ln for ln in output.splitlines() if ln.startswith("MISSION-VERDICT:")
+        ]
+        for line in declarations:
+            word = line[len("MISSION-VERDICT:") :].strip()
+            if word not in VERDICTS or " " in word:
+                return None  # malformed or unknown marker declaration
+        if declarations:
+            words = {ln[len("MISSION-VERDICT:") :].strip() for ln in declarations}
+            if len(words) > 1:
                 return None  # contradictory markers: ambiguous
-            if marker_lines[-1] != staged_verdict:
+            if words.pop() != staged_verdict:
                 return None  # stdout and staged verdict disagree
         return staged_verdict
 
@@ -626,6 +644,10 @@ class Supervisor:
             if self.store.has_flag("PAUSE"):
                 if self._wait_for_unpause():
                     return 0  # SLEEP arrived while paused
+                # Reload transition state from disk: the operator's resume
+                # (acknowledged last_stop, pending_eval=INBOX) is the
+                # authority over our stale in-memory snapshot.
+                self.state = self.store.load_state()
                 self.state["pending_eval"] = "INBOX"
                 self.store.save_state(self.state)
                 should_exit = self._evaluate_and_apply("INBOX")
@@ -658,24 +680,38 @@ class Supervisor:
         else:
             trigger = "CYCLE_END"
             self.consecutive_executor_crashes = 0
+        # Uncertainty is classified by HOW the child stopped, not only by
+        # who stopped it: a death by signal (our ladder, an external kill,
+        # the gateway) or an unconfirmed process-group cleanup all leave the
+        # turn's settlement unverified.
+        uncertain = (
+            self.interrupted_stop
+            or rc < 0
+            or rc in (130, 143)
+            or not self._cleanup_confirmed
+        )
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — a crash after this
         # point re-runs the evaluation on restart, never skips it, and an
-        # interrupted stop is visible to recovery even if we die before the
+        # uncertain stop is visible to recovery even if we die before the
         # escalation lands.
         self.state["cycle"] = cycle
-        self.state["pending_eval"] = None if self.interrupted_stop else trigger
-        self.state["last_stop"] = "interrupted" if self.interrupted_stop else "exited"
+        self.state["pending_eval"] = None if uncertain else trigger
+        self.state["last_stop"] = "interrupted" if uncertain else "exited"
         self.state["consecutive_crashes"] = self.consecutive_executor_crashes
         self.state["in_flight"] = None
         self.store.save_state(self.state)
-        if self.interrupted_stop:
-            # The stop ladder signaled the executor (watchdog stall or hard
-            # timeout): the CLI's signal path only requests a gateway
-            # interrupt; settlement is unconfirmed. Pause durably — no
-            # evaluation, no successor cycle; the operator resumes and the
-            # INBOX evaluation then judges what to do.
-            self._log("uncertain-stop", "executor interrupted; settlement unconfirmed")
+        if uncertain:
+            # The executor's turn ended without confirmed settlement: our
+            # stop ladder signaled it, it died by signal (external kill, the
+            # gateway), or its process group could not be verified clean.
+            # Pause durably — no evaluation, no successor cycle; the operator
+            # resumes and the INBOX evaluation then judges what to do.
+            self._log(
+                "uncertain-stop",
+                f"executor rc={rc} interrupted={self.interrupted_stop} "
+                f"cleanup_confirmed={self._cleanup_confirmed}",
+            )
             self.store.append_log(
                 "supervisor",
                 f"cycle {cycle} interrupted by the watchdog/hard-timeout; "

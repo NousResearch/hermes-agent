@@ -78,17 +78,22 @@ rather than continuing on an ambiguous instruction.
 |---|---|
 | executor cycle crash | evaluator crash-review → retry / redirect / escalate |
 | 3 consecutive crashes | pause + escalation + notification |
-| stall (status.md silent past `stall_minutes` while the executor lives) | watchdog kill + STALL evaluation |
+| stall (status.md silent past `stall_minutes` while the executor lives) | watchdog kill, then pause for manual resume |
 | evaluator failure | 2 attempts, then pause + escalation (a mission halts without instructions — fail-safe) |
 | reboot / supervisor death | the systemd spine restarts everything; state is rebuilt from `run/state.json`; a pending evaluation runs before the next cycle; the executor session resumes by id |
 
 ## Tunables [#tunables]
 
 `run/state.json` keys — `stall_minutes`, `eval_run_budget_seconds`,
-`evaluator_profile`, `yolo` — are live-editable by you or the evaluator; the
+`evaluator_profile` — are live-editable by you or the evaluator; the
 supervisor merges disk edits before every save and re-reads them before
 every cycle. CLI flags on `start` are applied to disk before the supervisor
-loads. The evaluator may retune `stall_minutes` itself when a STALL review
+loads. An interrupted turn never continues automatically: any stop by
+signal (watchdog stall, hard timeout, an external kill, the gateway) leaves
+the session's settlement unconfirmed, so the supervisor pauses durably with
+an escalation; answer in `INBOX.md` and `hermes mission resume <dir>`. The
+resume records the acknowledgement and queues an INBOX evaluation, which
+may retune `stall_minutes` itself when the stall
 shows the threshold is wrong for the mission's real cycle length.
 
 `max_turns` and `run_budget_seconds` are frozen at executor-session creation
@@ -116,7 +121,9 @@ unavailable).
 ## Safety [#safety]
 
 Executor cycles run with filesystem checkpoints enabled (rollback via
-`/rollback`-style snapshots). Approval bypass (`--yolo`) is off by default;
+`/rollback`-style snapshots). Approval bypass (`--yolo`) is off by default
+and frozen into the session's creation policy: it applies when a new
+executor session is bootstrapped and cannot be flipped on a live session;
 enable it only with intent. The executor prompt forbids irreversible
 actions without an explicit authorizing directive, and the evaluator
 escalates to the human rather than deciding outside the goal's envelope.

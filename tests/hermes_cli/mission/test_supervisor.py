@@ -105,28 +105,38 @@ class FakeRunner:
         else:
             assert self.evaluator_steps, f"unexpected evaluator spawn: {name}"
             step = self.evaluator_steps.pop(0)
+            # prompt-following: read the evaluator's query file and stage the
+            # directive at EXACTLY the path the prompt renders
+            prompt_text = Path(argv[0]).read_text(encoding="utf-8")
+            staged_path = Path(
+                next(
+                    ln.strip()
+                    for ln in prompt_text.splitlines()
+                    if "/staging/" in ln and ln.strip().startswith(str(self.store.root))
+                )
+            )
             directive = step.get("directive")
             if directive:
-                # stage, never write directives/ directly: the supervisor
-                # promotes only validated artifacts
-                no = self.store.next_directive_no()
-                staging = self.store.staging_dir(no)
-                staging.mkdir(parents=True, exist_ok=True)
+                staged_path.parent.mkdir(parents=True, exist_ok=True)
                 verdict_line = step.get("verdict_line", f"verdict: {directive}")
                 body = (
-                    f"# Directive {no:04d} — test\n{verdict_line}\ncycle: 0\n\n"
+                    f"# Directive {staged_path.parent.name} — test\n"
+                    f"{verdict_line}\ncycle: 0\n\n"
                     "## Assessment\n\n## Instructions\n1. x\n\n## Plan changes\nnone\n"
                 )
-                (staging / step.get("staged_name", "directive.md")).write_text(
-                    body, encoding="utf-8"
-                )
+                staged_path.write_text(body, encoding="utf-8")
                 for extra_name, extra_body in step.get("extra_staged", []):
-                    (staging / extra_name).write_text(extra_body, encoding="utf-8")
+                    (staged_path.parent / extra_name).write_text(
+                        extra_body, encoding="utf-8"
+                    )
                 if directive == "GOAL_MET" and not step.get("skip_sleep"):
                     self.store.set_flag("SLEEP")
             out = step.get("out", "")
             if directive and not step.get("omit_marker"):
-                out = f"MISSION-VERDICT: {directive}\n{out}"
+                out = (
+                    step.get("marker_line", f"MISSION-VERDICT: {directive}")
+                    + f"\n{out}"
+                )
             proc = FakePopen(
                 step.get("rc", 0), out, alive_ticks=step.get("alive_ticks", 0)
             )
@@ -388,15 +398,15 @@ def test_pending_evaluation_runs_before_next_cycle_after_restart(tmp_path):
 # --- verdict fail-closed matrix --------------------------------------------------
 @pytest.mark.platforms("posix")
 def test_staged_directive_validation_fails_closed(tmp_path):
-    """Only exactly-one-file, exactly-one-clean-verdict-line staging counts.
-    Every ambiguity the round-3 review demonstrated must fail: template
-    lines, trailing junk, duplicated verdict lines, unknown words, multiple
-    staged files."""
+    """Only exactly-one-file, exactly-one-bare-verdict staging counts. Every
+    ambiguity the round-3/4 reviews demonstrated must fail: template lines,
+    trailing junk, duplicated or malformed verdict lines, unknown words,
+    multiple staged files, and another attempt's artifact."""
     store = _mission(tmp_path, "s8")
 
-    def staged(number: int, files: list[tuple[str, str]]) -> None:
-        store.discard_staging(number)
-        d = store.staging_dir(number)
+    def staged(number: int, attempt: int, files: list[tuple[str, str]]) -> None:
+        store.discard_staging(number, attempt)
+        d = store.staging_dir(number, attempt)
         d.mkdir(parents=True, exist_ok=True)
         for name, body in files:
             (d / name).write_text(body, encoding="utf-8")
@@ -404,37 +414,44 @@ def test_staged_directive_validation_fails_closed(tmp_path):
     no = store.next_directive_no()
     # nothing staged
     assert store.validate_staged_directive(no) is None
-    # valid single file, single clean verdict line
-    staged(no, [("d.md", "# Directive — ok\nverdict: CONTINUE\ncycle: 0\n")])
+    # valid single file, single bare verdict declaration
+    staged(no, 1, [("d.md", "# Directive — ok\nverdict: CONTINUE\ncycle: 0\n")])
     assert store.validate_staged_directive(no) == "CONTINUE"
     # template line ("CONTINUE | REDIRECT | ...") is NOT a verdict
     staged(
-        no, [("d.md", "verdict: CONTINUE | REDIRECT | GOAL_MET | ESCALATE | BLOCKED\n")]
+        no,
+        1,
+        [("d.md", "verdict: CONTINUE | REDIRECT | GOAL_MET | ESCALATE | BLOCKED\n")],
     )
     assert store.validate_staged_directive(no) is None
     # trailing junk on the verdict line
-    staged(no, [("d.md", "verdict: CONTINUE BLOCKED\n")])
+    staged(no, 1, [("d.md", "verdict: CONTINUE BLOCKED\n")])
+    assert store.validate_staged_directive(no) is None
+    # round-5 probe: a clean line plus a second, explanatory verdict line
+    staged(
+        no, 1, [("d.md", "verdict: CONTINUE\nverdict: BLOCKED because missing input\n")]
+    )
     assert store.validate_staged_directive(no) is None
     # unknown verdict word
-    staged(no, [("d.md", "verdict: MAYBE\n")])
+    staged(no, 1, [("d.md", "verdict: MAYBE\n")])
     assert store.validate_staged_directive(no) is None
-    # duplicated verdict lines (even identical)
-    staged(no, [("d.md", "verdict: CONTINUE\nverdict: CONTINUE\n")])
-    assert store.validate_staged_directive(no) is None
-    # two different verdict lines
-    staged(no, [("d.md", "verdict: CONTINUE\nverdict: ESCALATE\n")])
+    # duplicated identical lines
+    staged(no, 1, [("d.md", "verdict: CONTINUE\nverdict: CONTINUE\n")])
     assert store.validate_staged_directive(no) is None
     # multiple staged files (ambiguous authority)
-    staged(no, [("a.md", "verdict: CONTINUE\n"), ("b.md", "verdict: ESCALATE\n")])
+    staged(no, 1, [("a.md", "verdict: CONTINUE\n"), ("b.md", "verdict: ESCALATE\n")])
     assert store.validate_staged_directive(no) is None
+    # another attempt's artifact is invisible to this attempt
+    staged(no, 1, [("a.md", "verdict: CONTINUE\n")])
+    assert store.validate_staged_directive(no, attempt=2) is None
     # promotion moves the validated file and numbers it correctly
-    staged(no, [("d.md", "# Directive — ship it\nverdict: REDIRECT\ncycle: 0\n")])
+    staged(no, 1, [("d.md", "# Directive — ship it\nverdict: REDIRECT\ncycle: 0\n")])
     promoted = store.promote_staged_directive(no)
     assert promoted.name == f"{no:04d}-ship-it.md"
     assert promoted.parent == store.directives
     assert not store.staging_dir(no).exists()
     # failed attempts are discarded, never promoted
-    staged(no + 1, [("bad.md", "verdict: NOPE\n")])
+    staged(no + 1, 1, [("bad.md", "verdict: NOPE\n")])
     store.discard_staging(no + 1)
     assert not store.staging_dir(no + 1).exists()
     assert not list(store.directives.glob(f"{no + 1:04d}-*.md"))
@@ -463,6 +480,10 @@ def test_supervisor_verdict_requires_staged_and_marker_agreement(tmp_path):
     # unknown marker on stdout
     staged("verdict: CONTINUE")
     assert sup._validated_verdict(0, "MISSION-VERDICT: UNKNOWN", no) is None
+    # round-5 probes: marker with trailing junk, empty marker, prefix junk
+    assert sup._validated_verdict(0, "MISSION-VERDICT: CONTINUE BLOCKED", no) is None
+    assert sup._validated_verdict(0, "MISSION-VERDICT:", no) is None
+    assert sup._validated_verdict(0, "MISSION-VERDICT: GOAL_MET NOW", no) is None
     # contradictory stdout markers
     assert (
         sup._validated_verdict(
@@ -475,6 +496,25 @@ def test_supervisor_verdict_requires_staged_and_marker_agreement(tmp_path):
     # the accepting paths: staged + matching marker; staged alone
     assert sup._validated_verdict(0, "MISSION-VERDICT: CONTINUE", no) == "CONTINUE"
     assert sup._validated_verdict(0, "", no) == "CONTINUE"
+
+
+@pytest.mark.platforms("posix")
+def test_prompt_following_evaluator_bootstraps(tmp_path):
+    """An evaluator that follows the rendered prompt LITERALLY (writing the
+    exact path the prompt names) must bootstrap successfully — the round-4
+    review found the prompt and validator disagreeing."""
+    store = _mission(tmp_path, "s24")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-p"}],
+        evaluator_steps=[{"directive": "GOAL_MET"}],
+    )
+    assert make_supervisor(store, runner).run() == 0
+    assert store.has_flag("SLEEP")
+    assert list(store.directives.glob("0000-*.md")), _sup_log(store)
+    # the prompt rendered the store's exact staging path
+    prompt = (store.run / "eval_prompt_d0000.md").read_text(encoding="utf-8")
+    assert str(store.staged_directive_path(0)) in prompt
 
 
 # --- single-admission invariant ---------------------------------------------------
@@ -788,7 +828,7 @@ def test_interrupted_evaluator_does_not_retry(tmp_path, monkeypatch):
     # exactly one evaluator attempt ran, then the pause
     assert log.count("evaluator-start") == 1
     assert "uncertain-stop" in log
-    assert "evaluator was interrupted" in (store.run / "ESCALATION.md").read_text(
+    assert "evaluator stopped mid-run" in (store.run / "ESCALATION.md").read_text(
         encoding="utf-8-sig"
     )
     store.clear_flag("PAUSE")
@@ -864,16 +904,16 @@ def test_stop_daemon_requires_identity_and_keeps_pidfile_on_refusal(tmp_path):
             foreign.kill()
             foreign.wait(timeout=10)
 
-    # a real supervisor-shaped victim (argv carries mission + supervise, real
-    # birth) IS stopped through the TERM->verified-wait ladder
+    # a real supervisor-shaped victim (argv carries mission + supervise +
+    # THIS mission's root, real birth) IS stopped through the TERM ladder
     victim = subprocess.Popen(
-        # argv tokens satisfy the identity check; `wait` runs the TERM trap
         [
             "bash",
             "-c",
             "trap 'exit 0' TERM; sleep 300 & wait $!",
             "mission",
             "supervise",
+            str(store.root),
         ],
         start_new_session=True,
     )
@@ -890,3 +930,161 @@ def test_stop_daemon_requires_identity_and_keeps_pidfile_on_refusal(tmp_path):
     finally:
         with contextlib.suppress(Exception):
             victim.kill()
+
+
+@pytest.mark.platforms("posix")
+def test_external_signal_death_pauses_instead_of_evaluating(tmp_path):
+    """A child killed by an external signal (gateway kill, OOM, operator)
+    has unconfirmed settlement: no crash-review continuation on top of it —
+    pause for manual resume (round-4 review)."""
+    store = _mission(tmp_path, "s25")
+    runner = FakeRunner(
+        store,
+        executor_steps=[
+            {"rc": -9, "session": "local-k"}  # SIGKILL, not our ladder
+        ],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap only
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "uncertain-stop" in log
+    assert "executor rc=-9" in log
+    state = store.load_state()
+    assert state["last_stop"] == "interrupted"
+    assert state["in_flight"] is None
+    # rc=130 (SIGINT exit) classifies the same way
+    store2 = _mission(tmp_path, "s25b")
+    runner2 = FakeRunner(
+        store2,
+        executor_steps=[{"rc": 130, "session": "local-k2"}],
+        evaluator_steps=[{"directive": "CONTINUE"}],
+    )
+    sup2 = make_supervisor(store2, runner2)
+    thread2, _ = run_in_thread(sup2)
+    assert wait_until(lambda: store2.has_flag("PAUSE")), _sup_log(store2)
+    assert "uncertain-stop" in _sup_log(store2)
+    store2.clear_flag("PAUSE")
+    thread2.join(timeout=10)
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_evaluator_signal_death_does_not_retry(tmp_path):
+    """An externally killed evaluator (rc<0) must not be retried on top of
+    an unconfirmed turn (round-4 review)."""
+    store = _mission(tmp_path, "s26")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-k3"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": -9},  # CYCLE_END attempt 1: SIGKILL
+            {"directive": "GOAL_MET"},  # must never run
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert log.count("evaluator-start") == 2  # bootstrap + one attempt only
+    assert "evaluator rc=-9" in log
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_resume_with_supervisor_down_runs_inbox_evaluation(tmp_path):
+    """Supervisor-down resume: the CLI transition must leave a durable
+    pending_eval=INBOX so a restart evaluates the operator's answer instead
+    of launching the executor directly, and must not re-pause on the
+    acknowledged interruption (round-4 review)."""
+    store = _mission(tmp_path, "s27")
+    state = store.load_state()
+    state.update({"last_stop": "interrupted", "cycle": 4})
+    store.save_state(state)
+    (store.run / "ESCALATION.md").write_text(
+        "# Escalation\n\nexecutor cycle 4 was interrupted\n", encoding="utf-8"
+    )
+    store.set_flag("PAUSE")
+    # supervisor is DOWN; the operator answers and resumes
+    inbox = store.root / "INBOX.md"
+    inbox.write_text("## answer\ncontinue with the reduced scope\n", encoding="utf-8")
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+    assert mission_cli.cmd_resume(args) == 0
+    disk = store.load_state()
+    assert disk["last_stop"] == "acknowledged"
+    assert disk["pending_eval"] == "INBOX"
+    assert not store.has_flag("PAUSE")
+    # a restarted supervisor processes the INBOX evaluation first
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-r"}],
+        evaluator_steps=[{"directive": "GOAL_MET"}],  # the INBOX evaluation
+    )
+    assert make_supervisor(store, runner).run() == 0
+    assert "trigger=INBOX" in _sup_log(store)
+    assert store.has_flag("SLEEP")
+
+
+@pytest.mark.platforms("posix")
+def test_stop_daemon_requires_birth_and_this_mission(tmp_path):
+    """Identity requires a verified birth AND this mission's root in argv:
+    another mission's supervisor (or an unverifiable pidfile) is never
+    signaled; a refused stop keeps the spine record (round-4 review)."""
+    import json as json_mod
+
+    from hermes_cli.mission import spines
+
+    store = _mission(tmp_path, "s28")
+    # a supervisor-shaped victim for a DIFFERENT mission directory
+    other_dir = tmp_path / "other-mission"
+    other_dir.mkdir()
+    victim = subprocess.Popen(
+        [
+            "bash",
+            "-c",
+            "trap 'exit 0' TERM; sleep 300 & wait $!",
+            "mission",
+            "supervise",
+            str(other_dir),
+        ],
+        start_new_session=True,
+    )
+    try:
+        import psutil
+
+        birth = psutil.Process(victim.pid).create_time()
+        (store.run / "pid").write_text(
+            json_mod.dumps({"pid": victim.pid, "birth": birth}) + "\n",
+            encoding="utf-8",
+        )
+        # correct birth, but the argv serves another mission: refused
+        assert spines.stop_daemon(store) is False
+        assert victim.poll() is None
+        # missing birth entirely: refused even with matching argv
+        (store.run / "pid").write_text(
+            json_mod.dumps({"pid": victim.pid, "birth": None}) + "\n",
+            encoding="utf-8",
+        )
+        assert spines.stop_daemon(store) is False
+        assert victim.poll() is None
+        assert (store.run / "pid").exists()
+        # a refused stop propagates: spine record kept, cmd_stop fails
+        spines._save_spine(store, "daemon", [], "")
+        assert spines.stop(store) is False
+        assert spines.spine_record(store) is not None
+    finally:
+        with contextlib.suppress(Exception):
+            victim.kill()
+            victim.wait(timeout=10)

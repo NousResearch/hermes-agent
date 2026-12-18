@@ -180,7 +180,7 @@ def test_stop_uses_the_recorded_spine(tmp_path, monkeypatch):
 
     stopped: dict = {}
     monkeypatch.setattr(
-        spines, "stop", lambda store: stopped.update({"root": store.root})
+        spines, "stop", lambda store: stopped.update({"root": store.root}) or True
     )
     run_cli(["init", "cli-goal", "--root", str(tmp_path)])
     mission = _mission_dir(tmp_path)

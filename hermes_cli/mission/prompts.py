@@ -90,9 +90,12 @@ checked since your last directive. A checked box is a claim until its
 acceptance command exits 0 in your own terminal. If status.md claims work you
 cannot verify, say so in your assessment and treat it as unproven.
 
-Then write your directive to the STAGING path the supervisor gave you:
-{mission_dir}/run/staging/d{next_directive:04d}.md with exactly this
-structure:
+Then write your directive to EXACTLY this file path (created by the
+supervisor; use it verbatim):
+
+{staged_path}
+
+with exactly this structure:
 
 # Directive {next_directive:04d} — <short slug>
 verdict: <exactly one of CONTINUE, REDIRECT, GOAL_MET, ESCALATE, BLOCKED>

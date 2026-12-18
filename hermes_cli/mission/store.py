@@ -30,8 +30,6 @@ VERDICTS = ("CONTINUE", "REDIRECT", "GOAL_MET", "ESCALATE", "BLOCKED")
 # `mission start` write made while it was running).
 OPERATOR_KEYS = ("profile", "spine")
 
-VERDICT_LINE_RE = re.compile(r"^verdict: (\S+)\s*$", re.MULTILINE)
-
 
 def default_plans_root() -> Path:
     """Default root for mission directories (``~/plans``)."""
@@ -367,23 +365,31 @@ class MissionStore:
 
     # --- directive staging (evaluators write here; only validated
     # artifacts are promoted into directives/) -----------------------------
-    def staging_dir(self, number: int) -> Path:
-        return self.run / "staging" / f"d{number:04d}"
+    def staging_dir(self, number: int, attempt: int = 1) -> Path:
+        """Per-attempt staging directory: attempt N validates only what it
+        staged — a failed attempt's artifact (or one that could not be
+        cleaned up) can never authorize a retry."""
+        return self.run / "staging" / f"d{number:04d}-a{attempt}"
 
-    def discard_staging(self, number: int) -> None:
-        """Drop a staged (unvalidated) directive — a failed attempt's
-        artifact must never reach the executor's directive stream."""
+    def staged_directive_path(self, number: int, attempt: int = 1) -> Path:
+        """The exact file path the evaluator is told to write (rendered into
+        its prompt; the supervisor and the evaluator cannot disagree)."""
+        return self.staging_dir(number, attempt) / "directive.md"
+
+    def discard_staging(self, number: int, attempt: int = 1) -> None:
+        """Drop a staged (unvalidated) directive — best effort; per-attempt
+        directories make a failed cleanup harmless."""
         with contextlib.suppress(OSError):
-            shutil.rmtree(self.staging_dir(number))
+            shutil.rmtree(self.staging_dir(number, attempt))
 
-    def validate_staged_directive(self, number: int) -> str | None:
+    def validate_staged_directive(self, number: int, attempt: int = 1) -> str | None:
         """The staged verdict, or None when the artifact is not trustworthy.
 
-        Exactly one staged file; exactly one full-line ``verdict: WORD`` with
-        WORD a known verdict. Template lines ("CONTINUE | REDIRECT | ..."),
-        trailing junk, duplicated or conflicting lines all fail.
+        Exactly one staged file; exactly one ``verdict:`` declaration line,
+        which must be a bare known verdict word. Template lines, trailing
+        junk, duplicated or malformed declarations all fail.
         """
-        staging = self.staging_dir(number)
+        staging = self.staging_dir(number, attempt)
         if not staging.is_dir():
             return None
         files = sorted(p for p in staging.iterdir() if p.is_file())
@@ -393,21 +399,25 @@ class MissionStore:
             text = files[0].read_text(encoding="utf-8-sig")
         except OSError:
             return None
-        matches = VERDICT_LINE_RE.findall(text)
-        if len(matches) != 1:
-            return None  # missing, duplicated, or template line
-        return matches[0] if matches[0] in VERDICTS else None
+        # EVERY line that declares a verdict must be a bare known verdict;
+        # there must be exactly one declaration.
+        declarations = [ln for ln in text.splitlines() if ln.startswith("verdict:")]
+        if len(declarations) != 1:
+            return None
+        word = declarations[0][len("verdict:") :].strip()
+        if word not in VERDICTS or " " in word:
+            return None
+        return word
 
-    def promote_staged_directive(self, number: int) -> Path:
+    def promote_staged_directive(self, number: int, attempt: int = 1) -> Path:
         """Move the single validated staged file into directives/."""
-        staging = self.staging_dir(number)
+        staging = self.staging_dir(number, attempt)
         staged = next(p for p in sorted(staging.iterdir()) if p.is_file())
         slug = "directive"
-        title = (
-            staged.read_text(encoding="utf-8-sig").splitlines()[0]
-            if (staged.stat().st_size)
-            else ""
-        )
+        try:
+            title = staged.read_text(encoding="utf-8-sig").splitlines()[0]
+        except (OSError, IndexError):
+            title = ""
         if "—" in title:
             slug = title.split("—", 1)[1].strip().lower().replace(" ", "-")[:40] or slug
         promoted = self.directives / f"{number:04d}-{slug}.md"

@@ -186,16 +186,22 @@ def daemon_pid(store: MissionStore) -> int | None:
         import psutil
     except ImportError:
         return None
+    birth = entry.get("birth")
+    if not isinstance(birth, (int, float)):
+        return None  # identity without a verified birth is not trustworthy
     try:
         proc = psutil.Process(pid)
         if not proc.is_running():
             return None
-        if entry.get("birth") is not None and proc.create_time() != entry["birth"]:
+        if proc.create_time() != birth:
             return None  # recycled pid
         # exact argv-token match (never substrings: a foreign process must
-        # not be mistaken for the supervisor)
+        # not be mistaken for the supervisor) AND this mission's root: a
+        # supervisor serving a different mission directory is foreign here.
         argv = proc.cmdline()
         if "mission" not in argv or "supervise" not in argv:
+            return None
+        if str(store.root) not in argv:
             return None
         return pid
     except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -320,19 +326,28 @@ def stop_tmux(store: MissionStore) -> None:
     )
 
 
-def stop(store: MissionStore) -> None:
-    """Stop whichever spine this mission runs (per run/spine.json)."""
+def stop(store: MissionStore) -> bool:
+    """Stop whichever spine this mission runs (per run/spine.json).
+
+    Returns True only for a confirmed stop. The spine record is cleared ONLY
+    on success: a refused or unconfirmed daemon stop keeps it (and the
+    pidfile) so the operator can investigate.
+    """
     record = spine_record(store)
     spine = record.get("spine") if record else None
     if spine == "systemd":
         stop_systemd(store)
+        confirmed = True
     elif spine == "tmux":
         stop_tmux(store)
+        confirmed = True
     elif spine == "daemon":
-        stop_daemon(store)
+        confirmed = stop_daemon(store)
     else:
         # Unknown/missing record: try each, best effort.
         stop_systemd(store)
-        stop_daemon(store)
         stop_tmux(store)
-    _clear_spine(store)
+        confirmed = stop_daemon(store)
+    if confirmed:
+        _clear_spine(store)
+    return confirmed

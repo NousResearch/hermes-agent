@@ -102,22 +102,25 @@ def cmd_start(args: argparse.Namespace) -> int:
             "charter (Goal / Constraints / Acceptance criteria / Done means) "
             "before starting; the evaluator verifies these criteria itself"
         )
-    _apply_overrides(store, args)
     # YOLO is frozen into the executor session's creation policy at the
-    # gateway: an existing session cannot be re-tuned. Refuse the
-    # incompatible retune instead of silently not applying it.
+    # gateway: an existing session cannot be re-tuned. Check BEFORE any
+    # override is applied so a refused start mutates nothing, and treat a
+    # legacy session with no recorded creation policy as unknown.
     state = store.load_state()
-    if (
-        state.get("executor_session")
-        and getattr(args, "yolo", None) is not None
-        and bool(args.yolo) != bool(state.get("session_yolo"))
-    ):
-        raise SystemExit(
-            f"--yolo/--no-yolo cannot change a live executor session "
-            f"(session {state['executor_session']} was created with "
-            f"yolo={bool(state.get('session_yolo'))}); the setting applies "
-            "when a new session is bootstrapped"
-        )
+    if state.get("executor_session") and getattr(args, "yolo", None) is not None:
+        recorded = state.get("session_yolo")
+        if recorded is None or bool(recorded) != bool(args.yolo):
+            raise SystemExit(
+                "--yolo/--no-yolo cannot change a live executor session "
+                f"(session {state['executor_session']} "
+                + (
+                    "has no recorded creation policy"
+                    if recorded is None
+                    else f"was created with yolo={bool(recorded)}"
+                )
+                + "); the setting applies when a new session is bootstrapped"
+            )
+    _apply_overrides(store, args)
     # The executor profile is pinned at start (children pass --profile
     # explicitly) so later launches cannot silently switch profiles.
     # Written via the locked read-modify-write path: an incumbent
@@ -142,7 +145,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
     store = _store(args)
     record = spines.spine_record(store)
     spine = record.get("spine") if record else "unknown"
-    spines.stop(store)
+    if not spines.stop(store):
+        # a refused/unconfirmed stop keeps the spine record and reports
+        # failure — never claim success over an unverified stop
+        raise SystemExit(
+            f"stop not confirmed ({spine} spine) — inspect "
+            f"{store.run / 'pid'} and the process before retrying"
+        )
     print(f"stopped ({spine} spine)")
     return 0
 
@@ -192,12 +201,13 @@ def cmd_pause(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     store = _store(args)
+    # ONE locked durable transition, THEN release PAUSE: the operator's
+    # resume acknowledges an interrupted stop AND requests the INBOX
+    # evaluation. A restart between the two writes can never skip the
+    # evaluation (pending_eval=INBOX survives) or re-pause on a stale
+    # interrupted disposition (last_stop is already acknowledged).
+    store.set_session_config({"last_stop": "acknowledged", "pending_eval": "INBOX"})
     store.clear_flag("PAUSE")
-    # A manual resume acknowledges an interrupted stop: the operator has
-    # checked the session; recovery must not re-pause on the next restart.
-    state = store.load_state()
-    if state.get("last_stop") == "interrupted":
-        store.set_session_config({"last_stop": "acknowledged"})
     print("resumed — the supervisor processes INBOX on its next loop")
     return 0
 

@@ -13,6 +13,7 @@ from hermes_dir_acl import make_user_dir
 
 from hermes_constants import assert_named_profile_home_live, get_hermes_home
 from persistence import STORE_FAILURES
+from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from utils.text import strip_ansi
 
@@ -92,11 +93,31 @@ def _owns_result(owner: str, parent: str | None) -> bool:
         return persistence.lineage.tip(parent) == owner
 
 
+def continued_result(receipt, session, task_id, session_key) -> bool:
+    """Whether ``session`` lists as the compression continuation of its receipt.
+
+    ``receipt`` must come from load_completed_results, which already proved the
+    current session is the receipt's parent or its compression tip. A process id
+    can be reused, so the entry must also be that exited run (same start and
+    parent), and the caller's task or session key must be the current session
+    where the run's own key named the parent.
+    """
+    if (receipt is None or not session.exited or receipt.started_at != session.started_at
+            or receipt.parent_session_id != session.parent_session_id):
+        return False
+
+    owner = get_session_env("HERMES_SESSION_ID", "")
+    parent = receipt.parent_session_id
+    return bool(owner and (
+        (task_id == owner and session.owner_task_id == receipt.owner_task_id == parent)
+        or (session_key == owner and session.session_key == receipt.session_key == parent)
+    ))
+
+
 def load_completed_results(prefix: str = "") -> dict:
     """Restore read-only snapshots; no process handles, watchers, or queue events."""
     from terminal_backends.process_registry import ProcessSession
 
-    from gateway.session_context import get_session_env
     from terminal_backends.hosted_scope import hosted_scope
 
     owner = get_session_env("HERMES_SESSION_ID", "")

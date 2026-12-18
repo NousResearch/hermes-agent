@@ -39,7 +39,8 @@ from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
 from terminal_backends.process_registry_ownership import ProcessOwnershipMixin
 from terminal_backends.process_registry_termination import ProcessTerminationMixin
-from terminal_backends.process_registry_results import load_completed_results, output_tail, save_completed_result
+from terminal_backends.process_registry_results import (
+    continued_result, load_completed_results, output_tail, save_completed_result)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
@@ -1866,21 +1867,14 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return len(self._running)
 
     def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False) -> list:
-        """Running and recently-finished processes for ``task_id`` and/or ``session_key``;
-        cross-task entries sharing the gateway session (a forgotten preview server
-        blocking session reset) are flagged ``"session_scoped": true``.
-
-        When ``task_id`` is given, processes that task spawned (its ``owner_task_id``) are included. When
-        ``session_key`` is also given, session-scoped background processes (``background: true``) registered
-        under that gateway session are surfaced too, even if they belong to a different task — so the agent
-        can discover a forgotten preview server that is blocking session reset (#29177).
+        """Processes spawned by ``task_id`` or sharing ``session_key``; with both given,
+        another task's entry under the same key carries ``"session_scoped": true``.
+        Explicit tool lists also follow a retained receipt's verified parent across
+        compression. Status bars and gateway liveness scans stay in memory.
         """
-        # Only an explicit tool query reads historical receipts. Status bars and
-        # gateway liveness scans call this frequently and need the live registry.
-        sessions = load_completed_results() if include_retained else {}
+        retained = load_completed_results() if include_retained else {}
         with self._lock:
-            sessions.update(self._finished)
-            sessions.update(self._running)
+            sessions = {**retained, **self._finished, **self._running}
         from terminal_backends.hosted_scope import sandbox_visible
         all_sessions = [
             refreshed for refreshed in (
@@ -1892,6 +1886,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 s for s in all_sessions
                 if (task_id and s.owner_task_id == task_id)
                 or (session_key and s.session_key == session_key)
+                or (retained and continued_result(retained.get(s.id), s, task_id, session_key))
             ]
         result = []
         for s in all_sessions:

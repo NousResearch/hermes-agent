@@ -773,7 +773,7 @@ class CLILoopsMixin:
             return
         self._last_wake_check = now
         try:
-            if not self._pending_input.empty():
+            if not self._pending_input.empty():  # ty: ignore[missing-attribute]
                 return
             from hermes_cli.wake import due_reminder_prompt, due_wake_prompt, load_wake, route_is_gateway_chat
             sid = getattr(self, "session_id", "") or ""
@@ -784,7 +784,7 @@ class CLILoopsMixin:
             # One fire per idle pass: the wake, else the earliest due /loop reminder. The /loop row is never read.
             prompt = due_wake_prompt(sid, now) if wake_due else due_reminder_prompt(sid, now)
             if prompt:
-                self._pending_input.put(prompt)
+                self._pending_input.put(prompt)  # ty: ignore[missing-attribute]
         except Exception:  # health: allow BLE001 -- idle-hook boundary; a wake read error must never kill the REPL loop (loop/goal hooks do the same)
             logging.debug("wake fire check failed", exc_info=True)
 

@@ -126,3 +126,10 @@ def test_failed_creation_still_prepares_sidecars(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "open", deny_creation)
     _assert_memory_store(target, monkeypatch)
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in files)
+
+@pytest.mark.platforms("posix")
+def test_memory_fallback_with_delete_journal(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
+    (tmp_path / "responses.db-shm").symlink_to(tmp_path / "unused")
+    _assert_memory_store(tmp_path / "responses.db", monkeypatch)

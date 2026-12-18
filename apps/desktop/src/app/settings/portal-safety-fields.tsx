@@ -11,6 +11,7 @@ import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 import { useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 import { PageCard } from '../redesign/page-section'
 
+import { ApprovalModeCompare } from './approval-mode-compare'
 import { ConfigField } from './config-field'
 import { configFieldValue, enumOptionsFor, setConfigField } from './helpers'
 import { ListRow } from './primitives'
@@ -98,6 +99,9 @@ export function PortalSafetyFields({
                 <span className="portal-safety-mode-description">{descriptions[mode]}</span>
               </label>
             ))}
+          </PageCard>
+          <PageCard className="global-settings-card">
+            <ApprovalModeCompare currentMode={String(configFieldValue(config, 'approvals.mode') ?? '')} />
           </PageCard>
         </SettingsGroup>
       )}

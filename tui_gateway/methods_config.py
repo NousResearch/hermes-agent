@@ -5,6 +5,7 @@
 import atexit
 import concurrent.futures
 import threading
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
 from ._env import env_int
@@ -12,6 +13,15 @@ from .methods_projects import _coalesced_tree_build
 
 from hermes_constants import DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES
 from hermes_constants import display_hermes_home as _display_hermes_home
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    # Bound to the server namespace by method_ctx.bind_module at registration.
+    _err: Callable[..., dict]
+    _ok: Callable[..., dict]
+    _load_cfg: Callable[[], dict]
+
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -558,6 +568,26 @@ def _(rid, params: dict) -> dict:
                          "expires_at": res.get("expiresAt") or res.get("expires_at")})
     except Exception as e:
         return _ok(rid, {"ok": False, "error": redact_debug_support_text(e)})
+
+
+@method("approvals.compare")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Preview each approval mode against the profile's recent approval decisions (Safety settings).
+    Read-only: the dry-run guards only, no execution, no model call, no config write."""
+    from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
+    from hermes_cli.config_store import without_config_backups
+    from terminal_backends.terminal_scope import get_terminal_scope, terminal_env
+    try:
+        # A bound policy is authoritative, including refusal. Only an unscoped launch
+        # uses the config bridge, which preserves TERMINAL_ENV without a backend.
+        with without_config_backups():
+            terminal = (_load_cfg().get("terminal") or {}) if get_terminal_scope() is None else {}
+        backend = str(terminal.get("backend") or terminal_env("TERMINAL_ENV", "local")).strip().lower()
+        return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT, env_type=backend))
+    except Exception:  # health: allow BLE001 -- RPC privacy boundary; raw error text and tracebacks may include command history
+        # Reader errors can include paths or fragments of the original approval record.
+        return _err(rid, 5099, "Could not preview recent approval decisions.")
 
 
 def register(server) -> None:

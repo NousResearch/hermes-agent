@@ -3940,6 +3940,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       offDescription: string
       unread: string
       unreadDescription: string
+      compare: {
+        title: string
+        description: string
+        action: string
+        loading: string
+        failed: string
+        empty: string
+        summary: (count: number) => string
+        run: string
+        ask: string
+        block: string
+        unknown: string
+        unknownHint: string
+      }
     }
     statusbar: {
       unknown: string

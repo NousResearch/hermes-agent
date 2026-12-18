@@ -100,3 +100,44 @@
 .portal-safety-radio:focus-visible {
   outline: none;
 }
+
+/* Mode preview against recent decisions: read-only counts, the current mode's row marked. */
+.portal-safety-compare {
+  display: grid;
+  gap: 0.75rem;
+  padding-block: var(--portal-settings-row-pad);
+}
+
+.portal-safety-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.portal-safety-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-safety-compare-table caption {
+  text-align: start;
+  padding-bottom: 0.5rem;
+}
+
+.portal-safety-compare-table th,
+.portal-safety-compare-table td {
+  padding: 0.25rem 0.5rem;
+  text-align: end;
+  border-top: 1px solid var(--portal-stroke-divider);
+}
+
+.portal-safety-compare-table th[scope='row'],
+.portal-safety-compare-table thead th:first-child {
+  text-align: start;
+}
+
+.portal-safety-compare-table tr[aria-current='true'] {
+  background: var(--portal-surface-brand-selected);
+}

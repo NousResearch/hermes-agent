@@ -1433,12 +1433,12 @@ class MessageRepository(Protocol):
         """The stored cooldown columns without expiry filtering; an absent session reads an absent snapshot."""
         ...
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
-        """``(session_id, tool_calls)``: the stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, with the row's session, streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
+    def terminal_tool_call_payloads(self, *, since_ts: float, session_ids: Optional[Sequence[str]] = None) -> Iterator[tuple[str, str]]:
+        """``(session_id, tool_calls)``: the stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, with the row's session, only from ``session_ids`` when given (an empty sequence reads nothing), streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
         ...
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
-        """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+    def blocked_tool_result_payloads(self, *, since_ts: float, newest_first: bool = False) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
+        """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, ordered by descending timestamp then row id when ``newest_first`` (otherwise unordered), streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
     def has_any_message(self) -> bool:

@@ -433,6 +433,9 @@ def approvals_command(args) -> int:
     if sub == "test":
         from hermes_cli.approvals_test import approvals_test_command
         return approvals_test_command(args)
+    if sub == "compare":
+        from hermes_cli.approvals_compare import compare_command
+        return compare_command(args)
     print(
         "usage: hermes approvals <subcommand>\n"
         "\n"
@@ -441,6 +444,8 @@ def approvals_command(args) -> int:
         "             command_allowlist (dry by default; --apply N,M to merge)\n"
         "  test       Dry-run the approval verdict for a command without\n"
         "             executing it (exit 0 allow / 2 ask / 3 deny)\n"
+        "  compare    Preview manual / smart / off against your recent\n"
+        "             approval decisions (read-only; runs nothing)\n"
         "\n"
         "Run `hermes approvals <subcommand> -h` for details."
     )

@@ -67,4 +67,20 @@ def build_approvals_parser(subparsers, *, cmd_approvals: Callable) -> None:
         help="The command to evaluate (prefix with -- to protect its flags)")
     test_parser.set_defaults(func=cmd_approvals)
 
+    compare_parser = approvals_subparsers.add_parser(
+        "compare", help="Preview approval modes against recent approval decisions (read-only)",
+        description="Re-judge your most recent approval decisions under manual, smart and off with the "
+            "same dry-run guards as `approvals test`, and count what each mode would run, ask, block "
+            "or leave unknown (smart approval's model classifier is never called). Nothing runs, no "
+            "text leaves this machine and no setting changes.")
+    compare_parser.add_argument(
+        "--limit", type=int, default=10, help="How many recent decisions to compare (default: 10, max 50)")
+    compare_parser.add_argument(
+        "--env-type", dest="env_type", default="local",
+        help="Terminal backend type to evaluate against (default: local)")
+    compare_parser.add_argument(
+        "--db", help="Path to an alternate session database (default: the profile's store)")
+    add_json_flag(compare_parser, "Emit machine-readable JSON instead of human-readable text")
+    compare_parser.set_defaults(func=cmd_approvals)
+
     approvals_parser.set_defaults(func=cmd_approvals)

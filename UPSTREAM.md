@@ -2,9 +2,21 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `364f6582025d4c9c85690e1030924699f175b02d`
+Pinned commit: `5b65d74cc6a5ae49e7a063126c0c5c793f9a845b`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `5b65d74cc6a5`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **25 non-merge commits** (**25 total** including **0 merge commits**) in `364f6582025d4c9c85690e1030924699f175b02d..5b65d74cc6a5ae49e7a063126c0c5c793f9a845b`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..5b65d74cc6a5ae49e7a063126c0c5c793f9a845b` to **1171 non-merge commits** (**1309 total** including **138 merge commits**).
+
+`git diff 364f6582025d..5b65d74cc6a5 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `08f0369d43d0`<br>`f1e36e71712a`<br>`681b1704dda7`<br>`d72a5b5e6f59`<br>`b685a090fed6`<br>`79a800d9fbb4`<br>`f57ef2540d70`<br>`13c3af5f5205`<br>`4486f8a90429`<br>`df87143dc30b`<br>`1444bc177dcf`<br>`44d7c65a9fcd`<br>`35d5e4859cdd`<br>`11595f5ef37f`<br>`865572449824`<br>`1c3108713c07`<br>`901de52ba2c0`<br>`b16ae6316567`<br>`b05508ac66b6`<br>`cb9d1c0ff9f6`<br>`b0d0655aadf0`<br>`c75e2629f07e`<br>`6c434672d087` | N/A — Python-only | `apps/docs/content/en/developer-guide/config-backend.md`<br>`apps/docs/content/en/reference/package-management.md`<br>`hermes_cli/boot_bootstrap.py`<br>`hermes_cli/config_backend.py`<br>`hermes_cli/config_backend_selection.py`<br>`hermes_cli/venv_sync.py`<br>`pm/install.py`<br>`pm/plugin_declarations.py`<br>`pm/plugins_state.py`<br>`pm/workspace.py`<br>`scripts/ci/classify_changes.py`<br>`tests/gateway/test_pm_activation.py`<br>`tests/pm/test_core_satisfied_deps.py`<br>`tests/pm/test_plugin_selection_cache.py`<br>`tests/pm/test_source_update_launch.py` | These 23 commits are confined to the Python `pm/` plugin-selection cache, `uv.lock` walker, `hermes_cli/venv_sync.py` / `boot_bootstrap.py` / `config_backend_selection.py` launch currency check, docs, CI routing, and tests. No Python package manager / venv launcher exists in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
+| `b87188c362cf` | N/A — Upstream repo metadata | `contributors/emails/myappleiddarimaan@gmail.com` | Contributor-email mapping only. This pure-Rust workspace has no `contributors/` directory or contributor-mapping mechanism, so there is no file to port. No Rust behavior was changed. |
+| `5b65d74cc6a5` | N/A — Python-only | `agent/tool_dispatch_helpers.py`<br>`agent/tool_executor.py`<br>`tests/agent/test_local_tool_batches.py`<br>`tests/agent/test_tool_dispatch_helpers.py` | Hosted Artifacts connector untrusted-output wrapping and `tool_call` connector batch helper; neither Hosted Artifacts connectors nor `tool_call` connector batches exist in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `364f6582025d`
 

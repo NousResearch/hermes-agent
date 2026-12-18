@@ -192,7 +192,11 @@ def cmd_wake(args: argparse.Namespace) -> int:
 
 def cmd_pause(args: argparse.Namespace) -> int:
     store = _store(args)
-    store.set_flag("PAUSE")
+    import uuid
+
+    # operator-created pauses carry the same locked identity semantics as
+    # escalation pauses: a resume may only release the pause it observed
+    store.set_flag_locked("PAUSE", uuid.uuid4().hex)
     print(
         "paused — no new cycles; answer in INBOX.md, then `hermes mission resume <dir>`"
     )

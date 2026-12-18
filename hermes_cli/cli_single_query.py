@@ -338,12 +338,24 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
 
             def _follow_up(text):
                 nonlocal history
+                # a new turn begins: the previous report is stale evidence
+                write_turn_report(turn_report_path, exit_code=0, invalidated=True)
                 follow = cli.agent.run_conversation(
                     user_message=text,
                     conversation_history=history,
                     **author_kwargs,
                 )
                 _steer.pop_pending_steer(follow, steers)
+                if isinstance(follow, dict) and follow.get("failure_reason"):
+                    # even when the follow-up's presentation is muted (a
+                    # diagnostic-only wake), its settlement survives: an
+                    # unsettled later turn must never hide behind the main
+                    # turn's settled report
+                    write_turn_report(
+                        turn_report_path,
+                        exit_code=_single_query_exit_code(follow),
+                        failure_reason=follow.get("failure_reason"),
+                    )
                 if isinstance(follow, dict) and follow.get("messages"):
                     history = follow["messages"]
                 # Same sync contract as the main turn: a compression rotation during a
@@ -379,6 +391,8 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
 
         def _steer_turn(text) -> bool:
             nonlocal result
+            # a new turn begins: the previous report is stale evidence
+            write_turn_report(turn_report_path, exit_code=0, invalidated=True)
             _history = result.get("messages") if isinstance(result, dict) else None
             result = cli.agent.run_conversation(
                 user_message=text,

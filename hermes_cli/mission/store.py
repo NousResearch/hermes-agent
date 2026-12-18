@@ -187,20 +187,10 @@ class MissionStore:
         state = self.default_state()
         if self.state_file.exists():
             try:
-                disk = json.loads(self.state_file.read_text(encoding="utf-8-sig"))
+                text = self.state_file.read_text(encoding="utf-8-sig")
             except OSError as exc:
                 raise ValueError(f"cannot read {self.state_file} ({exc})") from exc
-            except ValueError as exc:
-                raise ValueError(
-                    f"cannot parse {self.state_file} ({exc}) — fix or delete the JSON and "
-                    "restart the mission; supervisor-owned keys fall back to defaults"
-                ) from exc
-            if not isinstance(disk, dict):
-                raise ValueError(
-                    f"{self.state_file} must be a JSON object, not "
-                    f"{type(disk).__name__} — fix or delete it and restart"
-                )
-            state.update(disk)
+            state.update(self._parse_state_object(text))
         return state
 
     def refresh_tunables(self, state: dict) -> None:
@@ -244,13 +234,25 @@ class MissionStore:
             text = self.state_file.read_text(encoding="utf-8-sig")
         except OSError as exc:
             raise ValueError(f"cannot read {self.state_file} ({exc})") from exc
+        return self._parse_state_object(text)
+
+    def _parse_state_object(self, text: str) -> dict:
+        """THE strict state decoder, shared by every reader: valid JSON that
+        is a JSON object, or a readable refusal — never a silent substitute
+        (a list or null document is as unusable as malformed syntax)."""
         try:
-            return json.loads(text)
+            disk = json.loads(text)
         except ValueError as exc:
             raise ValueError(
                 f"cannot parse {self.state_file} ({exc}) — fix or delete the "
                 "JSON and restart the mission"
             ) from exc
+        if not isinstance(disk, dict):
+            raise ValueError(
+                f"{self.state_file} must be a JSON object, not "
+                f"{type(disk).__name__} — fix or delete it and restart"
+            )
+        return disk
 
     def _write_state_locked(self, state: dict) -> None:
         import time
@@ -284,7 +286,7 @@ class MissionStore:
                 if self.state_file.exists():
                     if state is None:
                         try:
-                            disk = json.loads(
+                            disk = self._parse_state_object(
                                 self.state_file.read_text(encoding="utf-8-sig")
                             )
                         except ValueError as exc:

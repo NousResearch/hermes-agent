@@ -145,16 +145,19 @@ class FakeRunner:
         # spawner provides (the settlement signal the supervisor reads back)
         report_path = (env or {}).get("HERMES_QUIET_TURN_REPORT_FILE")
         if report_path and not step.get("no_report"):
-            if step.get("rc", 0) != 0 or step.get("failure_reason"):
-                import json as json_mod
+            # a real quiet child reports EVERY turn (settled success too)
+            import json as json_mod
 
+            if step.get("report_invalidated"):
+                record = {"pid": proc.pid, "invalidated": True}
+            else:
                 record = {
                     "pid": proc.pid,
                     "exit_code": step.get("report_exit_code", step.get("rc", 0)),
                 }
                 if step.get("failure_reason"):
                     record["failure_reason"] = step["failure_reason"]
-                Path(report_path).write_text(json_mod.dumps(record), encoding="utf-8")
+            Path(report_path).write_text(json_mod.dumps(record), encoding="utf-8")
         if stdout is not None and out:
             stdout.write(out)
             stdout.flush()  # a real child's writes are visible immediately
@@ -194,7 +197,11 @@ def run_in_thread(sup: Supervisor):
     result = {}
 
     def _run():
-        result["rc"] = sup.run()
+        try:
+            result["rc"] = sup.run()
+        except BaseException as exc:  # recorded, never hidden
+            result["crash"] = exc
+            raise
 
     thread = threading.Thread(target=_run, daemon=True)
     thread.start()
@@ -242,7 +249,10 @@ def test_bootstrap_cycle_continue_then_goal_met(tmp_path):
     runner = FakeRunner(
         store,
         executor_steps=[{"rc": 0, "session": "local-a", "append_status": "work done"}],
-        evaluator_steps=[{"directive": "CONTINUE"}, {"directive": "GOAL_MET"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "GOAL_MET"},  # CYCLE_END: goal met, sleep
+        ],
     )
     sup = make_supervisor(store, runner)
     rc = sup.run()
@@ -615,7 +625,10 @@ def test_no_spawn_env_inherits_yolo(tmp_path, monkeypatch):
     runner = FakeRunner(
         store,
         executor_steps=[{"rc": 0, "session": "local-y"}],
-        evaluator_steps=[{"directive": "CONTINUE"}, {"directive": "GOAL_MET"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "GOAL_MET"},  # CYCLE_END: completes the mission
+        ],
     )
     sup = make_supervisor(store, runner)
     assert sup.run() == 0
@@ -985,7 +998,7 @@ def test_external_signal_death_pauses_instead_of_evaluating(tmp_path):
     thread2, _ = run_in_thread(sup2)
     assert wait_until(lambda: store2.has_flag("PAUSE")), _sup_log(store2)
     assert "uncertain-stop" in _sup_log(store2)
-    store2.clear_flag("PAUSE")
+    store2.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread2.join(timeout=10)
     store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
@@ -1249,7 +1262,7 @@ def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
     thread2, _ = run_in_thread(sup2)
     assert wait_until(lambda: store2.has_flag("PAUSE")), _sup_log(store2)
     assert _sup_log(store2).count("evaluator-start") == 2
-    store2.clear_flag("PAUSE")
+    store2.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread2.join(timeout=10)
 
     # a settled rc=1 (no failure_reason in the report) stays the CRASH path
@@ -1741,3 +1754,116 @@ def test_shape_invalid_state_never_admits_and_routine_saves_refuse(tmp_path):
     with pytest.raises(ValueError, match="cannot parse"):
         store.save_state(state)
     assert store.state_file.read_text(encoding="utf-8") == "{corrupt"
+
+
+@pytest.mark.platforms("posix")
+def test_real_escalate_keeps_pause_identity(tmp_path, monkeypatch):
+    """The production escalate() must leave a token-bearing pause: the
+    delayed-resume release refuses everything except the pause it observed
+    (round-9 review P0-1 — the regression previously bypassed escalate)."""
+    store = _mission(tmp_path, "s47")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-pi"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"rc": 1},  # CYCLE_END attempt 1: settled failure
+            {"rc": 1},  # attempt 2: the evaluation fails -> escalate
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+
+    # the operator's resume runs BETWEEN two real escalations
+    original_escalate = sup.escalate
+
+    def escalate_and_resume_after_first(reason: str) -> None:
+        original_escalate(reason)  # REAL escalate: PAUSE with a fresh token
+        token_after_first = store.flag_token("PAUSE")
+        assert token_after_first, "escalate destroyed its own pause token"
+        if not (store.root / "INBOX.md").exists():
+            (store.root / "INBOX.md").write_text(
+                "## answer\ncontinue\n", encoding="utf-8"
+            )
+            mission_cli.cmd_resume(args)  # releases THIS pause only
+            # a NEWER escalation arrives after the resume completed
+            original_escalate("a newer interruption")
+
+    sup.escalate = escalate_and_resume_after_first
+    thread, _result = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    # the newer pause stands; no INBOX evaluation was admitted over it
+    assert store.flag_token("PAUSE"), "the newer escalation's token survived"
+    log = _sup_log(store)
+    assert "trigger=INBOX" not in log
+    assert "executor-start | cycle 2" not in log
+    # end the pause wait cleanly
+    store.set_flag("SLEEP")
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_tombstone_and_muted_diagnostic_are_not_settlement(tmp_path):
+    """Round-9 review P0-2, both follow-up cases: a tombstone left by a
+    turn whose report write failed, and an rc=0 exit whose report carries a
+    muted diagnostic turn's gateway_connection — both unsettled."""
+    # (a) same-code follow-up: the final report write failed; the surviving
+    # evidence is the pre-turn tombstone
+    store = _mission(tmp_path, "s48")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 1, "session": "local-t1", "report_invalidated": True}],
+        evaluator_steps=[{"directive": "CONTINUE"}],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    assert "uncertain-stop" in _sup_log(store)
+    assert "trigger=CRASH" not in _sup_log(store)
+    store.set_flag("SLEEP")
+    thread.join(timeout=10)
+
+    # (b) suppressed diagnostic follow-up: exit 0, report carries the
+    # muted diagnostic turn's failure_reason
+    store2 = _mission(tmp_path, "s48b")
+    runner2 = FakeRunner(
+        store2,
+        executor_steps=[
+            {"rc": 0, "session": "local-t2", "failure_reason": "gateway_connection"}
+        ],
+        evaluator_steps=[{"directive": "CONTINUE"}],
+    )
+    sup2 = make_supervisor(store2, runner2)
+    thread2, _ = run_in_thread(sup2)
+    assert wait_until(lambda: store2.has_flag("PAUSE")), _sup_log(store2)
+    assert "uncertain-stop" in _sup_log(store2)
+    assert store2.load_state()["last_stop"] == "interrupted"
+    store2.set_flag("SLEEP")
+    thread2.join(timeout=10)
+
+
+@pytest.mark.parametrize("bad", ["[]", "null", "{corrupt"])
+@pytest.mark.platforms("posix")
+def test_every_state_reader_refuses_every_corruption(tmp_path, bad):
+    """Admission snapshot, operator transition AND routine saves raise on
+    all corruption forms — one shared strict decoder (round-9 P0-3)."""
+    store = _mission(tmp_path, f"s49-{bad.strip('{}') or 'x'}")
+    store.state_file.write_text(
+        '{"cycle": 2, "pending_gen": 1, "pending_eval": "CYCLE_END"}',
+        encoding="utf-8",
+    )
+    store.state_file.write_text(bad, encoding="utf-8")
+    with pytest.raises(ValueError):
+        store.admission_snapshot()
+    with pytest.raises(ValueError):
+        store.set_operator_transition({"pending_eval": "INBOX"})
+    with pytest.raises(ValueError):
+        store.save_state({"cycle": 3})
+    assert store.state_file.read_text(encoding="utf-8") == bad  # untouched

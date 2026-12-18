@@ -367,11 +367,13 @@ class Supervisor:
         matching report without an unsettled failure_reason is the
         settled-failure evidence that keeps the ordinary CRASH path."""
         report = getattr(self, "_last_turn_report", None) or {}
-        if not report:
-            return True  # no report: unknown, never assume settled
+        if not report or report.get("invalidated"):
+            return True  # missing or tombstoned: a new turn began, unknown
+        if report.get("failure_reason") == "gateway_connection":
+            return True  # the gateway itself calls the outcome unknown
         if report.get("exit_code") != rc:
             return True  # an earlier turn's report: not evidence for this exit
-        return report.get("failure_reason") == "gateway_connection"
+        return False
 
     # --- executor cycle --------------------------------------------------------
     def executor_cycle(self) -> tuple[int, int, str]:
@@ -492,7 +494,7 @@ class Supervisor:
                 self.interrupted_stop
                 or rc < 0
                 or rc in (130, 143)
-                or (rc != 0 and self._unsettled_turn(rc))
+                or self._unsettled_turn(rc)
             ):
                 self._log(
                     "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
@@ -652,7 +654,6 @@ class Supervisor:
                 "Answer in INBOX.md, then remove run/PAUSE.\n",
                 encoding="utf-8",
             )
-        self.store.set_flag("PAUSE")
         self._log("escalated", reason)
         self.store.append_log("supervisor", f"escalated — {reason}")
         self.notifier(f"mission {self.store.root.name}: {reason}")
@@ -833,7 +834,7 @@ class Supervisor:
             or rc < 0
             or rc in (130, 143)
             or not self._cleanup_confirmed
-            or (rc != 0 and self._unsettled_turn(rc))
+            or self._unsettled_turn(rc)
         )
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — a crash after this

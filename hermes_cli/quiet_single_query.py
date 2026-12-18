@@ -65,6 +65,7 @@ def write_turn_report(
     error: str = "",
     reply: str = "",
     failure_reason: str | None = None,
+    invalidated: bool = False,
 ) -> None:
     """Atomically record ``{pid, exit_code, error, reply, failure_reason}`` at *path*; a no-op
     without a path. Never raises: the report is the spawner's convenience, the turn itself is
@@ -76,12 +77,19 @@ def write_turn_report(
         return
     from utils import atomic_json_write
 
-    record = {
-        "pid": os.getpid(),
-        "exit_code": int(exit_code),
-        "error": str(error or ""),
-        "reply": str(reply or ""),
-    }
+    record: dict
+    if invalidated:
+        # a tombstone: a NEW turn is starting, so any earlier report on this
+        # path is a PREVIOUS turn's settlement and must never be read as
+        # evidence for the final one (spawners treat tombstones as unknown)
+        record = {"pid": os.getpid(), "invalidated": True}
+    else:
+        record = {
+            "pid": os.getpid(),
+            "exit_code": int(exit_code),
+            "error": str(error or ""),
+            "reply": str(reply or ""),
+        }
     if failure_reason:
         record["failure_reason"] = str(failure_reason)
     # 0600 from creation: the record now carries the turn's answer, like the 0600 query file beside it.

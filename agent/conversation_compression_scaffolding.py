@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
+from gateway.message_timestamps import strip_leading_message_timestamps
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -55,7 +56,7 @@ def is_user_role_scaffolding(message: dict) -> bool:
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such
 # line inside the block (multiline task text is rendered verbatim), so the first match is the real end.
 _TODO_HEADER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_HEADER)}\r?$", re.MULTILINE)
-_TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}$", re.MULTILINE)
+_TODO_FOOTER_LINE = re.compile(rf"^{re.escape(TODO_INJECTION_FOOTER)}\r?$", re.MULTILINE)
 # What the fold (before the block) and ``_merge_consecutive_users`` (after it) put between texts.
 _TEXT_JOIN = "\n\n"
 
@@ -77,10 +78,11 @@ def _strip_snapshot_text(text: str) -> str:
     """*text* without its first snapshot block. A block with no footer (written before the footer
     existed) ends the text, as it always did."""
     # Inline mentions are user text, not the start of a generated block.
-    header = _TODO_HEADER_LINE.search(text)
+    clean = strip_leading_message_timestamps(text)[0]
+    header = _TODO_HEADER_LINE.search(clean)
     if header is None:
         return text
-    start = header.start()
+    start = len(text) - len(clean) + header.start()
     end = _TODO_FOOTER_LINE.search(text, start)
     if end is None:
         return text[:start].rstrip()
@@ -114,7 +116,7 @@ def _strip_stale_todo_snapshot_from_row(message: dict) -> Any:
     content, prefix = message.get("content"), message.get(MERGED_TURN_PREFIX)
     if (
         isinstance(content, str) and isinstance(prefix, str) and content.startswith(prefix)
-        and TODO_INJECTION_HEADER in prefix and not _TODO_FOOTER_LINE.search(prefix)
+        and _TODO_HEADER_LINE.search(prefix) and not _TODO_FOOTER_LINE.search(prefix)
     ):
         return _join_kept_text(_strip_snapshot_text(prefix), content[len(prefix):])
     return _strip_stale_todo_snapshot(content)

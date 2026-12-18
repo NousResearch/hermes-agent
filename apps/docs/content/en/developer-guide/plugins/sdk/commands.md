@@ -11,13 +11,28 @@ description: "Commands and RPC in the Python plugin SDK."
 
 ## CliArgument [#cli-argument]
 
-One positional name or long option. Flags are false when omitted.
+One declared positional or long option.
+
+A flag is `False` unless supplied. `kind` converts each value. `choices` and
+`default` use converted values. `optional` applies only to a positional.
+`repeat` collects every option occurrence into a list.
 
 `from hermes_sdk import CliArgument` or `from hermes_sdk.commands import CliArgument`
 
 ```python
-CliArgument(name: str, help: str = '', flag: bool = False)
+CliArgument(
+    name: str,
+    help: str = '',
+    flag: bool = False,
+    kind: type[str] | type[int] | type[float] = str,
+    choices: tuple[CliScalar, ...] = (),
+    default: CliValue = None,
+    optional: bool = False,
+    repeat: bool = False,
+)
 ```
+
+See [`CliValue`](./commands.md#cli-value).
 
 ## CliContext [#cli-context]
 
@@ -30,6 +45,16 @@ CliContext(plugin_id: str, services: Services)
 ```
 
 See [`Services`](./plugin.md#services).
+
+## CliResult [#cli-result]
+
+Text to print and the process status for the CLI action.
+
+`from hermes_sdk import CliResult` or `from hermes_sdk.commands import CliResult`
+
+```python
+CliResult(text: str = '', status: int = 0)
+```
 
 ## CommandContext [#command-context]
 
@@ -61,6 +86,14 @@ CommandContext.session: SessionService
 ```
 
 See [`SessionService`](./plugin.md#session-service).
+
+## CliValue [#cli-value]
+
+`from hermes_sdk.commands import CliValue`
+
+```python
+CliValue = CliScalar | tuple[CliScalar, ...] | None
+```
 
 ## RpcContext [#rpc-context]
 

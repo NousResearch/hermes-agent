@@ -67,7 +67,7 @@ def package(tmp_path, monkeypatch, request):
 _SOUND = """
 import json, os
 from pathlib import Path
-from hermes_sdk import Plugin, CliArgument, CommandContext
+from hermes_sdk import Plugin, CliArgument, CliResult, CommandContext
 from hermes_sdk.providers import BrowserPageBackend, TTSProvider
 
 plugin = Plugin()
@@ -78,8 +78,14 @@ async def login(ctx: CommandContext, raw: str):
     ctx.services.settings.set('speaker', raw)
     return json.dumps([os.getpid(), ctx.session_id, ctx.session_key, ctx.platform, ctx.source, raw])
 
-@controls.cli_command('voice-info', arguments=(CliArgument('user'), CliArgument('--verbose', flag=True)))
+@controls.cli_command('voice-info', arguments=(
+    CliArgument('action', choices=('show', 'test'), default='show', optional=True),
+    CliArgument('--verbose', flag=True), CliArgument('--seconds', kind=float),
+    CliArgument('--tag', repeat=True),
+))
 def info(ctx, args):
+    if args['action'] == 'test':
+        return CliResult('voice test failed', 3)
     return json.dumps([os.getpid(), ctx.services.settings.get('speaker'), args])
 
 controls.skill('listen', 'guide/SKILL.md', 'Check speaker settings')
@@ -133,14 +139,24 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
     _attach_plugin_cli_command(
         parser.add_subparsers(dest="command"), manager._cli_commands["voice-info"]
     )
-    parsed = parser.parse_args(["voice-info", "Sid", "--verbose"])
+    parsed = parser.parse_args(
+        ["voice-info", "--verbose", "--seconds", "1.5", "--tag", "a", "--tag", "b"]
+    )
     capsys.readouterr()
     parsed.func(parsed)
     assert json.loads(capsys.readouterr().out) == [
         pid,
         "Ada",
-        {"user": "Sid", "verbose": True},
+        {"action": "show", "verbose": True, "seconds": 1.5, "tag": ["a", "b"]},
     ]
+    failed = parser.parse_args(["voice-info", "test"])
+    with pytest.raises(SystemExit) as stopped:
+        failed.func(failed)
+    assert stopped.value.code == 3 and capsys.readouterr().out == "voice test failed\n"
+    for invalid in (["voice-info", "listen"], ["voice-info", "--seconds", "soon"]):
+        with pytest.raises(SystemExit) as rejected:
+            parser.parse_args(invalid)
+        assert rejected.value.code == 2
     assert manager.find_plugin_skill("soundcheck:listen") == skill
     assert browser_page_registry.backend_for_task("sdk-demo") is None
     voice = voices.get_provider("sdk-voice")

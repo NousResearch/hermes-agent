@@ -31,6 +31,7 @@ from persistence.workers.executions import (
     AdmissionWorkerScope, ChildExecution, ChildReservation, WorkerAuxiliaryUsage, WorkerExecutionId,
     WorkerExecutionRecord, WorkerKind, WorkerMainUsage, WorkerStatus, WorkerTurnLease,
 )
+from persistence.workers.receipts import WorkerToolDispatch
 from persistence.workers.sessions import (
     RowAnnotation, ToolPin, TranscriptAppendOptions, WorkerActivity, WorkerAppendResult, WorkerBillingRoute,
     WorkerMessage, WorkerSessionCreate, WorkerTitleResult,
@@ -40,7 +41,7 @@ from .._backend import SQLiteStore, register_repository
 from ..authority._runtime import _worker_public, refused
 from . import _gateway
 from ._compression import worker_claim_origin, worker_retry_target
-from ._receipt import mutate_worker_execution
+from ._receipt import mutate_worker_execution, worker_tool_dispatches
 
 __all__ = ["SQLiteWorkerExecutionRepository"]
 
@@ -71,6 +72,14 @@ def _messages(messages: Sequence[Any]) -> list[Any]:
 
 def _annotations(result: Mapping[str, Any]) -> tuple[RowAnnotation, ...]:
     return tuple(RowAnnotation.from_wire(annotation) for annotation in result['annotations'])
+
+
+def _tool_dispatch(row: Mapping[str, Any]) -> WorkerToolDispatch:
+    return WorkerToolDispatch(
+        execution_id=WorkerExecutionId(row['execution_id']), session_id=SessionId(row['session_id']),
+        generation=ExecutionGeneration(row['generation']), sequence=row['sequence'], tool_call_id=row['tool_call_id'],
+        tool_name=row['tool_name'], dispatched_at=row['dispatched_at'],
+    )
 
 
 class SQLiteWorkerExecutionRepository:
@@ -278,6 +287,12 @@ class SQLiteWorkerExecutionRepository:
                                execution_id=execution_id, session_id=session_id, generation=generation, sequence=sequence)
         return WorkerAppendResult(count=result['count'], annotations=_annotations(result))
 
+    def record_tool_dispatch(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_call_id: str, tool_name: str) -> WorkerToolDispatch:
+        result = self._persist('tool.dispatch', {'tool_call_id': tool_call_id, 'tool_name': tool_name}, epoch=epoch,
+                               execution_id=execution_id, session_id=session_id, generation=generation, sequence=sequence)
+        return _tool_dispatch(dict(result['tool_dispatch'], execution_id=execution_id, generation=generation,
+                                   sequence=sequence))
+
     # ── WorkerCompressionRepository ───────────────────────────────────────────
 
     def acquire_compression_lock(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, lease: WorkerTurnLease) -> bool:
@@ -383,6 +398,10 @@ class SQLiteWorkerExecutionRepository:
                   'sequence': sequence, 'operation': operation, 'payload': payload}
         with refused():
             return SessionId(worker_retry_target(self._store.holder(), params))
+
+    def tool_dispatches(self, *, session_id: SessionId) -> tuple[WorkerToolDispatch, ...]:
+        with refused():
+            return tuple(map(_tool_dispatch, worker_tool_dispatches(self._store.holder(), session_id)))
 
     # ── WorkerDelegationLedger ────────────────────────────────────────────────
 

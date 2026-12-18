@@ -7,6 +7,8 @@ headers, not a decoy ``path=``), multimodal ``{"_multimodal": True, "content": [
 normalisation, and the tool-result message constructor with untrusted-content wrapping. Moved
 from ``tool_executor`` (not re-exported): the blocked-call result (emits its terminal
 post_tool_call) and the pruned-argument refusal.
+Beside the blocked-call result: the per-call claim that keeps its post_tool_call single when a
+sequential worker blocks a call its runner already gave up on.
 """
 
 from __future__ import annotations
@@ -15,6 +17,9 @@ import json
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,6 +27,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSI
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.context import acting_for_tid
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -121,9 +127,72 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
 
 
+class _TerminalPostClaim:
+    """The one terminal post_tool_call of a call run on a sequential worker thread. The runner that gives up on
+    the call (deadline, Stop) and the worker that later blocks it would each report it; the first claim wins.
+    ``abandoned`` is set when the runner gives up on the call: unlike the worker tid's interrupt bit, which the
+    worker clears on exit, it stays visible to a middleware thread still running the dispatch callback."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._claimed = False
+        self.abandoned = threading.Event()
+
+    def claim(self) -> bool:
+        with self._lock:
+            first, self._claimed = not self._claimed, True
+        return first
+
+
+# Set on a sequential worker until its call passes every blocked exit; calls the handler nests must not see it.
+_worker_post_claim: ContextVar[_TerminalPostClaim | None] = ContextVar("worker_post_claim", default=None)
+
+
+def _worker_abandoned() -> bool:
+    """Whether the runner already gave up on the sequential call this thread is dispatching."""
+    claim = _worker_post_claim.get()
+    return claim is not None and claim.abandoned.is_set()
+
+
+@contextmanager
+def _bound_post_claim(claim: _TerminalPostClaim):
+    token = _worker_post_claim.set(claim)
+    try:
+        yield
+    finally:
+        _worker_post_claim.reset(token)
+
+
+def _bind_worker_dispatch(dispatch):
+    """Middleware that runs the dispatch callback on its own thread must keep the sequential worker's deadline
+    (the runner interrupts only the worker's tid) and its one-shot terminal report."""
+    claim = _worker_post_claim.get()
+    if claim is None:
+        return dispatch
+    owner_tid = threading.get_ident()
+
+    def invoke(*args, **kwargs):
+        if threading.get_ident() == owner_tid:
+            return dispatch(*args, **kwargs)
+        token = acting_for_tid.set(owner_tid)
+        try:
+            with _bound_post_claim(claim):
+                return dispatch(*args, **kwargs)
+        finally:
+            acting_for_tid.reset(token)
+
+    return invoke
+
+
+def _release_post_claim() -> None:
+    """The call reaches its handler: the runner reports its result, so no blocked exit of a nested call may claim."""
+    _worker_post_claim.set(None)
+
+
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
-    """Synthesize the result for a call blocked by scope/plugin/pruned-args (``block_body``, the
-    JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal post_tool_call."""
+    """Synthesize the result for a call blocked by scope/plugin/pruned-args/dispatch gate (unrecorded or interrupted)
+    (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
+    post_tool_call, unless the runner already reported the call as timed out or cancelled."""
     if block_body is not None:
         result = json.dumps(block_body, ensure_ascii=False)
         error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
@@ -131,7 +200,9 @@ def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, 
         result = agent._guardrail_block_result(guardrail_decision)
         error_type = "guardrail_block"
         error_message = getattr(guardrail_decision, "message", None) or "Tool blocked by guardrail policy"
-    ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
+    claim = _worker_post_claim.get()
+    if claim is None or claim.claim():
+        ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
     return result
 
 
@@ -638,8 +709,11 @@ __all__ = [
     "_PATH_SCOPED_TOOLS",
     "_PATH_SCOPED_WRITERS",
     "_REDIRECT_OVERWRITE",
+    "_TerminalPostClaim",
     "_append_subdir_hint_to_multimodal",
+    "_bind_worker_dispatch",
     "_blocked_tool_result",
+    "_bound_post_claim",
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
@@ -653,8 +727,10 @@ __all__ = [
     "_paths_overlap",
     "_plan_tool_batch_segments",
     "_pruned_arguments_block",
+    "_release_post_claim",
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
+    "_worker_abandoned",
     "make_tool_result_message",
     "untrusted_bridge_entry",
 ]

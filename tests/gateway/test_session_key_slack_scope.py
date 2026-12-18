@@ -53,12 +53,23 @@ def test_parse_is_the_inverse_of_build(source):
 
 
 class _LedgerRunner:
-    """The runner surface the ledger's delivery entry reads; the group delivery itself is captured."""
+    """The runner surface the ledger's delivery entry reads; the group delivery itself is captured.
+    No stored origin and nothing cached, so a delivery source comes from the key alone."""
 
     _ASYNC_GROUP_KEY_FIELDS = GatewayRunner._ASYNC_GROUP_KEY_FIELDS
     _event_route_key = staticmethod(GatewayRunner._event_route_key)
     _enrich_async_delegation_routing = GatewayRunner._enrich_async_delegation_routing
+    _build_process_event_source = GatewayRunner._build_process_event_source
     _orphan_sweep_task = None
+
+    class session_store:
+        @staticmethod
+        def _ensure_loaded():
+            raise RuntimeError("store unavailable in this test")
+
+    @staticmethod
+    def _get_cached_session_source(session_key):
+        return None
 
     def __init__(self):
         self.delivered: list[list[dict]] = []
@@ -69,9 +80,10 @@ class _LedgerRunner:
 
 
 @pytest.mark.asyncio
-async def test_threaded_slack_channel_completion_and_auto_resume_route_to_the_thread(monkeypatch):
+async def test_threaded_slack_completion_and_auto_resume_route_to_the_thread(monkeypatch):
     """A Slack channel thread (``group`` + ``thread_ts``): the ledger delivery and the auto-resume continue
-    both route back to the thread in its workspace, not to the parent channel."""
+    both route back to the thread in its workspace, not to the parent channel. A Slack DM thread whose
+    completion carries only its session key (#141356) gets its delivery source from that key."""
     import contextlib
     import contextvars
 
@@ -96,3 +108,8 @@ async def test_threaded_slack_channel_completion_and_auto_resume_route_to_the_th
     assert contextvars.copy_context().run(run_auto_resume._start_continue, runner, {}, unit, "go on") is None
     [route] = routes
     assert (route["chat_id"], route["scope_id"], route["thread_id"]) == (CHANNEL, WORKSPACE, THREAD)
+
+    dm_key = f"agent:main:slack:dm:{WORKSPACE}:{DM}:{THREAD}"
+    source = runner._build_process_event_source({"session_key": dm_key})
+    assert source is not None and source.platform is Platform.SLACK
+    assert (source.chat_type, source.chat_id, source.scope_id, source.thread_id) == ("dm", DM, WORKSPACE, THREAD)

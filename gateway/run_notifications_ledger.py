@@ -28,6 +28,27 @@ from gateway.run_shutdown import _log_suppressed
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
 
+# Durable async-delegation claim transitions: kind -> (agent.subagents.background function, failure log).
+_DURABLE_CLAIM_OPS = {
+    "drop": ("drop_completion_delivery", "Could not drop durable completion claim"),
+    "release": ("release_completion_delivery", "Could not release durable completion claim"),
+    "defer": ("defer_completion_delivery", "Could not defer unadmitted completion claim"),
+    "complete": ("complete_completion_delivery", "Could not acknowledge durable completion claim"),
+}
+
+
+def settle_one(_ad: Any, kind: str, delegation_id: str, claim_id: str) -> None:
+    fn_name, fail_msg = _DURABLE_CLAIM_OPS["drop" if kind == "drop_boundary" else kind]
+    try:
+        if kind in {"drop", "drop_boundary"}:
+            _ad.drop_completion_delivery(delegation_id, claim_id,
+                                         reason="user_boundary" if kind == "drop_boundary" else "owner_lost")
+        else:
+            getattr(_ad, fn_name)(delegation_id, claim_id)
+    except Exception:
+        logger.log(logging.WARNING if kind == "complete" else logging.DEBUG, fail_msg, exc_info=True)
+
+
 Settle = Callable[[str, str, str], None]
 
 _POOL = DaemonThreadPoolExecutor(max_workers=4, thread_name_prefix="delegation-ledger")

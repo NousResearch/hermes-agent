@@ -25,7 +25,10 @@ from persistence.authority.coordination import (
     DELEGATION_RETENTION_SECONDS,
     DelegationRecord,
     DelegationRecovery,
+    DROPPED_DELIVERY_LIST_MAX,
     DeliveryState,
+    DropReason,
+    DroppedDelivery,
     FinishedDelegationRow,
     InflightDelegation,
     OrphanCompletion,
@@ -33,6 +36,7 @@ from persistence.authority.coordination import (
     PendingCompletion,
     RecordedOwner,
     cancelled_delegation_payload,
+    stored_drop_reason,
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
@@ -70,8 +74,9 @@ def _replay_order(row: dict[str, Any]) -> tuple[float, str]:
     return (float("-inf") if completed is None else completed, row["delegation_id"])
 
 
-def _drop(row: dict[str, Any], now: float) -> None:
-    row.update(delivery_state=DeliveryState.DROPPED.value, delivery_claim=None, delivery_claimed_at=None, updated_at=now)
+def _drop(row: dict[str, Any], now: float, reason: DropReason) -> None:
+    row.update(delivery_state=DeliveryState.DROPPED.value, delivery_claim=None, delivery_claimed_at=None, updated_at=now,
+               drop_reason=DropReason(reason).value, dropped_at=now)
 
 
 def _too_old(row: dict[str, Any], now: float) -> bool:
@@ -188,7 +193,7 @@ class DelegationLedger:
         for row in rows:
             if _too_old(row, now):
                 if row["delivery_state"] == DeliveryState.PENDING:
-                    _drop(row, now)
+                    _drop(row, now, DropReason.REPLAY_EXPIRED)
                 logger.warning("Async delegation %s: pending completion is too old; terminally dropping the replay (result remains queryable).", row["delegation_id"])
                 continue
             offered.append(_pending(row))
@@ -201,7 +206,7 @@ class DelegationLedger:
             if row["delegation_id"] not in lost_ids and (row["delegation_id"] in exclude_ids or _owner(row) not in dead_owners):
                 continue
             if (row["delivery_attempts"] or 0) >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
-                _drop(row, now)
+                _drop(row, now, DropReason.ATTEMPTS_EXHAUSTED)
                 logger.warning("Async delegation %s exhausted its %d delivery attempts; marking terminally dropped (result remains queryable).",
                                row["delegation_id"], DELEGATION_MAX_DELIVERY_ATTEMPTS)
                 continue
@@ -255,7 +260,7 @@ class DelegationLedger:
             return False
         now = time.time()
         if row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
-            _drop(row, now)
+            _drop(row, now, DropReason.ATTEMPTS_EXHAUSTED)
             logger.warning("Async delegation %s exhausted its %d delivery attempts; marking terminally dropped (result remains queryable).",
                            delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
             return True
@@ -269,12 +274,24 @@ class DelegationLedger:
         row.update(delivery_claim=None, delivery_claimed_at=None, delivery_attempts=max(0, row["delivery_attempts"] - 1), updated_at=time.time())
         return True
 
-    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+    def drop_delivery(self, *, delegation_id: DelegationId, claim_id: str, reason: DropReason = DropReason.UNSPECIFIED) -> bool:
+        code = DropReason(reason)
         row = self._claimed(delegation_id, claim_id)
         if row is None:
             return False
-        _drop(row, time.time())
+        _drop(row, time.time(), code)
         return True
+
+    def list_dropped_deliveries(self, *, parent_session_id: str, limit: int = 20) -> tuple[DroppedDelivery, ...]:
+        limit = min(int(limit), DROPPED_DELIVERY_LIST_MAX)
+        if not parent_session_id or limit < 1:
+            return ()
+        rows = [row for row in self._ledger().values()
+                if row.get("parent_session_id") == parent_session_id and row["delivery_state"] == DeliveryState.DROPPED]
+        rows.sort(key=lambda row: row["delegation_id"])
+        rows.sort(key=lambda row: (row.get("dropped_at") is None, -(row.get("dropped_at") or 0.0)))
+        return tuple(DroppedDelivery(delegation_id=DelegationId(row["delegation_id"]), drop_reason=stored_drop_reason(row.get("drop_reason")),
+                                     dropped_at=row.get("dropped_at")) for row in rows[:limit])
 
     def complete_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         row = self._claimed(delegation_id, claim_id)
@@ -298,7 +315,8 @@ class DelegationLedger:
         if row is None or row["delivery_state"] != DeliveryState.DELIVERED:
             return None
         if row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
-            row.update(delivery_state=DeliveryState.DROPPED.value, updated_at=now)
+            row.update(delivery_state=DeliveryState.DROPPED.value, updated_at=now,
+                       drop_reason=DropReason.ATTEMPTS_EXHAUSTED.value, dropped_at=now)
             logger.warning("Async delegation %s exhausted its %d delivery attempts; marking terminally dropped (result remains queryable).",
                            delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
             return None
@@ -328,7 +346,8 @@ class DelegationLedger:
             delegation_id=DelegationId(row["delegation_id"]), origin_session=row["origin_session"], state=row["state"],
             dispatched_at=row["dispatched_at"], completed_at=row["completed_at"], result=copy.deepcopy(row["result"]),
             delivery_state=DeliveryState(row["delivery_state"]), delivery_attempts=row["delivery_attempts"],
-            origin_session_id=row["origin_session_id"] or "")
+            origin_session_id=row["origin_session_id"] or "",
+            drop_reason=stored_drop_reason(row.get("drop_reason")), dropped_at=row.get("dropped_at"))
 
     def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
         selectors = [(column, value) for column, value in (("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if value]

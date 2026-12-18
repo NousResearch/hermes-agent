@@ -9,7 +9,7 @@ import pytest
 
 from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
 from persistence.conversation.sessions import NewSession
-from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationView
+from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationDrop, WorkerDelegationPayload, WorkerDelegationView
 from persistence.workers.executions import WorkerExecutionId
 from tests.contracts._reference._authority import InjectedFailure, authority_state
 from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
@@ -340,6 +340,7 @@ def test_defer_refunds_and_release_drops_at_the_cap(backend, scope_a):
     assert worker.deliver("release", "last") is True
     view = worker.read()
     assert (view.delivery_state, view.delivery_attempts) == ("dropped", DELEGATION_MAX_DELIVERY_ATTEMPTS)
+    assert view.drop_reason == "attempts_exhausted" and view.dropped_at is not None
     assert worker.deliver("claim", "after") is False
 
 
@@ -374,3 +375,35 @@ def test_delegations_are_scope_isolated(backend, scope_a, scope_b):
         other.read()
     other.dispatch()
     assert other.read().state == "running"
+
+
+# ── drop reasons ──────────────────────────────────────────────────────────────
+
+
+def test_drop_takes_an_optional_snake_case_reason_and_read_returns_it(backend, scope_a):
+    worker = _completed(backend, scope_a)
+    assert worker.deliver("claim", "t") is True
+    assert worker.deliver("defer", "t") is True
+    assert (worker.read().drop_reason, worker.read().dropped_at) == (None, None)
+    assert worker.deliver("claim", "t2") is True
+    for bad in ("Owner-Lost", "OWNER_LOST", "", 7, None):
+        with refused("invalid_params"):
+            worker.call("drop_delegation_delivery", claim=WorkerDelegationPayload({"delegation_id": DELEGATION, "claim_id": "t2", "reason": bad}))
+    with refused("invalid_params"):
+        worker.call("ack_delegation_delivery", claim=WorkerDelegationPayload({"delegation_id": DELEGATION, "claim_id": "t2", "reason": "owner_lost"}))
+    assert worker.read().delivery_state == "pending"
+    assert worker.call("drop_delegation_delivery", claim=WorkerDelegationClaim(DELEGATION, "t2", reason="owner_lost")) is True
+    view = worker.read()
+    assert (view.delivery_state, view.drop_reason) == ("dropped", "owner_lost")
+    assert isinstance(view.dropped_at, float)
+    assert worker.row().drop_reason == "owner_lost"
+    assert worker.call("list_delegation_drops") == (WorkerDelegationDrop(delegation_id=DELEGATION, drop_reason="owner_lost", dropped_at=view.dropped_at),)
+    with refused("invalid_params"):
+        worker.call("list_delegation_drops", request=WorkerDelegationPayload({"limit": 5}))
+
+
+def test_a_legacy_drop_without_a_reason_reads_unspecified(backend, scope_a):
+    worker = _completed(backend, scope_a)
+    assert worker.deliver("claim", "t") is True
+    assert worker.deliver("drop", "t") is True
+    assert worker.read().drop_reason == "unspecified"

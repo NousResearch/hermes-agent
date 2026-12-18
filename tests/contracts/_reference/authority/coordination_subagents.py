@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Optional
 
 from persistence import DelegationId, JsonValue, SessionId
+from persistence.authority.coordination import DropReason
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
     AUTO_RESUME_MAX_ATTEMPTS,
@@ -403,8 +404,8 @@ class SubagentRecords:
             if unit not in units:
                 continue
             delegation = self._table("async_delegations")[unit]
-            if delegation["state"] == "running":
-                delegation["delivery_state"] = "dropped"
+            if delegation["state"] == "running" and delegation["delivery_state"] != "dropped":
+                delegation.update(delivery_state="dropped", drop_reason=DropReason.USER_BOUNDARY.value, dropped_at=time.time())
             if row["state"] == S.RUNNING and row["document"].get("auto_cancel") is None:
                 _mark_cancel(row, S.SUPERSEDED, note)
         rows = [row for row in self._subagents().values()

@@ -133,11 +133,9 @@ class TestAsyncDelegationsSchemaAgreement:
         from persistence.sqlite._schema_ddl import SCHEMA_SQL
 
         legacy_sql = SCHEMA_SQL.replace(
-            "    origin_session_id TEXT NOT NULL DEFAULT ''\n", ""
-        ).replace(
-            "    delivery_claimed_at REAL,\n",
-            "    delivery_claimed_at REAL\n",
+            "    origin_session_id TEXT NOT NULL DEFAULT '',\n", ""
         )
+        assert "origin_session_id TEXT" not in legacy_sql.split("CREATE TABLE IF NOT EXISTS async_delegations", 1)[1].split(");", 1)[0]
         conn = sqlite3.connect(db_path)
         try:
             conn.executescript(legacy_sql)

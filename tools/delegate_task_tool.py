@@ -186,7 +186,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
             "action": _p(
                 "string",
                 "Live control of running children: "
-                "'list' = ids/goals/status/transcripts; 'steer' = queue "
+                "'list' = ids/goals/status/transcripts and dropped report metadata; 'steer' = queue "
                 "course-correction text into one child without stopping it; 'stop' = end one child "
                 "early (partial result still returns); 'continue' = give a FINISHED child a follow-up: "
                 "it resumes its own conversation and returns like a spawn. "

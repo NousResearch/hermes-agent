@@ -67,3 +67,61 @@ def test_bridge_publishes_committed_completion_and_rejects_another_principal(tmp
         worker.terminate()
         worker.wait(timeout=5)
         handle.close()
+
+
+def test_drops_answers_ledger_envelope_and_frees_next_transcript_append(tmp_path, monkeypatch):
+    """delegation.drops must commit its receipt: an unrouted verb left the sequence pending and
+    wedged the worker's next transcript.append behind it."""
+    from agent.runtime_session_store import RuntimeSessionStore
+    from agent.subagents.worker_ledger import WorkerDelegationLedger
+    from gateway.session_worker import worker_request
+    from terminal_backends.process_registry import process_registry
+
+    target = queue.Queue()
+    monkeypatch.setattr(process_registry, 'completion_queue', target)
+    handle = open_persistence(profile_scope(home=tmp_path / 'home'))
+    worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    store = None
+    try:
+        seed_session(handle, 'parent', 'cli')
+        epoch = handle.runtime.begin_epoch(instance_id='owner')
+        authority = SimpleNamespace(epoch=epoch, profile_id='profile', _require_admission_open=lambda: None,
+                                    persistence=handle, _serving=True)
+        actor = SimpleNamespace(profile_id='profile', subject='alice', capabilities={'worker:adopt'})
+        connection = SimpleNamespace(authority=authority, actor=actor)
+        ref = SessionRef('profile', 'parent')
+        scope = dict(profile_id='profile', session_id='parent', execution_id='worker', generation=0,
+                     pid=worker.pid, birth=worker_birth(psutil.Process(worker.pid)), secret='private-worker-secret')
+        handle.worker_executions.register(epoch=epoch, execution_id='worker', session_id='parent', generation=0,
+                                          kind='compute', adoption_secret=_claim(connection, ref, scope))
+
+        def rpc(method, **params):
+            assert method == 'worker.persist'
+            return asyncio.run(worker_request(connection, ref, params, operation='persist'))
+        store = RuntimeSessionStore(rpc, scope | {'epoch': epoch}, tmp_path / 'outbox')
+        ledger = WorkerDelegationLedger(store)
+        assert ledger.drops('parent') == []
+        ledger.dispatch(dict(delegation_id='deleg_dropped', goal='inert', dispatched_at=time.time(),
+                             parent_session_id='parent'))
+        ledger.complete(dict(type='async_delegation', delegation_id='deleg_dropped', parent_session_id='parent',
+                             session_key='', origin_ui_session_id='', origin_session_id='', status='completed',
+                             completed_at=time.time(), summary='durable'), {'summary': 'durable'})
+        assert target.get_nowait()['delegation_id'] == 'deleg_dropped'
+        assert ledger.claim('deleg_dropped', 'claim-1') is True
+        assert ledger.drop('deleg_dropped', 'claim-1', 'owner_lost') is True
+        [row] = ledger.drops('parent')
+        assert set(row) == {'delegation_id', 'drop_reason', 'dropped_at'}
+        assert (row['delegation_id'], row['drop_reason']) == ('deleg_dropped', 'owner_lost')
+        assert isinstance(row['dropped_at'], float)
+        assert store.journal['pending'] == []
+        store._apply('transcript.append', {'messages': [{'role': 'user', 'content': 'after drops'}]})
+        assert store.journal['pending'] == [] and store.failure is None
+        with raw_holder(handle)._read_ctx() as conn:
+            assert conn.execute('SELECT COUNT(*) FROM worker_receipts').fetchone()[0] == 7
+    finally:
+        if store is not None:
+            store.close()
+        worker.terminate()
+        worker.wait(timeout=5)
+        handle.close()

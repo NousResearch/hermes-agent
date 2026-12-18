@@ -517,6 +517,10 @@ def test_session_stop_prevents_a_running_child_from_promising_a_late_retry(coord
                                   cancelled_error="1/2 child results were recorded. Parent session stopped.")
     # CONTRACT: stopping does not count a running child as pending or release its owner or pin.
     assert coord.supersede_subagents_for_session(note="n", session_key="sk-1", promised_only=promised_only) == 0
+    stopped = coord.get_delegation(delegation_id=unit.delegation_id)
+    assert stopped.drop_reason and stopped.drop_reason.value == "user_boundary"
+    assert stopped.dropped_at is not None
+    assert next(r.updated_at for r in coord.list_inflight_delegations() if r.delegation_id == unit.delegation_id) == unit.updated_at
     marked = coord.get_subagent(subagent_id="late")
     assert (marked.state, marked.owner_pid, marked.owner_started_at, marked.pinned) == (S.RUNNING, PID, BIRTH, True)
     assert coord.supersede_subagents_for_session(note="later close", session_key="sk-1", promised_only=promised_only) == 0
@@ -535,6 +539,7 @@ def test_session_stop_prevents_a_running_child_from_promising_a_late_retry(coord
     assert coord.recover_abandoned_delegations(recoveries=[recovery], subagent_recoveries=(plan,), limits=LIMITS) == 1
     saved = coord.get_delegation(delegation_id=unit.delegation_id)
     assert saved.delivery_state == DeliveryState.DROPPED and not coord.take_replayable_completions()
+    assert (saved.drop_reason, saved.dropped_at) == (stopped.drop_reason, stopped.dropped_at)
     assert saved.result["results"] == result["results"] and "waiting_to_resume" not in saved.result
     assert saved.result["error"] == recovery.cancelled_error and "resumable_subagent_ids" not in saved.result
     dead = coord.get_subagent(subagent_id="dead")

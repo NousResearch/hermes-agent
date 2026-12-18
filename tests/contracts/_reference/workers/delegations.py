@@ -19,6 +19,7 @@ from persistence.authority.coordination import (
     DELEGATION_ORIGIN_SOURCES,
     DELEGATION_ROUTE_KEYS,
     DELEGATION_TASK_KEYS,
+    DropReason,
 )
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import JsonValue, SessionId
@@ -27,6 +28,7 @@ from persistence.workers.delegations import (
     WorkerDelegationClaim,
     WorkerDelegationCompletion,
     WorkerDelegationDispatch,
+    WorkerDelegationDrop,
     WorkerDelegationPayload,
     WorkerDelegationView,
     delegation_payload,
@@ -38,7 +40,9 @@ from .receipt import Handler, Step, denied, refuse
 __all__ = ["InMemoryWorkerDelegationLedger", "_dispatch_row"]
 
 _TABLE = "async_delegations"
-_VIEW_FIELDS = ("delegation_id", "origin_session", "state", "dispatched_at", "completed_at", "delivery_state", "delivery_attempts", "origin_session_id")
+_VIEW_FIELDS = ("delegation_id", "origin_session", "state", "dispatched_at", "completed_at", "delivery_state", "delivery_attempts", "origin_session_id", "drop_reason", "dropped_at")
+_DROP_REASONS = frozenset(reason.value for reason in DropReason)
+_DROPS_LIMIT = 20
 
 
 def _dispatch_row(delegation_id: str, origin_session: str, origin_session_id: Optional[str], dispatched_at: float) -> dict[str, Any]:
@@ -51,6 +55,7 @@ def _dispatch_row(delegation_id: str, origin_session: str, origin_session_id: Op
         "state": "running", "dispatched_at": dispatched_at, "completed_at": None, "updated_at": time.time(),
         "event": None, "result": None, "children": None, "delivery_state": "pending", "delivery_attempts": 0,
         "delivery_claim": None, "delivery_claimed_at": None, "delivered_at": None,
+        "drop_reason": None, "dropped_at": None,
     }
 
 
@@ -165,21 +170,21 @@ def _claim(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return {"value": True}
 
 
-def _ack(row: dict[str, Any], now: float) -> None:
+def _ack(row: dict[str, Any], now: float, reason: Optional[str]) -> None:
     row.update(delivery_state="delivered", delivered_at=now)
 
 
-def _drop(row: dict[str, Any], now: float) -> None:
-    row["delivery_state"] = "dropped"
+def _drop(row: dict[str, Any], now: float, reason: Optional[str]) -> None:
+    row.update(delivery_state="dropped", drop_reason=reason, dropped_at=now)
 
 
-def _defer(row: dict[str, Any], now: float) -> None:
+def _defer(row: dict[str, Any], now: float, reason: Optional[str]) -> None:
     row["delivery_attempts"] = max(0, row["delivery_attempts"] - 1)
 
 
-def _release(row: dict[str, Any], now: float) -> None:
+def _release(row: dict[str, Any], now: float, reason: Optional[str]) -> None:
     if row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS:
-        row["delivery_state"] = "dropped"
+        row.update(delivery_state="dropped", drop_reason=DropReason.ATTEMPTS_EXHAUSTED.value, dropped_at=now)
 
 
 _DELIVERY = {"ack": _ack, "drop": _drop, "defer": _defer, "release": _release}
@@ -188,16 +193,28 @@ _DELIVERY = {"ack": _ack, "drop": _drop, "defer": _defer, "release": _release}
 def _delivery(action: str) -> Handler:
     """For a pending delivery this token holds, the action, then the claim released."""
     def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-        _shape(payload, {"delegation_id", "claim_id"})
+        optional = {"reason"} if action == "drop" and isinstance(payload, dict) and "reason" in payload else set()
+        _shape(payload, {"delegation_id", "claim_id"} | optional)
         row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], payload["delegation_id"])
         _text(payload["claim_id"])
+        reason = payload.get("reason", DropReason.UNSPECIFIED.value) if action == "drop" else None
+        if action == "drop" and (not isinstance(reason, str) or reason not in _DROP_REASONS):
+            refuse("invalid_params")
         if row["delivery_state"] != "pending" or row["delivery_claim"] != payload["claim_id"]:
             return {"value": False}
         now = time.time()
-        _DELIVERY[action](row, now)
+        _DELIVERY[action](row, now, reason)
         row.update(updated_at=now, delivery_claim=None, delivery_claimed_at=None)
         return {"value": True}
     return handle
+
+
+def _drops(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
+    _shape(payload, set())
+    rows = [row for row in _ledger(step).values() if row["parent_session_id"] == step.session_id and row["delivery_state"] == "dropped"]
+    rows.sort(key=lambda row: row["delegation_id"])
+    rows.sort(key=lambda row: (row["dropped_at"] is None, -(row["dropped_at"] or 0.0)))
+    return {"value": [{"delegation_id": row["delegation_id"], "drop_reason": row["drop_reason"], "dropped_at": row["dropped_at"]} for row in rows[:_DROPS_LIMIT]]}
 
 
 def _unscheduled(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
@@ -235,6 +252,10 @@ class InMemoryWorkerDelegationLedger:
 
     def read_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> WorkerDelegationView:
         return WorkerDelegationView(**self._ledger_op("delegation.read", delegation_payload(delegation_id), _read, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth))
+
+    def list_delegation_drops(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, worker_pid: int, worker_birth: float, request: WorkerDelegationPayload | None = None) -> tuple[WorkerDelegationDrop, ...]:
+        payload = {} if request is None else request.payload
+        return tuple(WorkerDelegationDrop(**row) for row in self._ledger_op("delegation.drops", payload, _drops, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth))
 
     def _delivery_op(self, action: str, claim: WorkerDelegationClaim | WorkerDelegationPayload, *identity: Any) -> bool:
         handler = _claim if action == "claim" else _delivery(action)

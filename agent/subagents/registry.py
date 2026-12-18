@@ -8,6 +8,9 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.runtime_session_store import WorkerPersistenceError
+from agent.subagents.background import dropped_reports_for_session
+from persistence.core.errors import PersistenceError
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -303,12 +306,15 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     live = {e["subagent_id"] for e in entries}
     entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
+    try:
+        drops = dropped_reports_for_session(str(getattr(parent_agent, "session_id", "") or ""))
+    except (PersistenceError, WorkerPersistenceError):
+        payload["delivery_history_unavailable"] = True
+    else:
+        if drops:
+            payload["dropped_reports"] = drops
     if not entries:
-        payload["note"] = (
-            "No live subagents right now. Children that already finished "
-            "have delivered (or will deliver) their results as normal "
-            "completion messages — there is nothing to steer or stop."
-        )
+        payload["note"] = "No live subagents right now. There is nothing to steer or stop."
     return payload
 
 def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any) -> str:

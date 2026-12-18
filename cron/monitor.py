@@ -201,20 +201,39 @@ def check_monitor(job: dict, *, commit: bool = True) -> MonitorOutcome:
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
 
 
-def commit_staged_monitor_state(job_id: str, staged: dict) -> bool:
-    """Publish an observed change (snapshot and hash) only over the baseline it was diffed against,
-    compare and publish under one jobs-store lock. False: another run already published this or a
-    newer state, so this run is stale and must not alert."""
-    from cron.jobs import _jobs_lock, get_job
+def commit_staged_monitor_state(job_id: str, staged: dict, claim_by: Optional[str] = None) -> bool:
+    """Publish an observed change (snapshot and hash) only for the fire that still owns the job's
+    claim (``claim_by``, the firer's original ``fire_claim.by``; None: unclaimed) and only over the
+    baseline it was diffed against. False: this run is stale and must not alert.
 
-    with _jobs_lock():
-        job = get_job(job_id) or {}
-        raw_state = job.get("monitor_state")
-        current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
-        if current != staged["baseline"]:
-            return False
-        _persist_monitor_state(job_id, staged["hash"], staged["output"])
-        return True
+    The snapshot is written to a temp file beside its destination first; the jobs-store lock is
+    held only to validate, rename it into place and record the hash."""
+    import os
+    import uuid
+
+    from cron.jobs import _ensure_cron_dir, _hermes_now, _jobs_lock, get_job, update_job
+
+    path = _snapshot_path(job_id)
+    _ensure_cron_dir(path.parent)
+    temp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    temp.write_text(staged["output"], encoding="utf-8")
+    published = False
+    try:
+        with _jobs_lock():
+            job = get_job(job_id) or {}
+            claim = job.get("fire_claim")
+            owner = claim.get("by") if isinstance(claim, dict) else None
+            raw_state = job.get("monitor_state")
+            current = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
+            if (claim_by is None or owner == claim_by) and current == staged["baseline"]:
+                os.replace(temp, path)
+                published = True
+                update_job(job_id, {"monitor_state": {"last_output_hash": staged["hash"],
+                                                      "last_changed_at": _hermes_now().isoformat()}})
+    finally:
+        if not published:
+            temp.unlink(missing_ok=True)
+    return published
 
 
 def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:

@@ -49,8 +49,9 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     script_path = job.get("script")
     if prepared is not None and prepared["monitor_ok"]:
         monitor_context = prepared["monitor_context"]
-        if prepared["monitor_state"] is not None and not commit_staged_monitor_state(job_id, prepared["monitor_state"]):
-            # A newer run already published this change (overlapping fires after a claim expiry).
+        if prepared["monitor_state"] is not None and not commit_staged_monitor_state(
+                job_id, prepared["monitor_state"], prepared["claim_by"]):
+            # This fire lost its claim, or a newer run already published (overlap after an expiry).
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
             s.note_cron_skipped(job)
             return (True, "", s.SILENT_MARKER, None), None, None
@@ -102,7 +103,9 @@ def _firer_gates(job: dict, extra_prompt: Optional[str], cancel_event) -> tuple[
         job, job_id, job_name, extra_prompt, cancel_event, staged=staged)
     if early is not None:
         return early, None
+    claim = job.get("fire_claim")  # the firer's own claim, not the job the owner reloads at admission
     return None, {"monitor_context": monitor_context, "monitor_state": staged[0] if staged else None,
+                  "claim_by": claim.get("by") if isinstance(claim, dict) else None,
                   "gate_inputs": _gate_inputs(job),
                   "prerun_script": None if prerun_script is None else list(prerun_script)}
 
@@ -155,7 +158,9 @@ def _valid_prepared(prepared: Any) -> Optional[dict]:
     if not isinstance(prepared, dict):
         return None
     context, script = prepared.get("monitor_context"), prepared.get("prerun_script")
-    state = prepared.get("monitor_state")
+    state, claim_by = prepared.get("monitor_state"), prepared.get("claim_by")
+    if claim_by is not None and not isinstance(claim_by, str):
+        return None
     if context is not None and not isinstance(context, str):
         return None
     if state is not None and not (isinstance(state, dict) and isinstance(state.get("hash"), str)
@@ -165,4 +170,4 @@ def _valid_prepared(prepared: Any) -> Optional[dict]:
     if script is not None and not (isinstance(script, list) and len(script) == 2
                                    and isinstance(script[0], bool) and isinstance(script[1], str)):
         return None
-    return {"monitor_context": context, "monitor_state": state, "prerun_script": script}
+    return {"monitor_context": context, "monitor_state": state, "claim_by": claim_by, "prerun_script": script}

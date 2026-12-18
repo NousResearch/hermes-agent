@@ -9,8 +9,8 @@ uncommitted edits. Then:
    back from both checkouts;
 2. makes the worktree read-only and moves the work back: the move fails and is undone
    (``back-failed``); both checkouts and the chat folder are read back unchanged;
-3. sends a message the fake model holds (``[[hold:N]]``) and opens Move work back while that
-   turn runs (``busy``): the dialog refuses and Move is disabled;
+3. sends a message the fake model holds (``[[hold:N]]``) and opens the workspace menu while
+   that turn runs (``busy``): Move work back is disabled and clicking it opens nothing;
 4. opens New worktree on a base whose README conflicts with the checked edits (``seed-conflict``):
    no worktree folder and no branch are left, and the source edits are untouched.
 
@@ -117,15 +117,20 @@ def busy_part(leg, main: Path, wt: Path) -> None:
     base.key(leg, "Enter", "Enter", 13, "\r")
     leg.wait_for("(async () => Object.values((await import('/src/store/session-states.ts')).$sessionStates.get()).some(s => s.busy))()",
                  20, "the running turn")
+    # While a turn runs the menu offers the move but refuses it: the item is disabled.
+    item = "[...document.querySelectorAll('[role=menuitem]')].find(e => e.innerText.trim() === 'Move work back to fix-login')"
     base.open_workspace_menu(leg, "demo-app")
-    leg.click("Move work back to fix-login")
-    leg.wait_for("!!document.querySelector('[data-testid=handoff-blockers]')", 30, "the busy refusal")
+    leg.wait_for(f"!!({item})", 10, "the move-back item")
     time.sleep(0.8)
-    leg.record("busy_text", leg.dom_text("[data-testid=handoff-blockers]"))
-    leg.record("busy_blocked", leg.eval("""[...document.querySelectorAll('[role=dialog] button')]
-      .find(b => b.innerText.trim() === 'Move work').disabled"""))
+    leg.record("busy_blocked", leg.eval(f"({item}).getAttribute('aria-disabled') === 'true' || ({item}).hasAttribute('data-disabled')"))
     leg.shot("busy")
-    leg.click("Cancel")
+    # A real mouse click on the disabled item (the helper waits for an enabled target).
+    x, y = leg.eval(f"(() => {{ const r = ({item}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }})()")
+    for kind in ("mousePressed", "mouseReleased"):
+        leg.cdp("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+    time.sleep(1.0)
+    leg.record("busy_dialog_opened", leg.eval("!!document.querySelector('[data-testid=handoff-preview]')"))
+    base.close_menu(leg)
     leg.record("busy_nothing_changed", snapshot == (status(main), status(wt), branch(main), branch(wt)))
     leg.wait_for("(async () => !Object.values((await import('/src/store/session-states.ts')).$sessionStates.get()).some(s => s.busy))()",
                  60, "the held turn to finish")

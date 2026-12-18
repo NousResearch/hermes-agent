@@ -1098,7 +1098,13 @@ async def validate_custom_endpoint(body: CustomEndpointUpdate):
     base_url = (body.base_url or "").strip().rstrip("/")
     if not base_url:
         return {"ok": False, "reachable": True, "message": "Enter an endpoint URL first.", "models": []}
-
+    if is_always_blocked_url(base_url):
+        return {
+            "ok": False,
+            "reachable": True,
+            "message": "Endpoint URL is blocked (cloud metadata or ambiguous host).",
+            "models": [],
+        }
     headers = {"Accept": "application/json"}
     if body.api_key and body.api_key.strip():
         headers["Authorization"] = f"Bearer {body.api_key.strip()}"

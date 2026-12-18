@@ -80,7 +80,7 @@ class Outbound:
 
 Declare a text transport for one profile. Supply functions or bound methods.
 
-`available` is a passive dependency check. `connect` receives a reconnect flag
+`available` is a passive dependency check that receives the plugin's services. `connect` receives a reconnect flag
 and returns whether the connection succeeded. The gateway calls `disconnect`
 when it stops the adapter. Use plugin setup for activation-wide resources.
 
@@ -91,14 +91,14 @@ when it stops the adapter. Use plugin setup for activation-wide resources.
 class Platform:
     name: str
     label: str
-    available: Callable[[], bool]
+    available: Callable[[Services], bool]
     connect: Callable[[bool], Awaitable[bool]]
     disconnect: Callable[[], Awaitable[None]]
     send: Callable[[Outbound], Awaitable[SendResult]]
     get_chat_info: Callable[[str], Awaitable[ChatInfo]]
 ```
 
-See [`Outbound`](./platform.md#outbound), [`SendResult`](./platform.md#send-result), [`ChatInfo`](./platform.md#chat-info).
+See [`Services`](./plugin.md#services), [`Outbound`](./platform.md#outbound), [`SendResult`](./platform.md#send-result), [`ChatInfo`](./platform.md#chat-info).
 
 ## PlatformHandler [#platform-handler]
 

@@ -61,6 +61,12 @@ class _Llm:
         ).text
 
 
+def _media_dir(kind: str) -> Path:
+    from agent.provider_media import GENERATED_SUBDIR, cache_dir
+
+    return cache_dir(f"{GENERATED_SUBDIR}/{kind}")
+
+
 class _Activation:
     def __init__(self, ctx: "_Registrar") -> None:
         from hermes_sdk import Services
@@ -72,6 +78,7 @@ class _Activation:
             _Llm(ctx),
             _Redaction(ctx),
             lambda: Path(ctx.state.data_dir),
+            _media_dir,
         )
 
     def session(self, session_id: str) -> "SessionService":
@@ -84,7 +91,7 @@ class _Activation:
         )
 
     def tool_handler(self, tool: "Tool") -> Callable[..., str]:
-        from hermes_sdk import ToolCall
+        from hermes_sdk import ToolCall, ToolError
         from hermes_sdk.plugin import ArgumentError
         from tools.registry import tool_error
 
@@ -94,7 +101,8 @@ class _Activation:
             except ArgumentError as refusal:
                 logging.getLogger(__name__).debug("Refused tool arguments: %s", refusal)
                 return tool_error(
-                    f"{refusal} The tool was NOT invoked.", error_type="invalid_arguments"
+                    f"{refusal} The tool was NOT invoked.",
+                    error_type="invalid_arguments",
                 )
             call = ToolCall(
                 session_id or "",
@@ -102,13 +110,23 @@ class _Activation:
                 _session=self.session(session_id or ""),
             )
             result = tool.run(call, values)
-            return (
-                result
-                if isinstance(result, str)
-                else json.dumps(result, allow_nan=False)
-            )
+            if isinstance(result, str):
+                return result
+            if isinstance(result, ToolError):
+                return tool_error(result.message, **result.details)
+            return json.dumps(result, allow_nan=False, ensure_ascii=False)
 
         return handle
+
+    def availability(self, tool: "Tool") -> Callable[[], bool] | None:
+        check = tool.available
+        if check is None:
+            return None
+
+        def available() -> bool:
+            return check(self.services) is True
+
+        return available
 
     def hook_handler(self, subscription: "Subscription") -> Callable[..., object]:
         from hermes_sdk import HookContext
@@ -170,7 +188,9 @@ class _Activation:
 
         return run
 
-    def cli_handler(self, command: "CliCommand") -> Callable[..., tuple[str, int] | None]:
+    def cli_handler(
+        self, command: "CliCommand"
+    ) -> Callable[..., tuple[str, int] | None]:
         from hermes_sdk import CliContext, CliResult
         from hermes_sdk.commands import CliScalar, CliValue
 
@@ -181,7 +201,9 @@ class _Activation:
                 key: tuple(value) if isinstance(value, list) else value
                 for key, value in values.items()
             }
-            result = command.callback(CliContext(self.ctx.plugin_id, self.services), frozen)
+            result = command.callback(
+                CliContext(self.ctx.plugin_id, self.services), frozen
+            )
             if result is None:
                 return None
             if isinstance(result, str):
@@ -305,7 +327,7 @@ class _Activation:
         if declaration.platforms or declaration.platform_handlers:
             from hermes_cli.plugin_platform import bind_platforms
 
-            bind_platforms(self.ctx, declaration)
+            bind_platforms(self.ctx, declaration, self.services)
         self.bind_extensions(declaration)
         for provider in declaration.providers:
             self.bind_provider(provider)
@@ -317,7 +339,7 @@ class _Activation:
                 requires_env=list(tool.requires_env),
                 schema=tool.schema,
                 handler=self.tool_handler(tool),
-                check_fn=tool.available,
+                check_fn=self.availability(tool),
                 strict_args=True,
                 validate_args=tool.validate,
             )
@@ -365,8 +387,11 @@ _notified: set[str] = set()
 
 def legacy_entry(module: object) -> bool:
     """Only a module with an active register function needs the author migration note."""
-    return (isinstance(module, ModuleType) and callable(vars(module).get("register"))
-            and _declaration(module) is None)
+    return (
+        isinstance(module, ModuleType)
+        and callable(vars(module).get("register"))
+        and _declaration(module) is None
+    )
 
 
 def note_legacy_entry(name: str, source: str) -> None:
@@ -380,7 +405,8 @@ def note_legacy_entry(name: str, source: str) -> None:
     logging.getLogger("hermes_cli.plugins").warning(
         "Plugin %s uses register(ctx). New Python catalog entries use hermes_sdk.Plugin. "
         "No removal is scheduled; support continues for at least one full calendar month "
-        "and through two subsequent minor releases after notice.", name,
+        "and through two subsequent minor releases after notice.",
+        name,
     )
 
 

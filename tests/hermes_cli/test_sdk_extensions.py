@@ -105,7 +105,7 @@ controls.provider(Page())
 controls.provider(Voice())
 plugin.include(controls)
 
-@plugin.tool(available=lambda: False)
+@plugin.tool(available=lambda services: False)
 def unavailable_voice():
     return 'not signed in'
 """

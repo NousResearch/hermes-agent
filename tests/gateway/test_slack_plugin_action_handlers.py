@@ -316,15 +316,17 @@ class TestPluginActionClickerAuthorization:
 
         async def cb(ack, body, action):
             calls.append((body, action))
-            await ack()
+            await ack("from plugin")
 
         wrapped = _wired_plugin_wrapper(adapter, cb)
         ack = AsyncMock()
         body, action = _click("U_OK")
         asyncio.run(wrapped(ack, body, action))
-        assert calls == [(body, action)]
+        [(received_body, received_action)] = calls
+        assert received_body is body
+        assert received_action is action
         assert seen == [("U_OK", "group", "C_ROOM")]
-        ack.assert_awaited_once_with()  # only the plugin's own ack
+        ack.assert_awaited_once_with("from plugin")
 
     def test_env_allowlist_gates_plugin_clicks_without_a_gateway(self, monkeypatch):
         monkeypatch.setenv("SLACK_ALLOWED_USERS", "U_OK")

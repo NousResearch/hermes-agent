@@ -622,8 +622,6 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     from tests.waiting import wait_until
     ar, net = _probe_tables
     monkeypatch.setattr(ar, "_PROBE_TIMEOUT_S", 30.0)
-    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.delenv(var, raising=False)
     profile_a, profile_b, other = _Agent(), _Agent(), _Agent()
     profile_a.base_url = "https://alice:sk-a-secret@api.example.test/v1"
     profile_b.base_url = "https://bob:sk-b-secret@api.example.test/v2"
@@ -727,8 +725,6 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: 11.0 if net.up.is_set() else 10.0))
     monkeypatch.setattr(ar, "_RECONNECT_SPACING_S", 5.0)
     monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
-    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
-        monkeypatch.delenv(var, raising=False)
     sleeps = []
 
     def _sleep(agent, seconds, _retry, **kwargs):

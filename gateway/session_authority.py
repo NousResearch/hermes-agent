@@ -23,7 +23,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
 from gateway.session_live_listing import masked_pending, shown_before_read
-from gateway.session_pending_controls import PendingControls
+from gateway.session_pending_controls import PendingControls, viewer_prompt
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
@@ -496,7 +496,7 @@ class SessionAuthority:
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
             note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's
         active_generation = handle.execution_generation if handle.execution_state == "running" else None
-        prompts = live.controls.snapshot(ref.session_id, active_generation)
+        prompts = tuple(viewer_prompt(p) for p in live.controls.snapshot(ref.session_id, active_generation))
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
                                     transcript_target=target)

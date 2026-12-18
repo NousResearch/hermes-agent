@@ -10,6 +10,23 @@ from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
 
 
+def viewer_choices(prompt):
+    """The approval answers a local viewer (Desktop) is offered for *prompt*: its stored choices plus
+    ``task`` (Allow until my next message) wherever ``session`` is offered. The stored prompt stays
+    as it is, so ``/v1/runs`` peers, hosted rooms and plugin hooks see the same choices as before, and
+    a prompt without ``session`` (an edit, a smart-approval override, a once-only check) gains nothing."""
+    choices = list(prompt.get('choices') or ())
+    if prompt.get('kind') != 'approval' or 'session' not in choices or 'task' in choices:
+        return choices
+    at = choices.index('session')
+    return choices[:at] + ['task'] + choices[at:]
+
+
+def viewer_prompt(prompt):
+    """*prompt* as a local viewer receives it (``approval.request`` frame, resume snapshot)."""
+    return {**prompt, 'choices': viewer_choices(prompt)} if prompt.get('kind') == 'approval' else prompt
+
+
 class PendingControls:
     def __init__(self, events):
         self.events = events
@@ -36,7 +53,7 @@ class PendingControls:
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             self.pending[prompt_id] = (route, prompt)
-            self.events.publish(session_id, prompt, event_type='approval.request')
+            self.events.publish(session_id, viewer_prompt(prompt), event_type='approval.request')
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
         from gateway.run import _redact_approval_command
@@ -103,7 +120,7 @@ class PendingControls:
                 resolved = resolve_gateway_clarify(prompt_id, response['answer'] if response['answer'].strip() else SKIPPED)
                 self.snapshot(session_id, generation)
                 return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
-            if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:
+            if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in viewer_choices(prompt):
                 raise AuthorityRefusal('invalid_params')
             # The tools lock arbitrates native taps versus attached responders;
             # an exact request ID can never consume the next FIFO approval.

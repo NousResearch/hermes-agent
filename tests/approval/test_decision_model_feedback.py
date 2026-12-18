@@ -354,7 +354,7 @@ def test_the_pass_notice_names_the_command_the_score_the_rule_and_the_id():
         "rm -rf build", 0.05, "rule_0", POLICY, VERDICT)
 
     assert "```rm -rf build```" in text.replace("\n", "")
-    assert "**Score:** 0.05, low" in text
+    assert text.startswith("**Decision model 0.05 (low, asks at 0.50): let a flagged command run")
     assert POLICY in text and "rule_0" not in text
     assert f"gate wrong {VERDICT}" in text and f"gate ok {VERDICT}" in text
 

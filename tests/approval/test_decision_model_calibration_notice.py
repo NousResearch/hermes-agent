@@ -110,7 +110,9 @@ def test_a_redaction_failure_skips_the_notice_instead_of_sending_raw_text(monkey
     def boom(*_args, **_kwargs):
         raise RuntimeError("redaction is unavailable")
 
-    monkeypatch.setattr(gate, "redact_sensitive_text", boom)
+    from approval import decision_model_gate
+
+    monkeypatch.setattr(decision_model_gate, "redact_sensitive_text", boom)
 
     gate._decision_model_step(SECRET_COMMAND, [], None, False, "session-1")
 

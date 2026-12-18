@@ -13,7 +13,7 @@
 
 import { type FlatMessages, formatPositional, isRecord, unflattenMessages } from '@hermes/shared/i18n'
 
-import { isBundledLocale } from './catalog'
+import { isBundledLocale } from './bundled-locales'
 import { $appLocaleVersion, registeredTranslations } from './registry'
 import type { BundledLocale } from './types'
 
@@ -110,4 +110,59 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
   }
 
   return Object.assign(resolve, { english: dictionaries.en as D[BundledLocale], namespace })
+}
+
+type NonEnglishLocale = Exclude<BundledLocale, 'en'>
+
+/** Like `redesignCopy`, but only bundles English eagerly and loads non-English
+ *  dictionaries on demand. Returns English synchronously until the requested
+ *  locale chunk settles, then bumps `$appLocaleVersion` so active readers
+ *  re-resolve with the translated dictionary. */
+export function redesignCopyLazy<T>(
+  namespace: string,
+  english: T,
+  loadLocale: (locale: NonEnglishLocale) => Promise<T>
+): RedesignCopy<T> {
+  const loaded = new Map<NonEnglishLocale, T>()
+  const loading = new Set<NonEnglishLocale>()
+  const resolved = new Map<string, { value: T; version: number }>()
+
+  const resolve = (locale: string): T => {
+    const version = $appLocaleVersion.get()
+    const cached = resolved.get(locale)
+
+    if (cached?.version === version) {
+      return cached.value
+    }
+
+    let base = english
+
+    if (isBundledLocale(locale) && locale !== 'en') {
+      const hit = loaded.get(locale)
+
+      if (hit !== undefined) {
+        base = hit
+      } else if (!loading.has(locale)) {
+        loading.add(locale)
+        void loadLocale(locale)
+          .then(dict => {
+            loaded.set(locale, dict)
+            resolved.clear()
+            $appLocaleVersion.set($appLocaleVersion.get() + 1)
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            loading.delete(locale)
+          })
+      }
+    }
+
+    const value = packLayers(locale, namespace, english).reduce<T>((merged, layer) => mergeCopy(merged, layer), base)
+
+    resolved.set(locale, { value, version })
+
+    return value
+  }
+
+  return Object.assign(resolve, { english, namespace })
 }

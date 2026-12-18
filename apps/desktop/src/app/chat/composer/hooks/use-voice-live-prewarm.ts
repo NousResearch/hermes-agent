@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect } from 'react'
 
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import { type LiveHistoryMessage, toLiveHistory } from '@/lib/voice-live'
+import { type LiveHistoryMessage, toLiveHistory } from '@/lib/voice-live-meta'
 import { $voiceLiveStatus, prewarmVoiceLive } from '@/store/voice-live'
 
 import { useComposerScope } from '../scope'

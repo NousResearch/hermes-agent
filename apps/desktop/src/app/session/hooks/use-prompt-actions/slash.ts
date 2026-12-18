@@ -162,7 +162,7 @@ interface SlashActionCtx {
   userCommand?: boolean
 }
 
-interface SlashCommandDeps {
+export interface SlashCommandDeps {
   activeSessionIdRef: MutableRefObject<string | null>
   appendSessionTextMessage: (
     sessionId: string,
@@ -324,7 +324,12 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
   return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent }
 }
 
-export function useSlashCommand(deps: SlashCommandDeps) {
+export async function executeSlashCommand(
+  deps: SlashCommandDeps,
+  compressInFlightRef: MutableRefObject<Set<string>>,
+  rawCommand: string,
+  options?: SlashCommandOptions
+): Promise<boolean> {
   const {
     activeSessionIdRef,
     appendSessionTextMessage,
@@ -347,11 +352,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     updateSessionState
   } = deps
 
-  const compressInFlightRef = useRef(new Set<string>())
-
-  return useCallback(
-    async (rawCommand: string, options?: SlashCommandOptions) => {
-      // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
+  // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
       const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
       const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent } =
         invocationFiles(options, syncAttachmentsForSubmit, copy)
@@ -1798,7 +1799,61 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       finish()
 
       return submitted
-    },
+}
+
+export function useSlashCommand(deps: SlashCommandDeps) {
+  const {
+    activeSessionIdRef,
+    appendSessionTextMessage,
+    branchCurrentSession,
+    busyRef,
+    copy,
+    createBackendSessionForSend,
+    getRoutedStoredSessionId,
+    getRuntimeIdForStoredSession,
+    handleSkinCommand,
+    handoffSession,
+    openMemoryGraph,
+    refreshSessions,
+    requestGateway,
+    resumeStoredSession,
+    selectedStoredSessionIdRef,
+    startFreshSessionDraft,
+    submitPromptText,
+    syncAttachmentsForSubmit,
+    updateSessionState
+  } = deps
+
+  const compressInFlightRef = useRef(new Set<string>())
+
+  return useCallback(
+    (rawCommand: string, options?: SlashCommandOptions) =>
+      executeSlashCommand(
+        {
+          activeSessionIdRef,
+          appendSessionTextMessage,
+          branchCurrentSession,
+          busyRef,
+          copy,
+          createBackendSessionForSend,
+          getRoutedStoredSessionId,
+          getRuntimeIdForStoredSession,
+          handleSkinCommand,
+          handoffSession,
+          openMemoryGraph,
+          refreshSessions,
+          requestGateway,
+          resumeStoredSession,
+          selectedStoredSessionIdRef,
+          startFreshSessionDraft,
+          submitPromptText,
+          syncAttachmentsForSubmit,
+          updateSessionState
+        },
+        compressInFlightRef,
+        rawCommand,
+        options
+      ),
     [
       activeSessionIdRef,
       appendSessionTextMessage,
@@ -1812,11 +1867,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       handoffSession,
       openMemoryGraph,
       refreshSessions,
-      ambientRequestGateway,
+      requestGateway,
       resumeStoredSession,
       selectedStoredSessionIdRef,
       startFreshSessionDraft,
-      ambientSubmitPromptText,
+      submitPromptText,
       syncAttachmentsForSubmit,
       updateSessionState
     ]

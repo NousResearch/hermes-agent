@@ -18,7 +18,39 @@ import { createPluginContext, declaredCapabilities, type HermesPlugin } from './
 import { pluginActive, publishPlugin } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
-const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
+interface LazyBundledPluginSpec {
+  defaultEnabled: boolean
+  description?: string
+  id: string
+  load: () => Promise<{ default: HermesPlugin }>
+  name: string
+}
+
+// Opt-in bundled plugins (`defaultEnabled: false`) stay off the cold-boot JS
+// graph until the user enables them: inventory metadata publishes synchronously
+// so Settings ▸ Plugins shows them right away, and their code + i18n chunks
+// only download when activated.
+const LAZY_BUNDLED_PLUGINS: readonly LazyBundledPluginSpec[] = [
+  {
+    defaultEnabled: false,
+    description: 'Multi-agent task board — board page, sidebar entry, and a live in-flight count in the status bar.',
+    id: 'kanban',
+    load: () => import('../plugins/kanban/plugin'),
+    name: 'Kanban'
+  },
+  {
+    defaultEnabled: false,
+    description: 'Free live radio with pinned stations, search, and an audio-reactive waveform.',
+    id: 'radio',
+    load: () => import('../plugins/radio/plugin.js') as Promise<{ default: HermesPlugin }>,
+    name: 'Radio'
+  }
+]
+
+const modules = import.meta.glob<{ default: HermesPlugin }>(
+  ['../plugins/*/plugin.{js,ts,tsx}', '!../plugins/kanban/plugin.tsx', '!../plugins/radio/plugin.js'],
+  { eager: true }
+)
 
 // One-shot init guard. Contributions themselves register by id (re-registering
 // is idempotent), but the disk-door watcher setup below (watchRuntimePlugins)
@@ -26,12 +58,82 @@ const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin
 // HMR.
 let loaded = false
 
+function registerLazyBundledPlugin(spec: LazyBundledPluginSpec): void {
+  const baseRecord = {
+    capabilities: undefined as string[] | undefined,
+    description: spec.description,
+    id: spec.id,
+    kind: 'bundled' as const,
+    name: spec.name
+  }
+
+  let disposers: (() => void)[] = []
+  let activationToken = 0
+
+  const deactivate = () => {
+    activationToken += 1
+    disposers.forEach(dispose => dispose())
+    disposers = []
+  }
+
+  const activate = async () => {
+    const token = ++activationToken
+    disposers.forEach(dispose => dispose())
+    disposers = []
+
+    try {
+      const mod = await spec.load()
+
+      if (token !== activationToken) {
+        return
+      }
+
+      const plugin = mod.default
+
+      if (!plugin?.id || typeof plugin.register !== 'function') {
+        throw new Error(`bundled plugin "${spec.id}" has no valid default HermesPlugin export`)
+      }
+
+      const capabilities = declaredCapabilities(plugin)
+      const record = {
+        ...baseRecord,
+        capabilities,
+        description: plugin.description ?? baseRecord.description,
+        name: plugin.name ?? baseRecord.name
+      }
+
+      trackGatewayEventDisposers(
+        dispose => disposers.push(dispose),
+        () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose), capabilities))
+      )
+      publishPlugin({ ...record, status: 'loaded' })
+    } catch (error) {
+      if (token !== activationToken) {
+        return
+      }
+
+      console.error(`[plugins] ${spec.id} failed to register`, error)
+      publishPlugin({ ...baseRecord, status: 'error', error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  publishPlugin({ ...baseRecord, status: 'disabled' }, { activate, deactivate })
+
+  if (pluginActive(spec.id, spec.defaultEnabled)) {
+    void activate()
+  }
+}
+
 export function discoverBundledPlugins(): void {
   if (loaded) {
     return
   }
 
   loaded = true
+
+  for (const spec of LAZY_BUNDLED_PLUGINS) {
+    registerLazyBundledPlugin(spec)
+  }
 
   for (const [path, mod] of Object.entries(modules)) {
     const plugin = mod.default

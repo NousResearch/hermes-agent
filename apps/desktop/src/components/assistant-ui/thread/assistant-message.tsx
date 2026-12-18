@@ -93,7 +93,6 @@ import { markAssistantIdSpoken } from '@/lib/spoken-reply'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
-import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
 import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
@@ -109,7 +108,7 @@ import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
-import { $voicePlayback } from '@/store/voice-playback'
+import { $voicePlayback, requestStopVoicePlayback } from '@/store/voice-playback'
 import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
@@ -1460,6 +1459,7 @@ function useReadAloudAction({
       }
 
       try {
+        const { playSpeechText } = await import('@/lib/voice-playback')
         await playSpeechText(text, { connectionId, messageId, profile, source: 'read-aloud' })
         markAssistantIdSpoken(sessionId, view.$messages.get(), messageId)
       } catch (error) {
@@ -1472,7 +1472,7 @@ function useReadAloudAction({
   const onActivate = useCallback(
     (event?: { shiftKey?: boolean }) => {
       triggerHaptic('selection')
-      void (isSpeaking ? stopVoicePlayback() : read(Boolean(event?.shiftKey)))
+      void (isSpeaking ? requestStopVoicePlayback() : read(Boolean(event?.shiftKey)))
     },
     [isSpeaking, read]
   )

@@ -1,15 +1,22 @@
 import { ConfirmDialog, host } from '@hermes/plugin-sdk'
 import type { useI18n } from '@hermes/plugin-sdk'
+import { lazy, Suspense } from 'react'
 
-import { CreateAgentDialog, CreateGroupChatDialog, GroupDialog } from './create-dialog'
 import type { useRoster } from './data'
-import { EditProfileDialog } from './edit-profile-dialog'
-import { disbandGroupChat, openGroupChat } from './group-chat-view'
 import type { useBots } from './i18n'
 import { deleteBot } from './profile-ops'
 import type { GroupMember, RosterRow } from './types'
 import { createBotSection, moveGroupChatsToSection, renameBotSection, type SectionDialogState } from './user-sections'
 import { SectionNameDialog } from './user-sections-ui'
+
+const LazyCreateAgentDialog = lazy(() => import('./create-dialog').then(m => ({ default: m.CreateAgentDialog })))
+const LazyCreateGroupChatDialog = lazy(() =>
+  import('./create-dialog').then(m => ({ default: m.CreateGroupChatDialog }))
+)
+const LazyGroupDialog = lazy(() => import('./create-dialog').then(m => ({ default: m.GroupDialog })))
+const LazyEditProfileDialog = lazy(() =>
+  import('./edit-profile-dialog').then(m => ({ default: m.EditProfileDialog }))
+)
 
 interface renderRosterDialogsProps {
   b: ReturnType<typeof useBots>
@@ -56,22 +63,30 @@ export function renderRosterDialogs({
 }: renderRosterDialogsProps) {
   return (
     <>
-      <CreateAgentDialog
-        onClose={() => {
-          setCreateOpen(false)
-          void refetch()
-        }}
-        onConfigureModel={setEditing}
-        open={createOpen}
-        roster={activeSourceRoster}
-      />
-      <CreateGroupChatDialog
-        onClose={() => setGroupCreateOpen(false)}
-        onCreated={(group, origin) => openGroupChat(group, origin)}
-        open={groupCreateOpen} // The dialog applies the active gateway mode to
-        // the full roster before allowing a group to be created.
-        roster={roster}
-      />
+      {createOpen ? (
+        <Suspense fallback={null}>
+          <LazyCreateAgentDialog
+            onClose={() => {
+              setCreateOpen(false)
+              void refetch()
+            }}
+            onConfigureModel={setEditing}
+            open={createOpen}
+            roster={activeSourceRoster}
+          />
+        </Suspense>
+      ) : null}
+      {groupCreateOpen ? (
+        <Suspense fallback={null}>
+          <LazyCreateGroupChatDialog
+            onClose={() => setGroupCreateOpen(false)}
+            onCreated={(group, origin) => void import('./group-chat-view').then(m => m.openGroupChat(group, origin))}
+            open={groupCreateOpen} // The dialog applies the active gateway mode to
+            // the full roster before allowing a group to be created.
+            roster={roster}
+          />
+        </Suspense>
+      ) : null}
       <SectionNameDialog
         initialName={sectionDialog?.mode === 'rename' ? sectionDialog.name : ''}
         mode={sectionDialog?.mode === 'rename' ? 'rename' : 'create'}
@@ -93,15 +108,27 @@ export function renderRosterDialogs({
         }}
         open={Boolean(sectionDialog)}
       />
-      <EditProfileDialog
-        bot={editing}
-        onClose={() => {
-          setEditing(null)
-          void refetch()
-        }}
-        open={Boolean(editing)}
-      />
-      {grouping ? <GroupDialog bot={grouping} onClose={() => setGrouping(null)} onCreated={(group, origin) => openGroupChat(group, origin)} /> : null}
+      {editing ? (
+        <Suspense fallback={null}>
+          <LazyEditProfileDialog
+            bot={editing}
+            onClose={() => {
+              setEditing(null)
+              void refetch()
+            }}
+            open={Boolean(editing)}
+          />
+        </Suspense>
+      ) : null}
+      {grouping ? (
+        <Suspense fallback={null}>
+          <LazyGroupDialog
+            bot={grouping}
+            onClose={() => setGrouping(null)}
+            onCreated={(group, origin) => void import('./group-chat-view').then(m => m.openGroupChat(group, origin))}
+          />
+        </Suspense>
+      ) : null}
       <ConfirmDialog
         busyLabel="Deleting…"
         confirmLabel={t.common.delete}
@@ -150,6 +177,7 @@ export function renderRosterDialogs({
             return
           }
 
+          const { disbandGroupChat } = await import('./group-chat-view')
           await disbandGroupChat(deletingGroup.name, deletingGroup.members)
           host.notify({
             kind: 'success',

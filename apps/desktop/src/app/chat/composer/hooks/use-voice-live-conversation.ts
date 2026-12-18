@@ -791,7 +791,13 @@ export function useVoiceLiveConversation({
     }
 
     const sessionMode = modeRef.current
-    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+    const session = await LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
+
+    if (startEpochRef.current !== epoch) {
+      session.close()
+
+      return
+    }
 
     sessionRef.current = session
     startingRef.current = false

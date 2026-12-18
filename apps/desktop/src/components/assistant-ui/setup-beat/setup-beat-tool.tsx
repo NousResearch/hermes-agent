@@ -3,12 +3,15 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import type { SetupBeat } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type ComponentType, type ReactNode, useState } from 'react'
+import { type ComponentType, lazy, type ReactNode, Suspense, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { CLARIFY_ICON_CLASS } from '@/components/assistant-ui/clarify/core/shell'
-import { ConnectorDirectoryCard } from '@/components/assistant-ui/connector-directory-card'
 import { AccentPickerCard } from '@/components/assistant-ui/theme-picker/accent-picker-card'
+
+const LazyConnectorDirectoryCard = lazy(() =>
+  import('@/components/assistant-ui/connector-directory-card').then(m => ({ default: m.ConnectorDirectoryCard }))
+)
 import { LayoutPickerCard } from '@/components/assistant-ui/theme-picker/layout-picker-card'
 import { LayoutDashboard, MessageQuestion, Palette, Plug, Puzzle } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -154,10 +157,12 @@ export function SetupBeatTool(props: ToolCallMessagePartProps) {
   if (request.beat === 'connectors') {
     return (
       <div data-setup-beat="connectors">
-        <ConnectorDirectoryCard
-          onContinue={({ connected, newly_connected }) => answer({ connected, newly_connected })}
-          suggested={Array.isArray(request.card.suggested) ? request.card.suggested : []}
-        />
+        <Suspense fallback={null}>
+          <LazyConnectorDirectoryCard
+            onContinue={({ connected, newly_connected }) => answer({ connected, newly_connected })}
+            suggested={Array.isArray(request.card.suggested) ? request.card.suggested : []}
+          />
+        </Suspense>
       </div>
     )
   }

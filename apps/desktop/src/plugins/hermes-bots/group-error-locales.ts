@@ -1,25 +1,10 @@
 import type { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
+import { GROUP_CHAT_ERRORS_EN, type GroupChatErrorMessages } from './group-error-locales-en'
 
-export interface GroupChatErrorMessages {
-  sendRouteRequired: string
-  savedMessagesUnreadable: string
-  savedMessageUnreadable: string
-  sendNeedsUpdate: string
-  attachmentTooLarge: (name: string) => string
-  attachmentFallback: string
-  pastedImage: string
-}
+export type { GroupChatErrorMessages }
 
 export const GROUP_CHAT_ERRORS = {
-  'en': {
-    sendRouteRequired: "Sending to this group chat requires its connection, profile and group chat ID",
-    savedMessagesUnreadable: "Saved group chat messages could not be read",
-    savedMessageUnreadable: "A saved group chat message could not be read",
-    sendNeedsUpdate: "Sending to this group chat needs an updated Desktop; restart Hermes Desktop",
-    attachmentTooLarge: name => `${name}: too large (max 15MB).`,
-    attachmentFallback: "attachment",
-    pastedImage: "pasted image"
-  },
+  'en': GROUP_CHAT_ERRORS_EN,
   'ja': {
     sendRouteRequired: "このグループチャットへの送信には接続、プロファイル、グループチャットIDが必要です",
     savedMessagesUnreadable: "保存されたグループチャットのメッセージを読み込めませんでした",

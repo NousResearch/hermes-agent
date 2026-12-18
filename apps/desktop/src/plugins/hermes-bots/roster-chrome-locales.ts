@@ -1,29 +1,10 @@
 import type { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
+import { ROSTER_CHROME_EN, type RosterChromeMessages } from './roster-chrome-locales-en'
 
-export interface RosterChromeMessages {
-  title: string
-  toastsOn: string
-  toastsOff: string
-  newMenu: string
-  filter: string
-  filtersActive: (count: number) => string
-  allGateways: string
-  currentGateway: string
-  hidden: string
-}
+export type { RosterChromeMessages }
 
 export const ROSTER_CHROME = {
-  'en': {
-    title: "Bots",
-    toastsOn: "Activity toasts on — click to silence",
-    toastsOff: "Activity toasts off — click to enable",
-    newMenu: "New…",
-    filter: "Filter roster",
-    filtersActive: count => `Filter roster, ${count} active`,
-    allGateways: "All gateways",
-    currentGateway: "Current gateway",
-    hidden: "Hidden"
-  },
+  'en': ROSTER_CHROME_EN,
   'ja': {
     title: "ボット",
     toastsOn: "活動通知オン — クリックでオフ",

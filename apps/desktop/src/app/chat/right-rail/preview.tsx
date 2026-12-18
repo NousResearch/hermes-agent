@@ -1,11 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 
 import { $restartPreviewServer } from '@/app/contrib/panes'
 import { $previewReloadRequest, $previewTabs, adoptPersistedBrowserTab } from '@/store/preview'
 import { isBrowserWindow } from '@/store/windows'
 
-import { PreviewPane } from './preview-pane'
+const PreviewPane = lazy(async () => ({
+  default: (await import('./preview-pane')).PreviewPane
+}))
 
 interface PreviewTilePaneProps {
   /** The tab's own Close, for body states that offer one (a failed load). */
@@ -49,14 +51,16 @@ export function PreviewTilePane({ onClose, tabId }: PreviewTilePaneProps) {
   }
 
   return (
-    <PreviewPane
-      embedded
-      onClose={onClose}
-      onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
-      reloadRequest={previewReloadRequest}
-      sessionId={tab?.sessionId}
-      tabId={tabId}
-      target={target}
-    />
+    <Suspense fallback={null}>
+      <PreviewPane
+        embedded
+        onClose={onClose}
+        onRestartServer={target.kind === 'url' ? (restartPreviewServer ?? undefined) : undefined}
+        reloadRequest={previewReloadRequest}
+        sessionId={tab?.sessionId}
+        tabId={tabId}
+        target={target}
+      />
+    </Suspense>
   )
 }

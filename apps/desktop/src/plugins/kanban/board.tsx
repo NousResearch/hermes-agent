@@ -9,6 +9,8 @@
  * actions, and the detail drawer. Dispatch nudges ride every write (see api.ts).
  */
 
+import './kanban.css'
+
 import {
   Button,
   cn,

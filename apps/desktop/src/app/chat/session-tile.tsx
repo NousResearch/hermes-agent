@@ -17,14 +17,12 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { useModelControls } from '@/app/session/hooks/use-model-controls'
 import { probeStoredSession, resolveStoredSession } from '@/app/session/hooks/use-session-actions/utils'
-import { ModelMenuPanel } from '@/app/shell/model-menu-panel'
-import { ReasoningMenuPanel } from '@/app/shell/reasoning-menu-panel'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { CenteredThreadSpinner } from '@/components/assistant-ui/thread/status'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
@@ -94,6 +92,13 @@ import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-action
 import { lastVisibleMessageIsUser } from './thread-loading'
 
 import { ChatView } from '.'
+
+const LazyModelMenuPanel = lazy(() =>
+  import('@/app/shell/model-menu-panel').then(mod => ({ default: mod.ModelMenuPanel }))
+)
+const LazyReasoningMenuPanel = lazy(() =>
+  import('@/app/shell/reasoning-menu-panel').then(mod => ({ default: mod.ReasoningMenuPanel }))
+)
 
 const NO_MESSAGES: ChatMessage[] = []
 
@@ -375,13 +380,15 @@ function TileChat({
   const modelMenuContent = useMemo(
     () =>
       gatewayOpen ? (
-        <ModelMenuPanel
-          onSelectModel={selectModel}
-          ownerConnectionId={ownerRoute?.connectionId || undefined}
-          profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
-          requestGateway={requestTileGateway}
-          setupProfile={ownerRoute?.profile}
-        />
+        <Suspense fallback={null}>
+          <LazyModelMenuPanel
+            onSelectModel={selectModel}
+            ownerConnectionId={ownerRoute?.connectionId || undefined}
+            profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
+            requestGateway={requestTileGateway}
+            setupProfile={ownerRoute?.profile}
+          />
+        </Suspense>
       ) : null,
     [
       activeGatewayProfile,
@@ -397,12 +404,14 @@ function TileChat({
   const reasoningMenuContent = useMemo(
     () =>
       gatewayOpen ? (
-        <ReasoningMenuPanel
-          onSelectModel={selectModel}
-          ownerConnectionId={ownerRoute?.connectionId || undefined}
-          profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
-          requestGateway={requestTileGateway}
-        />
+        <Suspense fallback={null}>
+          <LazyReasoningMenuPanel
+            onSelectModel={selectModel}
+            ownerConnectionId={ownerRoute?.connectionId || undefined}
+            profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
+            requestGateway={requestTileGateway}
+          />
+        </Suspense>
       ) : null,
     [
       activeGatewayProfile,

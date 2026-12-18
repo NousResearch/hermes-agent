@@ -38,7 +38,7 @@ vi.mock('@/hermes', async importOriginal => ({
   }
 }))
 
-vi.mock('@/lib/voice-live', () => ({ fetchVoiceLiveStatus: async () => null }))
+vi.mock('@/lib/voice-live-meta', () => ({ fetchVoiceLiveStatus: async () => null }))
 
 const { closeSecondaryGateways, configureGatewayRegistry, ensureGatewayForAgent, setPrimaryGateway } =
   await import('@/store/gateway')

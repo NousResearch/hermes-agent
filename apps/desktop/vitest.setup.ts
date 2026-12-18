@@ -3,7 +3,16 @@ import { setTimeout as nodeSetTimeout } from 'node:timers'
 import { configure } from '@testing-library/react'
 import { afterAll, afterEach, vi } from 'vitest'
 
+import { TRANSLATIONS } from './src/i18n/catalog'
+import { seedBundledLocalesForTest } from './src/i18n/catalog-lazy'
+import { REDESIGN_OVERLAYS } from './src/i18n/redesign'
+import { BOTS_NON_EN_LOCALES } from './src/plugins/hermes-bots/i18n-non-en'
+import { seedBotsLocalesForTest } from './src/plugins/hermes-bots/i18n-test-seed'
+import { BOTS_REDESIGN_WORDING } from './src/plugins/hermes-bots/redesign-wording'
 import { InertResizeObserver } from './src/test/jsdom'
+
+seedBundledLocalesForTest(TRANSLATIONS, REDESIGN_OVERLAYS)
+seedBotsLocalesForTest(BOTS_NON_EN_LOCALES, BOTS_REDESIGN_WORDING)
 import {
   captureBaselineDomState,
   hasCapturedBaselineDomState,

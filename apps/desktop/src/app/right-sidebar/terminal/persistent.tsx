@@ -18,18 +18,20 @@ import { ensureTerminal } from './terminals'
 // failed warm-up, so the open after a download problem fetches again.
 const TerminalWorkspaceView = lazyView(async () => (await import('./workspace')).TerminalWorkspace)
 
-/** Fetch the workspace chunk once the window is idle after boot. It stays out of the startup
- *  bundle, and a first reveal after this has run mounts xterm in its own commit instead of
- *  suspending on the chunk. */
+/** Fetch the workspace chunk well after cold boot settles so initial startup
+ *  never downloads/compiles xterm.js while the user is reading or switching
+ *  sessions. Opening the terminal earlier still loads on demand via lazyView. */
 export function scheduleTerminalWorkspacePreload(): void {
   // A failed warm-up is retried by the open itself.
   const run = () => void TerminalWorkspaceView.preload().catch(() => {})
 
-  if (typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(run, { timeout: 5000 })
-  } else {
-    window.setTimeout(run, 2000)
-  }
+  window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(run, { timeout: 5000 })
+    } else {
+      run()
+    }
+  }, 10_000)
 }
 
 /**

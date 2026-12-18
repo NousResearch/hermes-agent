@@ -706,7 +706,7 @@ export const UserMessage: FC<{
       {/* Match the edit composer's collapsed line box (min-h-[1.25rem]) so
           clicking to edit can't grow the bubble by a sub-pixel and reflow the
           turn 1px. */}
-      <div className="min-h-[1.25rem]" ref={clampInnerRef}>
+      <div className="min-h-[1.25rem]" data-slot="aui_user-message-text-wrap" ref={clampInnerRef}>
         <UserMessageText className="wrap-anywhere" text={messageText} />
       </div>
     </div>

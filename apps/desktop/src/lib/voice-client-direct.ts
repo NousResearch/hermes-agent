@@ -1,6 +1,10 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 
+import { TtsProviderError } from './voice-tts-error'
+
+export { TtsProviderError }
+
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
  * from the desktop, cutting the audio relay hop through the gateway.
@@ -455,19 +459,6 @@ export async function directTtsConfig(owner?: OwnerScope): Promise<DirectTtsConf
   const config = await fetchVoiceClientConfig(owner)
 
   return config?.tts && config.tts.mode === 'direct' ? config.tts : null
-}
-
-/** A provider's refusal of a synthesis request; `status` tells a rejected key (401/403) apart. */
-export class TtsProviderError extends Error {
-  readonly provider: string
-  readonly status: number
-
-  constructor(provider: string, status: number, detail: string) {
-    super(`${provider} TTS error (HTTP ${status}): ${detail}`)
-    this.name = 'TtsProviderError'
-    this.provider = provider
-    this.status = status
-  }
 }
 
 /** Raw PCM from a streaming wire: 24 kHz unless the endpoint says otherwise, mono, signed 16-bit LE. */

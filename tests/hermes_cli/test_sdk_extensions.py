@@ -195,6 +195,9 @@ import json, os
 from hermes_sdk import Plugin, CliArgument, CliResult
 plugin = Plugin()
 
+@plugin.cli_command('yard quiet')
+def quiet(ctx, args): pass
+
 @plugin.cli_command('yard', 'Route models', arguments=(CliArgument('--json', flag=True),))
 def status(ctx, args): return json.dumps(['status', os.getpid(), args])
 
@@ -214,7 +217,7 @@ def configure(ctx, args):
     def run(*argv: str) -> list:
         parsed = parser.parse_args(argv)
         capsys.readouterr()
-        parsed.func(parsed)
+        assert parsed.func(parsed) == 0
         return json.loads(capsys.readouterr().out)
 
     assert run("yard") == ["status", pid, {"json": False}]
@@ -223,6 +226,8 @@ def configure(ctx, args):
         "configure", {"json": False, "name": "fast", "set": ["a=1", "b=2"], "bounded": False}]
     assert run("yard", "preset", "configure") == [
         "configure", {"json": False, "name": None, "set": None, "bounded": None}]
+    quiet = parser.parse_args(["yard", "quiet"])
+    assert quiet.func(quiet) == 0 and not capsys.readouterr().out
     missing = parser.parse_args(["yard", "preset", "configure", "gone"])
     with pytest.raises(SystemExit) as failed:
         missing.func(missing)

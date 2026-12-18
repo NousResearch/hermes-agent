@@ -33,7 +33,7 @@ def _session_route(unit: dict[str, Any]) -> dict[str, str]:
         "platform": "api_server" if unit.get("origin_session_id") else parsed.get("platform", ""), "chat_id": chat_id,
         "chat_type": parsed.get("chat_type", ""), "thread_id": parsed.get("thread_id", ""),
         "user_id": str(task.get("user_id") or ""), "user_name": str(task.get("user_name") or ""),
-        "scope_id": str(task.get("scope_id") or ""), "session_key": key,
+        "scope_id": str(task.get("scope_id") or parsed.get("scope_id") or ""), "session_key": key,
         "session_id": str(unit.get("parent_session_id") or ""),
         "ui_session_id": str(unit.get("origin_ui_session_id") or ""),
         # An api_server parent that resumes server history is addressed by its session id (``origin_session_id``).

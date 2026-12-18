@@ -47,6 +47,8 @@ export interface AppInstallerStrategyDeps {
   installer: { prepare: (url: string) => Promise<string>; open: (file: string) => Promise<string> }
   /** Optional descriptor reader that extracts MainBundle/MainPackage Version so pre-staged MSIX invalidates on newer releases. */
   readDescriptorVersion?: (descriptorFile: string) => Promise<string | null>
+  /** Optional best-effort resolver mapping the 4-part Windows quad to a release tag for display/notes. */
+  resolveReleaseTag?: (windowsVersion: string) => Promise<string | null>
   /**
    * Optional pre-stop MSIX stager (`StagePackageByUriAsync`; the relaunch waiter registers the expected full name).
    * Runs while Hermes and its bundled backend stay live; returning `null` falls back to App Installer UI.
@@ -192,6 +194,7 @@ export class AppInstallerStrategy {
       return {
         supported: true,
         mechanism: this.mechanism,
+        channel: this.deps.channel,
         prestageSupported: false,
         currentVersion: this.deps.appVersion,
         updateAvailable: newerWindowsVersion(this.deps.feed.version, this.deps.appVersion),
@@ -224,6 +227,9 @@ export class AppInstallerStrategy {
       }
     }
 
+    const releaseTag =
+      check.available && liveVersion ? await this.deps.resolveReleaseTag?.(liveVersion).catch((): null => null) : null
+
     const status = appInstallerCheckToStatus(check, this.deps.appVersion)
 
     const preparedVersion =
@@ -233,7 +239,9 @@ export class AppInstallerStrategy {
 
     return {
       ...status,
+      channel: this.deps.channel,
       latestTag: liveVersion ?? status.latestTag,
+      ...(releaseTag ? { releaseTag } : {}),
       prestageSupported: this.canPrestage,
       preparedVersion,
       prestageStatus: preparedVersion ? 'ready' : undefined

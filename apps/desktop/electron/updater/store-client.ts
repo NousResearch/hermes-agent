@@ -1,5 +1,6 @@
 import { APPINSTALLER_CHECK_TIMEOUT_MS, runAppInstallerChecker } from '../appinstaller-checker'
 
+import { resolveChannelReleaseTag } from './channel-release-tag'
 import { type StoreResult, StoreStrategy, type StoreStrategyDeps } from './store'
 
 export interface StoreClientDeps extends Omit<StoreStrategyDeps, 'run'> {
@@ -43,9 +44,17 @@ function parseResult(code: number, stdout: string): StoreResult {
 
 export function createStoreStrategy(deps: StoreClientDeps): StoreStrategy {
   const run = deps.run ?? runAppInstallerChecker
+  const channel = deps.channel
+
+  const resolveReleaseTag: StoreStrategyDeps['resolveReleaseTag'] =
+    deps.resolveReleaseTag ??
+    (channel
+      ? windowsVersion => resolveChannelReleaseTag({ channel, windowsVersion, ignoreWindowsRevision: true })
+      : undefined)
 
   return new StoreStrategy({
     ...deps,
+    resolveReleaseTag,
     run: async mode => {
       const env: NodeJS.ProcessEnv = { ...deps.env, PYTHONPATH: deps.pythonPath }
       delete env.PYTHONHOME

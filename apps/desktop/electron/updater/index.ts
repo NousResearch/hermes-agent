@@ -72,6 +72,8 @@ export interface UpdaterStatusWire {
   channelSelectable?: boolean
   retirement?: ChannelRetirementStatus
   latestTag?: string | null
+  /** GitHub release tag for patch-notes lookup when distinct from native latestTag (e.g. MSIX quad or vX.Y.Z+canary.*). */
+  releaseTag?: string | null
   targetSha?: string
   commits?: { sha: string; summary: string; author: string; at: number }[]
   dirty?: boolean

@@ -482,21 +482,9 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
 
 
 def _build_startup_launcher(script_path: Path) -> str:
-    """The tiny Startup-folder .vbs that chains hidden. Quits silently if the target is gone so a
-    stale entry doesn't error on every login."""
-    target = str(script_path.with_suffix(".vbs"))
-    command = subprocess.list2cmdline(["wscript.exe", target])
-    lines = [
-        f"' {_TASK_DESCRIPTION}",
-        "Option Explicit",
-        "Dim fso, sh, target",
-        f"target = {_quote_vbs_string(target)}",
-        'Set fso = CreateObject("Scripting.FileSystemObject")',
-        "If Not fso.FileExists(target) Then WScript.Quit 0",
-        'Set sh = CreateObject("WScript.Shell")',
-        f"sh.Run {_quote_vbs_string(command)}, 0, False",
-    ]
-    return "\r\n".join(lines) + "\r\n"
+    """The Startup-folder .vbs that chains hidden and relaunches a gateway exit 75 (#156780)."""
+    from hermes_cli.gateway_windows_startup import build_startup_launcher
+    return build_startup_launcher(script_path, _TASK_DESCRIPTION, _quote_vbs_string)
 
 
 def _launcher_scripts() -> list[tuple[Path, str, str]]:

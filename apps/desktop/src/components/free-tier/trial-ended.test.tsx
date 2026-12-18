@@ -438,7 +438,7 @@ describe('the composer slot (Figma 666:1406)', () => {
     expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
 
-  it('marks a gated tray notice as seen when it resolves while Notifications is already open', async () => {
+  it('keeps a gated tray notice unread when it resolves while Notifications is open until marked read', async () => {
     evaluate.mockResolvedValueOnce({ 'tray-seen': 'treatment' })
     setFreeTierNotices([
       {
@@ -464,8 +464,13 @@ describe('the composer slot (Figma 666:1406)', () => {
     const tray = screen.getByRole('dialog', { name: 'Notifications' })
     expect(await within(tray).findByText('Fresh experiment offer')).toBeTruthy()
 
-    // Closing the tray must leave zero unread badge because the viewer already saw the row.
-    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+    // Opening the tray never marks items read: closing preserves the unread badge until acknowledged.
+    fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+    expect(container.querySelector('[data-slot="nav-unread-count"]')?.textContent).toBe('1')
+
+    fireEvent.click(screen.getByRole('button', { name: /Notifications/ }))
+    const reopened = screen.getByRole('dialog', { name: 'Notifications' })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Mark all read' }))
     expect(container.querySelector('[data-slot="nav-unread-count"]')).toBeNull()
   })
 })

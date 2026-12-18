@@ -42,11 +42,12 @@ export interface NativePkcePair {
   method: 'S256'
 }
 
-// Only for comparisons in the main process. Unlinked credentials have no stable login ID.
+// Keep a local fingerprint through legacy rotations, never a gateway-issued identity.
 export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
-  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? `legacy:${tokens.accessToken}` : ''
+  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex') : ''
 
 export interface NativeTokenSet {
+  legacyKey?: string
   loginId?: string
   accessToken: string
   refreshToken: string
@@ -278,6 +279,7 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
     accessToken,
     refreshToken: String(body?.refreshToken || ''),
     ...(body?.loginId && { loginId: String(body.loginId) }),
+    ...(body?.legacyKey && { legacyKey: String(body.legacyKey) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
     userId: String(body?.userId || ''),

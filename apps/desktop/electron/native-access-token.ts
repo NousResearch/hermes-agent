@@ -154,6 +154,9 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
       }
 
       assertCurrent()
+      if (expected?.refreshToken && !expected.loginId && !rotated.loginId) {
+        rotated.legacyKey = nativeLoginKey(expected)
+      }
       commitRefresh(baseUrl, expected, rotated)
 
       return rotated.accessToken

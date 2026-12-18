@@ -52,6 +52,7 @@ import {
 import { createNativeAccessTokenCoordinator, NativeAuthChangedError } from './native-access-token'
 import { parseTokenResponse } from './native-oauth'
 import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
+import { mintGatewayWsTicketWithRetries } from './oauth-rest-request'
 import { parseAgentTokenResponse } from './portal-oauth'
 import { RemoteLogins } from './remote-logins'
 
@@ -126,6 +127,44 @@ const hand = {
   id: 'hand', kind: 'remote', label: 'Hand', url: 'https://hand.example', authMode: 'oauth',
   cloudAccountId: link.accountId, cloudMachineId: link.machineId
 }
+
+test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const { url } = hand
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const cache = createNativeTokenCache(store.nativeTokenIo(), u => u)
+  const linked = mode === 'linked'
+  cache.store(url, { ...tokenSet('before'), loginId: linked ? 'native:A' : undefined })
+  const coordinator = createNativeAccessTokenCoordinator({
+    loadTokens: cache.load, clearTokens: cache.clear, storeTokens: cache.store,
+    commitRefresh: cache.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => true,
+    isRefreshAuthRejection: () => false, refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: old.loginId })
+  })
+  const logins = new RemoteLogins(() => {}, cache)
+  const first = logins.dial(url, 'test')
+  const issue = () => mintGatewayWsTicketWithRetries(url, {
+    ensureNativeAccessToken: coordinator.ensure, fetchJsonViaOauthSession: vi.fn(),
+    fetchJson: async (_, __, options) => {
+      assert.equal(options.bearer, 'rotated')
+      return { ticket: 'ticket' }
+    }
+  })
+  assert.equal(await logins.mint(url, issue), 'ticket')
+  cache.forgetMemory()
+  assert.equal(await logins.mint(url, async () => 'second'), 'second')
+  assert.equal(logins.dial(url, 'test'), first)
+  if (mode === 'legacy replacement') {
+    cache.store(url, tokenSet('other'))
+    assert.throws(() => logins.dial(url, 'test'))
+  }
+  const result = await logins.logout(url, {
+    clear: coordinator.clearTokens, cloud: () => false, post: async () => ({ revoked: true }),
+    clearCookies: async () => true, liveCookies: async () => false
+  })
+  assert.equal(result.remoteConfirmed, linked)
+  assert.equal(loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken, mode === 'legacy replacement' ? 'other' : undefined)
+})
 
 test.each(['replacement', 'replacement reloaded', 'rotation', 'contention', 'failed save', 'failed save then reload'])('cached sign-out: %s', async mode => {
   const { dir, root, userData } = scratch()

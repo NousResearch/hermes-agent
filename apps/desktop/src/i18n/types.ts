@@ -4564,6 +4564,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
       mcpAppUnavailable: string
+      mcpAppOpenBeside: string
+      mcpAppInPanel: string
+      mcpAppPanelBound: string
+      mcpAppPanelClose: string
+      mcpAppOfferTitle: string
+      mcpAppOfferAdd: string
+      mcpAppOfferDismiss: string
+      mcpAppContextEditTitle: (server: string) => string
       resultInterrupted: string
       memoryWriteNoted: string
       previewSummary: (size: string) => string

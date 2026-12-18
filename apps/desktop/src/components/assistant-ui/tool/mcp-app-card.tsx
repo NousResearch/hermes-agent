@@ -2,10 +2,14 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import type { McpAppRef } from '@/lib/tool-result-metadata'
 import { connectionOwnerFor } from '@/store/connection-request'
+import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $mcpAppPanel, openMcpAppPanel } from '@/store/mcp-app-panel'
+import { $activeGatewayProfile } from '@/store/profile'
 
 // MCP Apps (spec 2026-01-26) host-side view. A tool that declares a UI carries
 // `mcp_app: { view_token, resource_uri }` on its live `tool.complete`. The card
@@ -98,10 +102,51 @@ function hostTheme(): 'dark' | 'light' {
 
 type GatewayCall = <T>(method: string, params: Record<string, unknown>, timeoutMs?: number) => Promise<T>
 
-type CardState = { kind: 'fallback' } | { kind: 'loading' } | { call: GatewayCall; kind: 'ready'; view: McpAppView }
+interface ViewOwner {
+  connectionId: null | string
+  profile: string
+}
+
+type CardState =
+  | { kind: 'fallback' }
+  | { kind: 'loading' }
+  | { call: GatewayCall; kind: 'ready'; owner: ViewOwner; view: McpAppView }
+
+/** The MCP server a `ui://<server>/...` resource names, for labels. */
+export function mcpAppServerLabel(resourceUri: string): string {
+  return /^ui:\/\/([^/?#]+)/i.exec(resourceUri)?.[1] || 'MCP App'
+}
+
+/** Text a view hands over through `ui/update-model-context` or `ui/message`:
+ *  its text blocks, else its structured content as JSON. */
+export function mcpAppContextText(params: Record<string, unknown>): string {
+  const raw = params.content
+  const blocks = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : []
+
+  const text = blocks
+    .map(block => (block && typeof block === 'object' ? (block as Record<string, unknown>).text : undefined))
+    .filter((value): value is string => typeof value === 'string' && value.trim() !== '')
+    .join('\n\n')
+
+  if (text.trim()) {
+    return text
+  }
+
+  try {
+    return params.structuredContent === undefined ? '' : JSON.stringify(params.structuredContent, null, 2)
+  } catch {
+    return ''
+  }
+}
 
 interface McpAppCardProps {
   mcpApp: McpAppRef
+  /** Fixed owner (the side panel's binding); absent = resolve from `storedId`. */
+  owner?: ViewOwner
+  /** Side panel only: the view offered context. Never sends anything itself. */
+  onContextOffer?: (text: string) => void
+  /** Inline only: move this view beside the chat. */
+  onOpenBeside?: (owner: ViewOwner) => void
   /** Runtime session id the gateway knows the view under. */
   sessionId: string
   /** Stored session id the owner route is keyed by. */
@@ -137,12 +182,49 @@ export function McpAppSlot({ mcpApp, pending }: { mcpApp?: McpAppRef; pending: b
   const sessionId = useStore(view.$runtimeId) ?? ''
   const storedId = useStore(view.$storedId) ?? sessionId
 
-  return sessionId && mcpApp && !pending ? (
-    <McpAppCard mcpApp={mcpApp} sessionId={sessionId} storedId={storedId} />
-  ) : null
+  const panel = useStore($mcpAppPanel)
+  const { t } = useI18n()
+
+  if (!sessionId || !mcpApp || pending) {
+    return null
+  }
+
+  // One live frame per view: while it sits beside the chat, the row says so.
+  if (panel?.viewToken === mcpApp.view_token) {
+    return (
+      <p
+        className="px-2 py-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] text-(--ui-text-tertiary)"
+        data-slot="mcp-app-in-panel"
+      >
+        {t.assistant.tool.mcpAppInPanel}
+      </p>
+    )
+  }
+
+  const openBeside = (owner: ViewOwner) =>
+    openMcpAppPanel({
+      connectionId: owner.connectionId,
+      profile: owner.profile,
+      resourceUri: mcpApp.resource_uri,
+      screenConnectionId: $activeConnectionId.get(),
+      screenProfile: $activeGatewayProfile.get(),
+      serverLabel: mcpAppServerLabel(mcpApp.resource_uri),
+      sessionId,
+      storedId,
+      viewToken: mcpApp.view_token
+    })
+
+  return <McpAppCard mcpApp={mcpApp} onOpenBeside={openBeside} sessionId={sessionId} storedId={storedId} />
 }
 
-export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
+export function McpAppCard({
+  mcpApp,
+  onContextOffer,
+  onOpenBeside,
+  owner: fixedOwner,
+  sessionId,
+  storedId
+}: McpAppCardProps) {
   const { t } = useI18n()
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [state, setState] = useState<CardState>({ kind: 'loading' })
@@ -156,7 +238,7 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
 
     void (async () => {
       try {
-        const owner = await connectionOwnerFor(storedId, 'mcp.app.view')
+        const owner = fixedOwner ?? (await connectionOwnerFor(storedId, 'mcp.app.view'))
 
         if (!owner) {
           throw new Error('no gateway owns this session')
@@ -187,7 +269,7 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
           return
         }
 
-        setState({ call, kind: 'ready', view })
+        setState({ call, kind: 'ready', owner: { connectionId: owner.connectionId, profile: owner.profile }, view })
       } catch {
         if (!cancelled) {
           setState({ kind: 'fallback' })
@@ -198,6 +280,8 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
     return () => {
       cancelled = true
     }
+    // The owner is fixed per mount (a binding never changes under a live panel).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, storedId, viewToken])
 
   const view = state.kind === 'ready' ? state.view : null
@@ -309,6 +393,23 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
       'ui/initialize': id => initialize(id)
     }
 
+    // Side panel only: a view's context or message request becomes an offer
+    // the user accepts in host chrome. It is never sent on the view's behalf.
+    if (onContextOffer) {
+      const offer = (id: JsonRpcFrame['id'], params: Record<string, unknown>) => {
+        const text = mcpAppContextText(params)
+
+        if (text) {
+          onContextOffer(text)
+        }
+
+        post({ id, result: {} })
+      }
+
+      routes['ui/update-model-context'] = offer
+      routes['ui/message'] = offer
+    }
+
     const request = (msg: JsonRpcFrame, method: string, params: Record<string, unknown>) => {
       const route = Object.hasOwn(routes, method) ? routes[method] : undefined
       const refusal = !route
@@ -362,7 +463,7 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
       clearTimeout(graceTimer)
       window.removeEventListener('message', onMessage)
     }
-  }, [call, sessionId, view, viewToken])
+  }, [call, onContextOffer, sessionId, view, viewToken])
 
   if (state.kind === 'loading') {
     return <div data-mcp-app-state="loading" data-slot="mcp-app-card" />
@@ -398,6 +499,13 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
         style={{ height }}
         title={resourceUri || 'MCP App'}
       />
+      {onOpenBeside && state.kind === 'ready' && (
+        <div className="flex justify-end border-t border-(--ui-stroke-tertiary) px-1.5 py-1">
+          <Button data-slot="mcp-app-open-beside" onClick={() => onOpenBeside(state.owner)} size="xs" variant="ghost">
+            {t.assistant.tool.mcpAppOpenBeside}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

@@ -8,12 +8,25 @@ import { Tip } from '@/components/ui/tooltip'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
-import { AlertCircle, AudioLines, FileText, FolderOpen, ImageIcon, Link, Loader2, Play, Terminal } from '@/lib/icons'
+import {
+  AlertCircle,
+  AppWindow,
+  AudioLines,
+  FileText,
+  FolderOpen,
+  ImageIcon,
+  Link,
+  Loader2,
+  Play,
+  Terminal
+} from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import type { ComposerAttachment } from '@/store/composer'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
+
+import { ContextChipDialog } from './context-chip-dialog'
 
 export function AttachmentList({
   attachments,
@@ -42,19 +55,23 @@ export function AttachmentList({
   )
 }
 
-
 /** Redesign chips name the file and its extension; classic keeps the label as authored. */
 function attachmentDisplayLabel(label: string, portal: boolean): string {
   return portal ? (label.split(/[\\/]/).pop() ?? label) : label
 }
 
 /** Size/type is diagnostic on the redesign: only an upload error earns the second line. */
-function attachmentDisplayDetail(detail: string | undefined, portal: boolean, hasUploadError: boolean): string | undefined {
+function attachmentDisplayDetail(
+  detail: string | undefined,
+  portal: boolean,
+  hasUploadError: boolean
+): string | undefined {
   return portal && !hasUploadError ? undefined : detail
 }
 
 const KIND_ICONS = {
   audio: AudioLines,
+  context: AppWindow,
   file: FileText,
   folder: FolderOpen,
   image: ImageIcon,
@@ -119,6 +136,7 @@ function AttachmentPill({
   const lightboxSrc = attachment.kind === 'image' && !isUploading ? attachment.previewUrl || loadedImageSrc : undefined
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const { download, saving } = useImageDownload(lightboxSrc)
+  const [editingContext, setEditingContext] = useState(false)
 
   async function openAttachment() {
     if (!canPreview) {
@@ -212,7 +230,7 @@ function AttachmentPill({
             data-slot="composer-attachment"
             data-upload-error={hasUploadError ? '' : undefined}
             disabled={!canPreview}
-            onClick={() => void openAttachment()}
+            onClick={attachment.kind === 'context' ? () => setEditingContext(true) : () => void openAttachment()}
             type="button"
           >
             <AttachmentThumb attachment={attachment} />
@@ -245,6 +263,9 @@ function AttachmentPill({
           )}
         </div>
       </Tip>
+      {attachment.kind === 'context' && (
+        <ContextChipDialog attachment={attachment} onOpenChange={setEditingContext} open={editingContext} />
+      )}
       {lightboxSrc && (
         <ImageLightbox
           alt={attachment.label}

@@ -79,6 +79,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   sidebarSide
 } from '@/store/layout'
+import { watchMcpAppPanelAuthority } from '@/store/mcp-app-panel'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
@@ -103,6 +104,7 @@ import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
+import { watchMcpAppPanel } from '../chat/mcp-app-pane'
 import { watchPreviewTiles } from '../chat/preview-tile'
 import { watchRouteTiles } from '../chat/route-tile'
 import { startSessionDrag } from '../chat/session-drag'
@@ -519,6 +521,8 @@ if (!isBrowserWindow() && !isHudWindow()) {
   startTileBackendIdentityGuard()
   watchRouteTiles()
   watchPreviewTiles()
+  watchMcpAppPanel()
+  watchMcpAppPanelAuthority()
 }
 
 // Mirror sidebar pins into the backend keep-flag so the auto-archive sweep

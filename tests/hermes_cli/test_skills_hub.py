@@ -616,6 +616,24 @@ def test_install_composed_path(home, category):
     assert f"Files will be at: {home}/skills/{expected + '/' if category else ''}demo/" in sink.getvalue()
 
 
+def test_ambiguous_install_keeps_shortcodes_in_table(monkeypatch, hub_env):
+    from hermes_cli import skills_hub as hub
+    from tools import skills_hub_search
+    from tools.skills_hub_models import SkillMeta
+    from tools.skills_hub_official import OptionalSkillSource
+
+    matches = [SkillMeta("demo", "d", "github", key, "community") for key in ("a/:rocket:", "b/q::rocket:z")]
+    monkeypatch.setattr(hub, "_sources", lambda: [OptionalSkillSource()])
+    monkeypatch.setattr(skills_hub_search, "unified_search", lambda *a, **kw: matches)
+    sink = StringIO()
+    console = Console(file=sink, width=160, color_system=None, emoji=True)
+    hub.do_install("demo", console=console)
+    assert "Multiple skills" in sink.getvalue()
+    assert all(match.identifier in sink.getvalue() for match in matches)
+    console.print(":rocket:")
+    assert sink.getvalue().endswith("🚀\n")
+
+
 def test_install_preserves_backslash_before_closing_tag(monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub_models import SkillBundle

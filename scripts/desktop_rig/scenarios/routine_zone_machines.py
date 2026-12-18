@@ -73,9 +73,9 @@ def _close_sheet(leg) -> None:
 
 
 def _machine_pid(leg, label: str) -> int:
-    state = json.loads((Path(leg.out_dir).parent / "state.json").read_text())
+    state = json.loads((Path(leg.out_dir).parent / "state.json").read_text(encoding="utf-8-sig"))
     machine = next(m for m in state["machines"] if m["label"] == label)
-    name = f"{leg.name}-{machine['id']}"
+    name = f"{leg.name}-{machine['id']}-serve"
     return next(p["pid"] for p in state["procs"] if p["name"] == name)
 
 

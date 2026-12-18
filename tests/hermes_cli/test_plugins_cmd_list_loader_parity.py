@@ -660,3 +660,26 @@ def test_catalog_install_survives_nested_key_collision(plugin_home):
     assert plugins_cmd._user_installed_plugin_dir("cat-demo") == installed
     plugins_cmd.cmd_remove("cat-demo")
     assert not installed.exists() and broken.is_dir()
+
+
+@pytest.mark.parametrize("fallback", ["bundle", "alias"])
+def test_remove_masked_install_clears_full_key(plugin_home, tmp_path, fallback):
+    from hermes_cli.config import load_config, save_config
+
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    key = "extras/same"
+    broken = _write_plugin(root, key, "name: [\n")
+    if fallback == "bundle":
+        _write_plugin(tmp_path / "bundled", key, "name: same\n")
+    else:
+        _write_plugin(root, "other/alias", "name: extras/same\n")
+    sibling = _write_plugin(root, "tools/same", "name: baz\n")
+    names = [key, "tools/same", "control"]
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": names, "entries": {name: {"enabled": True} for name in names}}
+    save_config(cfg)
+    plugins_cmd.cmd_remove(key)
+    assert not broken.exists() and sibling.is_dir()
+    saved = load_config()["plugins"]
+    assert set(saved["enabled"]) == set(saved["entries"]) == {"tools/same", "control"}

@@ -1,3 +1,4 @@
+import { frRecallSources } from './fr_recall_sources'
 import type { Translations } from './types'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 
@@ -5,7 +6,8 @@ type ThreadCopy = Translations['assistant']['thread']
 
 // Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
 // failure code has no own entry, and the data_policy_denied free-model card with its action labels.
-export const frErrorCard: Pick<ThreadCopy, 'errorLayerBodies' | 'errorLayers' | keyof DataPolicyErrorCopy> = {
+export const frErrorCard: Pick<ThreadCopy, 'errorLayerBodies' | 'errorLayers' | keyof DataPolicyErrorCopy | 'recallSources'> = {
+  recallSources: frRecallSources,
   errorUpgradePlan: 'Passer à une offre supérieure',
   errorChooseCompressionModel: 'Choisir le modèle de compression',
   errorDataPolicyFreeModel: {

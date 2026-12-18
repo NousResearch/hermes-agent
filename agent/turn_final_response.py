@@ -440,6 +440,10 @@ def finish_text_response(
         else:
             final_msg["content"] = final_response
     publish_held_final_row(agent, final_msg, final_response, _joined)
+    # The reply's private receipt of what recall supplied rides the row into the flush below: a settled
+    # row is not rewritten later, so finalize_turn's stamp only reaches replies no flush wrote yet.
+    from agent.message_metadata import stamp_recall_sources
+    stamp_recall_sources(final_msg, getattr(agent, "_turn_recall_sources", None))
 
     append_message(messages, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps

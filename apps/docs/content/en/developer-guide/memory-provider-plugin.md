@@ -252,6 +252,28 @@ describe the same fact: the newest dated one is listed first, and the rest move 
 undated item never outranks a dated one. Return `None` (the default) to keep using `prefetch()`,
 or `[]` when nothing was recalled.
 
+### Sources under a reply
+
+When recall supplies context to a turn, Hermes records what was supplied on that reply, privately:
+for each typed item with a `ref`, the provider name, its `source` label, its date and the `ref`;
+for anything else (an item without a `ref`, or a provider that only implements `prefetch()`), a
+count from `recall_status()`. It never stores the recalled text itself. The record means the item
+was *supplied* to the model, not that the reply relied on it.
+
+Give each item an opaque, stable `ref` and implement `open_recall_source()` so the owner can
+reopen it later:
+
+```python
+def open_recall_source(self, ref):
+    note = self._store.get(ref)  # check the CURRENT user's access here
+    return RecallEvidence(note.text, recorded_at=note.date, source="Notes", ref=ref) if note else None
+```
+
+Return `None` when the record was deleted or the current user may no longer read it: access is
+checked when a source is opened, not when it was recalled. The record lives in the reply row's
+`display_metadata.recall_sources`; session exports (CLI, TUI, gateway and the dashboard export
+route) strip it, and copying a reply copies only its text.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the

@@ -688,6 +688,21 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _stamp_turn_recall_sources(agent, messages) -> None:
+    """Put what recall supplied this turn on the turn's last assistant row (its private footer)."""
+    sources = getattr(agent, "_turn_recall_sources", None)
+    if not sources or not isinstance(messages, list):
+        return
+    from agent.message_metadata import stamp_recall_sources
+    for message in reversed(messages):  # the turn's tail: stop at its user row
+        if not isinstance(message, dict) or message.get("role") == "user":
+            break
+        if message.get("role") == "assistant":
+            stamp_recall_sources(message, sources)
+            break
+    agent._turn_recall_sources = {}
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -806,6 +821,7 @@ def finalize_turn(
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
             _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
+        _stamp_turn_recall_sources(agent, messages)
         saved = agent._persist_session(messages, conversation_history)
 
     _guarded_cleanup("persist_session", _persist_step, _cleanup_errors, logger)

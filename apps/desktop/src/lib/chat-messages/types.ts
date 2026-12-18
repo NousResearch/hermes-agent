@@ -137,6 +137,8 @@ export type ChatMessage = {
   serverRowSpan?: number
   /** Emoji reactions on this message — one per author (see MessageReaction). */
   reactions?: MessageReaction[]
+  /** What memory recall supplied to this reply (private; never copied, shared or exported). */
+  recallSources?: RecallSources
   /** A safety-refused turn kept for display only. The backend dropped the whole
    *  refused turn from the model's context but retained the user's own message
    *  (projected as a `content_refused` user row). It renders as a greyed,
@@ -324,4 +326,17 @@ export type GatewayEventPayload = {
   // with FailoverReason.billing (shape mirrors @hermes/shared BillingBlock).
   billing?: BillingBlock
   failure_reason?: string
+}
+
+/** One record recall supplied to a reply: a label only, opened through `message.recall_source.open`. */
+export interface RecallSourceItem {
+  provider: string
+  source: string
+  recordedAt: null | string
+}
+
+/** The reply's private receipt (`display_metadata.recall_sources`): openable items plus counts per opaque provider. */
+export interface RecallSources {
+  items: RecallSourceItem[]
+  opaque: { provider: string; count: number }[]
 }

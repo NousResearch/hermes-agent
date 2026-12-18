@@ -400,6 +400,21 @@ export interface MessageReaction {
   seen?: boolean | null
   [key: string]: unknown
 }
+/** ``row_id`` is the stored reply's ``messages.id``; ``index`` picks one item of its private ``display_metadata.recall_sources.items`` receipt (the client never names a ref or provider). */
+export interface MessageRecallSourceOpenParams {
+  session_id: string
+  profile?: string | null
+  row_id: number
+  index: number
+}
+export interface MessageRecallSourceOpenResult {
+  state: RecallSourceState
+  provider: string
+  source: string
+  recorded_at?: string | null
+  text?: string | null
+}
+export type RecallSourceState = 'open' | 'unavailable'
 export interface PetCancelParams {
   profile?: string | null
   token?: string | null
@@ -7153,6 +7168,8 @@ export interface RpcMethods {
   'media.attach_bytes': { params: MediaAttachBytesParams; result: AttachedMediaResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
+  /** Reopen one record recall supplied to a stored reply, access re-checked by its provider now. */
+  'message.recall_source.open': { params: MessageRecallSourceOpenParams; result: MessageRecallSourceOpenResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
   'model.disconnect': { params: ModelDisconnectParams; result: ModelDisconnectResult }
   /** Provider/model inventory for the picker, layered over the session's live provider when given. */
@@ -7580,6 +7597,7 @@ export const RPC_METHODS = [
   'media.attach',
   'media.attach_bytes',
   'message.react',
+  'message.recall_source.open',
   'model.disconnect',
   'model.options',
   'model.save_key',

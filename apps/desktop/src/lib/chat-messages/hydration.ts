@@ -35,7 +35,7 @@ import {
   toolPartFromStoredCall,
   withUniqueToolCallIds
 } from './tool-parts'
-import type { ChatMessage, ChatMessagePart } from './types'
+import type { ChatMessage, ChatMessagePart, RecallSources } from './types'
 
 const ATTACHED_CONTEXT_MARKER_RE = /(?:^|\n)--- Attached Context ---\s*\n/
 // A background-process heartbeat wake persisted by a backend older than the
@@ -490,6 +490,43 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
   return reactions.filter(
     (r): r is MessageReaction => Boolean(r) && typeof r === 'object' && typeof (r as MessageReaction).emoji === 'string'
   )
+}
+
+// `agent/message_metadata.py::RECALL_SOURCES`: what recall supplied to an assistant reply. Only labels and
+// counts reach the renderer's message; the opaque refs stay in the stored row and are read server-side.
+function recallSourcesField(message: SessionMessage): { recallSources?: RecallSources } {
+  const recallSources = messageRecallSources(message)
+
+  return recallSources ? { recallSources } : {}
+}
+
+function messageRecallSources(message: SessionMessage): RecallSources | undefined {
+  if (message.role !== 'assistant') {
+    return undefined
+  }
+
+  const raw = parseDisplayMetadata(message.display_metadata)?.recall_sources as
+    | { items?: unknown; opaque?: unknown }
+    | undefined
+
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const items = (Array.isArray(raw.items) ? raw.items : [])
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map(item => ({
+      provider: String(item.provider ?? ''),
+      source: String(item.source ?? item.provider ?? ''),
+      recordedAt: typeof item.recorded_at === 'string' ? item.recorded_at : null
+    }))
+
+  const opaque = (Array.isArray(raw.opaque) ? raw.opaque : [])
+    .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === 'object')
+    .map(row => ({ provider: String(row.provider ?? ''), count: Math.max(0, Number(row.count) || 0) }))
+    .filter(row => row.count > 0)
+
+  return items.length || opaque.length ? { items, opaque } : undefined
 }
 
 // Only parse producer-owned boundaries, never render the model's task preamble.
@@ -971,6 +1008,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
+      ...recallSourcesField(message),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
       ...failedTurnRetryField(message, reply, result, messages, index),

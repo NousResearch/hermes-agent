@@ -1,14 +1,16 @@
 import type { Translations } from './types'
 import type { DataPolicyErrorCopy } from './types_data_policy'
+import { zhRecallSources } from './zh_recall_sources'
 
 type ThreadCopy = Translations['assistant']['thread']
 
 // Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
 // failure code has no own entry, and the data_policy_denied free-model card with its action labels.
 // Partial like the rest of this locale: an untranslated layer falls back to English.
-export const zhErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy> & {
+export const zhErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy | 'recallSources'> & {
   [K in 'errorLayerBodies' | 'errorLayers']: Partial<ThreadCopy[K]>
 } = {
+  recallSources: zhRecallSources,
   errorUpgradePlan: '升级套餐',
   errorChooseCompressionModel: '选择压缩模型',
   errorDataPolicyFreeModel: {

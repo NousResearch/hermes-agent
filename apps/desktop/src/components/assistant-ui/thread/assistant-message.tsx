@@ -35,6 +35,7 @@ import {
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { RecallSourcesFooter } from '@/components/assistant-ui/thread/recall-sources-footer'
 import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
@@ -1679,6 +1680,7 @@ const AssistantFooter: FC<MessageActionProps & { durationS?: number }> = ({ dura
       data-slot="aui_msg-footer"
       ref={footerRef}
     >
+      <RecallSourcesFooter />
       <BranchPickerPrimitive.Root
         className="inline-flex h-6 items-center gap-1 text-xs text-muted-foreground"
         hideWhenSingleBranch

@@ -61,6 +61,8 @@ const COMPARED_FIELDS = [
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
   'reactions',
+  // The private sources footer under a reply: a refresh that learns the stored receipt must paint it.
+  'recallSources',
   'timestamp',
   'completedAt',
   // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
@@ -214,7 +216,8 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
     a.timestamp !== b.timestamp ||
     a.completedAt !== b.completedAt ||
     flagsDiffer(a, b) ||
-    !chatReactionsEquivalent(a.reactions, b.reactions)
+    !chatReactionsEquivalent(a.reactions, b.reactions) ||
+    JSON.stringify(a.recallSources ?? null) !== JSON.stringify(b.recallSources ?? null)
   ) {
     return false
   }

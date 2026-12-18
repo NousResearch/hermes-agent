@@ -2131,6 +2131,24 @@
       }
     },
     {
+      "name": "message.recall_source.open",
+      "summary": "Reopen one record recall supplied to a stored reply, access re-checked by its provider now.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MessageRecallSourceOpenParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MessageRecallSourceOpenResult"
+        }
+      }
+    },
+    {
       "name": "model.disconnect",
       "summary": "Remove every credential (env keys and OAuth state) for a provider.",
       "params": [
@@ -26973,6 +26991,90 @@
         "title": "MessageReactionPayload",
         "type": "object"
       },
+      "MessageRecallSourceOpenParams": {
+        "additionalProperties": false,
+        "description": "``row_id`` is the stored reply's ``messages.id``; ``index`` picks one item of its private\n``display_metadata.recall_sources.items`` receipt (the client never names a ref or provider).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "row_id": {
+            "title": "Row Id",
+            "type": "integer"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session_id",
+          "row_id",
+          "index"
+        ],
+        "title": "MessageRecallSourceOpenParams",
+        "type": "object"
+      },
+      "MessageRecallSourceOpenResult": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/RecallSourceState"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "recorded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recorded At"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "state",
+          "provider",
+          "source"
+        ],
+        "title": "MessageRecallSourceOpenResult",
+        "type": "object"
+      },
       "MessageStartPayload": {
         "additionalProperties": false,
         "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
@@ -37595,6 +37697,14 @@
         ],
         "title": "ReadRangeRequestParams",
         "type": "object"
+      },
+      "RecallSourceState": {
+        "enum": [
+          "open",
+          "unavailable"
+        ],
+        "title": "RecallSourceState",
+        "type": "string"
       },
       "RecordRepoItem": {
         "additionalProperties": false,

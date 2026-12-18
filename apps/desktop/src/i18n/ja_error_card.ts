@@ -1,3 +1,4 @@
+import { jaRecallSources } from './ja_recall_sources'
 import type { Translations } from './types'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 
@@ -6,9 +7,10 @@ type ThreadCopy = Translations['assistant']['thread']
 // Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
 // failure code has no own entry, and the data_policy_denied free-model card with its action labels.
 // Partial like the rest of this locale: an untranslated layer falls back to English.
-export const jaErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy> & {
+export const jaErrorCard: Pick<ThreadCopy, keyof DataPolicyErrorCopy | 'recallSources'> & {
   [K in 'errorLayerBodies' | 'errorLayers']: Partial<ThreadCopy[K]>
 } = {
+  recallSources: jaRecallSources,
   errorUpgradePlan: 'プランをアップグレード',
   errorChooseCompressionModel: '圧縮モデルを選ぶ',
   errorDataPolicyFreeModel: {

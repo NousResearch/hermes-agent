@@ -26,6 +26,8 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
+from agent.message_metadata import strip_private_display_metadata
+
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
@@ -1287,7 +1289,8 @@ async def export_session_endpoint(session_id: str, profile: Optional[str] = None
                 messages = [row.as_wire_row() for row in store.messages.read_transcript(
                     sid, TranscriptRead(view=TranscriptView.ALL, limit=500, after_id=last_id))]
                 for message in messages:
-                    yield ("" if first else ",") + _compact_json(message)
+                    # The reply's private recall receipt stays in the viewer; an export never carries it.
+                    yield ("" if first else ",") + _compact_json(strip_private_display_metadata(message))
                     first = False
                 last_id = messages[-1].get("id") if len(messages) == 500 else None
                 if last_id is None:  # short page, or cannot keyset without row ids

@@ -1,3 +1,4 @@
+import { enRecallSources } from './en_recall_sources'
 import type { Translations } from './types'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 
@@ -7,7 +8,8 @@ type ErrorCardCopyKey = 'errorLayerBodies' | 'errorLayers' | keyof DataPolicyErr
 
 // Error-card copy outside the per-code entries (lib/error-surface-copy.ts): the layer fallbacks used when a
 // failure code has no own entry, and the data_policy_denied free-model card with its action labels.
-export const enErrorCard: Pick<ThreadCopy, ErrorCardCopyKey> = {
+export const enErrorCard: Pick<ThreadCopy, ErrorCardCopyKey | 'recallSources'> = {
+  recallSources: enRecallSources,
   errorUpgradePlan: 'Upgrade plan',
   errorChooseCompressionModel: 'Choose compression model',
   errorDataPolicyFreeModel: {

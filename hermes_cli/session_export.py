@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
 from hermes_cli.timefmt import coerce_epoch
 from persistence.housekeeping.maintenance import SessionExport, SessionLineageExport
+from agent.message_metadata import strip_private_display_metadata
 from storage_limits import resolved_max_export_messages
 
 
@@ -268,10 +269,10 @@ def to_legacy_export_dict(export: SessionExport | SessionLineageExport, *, sessi
     ``messages`` and ``timings`` replaced; *session_id* is the id the lineage was exported for, which its timings
     name in a corrupt-timestamp warning."""
     if isinstance(export, SessionExport):
-        messages = [message.as_wire_row() for message in export.messages]
+        messages = [strip_private_display_metadata(message.as_wire_row()) for message in export.messages]
         return {**export.session.as_dict(), "messages": messages, "timings": export_timings(messages, export.session.id)}
     segments = [to_legacy_export_dict(segment) for segment in export.segments]
-    messages = [message.as_wire_row() for message in export.messages]
+    messages = [strip_private_display_metadata(message.as_wire_row()) for message in export.messages]
     return {
         **segments[-1], "segments": segments,
         "lineage_session_ids": list(export.lineage_session_ids), "message_count": export.message_count,

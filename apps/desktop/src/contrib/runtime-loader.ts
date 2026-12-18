@@ -467,16 +467,7 @@ export async function loadRuntimePlugin(
       return null
     }
 
-    // Two files claiming one id (a standalone install beside a unified-package
-    // copy): the FIRST loaded owns the id. Silently letting the second win
-    // disposed the first's registrations and made each file's hot-reload flip
-    // ownership; instead the later file errors on its own folder row.
-    const owner = $pluginRecords.get()[plugin.id]
-
-    if (owner && owner.file !== options.file) {
-      throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
-    }
-
+    claimExport(plugin.id, options.file)
     const capabilities = declaredCapabilities(plugin)
 
     const record = {
@@ -558,7 +549,8 @@ export async function loadRuntimePlugin(
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
     publishPlugin({
-      id: origin,
+      id: inventoryId(origin, options.file),
+      folder: options.folder,
       name: origin,
       kind: options.kind ?? 'disk',
       file: options.file,
@@ -737,17 +729,29 @@ let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
 
-/** Drop a folder-named error record — unless that name is the live plugin id
- *  of ANOTHER disk entry (two roots can carry same-named folders; a broken one
- *  must not clobber its healthy namesake's inventory row). */
-function dropOriginRecord(origin: string, except: DiskPlugin): void {
-  for (const other of disk.values()) {
-    if (other !== except && other.id === origin) {
-      return
-    }
+// A folder label is not an export. Keep the displaced switch addressable by file.
+function claimExport(id: string, file?: string) {
+  const owner = $pluginRecords.get()[id]
+  if (!owner || owner.file === file) {
+    return
+  }
+  const other = owner.file && disk.get(owner.file)
+  if (!other || owner.status === 'loaded') {
+    throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
   }
 
-  dropPlugin(origin)
+  dropPlugin(id)
+  deferDiskPlugin(other, owner, `disk:${other.file}`)
+}
+
+function diskRow(file: string) {
+  return Object.values($pluginRecords.get()).find(row => row.file === file)
+}
+
+function inventoryId(origin: string, file?: string) {
+  const owner = $pluginRecords.get()[origin]
+
+  return file && owner && owner.file !== file ? `disk:${file}` : origin
 }
 
 /** A plugin source that could not be read in FULL. Evaluating a truncated
@@ -776,16 +780,12 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
-function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true {
-  const { file, origin, id: previous } = entry
-  const id = previous ?? origin
-  const owner = $pluginRecords.get()[id]
-  if (owner && owner.file !== entry.file) {
-    return true
-  }
-
-  if (previous) {
-    unloadRuntimePlugin(previous)
+function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null, displaced?: string): true {
+  const { file, origin } = entry
+  const row = diskRow(file)
+  const id = displaced ?? row?.id ?? inventoryId(origin, file)
+  if (row?.status === 'loaded') {
+    unloadRuntimePlugin(row.id)
   }
   const { packageName, packageOrigin, packageVersion } = identity ?? {}
   publishPlugin(
@@ -807,7 +807,6 @@ function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true 
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
 async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
-  const prevId = entry.id
   const token = Symbol()
   entry.pending = token
   const current = () => disk.get(entry.file) === entry && entry.pending === token
@@ -826,29 +825,21 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       return deferDiskPlugin(entry, identity)
     }
 
-    const id = await loadRuntimePlugin(text, entry.origin, { ...identity, current, folder: entry.origin, file: entry.file })
+    const previous = diskRow(entry.file)
+    const options = { ...identity, current, folder: entry.origin, file: entry.file }
+    const id = await loadRuntimePlugin(text, entry.origin, options)
     if (!current()) {
       return true
     }
 
-    // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
-    // is unloaded here when the file no longer yields it: a hot-edit that
-    // changes `plugin.id`, or a save that no longer loads at all (syntax
-    // error, timeout, duplicate). Otherwise the old module's contributions and
-    // its activate handle stay live beside the error row — the Plugins tab
-    // would show a broken file as "loaded" and re-enable stale code.
-    if (prevId && prevId !== id) {
-      unloadRuntimePlugin(prevId)
-      dropPlugin(prevId)
+    // Retire only this file's old row, never a bundled or newly claimed namesake.
+    if (previous && previous.id !== id && $pluginRecords.get()[previous.id]?.file === entry.file) {
+      unloadRuntimePlugin(previous.id)
+      if ($pluginRecords.get()[previous.id] === previous) {
+        dropPlugin(previous.id)
+      }
     }
-
     entry.id = id
-
-    // A fixing save under a different plugin id — drop the folder-named
-    // error record so the inventory shows one row, not a ghost.
-    if (id && id !== entry.origin) {
-      dropOriginRecord(entry.origin, entry)
-    }
 
     return true
   } catch (error) {
@@ -865,7 +856,8 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       console.error(`[plugins] ${entry.origin}: ${error.message}`)
       notifyError(error, `Plugin "${entry.origin}" failed to load`)
       publishPlugin({
-        id: entry.origin,
+        id: inventoryId(entry.origin, entry.file),
+        folder: entry.origin,
         name: entry.origin,
         kind: 'disk',
         file: entry.file,
@@ -1109,14 +1101,14 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
-  if (record.id) {
-    unloadRuntimePlugin(record.id)
-    dropPlugin(record.id)
-    // A later plugin reusing this id must ask the user again, never inherit.
-    forgetPluginPreviewAccess(record.id)
+  const row = diskRow(file)
+  if (row) {
+    unloadRuntimePlugin(row.id)
+    dropPlugin(row.id)
+    if (record.id === row.id) {
+      forgetPluginPreviewAccess(record.id)
+    }
   }
-
-  dropOriginRecord(record.origin, record)
 
   if (record.watchId) {
     void window.hermesDesktop?.stopPreviewFileWatch(record.watchId)
@@ -1140,9 +1132,10 @@ export async function uninstallDiskPlugin(
    *  of its own and passes the backend that serves it (`plugins.manage remove_desktop`). */
   removeDesktop?: (payload: { name: string }) => Promise<{ ok: boolean; error?: string }>
 ): Promise<{ ok: boolean; error?: string }> {
-  const found = [...disk.entries()].find(([, record]) => record.id === pluginId || record.origin === pluginId)
+  const file = $pluginRecords.get()[pluginId]?.file
+  const record = file && disk.get(file)
 
-  if (!found) {
+  if (!record) {
     return { ok: false, error: 'not an installed desktop plugin' }
   }
 

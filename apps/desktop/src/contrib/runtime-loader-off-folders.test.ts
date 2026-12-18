@@ -398,4 +398,40 @@ describe('disk plugins that are off', () => {
     expect(register.mock.calls).toEqual(replaced ? [['B']] : [])
     expect($pluginRecords.get().wave?.status).toBe(replaced ? 'loaded' : action === 'disable' ? 'disabled' : undefined)
   })
+
+  it.each(['apricot-tool', 'aaa-tool'])('an inert package cannot reserve the id exported by %s', async folder => {
+    stubDisk({
+      apricot: { '.hermes-package.json': packageMarker('fruit'), 'plugin.js': countingPlugin('saffron') },
+      [folder]: { 'plugin.js': countingPlugin('apricot') }
+    })
+    $pluginDecisions.set({ [folder]: true })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().apricot).toMatchObject({ status: 'loaded', file: `${root}/${folder}/plugin.js` })
+    expect(Object.values($pluginRecords.get())).toContainEqual(expect.objectContaining({ packageName: 'fruit' }))
+    await enablePackageDesktopHalf('fruit')
+    expect($pluginRecords.get().saffron.status).toBe('loaded')
+    expect($pluginRecords.get().apricot.status).toBe('loaded')
+    expect(Object.keys($pluginRecords.get())).toHaveLength(2)
+  })
+
+  it.each(['package', 'catalog'])('keeps a bundled namesake beside an enabled %s installation', async kind => {
+    publishPlugin({ kind: 'bundled', id: 'ruby', name: 'Ruby', status: 'disabled' })
+    const metadata: Record<string, string> = kind === 'package'
+      ? { '.hermes-package.json': packageMarker('redpkg') }
+      : { '.hermes-origin.json': JSON.stringify({ catalogName: 'ruby-catalog', repo: 'fruit/ruby' }) }
+    if (kind === 'catalog') {
+      $pluginDecisions.set({ ruby: false })
+    }
+    stubDisk({ ruby: { ...metadata, 'plugin.js': countingPlugin('otherRuby') } })
+    await discoverRuntimePlugins()
+    if (kind === 'package') {
+      await enablePackageDesktopHalf('redpkg')
+    } else {
+      await enableCatalogDesktopPlugin('ruby-catalog')
+    }
+    expect($pluginRecords.get().otherRuby?.status).toBe('loaded')
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().ruby).toMatchObject({ kind: 'bundled', status: 'disabled' })
+    expect(Object.keys($pluginRecords.get())).toHaveLength(2)
+  })
 })

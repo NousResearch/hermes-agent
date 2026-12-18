@@ -46,7 +46,10 @@ def test_marker_requests_pm_repair_then_clears(tmp_path, monkeypatch, capsys, ma
     assert capsys.readouterr().out == ""
 
 
-@pytest.mark.parametrize("body", ["", "not json", '{"attempts": 1}', "started=1\npid=0\n"])
+@pytest.mark.parametrize("body", [
+    "", "not json", '{"attempts": 1}', "started=1\npid=0\n",
+    '{"attempts": ' + "[" * 100_000 + "0" + "]" * 100_000 + "}",  # nesting past the JSON decoder's recursion
+], ids=["empty", "not-json", "json", "key-value", "deep-nesting"])
 def test_failed_repair_keeps_marker_and_stops_at_retry_limit(tmp_path, monkeypatch, capsys, body):
     root = _project(tmp_path)
     marker = root / ".update-incomplete"
@@ -164,6 +167,15 @@ def test_process_state_reports_a_letter_for_a_live_pid():
 def test_process_state_is_none_for_a_dead_pid():
     state = er._process_state(4294967294)
     assert state is None, "an unprobeable pid must degrade to None (unknown)"
+
+
+@pytest.mark.platforms("posix")
+def test_marker_naming_a_pid_beyond_the_native_range_has_no_live_owner(tmp_path):
+    """``os.kill`` raises OverflowError past a C int; every launch printed it as a failed repair."""
+    marker = tmp_path / ".update-incomplete"
+    marker.write_text(f"pid={2 ** 70}\n", encoding="utf-8")
+
+    assert er._marker_owner_is_live(marker) is False
 
 
 def test_marker_owner_liveness_uses_recorded_pid(tmp_path, monkeypatch):

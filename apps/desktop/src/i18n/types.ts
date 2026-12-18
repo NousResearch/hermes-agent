@@ -496,6 +496,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openaiTtsNeedsKey: string
       codeSkewRestartRequired: string
       rpcOutOfSync: string
+      gatewayNoReply: string
+      gatewayDisconnected: string
+      gatewayConnectionChanged: string
+      gatewayNotConnected: string
+      gatewayUnreachable: string
+      gatewayRestarting: string
       restartHermesFailed: string
     }
     actions: {
@@ -503,6 +509,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       openKeys: string
       openGateways: string
       openMaintenance: string
+      undoArchive: string
     }
     voice: {
       configureSpeechToText: string
@@ -926,6 +933,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      composerAutopredictTitle: string
+      composerAutopredictDesc: string
       userBubbleTitle: string
       userBubbleDesc: string
       textDirectionTitle: string
@@ -3162,6 +3171,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     placeholderStarting: string
     placeholderReconnecting: string
     placeholderFollowUp: string
+    /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
+    useSuggestion: string
     browseAllSessions: string
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
@@ -3871,6 +3882,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       xhigh: string
       max: string
       ultra: string
+      persistent: string
       /** The CLI's `/reasoning` clamp note, e.g. "sends Max on this route". */
       sendsOnRoute: (level: string) => string
       updateFailed: string
@@ -3899,6 +3911,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       messagingPlatforms: string
       machineStatus: (machine: string, status: string) => string
       address: string
+      /** The machine name's tooltip on a Hermes Cloud machine. */
+      cloudMachine: string
       deviceActions: (device: string) => string
       expandAgentsFor: (device: string) => string
       collapseAgentsFor: (device: string) => string
@@ -4399,6 +4413,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorChooseModelLink: string
       errorRetryAtResetShort: (time: string) => string
       errorRateLimitResetBody: (provider: string, time: string) => string
+      /** A rate limit that names its reset (Retry-After / resets_at) is a usage quota, not a busy moment. */
+      errorRateLimitQuotaTitle: (provider: string) => string
+      /** Quota card once its named reset has already passed: Retry works now. */
+      errorRateLimitQuotaResetBody: (provider: string) => string
+      /** One muted line for an error a later reply in the same chat already got past (history, not a live card). */
+      errorResolvedNote: (title: string) => string
       /** Stands in for the provider name when the descriptor carries none. */
       errorGenericProvider: string
       /** Global toast title for a mid-turn gateway `error` event. */
@@ -4630,7 +4650,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     emptySlashCommand: string
     slashCommandIgnoredTitle: string
     slashCommandIgnoredBody: string
-    steerAttachmentsIgnoredBody: string
     desktopCommands: string
     skillCommandsAvailable: (count: number) => string
     warningLine: (message: string) => string
@@ -4645,8 +4664,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     newChatsProfile: (name: string) => string
     setProfileFailed: string
     sttDisabled: string
+    sttCheckFailed: string
     stopFailed: string
     stopRetry: string
+    stopHoldNotStored: string
     regenerateFailed: string
     editFailed: string
     editTurnUnavailable: string

@@ -67,6 +67,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Shell, panes and behaviour.
   'hermes.desktop.alwaysExternalLinks.v1',
   'hermes.desktop.capabilities.catalogCardView',
+  'hermes.desktop.composerAutopredict.v1',
   'hermes.desktop.composerPopout.enabled',
   'hermes.desktop.composerPopout.gesturesEnabled',
   'hermes.desktop.files.showIgnored',
@@ -88,6 +89,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   // Sound and media.
   'hermes.desktop.autoSpeakReplies',
   'hermes.desktop.completionSoundVariantId',
+  'hermes.desktop.completionSoundVolume',
   'hermes.desktop.hapticsMuted',
   'hermes.desktop.videoPlaybackSpeed',
   // Model picker.

@@ -147,10 +147,10 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     if kind == "tool.start":
         from agent.display import build_tool_preview
         publish_api_tool_progress(authority, session_id, generation, "tool.started", name,
-                                  build_tool_preview(name, args), args)
+                                  build_tool_preview(name, args), args, tool_call_id=call_id)
     else:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
-                                  is_error=frame["is_error"], result=result)
+                                  is_error=frame["is_error"], result=result, tool_call_id=call_id)
     return True
 
 

@@ -84,6 +84,7 @@ export interface OAuthProviderStatus {
   account_tier?: null | string
   email?: null | string
   error?: string
+  expired?: boolean
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
    *  rather than a signed-in account. `logged_in` stays true either way — a
@@ -672,6 +673,8 @@ export interface SessionInfo {
    *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
   project_id?: null | string
   ended_at: null | number
+  /** Why the row ended (`compression`, `session_reset`, …); absent on older backends. */
+  end_reason?: null | string
   id: string
   /** Original root id of a compression chain, when this entry is a projected
    *  continuation tip. Stable across compressions — used as the durable id for
@@ -1192,6 +1195,8 @@ export interface ProfileCreatePayload {
 export interface ProfileInfo {
   /** Presentation-only label override (profile.yaml display_name). */
   display_name?: string
+  /** True when `display_name` was synthesized from the host's machine name rather than written in profile.yaml. */
+  display_name_from_machine?: boolean
   /** Bot Mode title (profile.yaml ui_meta['hermes-bots'].title) — the name the
    *  Bots roster shows for this profile. Presentation-only. */
   bot_title?: string

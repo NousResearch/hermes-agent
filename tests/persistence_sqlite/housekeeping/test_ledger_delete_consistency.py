@@ -104,9 +104,13 @@ def test_legacy_delete_publishes_the_full_retirement_fence(db, store, delete):
     request = dict(epoch=epoch, principal_id='human', session_id='s', request_id='once',
                    payload={'text': 'x'})
     admission_id = _settled_admission(db, epoch, 's', 'once')
+    for sid in ('s', 'other'):  # the gateway's open-prompt ledger of each session
+        store.state_meta.set('gateway.prompts.v1.' + sid, '[]')
     assert delete(db, store, 's')
     assert get_session(db, 's') is None and retired_session(db, 's')
     assert store.routing.load_routing_entries() == {}
+    assert store.state_meta.get('gateway.prompts.v1.s') is None, 'a deleted session leaves no prompt ledger'
+    assert store.state_meta.get('gateway.prompts.v1.other') == '[]'
     retry, _ = admit_session_input(db, **request)
     assert retry['status'] == 'terminal' and retry['admission_id'] == admission_id
     with pytest.raises(AuthorityRefusal, match='not_found'):

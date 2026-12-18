@@ -270,6 +270,10 @@ export const arAssistant = {
       errorChooseModelLink: 'اختيار نموذج آخر',
       errorRetryAtResetShort: time => `إعادة المحاولة عند ${time}`,
       errorRateLimitResetBody: (provider, time) => `بلغت حد الطلبات في ${provider}. يُعاد ضبطه عند ${time}.`,
+      errorRateLimitQuotaTitle: provider => `بلغت حد الاستخدام في ${provider}`,
+      errorRateLimitQuotaResetBody: provider =>
+        `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
+      errorResolvedNote: title => `${title} · تم الحل، وصل رد لاحق.`,
       errorRetry: 'إعادة المحاولة',
       errorSwitchToModel: (model, note) => (note ? `التبديل إلى ${model} (${note})` : `التبديل إلى ${model}`),
       errorSwitchModelFailed: 'تعذر تبديل النموذج',
@@ -364,7 +368,13 @@ export const arAssistant = {
       },
       device: {
         badge: 'حاسوبك',
-        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.'
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
+        askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
+        askBody:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        allow: 'السماح',
+        deny: 'عدم السماح',
+        askFailed: 'تعذّر حفظ إجابتك'
       }
     },
     clarify: {

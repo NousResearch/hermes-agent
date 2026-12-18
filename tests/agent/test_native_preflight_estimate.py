@@ -1,8 +1,10 @@
 """Native Responses preflight must count the checkpoint-pruned wire (#96155)."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
+from agent.context_breakdown import compute_session_context_breakdown
 from agent.model_metadata import estimate_request_tokens_rough
 from agent.turn_context import _preflight_request_tokens
 
@@ -77,6 +79,69 @@ def test_pruned_estimate_is_far_below_durable_transcript():
     assert native is not None
     assert generic > native * 2
     assert native < 8_000
+
+
+def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the_tail():
+    agent = _codex_agent()
+    messages = _history_with_checkpoint()
+    messages[-2]["codex_reasoning_items"][0]["_issuer_model"] = agent.model
+    messages.append({"role": "assistant", "content": "new output " * 400})
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        compact = compute_session_context_breakdown(agent, messages)
+        agent._native_compaction_rejected = True
+        rejected = compute_session_context_breakdown(agent, messages)
+        agent._native_compaction_rejected = False
+        agent.model = "other-model"
+        foreign = compute_session_context_breakdown(agent, messages)
+
+    assert 500 < compact["context_used"] == compact["estimated_total"] < 8000
+    assert rejected["estimated_total"] == foreign["estimated_total"] > compact["estimated_total"] * 2
+
+
+def test_checkpoint_invalidates_the_pre_compaction_meter_until_usage_arrives():
+    from agent.context_breakdown import context_usage_fields
+    from agent.context_compressor import ContextCompressor
+
+    comp = ContextCompressor(model="fixture", config_context_length=100_000, quiet_mode=True)
+    agent = _codex_agent(context_compressor=comp)
+    messages = _history_with_checkpoint()
+    comp.update_from_response({"prompt_tokens": 98_000})
+    comp.note_native_compaction_checkpoint()
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        waiting = compute_session_context_breakdown(agent, messages)
+        assert waiting["context_used"] == waiting["estimated_total"] < 8000
+        assert waiting["context_source"] == "local_estimate"
+        assert "context_used" not in context_usage_fields(comp)
+        comp.update_from_response({"prompt_tokens": 12_345})
+        measured = compute_session_context_breakdown(agent, messages)
+        assert measured["context_used"] == 12_345
+        assert measured["context_source"] == "provider_usage"
+
+
+def test_checkpoint_estimates_price_retained_api_content_without_rewriting_history():
+    agent = _codex_agent()
+    messages = _history_with_checkpoint()
+    saved = {"role": "user", "content": "visible", "api_content": "memory " * 4000}
+    messages.append(dict(saved))
+    wire = [*messages[:-1], {"role": "user", "content": saved["api_content"]}]
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        expected = compute_session_context_breakdown(agent, wire)["estimated_total"]
+        assert compute_session_context_breakdown(agent, messages)["estimated_total"] == expected
+    native = estimate_native_responses_preflight_tokens(agent, messages)
+    assert native is not None and native == estimate_native_responses_preflight_tokens(agent, wire)
+    assert messages[-1] == saved
+
+
+def test_context_estimate_never_refreshes_the_account_catalog_for_a_priority_request():
+    agent = _codex_agent(api_key="fixture", request_overrides={"service_tier": "priority"})
+    messages = _history_with_checkpoint()
+    with (
+        patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}),
+        patch("agent.model_metadata._codex_catalog_probe_allowed", return_value=True),
+        patch("agent.model_metadata.fetch_codex_catalog_entries", return_value=([], 200)) as fetch,
+    ):
+        assert compute_session_context_breakdown(agent, messages)["estimated_total"] < 8000
+        fetch.assert_not_called()
 
 
 def test_preflight_wrapper_uses_pruned_estimate_when_eligible():

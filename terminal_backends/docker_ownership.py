@@ -32,15 +32,20 @@ import logging
 import os
 import re
 import secrets
+import stat
+from contextlib import ExitStack, contextmanager
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Callable, Optional
 
 from hermes_constants import get_default_hermes_root
 from terminal_backends.environment import get_sandbox_dir
 from terminal_backends.remote_common import run_capture
+
+if sys.platform == "linux":
+    import fcntl  # windows-footgun: ok — Linux only
 
 logger = logging.getLogger(__name__)
 
@@ -113,14 +118,19 @@ def _may_set_file_caps(info: dict) -> bool:
         c.upper().removeprefix("CAP_") in ("SETFCAP", "ALL") for c in host.get("CapAdd") or [])
 
 
+def _sandbox_roots() -> set[str]:
+    hermes_root = get_default_hermes_root()
+    roots = {os.path.realpath(d / "sandboxes" / "docker") for d in [hermes_root, *hermes_root.glob("profiles/*")]}
+    roots.add(os.path.realpath(get_sandbox_dir() / "docker"))
+    return roots
+
+
 def _sandbox_binds(info: dict) -> list[tuple[str, str]]:
     """The container's Hermes sandbox binds (``<root>/<task>/{home,workspace}`` at ``/root`` and
     ``/workspace``) as ``(realpath, destination)``. *root* is derived on this host only, never from
     container metadata (labels and binds are settable via extra args or the image): this process's
     ``<sandbox>/docker`` or the default one of any profile of this Hermes root (shared containers)."""
-    hermes_root = get_default_hermes_root()
-    roots = {os.path.realpath(d / "sandboxes" / "docker") for d in [hermes_root, *hermes_root.glob("profiles/*")]}
-    roots.add(os.path.realpath(get_sandbox_dir() / "docker"))
+    roots = _sandbox_roots()
     binds = [(os.path.realpath(m.get("Source") or "/nonexistent"), m.get("Destination")) for m in info.get("Mounts") or []
              if m.get("Type") == "bind" and m.get("Destination") in ("/root", "/workspace")]
     return [(src, dst) for src, dst in binds if os.path.isdir(src) and os.path.dirname(os.path.dirname(src)) in roots]
@@ -220,6 +230,20 @@ def strip_sandbox_privileges(docker_exe: str, container_id: str, info: Optional[
         _strip_warned.add(where)
 
 
+@contextmanager
+def _ownership_lock(directory: Path):
+    # The record itself is unlinked by reclaim. Lock its stable, host-only parent instead.
+    if sys.platform != "linux":
+        yield
+        return
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def hand_back_sandbox_files(docker_exe: str, container_id: str, mounts: list[tuple[str, str]]) -> None:
     """After a root container has stopped (so nothing writes any more) and before it is removed:
     give its root-owned sandbox files (``mounts`` are ``(host_dir, container_path)``) to the host
@@ -234,33 +258,77 @@ def hand_back_sandbox_files(docker_exe: str, container_id: str, mounts: list[tup
     if not record or not ids or not info or not _runs_as_root(info):
         return
     target = _throwaway(container_id, info, ["--volumes-from", container_id])
-    deadline = time.monotonic() + _CHOWN_TIMEOUT_S
     try:
-        if paths := _walk(docker_exe, target, mounts, info, 0, deadline):
-            known = set(record.read_bytes().split(b"\0")) if record.is_file() else set()
-            with record.open("ab") as fh:  # append: an unreclaimed earlier record still applies
-                fh.write(b"".join(p + b"\0" for p in paths if p not in known))
-            _chown(docker_exe, target, paths, f"{ids[0]}:{ids[1]}", deadline)
+        with _ownership_lock(record.parent):
+            deadline = time.monotonic() + _CHOWN_TIMEOUT_S
+            if paths := _walk(docker_exe, target, mounts, info, 0, deadline):
+                known = set(record.read_bytes().split(b"\0")) if record.is_file() else set()
+                with record.open("ab") as fh:  # append: an unreclaimed earlier record still applies
+                    fh.write(b"".join(p + b"\0" for p in paths if p not in known))
+                _chown(docker_exe, target, paths, f"{ids[0]}:{ids[1]}", deadline)
     except (subprocess.TimeoutExpired, OSError, KeyError) as e:
         logger.debug("ownership handback of %s failed: %s", container_id[:12], e)
     strip_sandbox_privileges(docker_exe, container_id, info)
 
 
-def hand_back_media_file(docker_exe: str, host_path: str) -> bool:
-    """Give one root-owned file in a LIVE root sandbox's bind mount to the host user, so the
-    gateway can read a MEDIA file the agent restricted (``chmod 600``) before teardown runs
-    the full handback. Runs ``chown`` inside the container that mounts it (the agent's own
-    root could do the same), on that regular file only (``find -P``, no symlinks), and records
-    it so the next root container takes it back. Returns whether ownership changed; a Docker or
-    record failure is ``False`` (the reply still goes out, with the usual undeliverable notice)."""
-    try:
+def open_sandbox_media(host_path: str, find_docker: Callable[[], str | None]) -> BinaryIO | None:
+    """Pin an attachment before a new root container can reclaim it.
+
+    Another send (or teardown) may already have handed this file back, so test
+    readability under the lock, and don't run Docker for readable files. A readable
+    file is pinned too: the container can relink its own mounts after validation.
+    """
+    if sys.platform != "linux":
+        return None
+    path = Path(host_path)
+    for mount in path.parents:
+        if mount.name not in ("workspace", "home") or mount.parent.parent.name != "docker":
+            continue
+        if str(mount.parent.parent) not in _sandbox_roots():
+            continue
+        with _ownership_lock(mount.parent):
+            if os.access(path, os.R_OK):
+                return _open_regular(path)
+        break
+    else:
+        if os.access(path, os.R_OK):
+            return _open_regular(path)
+    if docker_exe := find_docker():
         return _hand_back_media_file(docker_exe, host_path)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        logger.debug("MEDIA handback of %s failed: %s", host_path, e)
+    return None
+
+
+def _open_parent(path: Path, stack: ExitStack) -> int | None:
+    parent = None
+    for part in path.parts[:-1]:
+        parent = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        stack.callback(os.close, parent)
+    return parent
+
+
+def regular_file_in_place(host_path: str) -> bool:
+    """Whether ``host_path`` is still a regular file reached without following any link."""
+    path = Path(host_path)
+    try:
+        with ExitStack() as stack:
+            parent = _open_parent(path, stack)
+            return stat.S_ISREG(os.stat(path.name, dir_fd=parent, follow_symlinks=False).st_mode)
+    except OSError:
         return False
 
 
-def _hand_back_media_file(docker_exe: str, host_path: str) -> bool:
+def _open_regular(path: Path) -> BinaryIO | None:
+    # The live container can still replace entries. Don't follow links or block on a FIFO.
+    with ExitStack() as stack:
+        parent = _open_parent(path, stack)
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        return os.fdopen(fd, "rb")
+
+
+def _hand_back_media_file(docker_exe: str, host_path: str) -> BinaryIO | None:
     ids = _handback_ids(docker_exe)
     listing = run_capture([docker_exe, "ps", "-q", "--filter", "label=hermes-agent=1"], timeout=10) if ids else None
     for container_id in (listing.stdout.split() if listing and listing.returncode == 0 else []):
@@ -274,15 +342,20 @@ def _hand_back_media_file(docker_exe: str, host_path: str) -> bool:
                 continue
             inner = f"{dst}/{os.path.relpath(host_path, src)}"
             if any(p != dst and (inner + "/").startswith(p + "/") for p in nested):
-                return False  # another mount covers it in the container: not this sandbox file
+                return None  # another mount covers it in the container: not this sandbox file
             argv = ["/usr/bin/find", "-P", inner, "-maxdepth", "0", "-type", "f", "-user", "0",
                     "-exec", "/bin/chown", "-h", f"{ids[0]}:{ids[1]}", "{}", "+", "-print0"]
-            with (Path(src).parent / HANDBACK_RECORD).open("ab") as fh:  # recorded before the chown, like teardown
-                fh.write(inner.encode() + b"\0")
-            result = _docker(docker_exe, ["exec", "-i", "-u", "0:0", *_SAFE_ENV, container_id], argv,
-                             time.monotonic() + _CHOWN_TIMEOUT_S)
-            return result.returncode == 0 and bool(result.stdout)
-    return False
+            with _ownership_lock(Path(src).parent):
+                path = Path(host_path)
+                if not os.access(path, os.R_OK):
+                    with (Path(src).parent / HANDBACK_RECORD).open("ab") as fh:
+                        fh.write(inner.encode() + b"\0")
+                    result = _docker(docker_exe, ["exec", "-i", "-u", "0:0", *_SAFE_ENV, container_id], argv,
+                                     time.monotonic() + _CHOWN_TIMEOUT_S)
+                    if result.returncode or not result.stdout:
+                        return None
+                return _open_regular(path)
+    return None
 
 
 def reclaim_sandbox_files(docker_exe: str, container_id: str, mounts: list[tuple[str, str]]) -> None:
@@ -293,7 +366,17 @@ def reclaim_sandbox_files(docker_exe: str, container_id: str, mounts: list[tuple
     finds (outside every nested mount) are touched, so a symlinked directory or a real host dir now
     bound inside is never chowned. A failed walk or chown keeps the record for the next container."""
     record = _record_path(mounts)
-    if record is None or not record.is_file():
+    if record is None or not record.parent.is_dir():
+        return
+    try:
+        with _ownership_lock(record.parent):
+            _reclaim_record(docker_exe, container_id, mounts, record)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        logger.debug("ownership reclaim in %s failed: %s", container_id[:12], e)
+
+
+def _reclaim_record(docker_exe: str, container_id: str, mounts: list[tuple[str, str]], record: Path) -> None:
+    if not record.is_file():
         return
     info = _inspect(docker_exe, container_id) if sys.platform == "linux" else {}
     if info is None:
@@ -303,13 +386,9 @@ def reclaim_sandbox_files(docker_exe: str, container_id: str, mounts: list[tuple
         return
     target = ["exec", "-i", "-u", "0:0", *_SAFE_ENV, container_id]
     deadline = time.monotonic() + _CHOWN_TIMEOUT_S
-    try:
-        recorded = set(record.read_bytes().split(b"\0"))
-        owned = _walk(docker_exe, target, mounts, info, os.geteuid(), deadline)  # windows-footgun: ok — linux-gated
-        paths = [p for p in owned or [] if p in recorded]
-        if owned is None or (paths and not _chown(docker_exe, target, paths, "0:0", deadline)):
-            return
-    except (subprocess.TimeoutExpired, OSError) as e:
-        logger.debug("ownership reclaim in %s failed: %s", container_id[:12], e)
+    recorded = set(record.read_bytes().split(b"\0"))
+    owned = _walk(docker_exe, target, mounts, info, os.geteuid(), deadline)  # windows-footgun: ok — linux-gated
+    paths = [p for p in owned or [] if p in recorded]
+    if owned is None or (paths and not _chown(docker_exe, target, paths, "0:0", deadline)):
         return
     record.unlink(missing_ok=True)

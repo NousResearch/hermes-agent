@@ -36,7 +36,10 @@ def local_adapter(authority):
     """The LOCAL adapter *authority*'s local sessions, and the conversations its chats moved past
     (gateway/session_detached.py), deliver through: created on first use."""
     adapters = local_adapter_map(authority)
-    if (adapter := adapters.get(Platform.LOCAL)) is None:
+    adapter = adapters.get(Platform.LOCAL)
+    previous = getattr(adapter, 'authority', None)
+    # Recovery can run before hot-serve has replaced the retired adapter.
+    if adapter is None or (previous is not authority and getattr(previous, 'retired', False)):
         from gateway.session_local import LocalSessionAdapter
         adapter = adapters[Platform.LOCAL] = LocalSessionAdapter(authority)
     return adapter
@@ -408,10 +411,12 @@ def _fit_archive(live_rows, display):
 
 async def prepare_history(authority, ref):
     """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip.
-    ``display_rows`` is storage reads plus the in-process cached resume limit, so it runs on the store's own
-    pool: an attach never queues behind slow work on asyncio.to_thread's shared one."""
+    ``reconcile_local_replies`` and ``display_rows`` are storage work plus the in-process cached resume limit,
+    so they run on the store's own pool: an attach never queues behind slow work on asyncio.to_thread's shared one."""
     target = transcript_target(authority, ref)
     store = authority_persistence(authority)
+    from gateway.reply_delivery import reconcile_local_replies
+    await store.aio.call(reconcile_local_replies, store, target)
     return target, await store.aio.call(display_rows, store, target)
 
 
@@ -506,6 +511,8 @@ def reopen_local_session(authority, ref):
         return
     store = authority_persistence(authority)
     target = store.bindings.receipt(ref.session_id).current_target
+    from gateway.reply_delivery import reconcile_local_replies
+    reconcile_local_replies(store, target)
     row = store.sessions.get(target)
     if row is not None and row.end_reason is not None:
         store.sessions.reopen(target)

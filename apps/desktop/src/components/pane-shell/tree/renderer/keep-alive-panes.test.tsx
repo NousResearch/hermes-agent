@@ -192,6 +192,30 @@ it('keeps a live body continuously connected across replacement IDs, ancestry an
   expect(disconnected).not.toContain(page)
 })
 
+it('marks a hidden keep-alive host with data-pane-hidden and clears it when active', () => {
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  render(<LayoutTreeRoot />)
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+
+  // Active: no marker, no inert — CSS pauses nothing and the hidden-pane
+  // document lookups may see this pane's surface.
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'plain' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(true)
+  expect(host.hasAttribute('inert')).toBe(true)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
+})
+
 // `inert` does not move focus off an element that already holds it: a hidden
 // session's kept Browser would keep taking the keystrokes meant for the chat
 // now on screen. A host going hidden hands focus back to the document.

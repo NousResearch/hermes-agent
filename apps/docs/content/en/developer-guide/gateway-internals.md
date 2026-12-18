@@ -93,10 +93,13 @@ row is refused with `stale_generation`. Desktop shows such a row in the queue pa
 discard closes it with a Hermes notice (like a failed turn), so it is never merged into the
 follower's model request.
 
-A messaging user (Telegram, Discord, ...) whose session is paused this way is told once per
-pause episode, through the adapter's ordinary reply path, that the conversation is paused and
-that `/reset` starts a fresh one; later messages onto the same pause are admitted silently and
-stay queued. Their delivery waiters are released with the pause reason instead of parking the
+A messaging user (Telegram, Discord, ...) whose session is paused this way is told, through
+the adapter's ordinary reply path, that the conversation is paused and how to get it moving
+again (`/discard` the lost turn, or `/reset` to start a fresh conversation). Because only the user can lift this pause, a later message is
+told again once 15 minutes have passed since the last notice; messages in between are admitted
+silently and stay queued. A transient pause (a restart drain, a head blocked behind running
+work) lifts on its own and is announced once per episode. The notice clock resets when the FIFO
+moves again. Their delivery waiters are released with the pause reason instead of parking the
 adapter loop. `/reset` rotates the route to a new session (the lost turn and its followers stay
 on the old one); the operator can alternatively resolve the unknown row from Desktop or the CLI.
 
@@ -116,6 +119,24 @@ change what executes, including after an owner restart. Execution restores them 
 Text-only submissions keep the `{text}` payload and fingerprint. The ACP transport
 agent uses this for image, image resource-link and embedded-image prompt blocks;
 Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPCs.
+
+## Hosted gateway ownership
+
+A warm-pool gateway starts its Webapp listener **before it has an owner**.
+An authenticated, single-use `POST /api/pool/claim` installs the owner in the
+running process. Neither gateway startup nor the HTTP lifespan runs again.
+
+When adding a service that needs the owner's login or configuration, share its
+initialisation between cold startup and `gateway/pool_claim/apply.py`. Keep it
+dormant until ownership is established. For example, `_start_owner_watchers`
+arms idle sleep and status reporting, while `machines.start_discovery` runs on
+signed-in boot, claim and interactive sign-in. A slow Portal must not hold up
+the claim. An interrupted claim must never make the slot available for reuse.
+
+Extend the shared assertions in `tests/gateway/test_pool_claim_lifecycle.py`
+for cold boot, live claim and restart. Observe the service's effect before any
+UI action that could trigger it independently. Run that file together with
+`tests/gateway/test_pool_claim.py` via `scripts/run_tests.sh`.
 
 ## Native admission startup recovery
 

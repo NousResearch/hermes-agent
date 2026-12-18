@@ -214,6 +214,33 @@ class MessageWritesMixin(MessageBase):
             self._write_guards(scope, session_id, reject_live=("turn",))
             return MessageId(insert_rows(self._ns(scope), self._created(scope, session_id), [message], keep_reasoning=True)[0].id)
 
+    def _attempt_request(self, session_id: SessionId, message_uid: str) -> Optional[_StoredRow]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        if transcript is None:
+            return None
+        return next((r for r in reversed(transcript.active())
+                     if r.message.role == "assistant" and r.message.message_uid == message_uid), None)
+
+    def record_tool_attempt(self, session_id: SessionId, *, message_uid: str, call_id: str, call_uid: str,
+                            attempt_uid: str, turn_lease_holder: str) -> bool:
+        if not all((message_uid, call_id, call_uid, attempt_uid, turn_lease_holder)):
+            return False
+        scope = self._backend.scope
+        with self._write_transaction(scope):
+            self._write_guards(scope, session_id, turn_lease_holder=turn_lease_holder, insert=False)
+            row = self._attempt_request(session_id, message_uid)
+            if row is None or (row.message.tool_call_uids or {}).get(call_id) != call_uid:
+                return False
+            attempts = row.tool_attempts.setdefault(call_uid, set())
+            if attempt_uid in attempts:
+                return False
+            attempts.add(attempt_uid)
+            return True
+
+    def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
+        row = self._attempt_request(session_id, message_uid)
+        return {} if row is None else {uid: len(attempts) for uid, attempts in row.tool_attempts.items()}
+
     def append_delegation_delivery(self, session_id: SessionId, delivery: DelegationDelivery) -> MessageId:
         scope = self._backend.scope
         delegation_id, notice = delivery.identity
@@ -310,6 +337,41 @@ class MessageWritesMixin(MessageBase):
         for row in matched:
             self._deactivate(scope, session_id, row)
         return len(matched)
+
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        owners = {(row.message.display_metadata['pending_silence_turn'], row.message.display_metadata['silence_admission_id'])
+                  for row in transcript.rows if row.visibility is not RowVisibility.REWOUND
+                  and row.message.role == 'assistant' and row.message.display_kind == 'hidden'
+                  and row.message.display_metadata
+                  and isinstance(row.message.display_metadata.get('pending_silence_turn'), str)
+                  and isinstance(row.message.display_metadata.get('silence_admission_id'), str)} if transcript else set()
+        return tuple(sorted(owners))
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        scope = self._backend.scope
+        transcript = self._transcript(scope, session_id)
+        rows = [row for row in transcript.rows if row.visibility is not RowVisibility.REWOUND
+                and row.message.role == 'assistant' and (message_id is None or row.id == message_id)
+                and turn_id in ((row.message.display_metadata or {}).get('pending_silence_turn'),
+                                (row.message.display_metadata or {}).get('settled_silence_turn'))] if transcript else []
+        kind = 'hidden' if hidden else None
+        if not rows or not turn_id:
+            return False
+        for row in rows:
+            metadata = row.message.display_metadata or {}
+            if metadata.get('pending_silence_turn') == turn_id:
+                if row.message.display_kind != 'hidden':
+                    return False
+            elif metadata.get('settled_silence_turn') != turn_id or row.message.display_kind != kind:
+                return False
+        for row in rows:
+            metadata = dict(row.message.display_metadata or {})
+            metadata.pop('pending_silence_turn', None)
+            metadata['settled_silence_turn'] = turn_id
+            row.message = replace(row.message, display_kind=kind, display_metadata=metadata)
+        self._bump_transcript_revision(scope, session_id)
+        return True
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str,
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:

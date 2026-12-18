@@ -628,10 +628,17 @@ class GatewayAuthorizationMixin:
         return isinstance(sender_allow, (list, tuple, set)) and any(str(item).strip() for item in sender_allow)
 
     def _pairing_store_for(self, source: SessionSource):
-        """Per-profile PairingStore for a source, else the global ``self.pairing_store``."""
+        """Per-profile PairingStore for a source; the global ``self.pairing_store`` serves unstamped
+        sources and the launch profile. Another named profile gets None until its own store is
+        registered (secondary adapters connect before that), so the launch profile's grants never
+        authorize it."""
         per_profile = getattr(self, "pairing_stores", None) or {}
         profile = getattr(source, "profile", None)
-        return per_profile[profile] if profile and profile in per_profile else getattr(self, "pairing_store", None)
+        if profile and profile in per_profile:
+            return per_profile[profile]
+        if profile and profile != (getattr(self, "_primary_profile_name", None) or "default"):
+            return None
+        return getattr(self, "pairing_store", None)
 
     def _adapter_extra_for_source(self, source) -> dict:
         return _adapter_config_extra(self._delivery_adapter_for(source))

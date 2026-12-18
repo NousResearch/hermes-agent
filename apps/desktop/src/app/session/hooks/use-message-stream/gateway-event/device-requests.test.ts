@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
-import { DEVICE_NOT_THIS, userDeviceAgentKey } from '@hermes/shared'
+import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { clearAllPrompts, hasBlockingPromptRequest } from '@/store/prompts'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
-import { $userDevice, setUserDeviceMode } from '@/store/user-device'
+import {
+  $deviceConsents,
+  $userDevice,
+  answerDeviceConsent,
+  clearDeviceConsent,
+  setUserDeviceMode
+} from '@/store/user-device'
 
 import { UserDeviceAuthority } from '../../../../../../electron/user-device/authority'
 import type { UserDeviceBridge } from '../../../../../../electron/user-device/bridge-types'
@@ -13,6 +20,8 @@ import type { ServerRequestContext } from './server-request-context'
 import { handleServerRequest } from './server-requests'
 
 const DEVICE_ID = 'this-device-1'
+/** The agent on screen has already said yes. */
+const ON = { [userDeviceAgentKey({ profile: 'default' })]: 'on' } as const
 
 let interrupted = false
 
@@ -72,7 +81,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
   const answer = <T,>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
-    authorize: (params, agent) => answer(authority.authorize(params, agent)),
+    authorize: (params, agent, consented) => answer(authority.authorize(params, agent, consented)),
     cancel: (params, agent) => answer(authority.cancel(params, agent)),
     forgetAgent: async () => $userDevice.get()!,
     exec: (params, agent) => authority.exec(params, agent),
@@ -128,8 +137,8 @@ describe('device.* server requests', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
-  it('On (the default) answers authorize with a chat grant at once, which main then honours', async () => {
-    const { run } = installBridge({})
+  it('On answers authorize with a chat grant at once, which main then honours', async () => {
+    const { run } = installBridge(ON)
     const { result } = await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls -la', tool: 'terminal' })
       .settled
 
@@ -153,7 +162,7 @@ describe('device.* server requests', () => {
   })
 
   it('turning an agent Off denies its next request', async () => {
-    installBridge({})
+    installBridge(ON)
     await setUserDeviceMode({ profile: 'reviews' }, 'off')
 
     expect(
@@ -171,18 +180,18 @@ describe('device.* server requests', () => {
     const gate = new Promise<void>(resolve => (release = resolve))
     const asked = vi.fn()
 
-    bridge.authorize = async (params, agent) => {
+    bridge.authorize = async (params, agent, consented) => {
       asked()
       await gate
 
-      return authorize(params, agent)
+      return authorize(params, agent, consented)
     }
 
     return { asked, release }
   }
 
   it('a chat stopped while main is still answering declines and never hands over the grant', async () => {
-    const { bridge } = installBridge({})
+    const { bridge } = installBridge(ON)
     const { asked, release } = slowAuthorize(bridge)
     const { settled } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' })
 
@@ -197,7 +206,7 @@ describe('device.* server requests', () => {
   })
 
   it('a request withdrawn while main is still answering is never answered with a grant', async () => {
-    const { bridge } = installBridge({})
+    const { bridge } = installBridge(ON)
     const { asked, release } = slowAuthorize(bridge)
     const { id, settled } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' })
     let answered = false
@@ -216,5 +225,108 @@ describe('device.* server requests', () => {
     interrupted = true
 
     expect((await deliver('device.authorize', { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }).settled).error).toBeDefined()
+  })
+
+  describe('an agent the user has not answered for', () => {
+    afterEach(() => $deviceConsents.set([]))
+
+    const ask = () => deliver('device.authorize', { device_id: DEVICE_ID, summary: 'Run a command: ls', tool: 'terminal' })
+
+    it('waits on a card; Allow saves On, hands over the grant and the next reach goes straight through', async () => {
+      const { run } = installBridge({})
+      const first = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      expect($deviceConsents.get()[0]).toMatchObject({ agent: { profile: 'default' }, summary: 'Run a command: ls' })
+
+      await answerDeviceConsent($deviceConsents.get()[0], true)
+
+      const { result } = await first.settled
+
+      expect(result).toMatchObject({ scope: 'session' })
+      expect($userDevice.get()!.agents).toEqual(ON)
+      expect($deviceConsents.get()).toEqual([])
+      expect(await exec(result!.grant)).toMatchObject({ result: { exit_code: 0 } })
+      expect(run).toHaveBeenCalledTimes(1)
+      expect((await ask().settled).result).toMatchObject({ scope: 'session' })
+      expect($deviceConsents.get()).toEqual([])
+    })
+
+    it("Don't allow saves Off and refuses with the turned-off reason, and every open card of that agent", async () => {
+      installBridge({})
+      const first = ask()
+      const second = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(2))
+      await answerDeviceConsent($deviceConsents.get()[0], false)
+
+      expect(await first.settled).toEqual({ result: { denied: true, reason: 'off' } })
+      expect(await second.settled).toEqual({ result: { denied: true, reason: 'off' } })
+      expect($userDevice.get()!.agents).toEqual({ [userDeviceAgentKey({ profile: 'default' })]: 'off' })
+      expect((await ask().settled).result).toEqual({ denied: true, reason: 'off' })
+    })
+
+    it('blocks the chat like an approval: a follow-up queues instead of steering past the card', async () => {
+      installBridge({})
+      ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      expect(hasBlockingPromptRequest('s1')).toBe(true)
+    })
+
+    it('Allow on a chat stopped while main mints the grant never hands it over, and gives it back', async () => {
+      const { bridge } = installBridge({})
+      const { asked, release } = slowAuthorize(bridge)
+      const released = vi.fn()
+      const release0 = bridge.release
+
+      // Judged as main's IPC does: the owner is the profile named on the params, not the agent argument.
+      bridge.release = async (params, agent) => {
+        const answer = await release0(params, requestUserDeviceAgent(agent.connectionId, params))
+
+        released(answer)
+
+        return answer
+      }
+
+      const { settled } = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      const answered = answerDeviceConsent($deviceConsents.get()[0], true)
+
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+      interrupted = true
+      release()
+      await answered
+
+      const answer = await settled
+
+      expect(answer.result).toBeUndefined()
+      expect(answer.error).toBeDefined()
+      await vi.waitFor(() => expect(released).toHaveBeenCalledWith({ ok: true, result: { released: true } }))
+    })
+
+    it("a chat's prompts cleared (gateway restart, stop) take its card away too, saving nothing", async () => {
+      installBridge({})
+      ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      clearAllPrompts('s1')
+
+      expect($deviceConsents.get()).toEqual([])
+      expect(hasBlockingPromptRequest('s1')).toBe(false)
+      expect($userDevice.get()!.agents).toEqual({})
+    })
+
+    it('a withdrawn request takes its card away and saves nothing', async () => {
+      installBridge({})
+      const { id } = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      forgetServerRequest(id)
+      expect(clearDeviceConsent(id)).toBe(true)
+      expect($deviceConsents.get()).toEqual([])
+      expect($userDevice.get()!.agents).toEqual({})
+    })
   })
 })

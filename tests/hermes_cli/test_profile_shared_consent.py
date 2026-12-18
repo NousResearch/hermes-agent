@@ -249,6 +249,17 @@ def test_cli_identifies_distribution_revision(profile_env, tmp_path, capsys):
     assert ".dist-config-" not in error and "retry" in error
 
 
+@pytest.mark.parametrize("broken", ["bad: [", "[1, 2]", "model: ***\nbad: ["])
+def test_fresh_config_refusal_leaves_name_free(profile_env, tmp_path, broken):
+    src = _dist_source(tmp_path, [])
+    config = src / "config.yaml"
+    config.write_text(broken, encoding="utf-8")
+    with pytest.raises(ValueError, match="config.yaml"):
+        install_distribution(str(src))
+    config.write_text(DEFINITIONS, encoding="utf-8")
+    assert install_distribution(str(src)).target_dir.name == "shared"
+
+
 def test_fresh_install_keeps_redacted_config(profile_env, tmp_path):
     src = _dist_source(tmp_path, [])
     (src / "config.yaml").write_text("model: ***\n", encoding="utf-8")

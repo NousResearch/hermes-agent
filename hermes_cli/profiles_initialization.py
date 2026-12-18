@@ -2,6 +2,7 @@
 import contextlib
 import errno
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -101,6 +102,18 @@ class InvalidConsentConfig(ValueError):
         super().__init__(f"Could not read approvals in {path}: {reason}")
 
 
+def _is_redacted_export(path: Path) -> bool:
+    # Check a scratch string only. Never rewrite the exported placeholders.
+    try:
+        text = path.read_text(encoding="utf-8-sig")  # config-reader: ok — unpublished local copy
+        probe, count = re.subn(r"(^|[\s,\[])\*{3}(?=$|[\s,\]}])", r"\1REDACTED", text)
+        return count > 0 and isinstance(hermes_yaml.safe_load(probe), dict)
+    except OSError as exc:
+        raise InvalidConsentConfig(path, exc.strerror or str(exc)) from exc
+    except (ValueError, hermes_yaml.YAMLError):
+        return False
+
+
 def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> Optional[dict]:
     """Keep a missing file distinct from an empty mapping. Only a fresh import or install can
     accept an unparseable export (redacted ``***``): it has no local approvals to carry over."""
@@ -112,12 +125,10 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     except OSError as exc:
         raise InvalidConsentConfig(config_path, exc.strerror or str(exc)) from exc
     except (ValueError, hermes_yaml.YAMLError) as exc:
-        if allow_redacted:
+        if allow_redacted and _is_redacted_export(config_path):
             return None
         raise InvalidConsentConfig(config_path, "invalid YAML") from exc
     if cfg is not None and not isinstance(cfg, dict):
-        if allow_redacted:
-            return None
         raise InvalidConsentConfig(config_path, "the config must be a mapping")
     return cfg or {}
 

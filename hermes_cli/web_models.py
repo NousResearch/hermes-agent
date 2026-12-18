@@ -204,6 +204,17 @@ class MoaConfigPayload(_MoaReferenceControls):
     enabled: bool = True
     profile: Optional[str] = None
 
+class FsssStickyConfig(BaseModel):
+    """PUT /api/fallback/sticky — partial FSSS config; only sent fields are written.
+
+    Mirrors ``agent.fsss.FsssConfig`` (fallback.sticky_session.*). Bounds match the
+    config-schema min_values so a webapp write can never produce a config the
+    schema normalizer would reject."""
+    enabled: Optional[StrictBool] = None
+    trigger_failures: Optional[StrictInt] = Field(default=None, ge=1)
+    duration_hours: Optional[float] = Field(default=None, ge=0.1)
+    profile: Optional[str] = None
+
 class FsWriteText(BaseModel):
     path: str
     content: str

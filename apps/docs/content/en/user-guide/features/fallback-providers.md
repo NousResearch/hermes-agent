@@ -169,6 +169,48 @@ The per-turn retry is **reset-aware**: when the primary's credentials report a r
 When a switch arms that cooldown, the fallback notice includes its approximate remaining duration, for example: `Primary retry eligible in ~60 s; recovery is not guaranteed.` Non-rate-limit switches and switches from an already-active cross-provider fallback do not announce a new primary cooldown.
 :::
 
+### Sticking to the Fallback During Outages (FSSS)
+
+Per-turn fallback retries the primary on every new message. That is the right default for transient errors, but when the primary is *down* it spends one failed attempt per message until it recovers. **Fallback Server Sticky Session (FSSS)** — opt-in, off by default — fixes that: after N consecutive availability failures, the fallback that served them becomes the primary route for a fixed window, machine-wide.
+
+Only *availability* failures count toward the trigger — connection refused, DNS failures and timeouts (`timeout`), 503/529 (`overloaded`), 500/502 (`server_error`). Rate limits, auth, billing and policy refusals are per-request verdicts, not outage signal, and never arm the window.
+
+```yaml
+fallback:
+  sticky_session:
+    enabled: true          # opt-in; default false
+    trigger_failures: 3    # consecutive availability failures to arm (default 3)
+    duration_hours: 12     # window length once armed (default 12)
+```
+
+| Key | Default | Effect |
+|-----|---------|--------|
+| `fallback.sticky_session.enabled` | `false` | Master switch. While off, FSSS never holds routing and a stored window is cleared on the next check. |
+| `fallback.sticky_session.trigger_failures` | `3` | Consecutive primary availability failures that arm the window. A turn that runs on the primary resets the streak. |
+| `fallback.sticky_session.duration_hours` | `12` | How long the fallback stays the primary route once armed (minimum 0.1). |
+
+While the window is open:
+
+- New sessions pre-bind the sticky route at startup — no prompt is spent on the dead primary.
+- The per-turn "restore primary" step is gated, so mid-session turns stay on the fallback too.
+- `hermes fallback list` and doctor show the armed route with its countdown.
+
+When the window expires, routing reverts to primary-first and the failure counter resets for a fresh cycle. To switch back before expiry — or to reset the streak — deactivate without touching the config:
+
+```bash
+hermes fallback sticky status             # enabled / streak / armed window + countdown
+hermes fallback sticky on                 # enable (opt-in)
+hermes fallback sticky off                # disable; a stored window clears on next check
+hermes fallback sticky set 6 --trigger 2  # window length + threshold
+hermes fallback sticky deactivate         # close the window now, reset the streak
+```
+
+The webapp carries the same controls in its *Fallback Sticky Session* card under **Settings → Model**: enable toggle, trigger, duration, a live countdown while armed, and a *Deactivate now* button.
+
+:::note[Scope and storage]
+The armed window is **machine-global per profile**: every Hermes session on the machine (CLI, gateway, cron) shares one `fsss_state.json` in the profile's `~/.hermes/` directory. The file is advisory — deleting it resets the feature to a clean slate. Concurrent sessions share the counter best-effort: two sessions failing at the same instant can lose one increment, delaying arming by at most one failure. An FSSS problem is never allowed to break a turn; it fails open to primary-first routing.
+:::
+
 ### Examples
 
 **OpenRouter as fallback for Anthropic native:**

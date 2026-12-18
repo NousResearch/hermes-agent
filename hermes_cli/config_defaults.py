@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- FSSS sticky_session defaults (+9 lines) on a module already over target; package offset deferred as its own refactor
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -13,6 +14,7 @@ from hermes_cli.config_schema import (
     FallbackSection,
     RuntimeSection,
     SessionSection,
+    StickySessionSection,
 )
 
 #: Image every container terminal backend (docker/modal/daytona, the singularity plugin) uses unless the
@@ -33,7 +35,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
     # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
     # of switching the turn to a fallback model.
-    "fallback": FallbackSection.defaults(),
+    # sticky_session: FSSS (opt-in, default off). After trigger_failures consecutive
+    # availability-class primary failures, the serving fallback stays primary machine-globally
+    # for duration_hours; expiry reverts to primary-first. See agent/fsss.py.
+    "fallback": {
+        **FallbackSection.defaults(),
+        "sticky_session": StickySessionSection.defaults(),
+    },
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
     # journal_mode: SQLite journal mode for every Hermes DB. "wal" default; use "delete" on

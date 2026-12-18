@@ -56,6 +56,7 @@ import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
 import { DelegationRoutingSlot } from './delegation/routing-section'
 import { SubagentModelGate } from './delegation/subagent-model-gate'
+import { FallbackStickyCard } from './fallback-sticky-card'
 import {
   clearsEnabledToolsets,
   configFieldValue,
@@ -363,12 +364,15 @@ function renderFallbackSection({
   }
 
   return (
-    <FallbackModelsSection
-      description={description}
-      onChange={value => updateConfig(setConfigField(config, 'fallback_providers', value))}
-      title={title}
-      value={configFieldValue(config, 'fallback_providers')}
-    />
+    <>
+      <FallbackModelsSection
+        description={description}
+        onChange={value => updateConfig(setConfigField(config, 'fallback_providers', value))}
+        title={title}
+        value={configFieldValue(config, 'fallback_providers')}
+      />
+      <FallbackStickyCard />
+    </>
   )
 }
 

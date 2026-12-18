@@ -1,11 +1,14 @@
 """hermes fallback — manage the fallback provider chain (tried in order when the primary fails).
 
 Subcommands: ``list`` (default), ``add`` (same picker as `hermes model`), ``remove``, ``clear``, ``check``
-(readiness, in :mod:`hermes_cli.fallback_check`).
+(readiness, in :mod:`hermes_cli.fallback_check`), ``sticky`` (Fallback Server Sticky Session state and
+controls, in :mod:`agent.fsss`).
 """
 from __future__ import annotations
 
 import copy
+import json
+import time
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
@@ -106,6 +109,29 @@ def _print_chain(heading: str, chain: list[dict[str, Any]]) -> None:
     print("".join(f"    {i}. {_format_entry(entry)}\n" for i, entry in enumerate(chain, 1)))
 
 
+def _print_fsss_summary_line() -> None:
+    """One-line FSSS state under the chain listing; silent while the feature is untouched
+    (opt-in default off — an untouched config prints nothing extra)."""
+    try:
+        from agent import fsss
+
+        st = fsss.status()
+    except Exception:  # health: allow BLE001 -- advisory display; never break `fallback list`
+        return
+    if not st.get("enabled") and not st.get("consecutive_failures") and not st.get("sticky_route"):
+        return
+    if st.get("active"):
+        route = st.get("sticky_route") or {}
+        desc = f"{route.get('model', '?')} (via {route.get('provider', '?')})" if route else "the fallback"
+        until = time.strftime("%H:%M", time.localtime(st["sticky_until"])) if st.get("sticky_until") else "?"
+        print(f"  🔒 Sticky session ARMED: {desc} is primary until ~{until} "
+              f"({fsss.format_remaining(st.get('remaining_seconds') or 0)} left).")
+    elif st.get("enabled"):
+        print(f"  Sticky session: on — streak {st.get('consecutive_failures', 0)}/{st.get('trigger_failures')} "
+              f"(arms a {float(st.get('duration_hours') or 0):g}h window); `hermes fallback sticky` for details.")
+    print()
+
+
 def _load_chain(empty_message: str):
     """Load config + chain; print ``empty_message`` block and return ``(config, None)`` when empty.
 
@@ -144,6 +170,7 @@ def cmd_fallback_list(args) -> None:
     _print_chain("Fallback chain", chain)
     if dropped := describe_dropped_fallback_entries(config):
         print_dropped_entries(dropped, len(chain))
+    _print_fsss_summary_line()
     print("  Tried in order when the primary fails (rate-limit, 5xx, connection errors).")
     print("  Docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/fallback-providers\n")
 
@@ -245,13 +272,92 @@ def cmd_fallback_clear(args) -> None:
     print("\n  Fallback chain cleared.\n")
 
 
+def _fsss_set_key(leaf: str, value: str) -> None:
+    """Write one ``fallback.sticky_session.*`` key through the canonical ``hermes config set``
+    path (schema validation + coercion + live-gateway note all come with it)."""
+    from hermes_cli.gateway_platform_live import set_config_value_live
+
+    set_config_value_live(f"fallback.sticky_session.{leaf}", value)
+
+
+def _print_fsss_status(fsss, *, json_mode: bool = False) -> None:
+    st = fsss.status()
+    if json_mode:
+        print(json.dumps(st, indent=2, sort_keys=True))
+        return
+    print("\n  Fallback Server Sticky Session (FSSS)")
+    print(f"    Enabled:   {'yes' if st['enabled'] else 'no (opt-in)'}")
+    print(f"    Trigger:   {st['trigger_failures']} consecutive primary availability failures")
+    print(f"    Duration:  {float(st['duration_hours']):g}h once armed")
+    if st["active"]:
+        route = st.get("sticky_route") or {}
+        desc = f"{route.get('model', '?')} (via {route.get('provider', '?')})" if route else "the fallback"
+        until = time.strftime("%H:%M", time.localtime(st["sticky_until"])) if st.get("sticky_until") else "?"
+        print(f"    State:     ARMED — {desc} is the sticky primary until ~{until} "
+              f"({fsss.format_remaining(st['remaining_seconds'])} left)")
+        print(f"    Streak:    {st['consecutive_failures']}/{st['trigger_failures']}")
+    elif not st["enabled"]:
+        print("    State:     off — enable with:  hermes fallback sticky on")
+    else:
+        print(f"    State:     idle — streak {st['consecutive_failures']}/{st['trigger_failures']} "
+              f"(window arms at {st['trigger_failures']})")
+    print("    Config:    fallback.sticky_session.{enabled,trigger_failures,duration_hours}")
+    print(f"    File:      {st['state_file']}\n")
+
+
+def cmd_fallback_sticky(args) -> None:
+    """``hermes fallback sticky [status|on|off|set|deactivate]`` — FSSS state and controls."""
+    from agent import fsss
+
+    action = getattr(args, "sticky_action", None) or "status"
+    if action == "status":
+        _print_fsss_status(fsss, json_mode=bool(getattr(args, "json", False)))
+        return
+    if action == "deactivate":
+        st = fsss.status()
+        fsss.deactivate(reason="cli")
+        print()
+        if st.get("active") or st.get("consecutive_failures"):
+            print("  ✓ FSSS cleared — window closed, failure streak reset to 0.")
+        else:
+            print("  Nothing to deactivate — no open window and no failure streak.")
+        print()
+        return
+    if action == "on":
+        _fsss_set_key("enabled", "true")
+        print("\n  ✓ FSSS enabled (fallback.sticky_session.enabled=true).")
+    elif action == "off":
+        _fsss_set_key("enabled", "false")
+        print("\n  ✓ FSSS disabled (fallback.sticky_session.enabled=false); any stored window is")
+        print("    cleared on the next routing check — prompts go primary-first again.")
+    elif action == "set":
+        hours = float(getattr(args, "hours", 0) or 0)
+        if hours < 0.1:
+            print("\n  Duration must be >= 0.1 hours — e.g. `hermes fallback sticky set 6`.")
+            raise SystemExit(2)
+        _fsss_set_key("duration_hours", str(hours))
+        print(f"\n  ✓ fallback.sticky_session.duration_hours = {hours:g}")
+        trigger = getattr(args, "trigger", None)
+        if trigger is not None:
+            if int(trigger) < 1:
+                print("  --trigger must be >= 1.")
+                raise SystemExit(2)
+            _fsss_set_key("trigger_failures", str(int(trigger)))
+            print(f"  ✓ fallback.sticky_session.trigger_failures = {int(trigger)}")
+    else:
+        print(f"\n  Unknown sticky action: {action}")
+        print("  Use one of: status, on, off, set, deactivate\n")
+        raise SystemExit(2)
+    _print_fsss_status(fsss)
+
+
 def cmd_fallback(args) -> None:
     """Top-level dispatcher for ``hermes fallback [subcommand]``."""
     sub = getattr(args, "fallback_command", None)
     handler = _SUBCOMMANDS.get(sub)
     if handler is None:
         print(f"Unknown fallback subcommand: {sub}")
-        print("Use one of: list, add, remove, clear, check")
+        print("Use one of: list, add, remove, clear, check, sticky")
         raise SystemExit(2)
     handler(args)
 
@@ -259,5 +365,5 @@ def cmd_fallback(args) -> None:
 _SUBCOMMANDS = {
     **dict.fromkeys((None, "", "list", "ls"), cmd_fallback_list), "add": cmd_fallback_add,
     **dict.fromkeys(("remove", "rm"), cmd_fallback_remove), "clear": cmd_fallback_clear,
-    "check": cmd_fallback_check,
+    "check": cmd_fallback_check, "sticky": cmd_fallback_sticky,
 }

@@ -78,6 +78,9 @@ Read, in this order:
 5. The three highest-numbered files in {mission_dir}/directives/
 6. {mission_dir}/INDEX.md — swarm artifact index (open artifacts only as
    needed to verify claims)
+7. {mission_dir}/INBOX.md — the human channel; when the trigger is INBOX
+   this is the reason you are running: read every unanswered entry and let
+   it steer your verdict (acknowledged entries are visible in status.md)
 
 Verify before judging: re-run the acceptance commands of every checkpoint
 checked since your last directive. A checked box is a claim until its
@@ -123,5 +126,5 @@ misconfigured for this mission's real cycle length, set it to a sane value
 (the supervisor re-reads tunables from state.json before every cycle).
 
 Finish your reply with one final line, exactly:
-PMM-VERDICT: <verdict>
+MISSION-VERDICT: <verdict>
 """

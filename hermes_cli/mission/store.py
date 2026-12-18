@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ TUNABLE_KEYS = (
     "max_turns",
     "run_budget_seconds",
     "eval_run_budget_seconds",
+    "evaluator_profile",
     "yolo",
 )
 
@@ -77,8 +79,10 @@ class MissionStore:
     ) -> MissionStore:
         """Create a dated mission layout under ``root/YYYY-MM/``.
 
-        Refuses to touch an existing directory's files: every artifact is
-        written only when missing, so re-running init is a no-op.
+        The directory name carries the creation timestamp, so re-running
+        init creates a NEW mission a minute later rather than resuming the
+        old one; within the same timestamp the layout is preserved as-is
+        (no existing file is touched).
         """
         if not slug or "/" in slug or slug.startswith("."):
             raise ValueError(
@@ -100,6 +104,17 @@ class MissionStore:
             self.goal,
             f"# Goal: {title}\n\n"
             "## Constraints\n- <hard rules the executor must never break>\n\n"
+            "## Resource constraints\n"
+            "- VM sizing ladder: 4 GiB first; 6 if needed; 8 only ONE at a "
+            "time, shut down the moment the lane idles\n"
+            "- Beyond 8 GiB or multiple large VMs: escalate the exact "
+            "requirement for REMOTE execution, never grow the local footprint\n"
+            "- One heavy lane at a time: one VM, or the container lane, "
+            "never both\n"
+            "- Teardown rule: stop/delete VMs and clusters the moment a lane "
+            "no longer needs them\n"
+            "- Host budget: leave headroom; a mission that OOMs the host "
+            "loses its own cycles to the OOM killer\n\n"
             "## Acceptance criteria\n- <each objectively checkable>\n\n"
             "## Done means\n- <usually: all acceptance criteria pass>\n",
         )
@@ -124,8 +139,7 @@ class MissionStore:
         )
         if not self.state_file.exists():
             self.save_state(self.default_state())
-        for lock in ("executor.lock", "evaluator.lock"):
-            (self.run / lock).touch(exist_ok=True)
+        (self.run / "supervisor.lock").touch(exist_ok=True)
 
     @staticmethod
     def _write_if_missing(path: Path, content: str) -> None:
@@ -138,11 +152,14 @@ class MissionStore:
             "cycle": 0,
             "executor_session": None,
             "last_directive": None,
+            "pending_eval": None,
+            "consecutive_crashes": 0,
             "stall_minutes": 20,
             "max_turns": 40,
             "run_budget_seconds": 3600,
             "eval_run_budget_seconds": 1200,
-            "evaluator_profile": "pmm-evaluator",
+            "evaluator_profile": "mission-evaluator",
+            "profile": "default",
             "spine": None,
             "yolo": False,
             "started_at": datetime.now().isoformat(),
@@ -173,6 +190,62 @@ class MissionStore:
             if key in disk:
                 state[key] = disk[key]
 
+    def _locked_state_write(
+        self, state: dict | None = None, updates: dict | None = None
+    ) -> None:
+        """Write state.json under the state lock.
+
+        Writers serialize on ``run/state.lock`` and use a unique temporary
+        file, so two writers can never interleave or share a stale tmp.
+        ``state`` is the supervisor's full new state (tunables merged back
+        from disk so external edits survive); with ``state=None`` this is a
+        read-modify-write of the disk file applying ``updates`` — malformed
+        JSON is refused there, never silently replaced.
+        """
+        import contextlib
+        import fcntl
+
+        import time
+
+        lock_path = self.run / "state.lock"
+        with lock_path.open("w", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            try:
+                disk: dict = {}
+                if self.state_file.exists():
+                    if state is None:
+                        try:
+                            disk = json.loads(
+                                self.state_file.read_text(encoding="utf-8-sig")
+                            )
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"cannot parse {self.state_file} ({exc}) — fix "
+                                "the JSON by hand; refusing to overwrite "
+                                "mission state"
+                            ) from exc
+                    else:
+                        with contextlib.suppress(OSError, ValueError):
+                            disk = json.loads(
+                                self.state_file.read_text(encoding="utf-8-sig")
+                            )
+                if state is None:
+                    new = dict(disk)
+                    if updates:
+                        new.update(updates)
+                else:
+                    new = dict(state)
+                    for key in TUNABLE_KEYS:
+                        if key in disk:
+                            new[key] = disk[key]
+                tmp = self.state_file.with_suffix(
+                    f".tmp.{os.getpid()}.{time.time_ns()}"
+                )
+                tmp.write_text(json.dumps(new, indent=2) + "\n", encoding="utf-8")
+                tmp.replace(self.state_file)
+            finally:
+                fcntl.flock(lock_fh, fcntl.LOCK_UN)
+
     def save_state(self, state: dict) -> None:
         """Persist ``state`` atomically, preserving external tunable edits.
 
@@ -182,28 +255,24 @@ class MissionStore:
         — a plain ``load_state``/modify/``save_state`` round trip would be
         reverted by this merge.
         """
-        self.refresh_tunables(state)
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(self.state_file)
+        self._locked_state_write(state=state)
 
     def set_tunables(self, overrides: dict) -> None:
         """Change tunable keys by editing state.json directly (disk-first).
 
         The sanctioned way to adjust ``stall_minutes``, budgets, ``yolo`` or
         ``evaluator_profile`` at runtime: external actors (operator, CLI,
-        evaluator) and programmatic callers share the same semantics.
+        evaluator) and programmatic callers share the same semantics. Keys
+        outside ``TUNABLE_KEYS`` are rejected — supervisor-owned state
+        (cycle, session, directives) is not tunable.
         """
-        disk: dict = {}
-        if self.state_file.exists():
-            try:
-                disk = json.loads(self.state_file.read_text(encoding="utf-8-sig"))
-            except ValueError:
-                disk = {}
-        disk.update(overrides)
-        tmp = self.state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(disk, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(self.state_file)
+        unknown = sorted(set(overrides) - set(TUNABLE_KEYS))
+        if unknown:
+            raise ValueError(
+                f"not tunable: {', '.join(unknown)} — "
+                f"tunable keys are {', '.join(TUNABLE_KEYS)}"
+            )
+        self._locked_state_write(updates=overrides)
 
     # --- flags / journal ------------------------------------------------------
     def has_flag(self, name: str) -> bool:
@@ -235,12 +304,19 @@ class MissionStore:
             return 0
 
     def goal_is_unfilled(self) -> bool:
-        """True when goal.md still carries the init placeholders."""
+        """True when goal.md still carries any init placeholder."""
         try:
             text = self.goal.read_text(encoding="utf-8-sig")
         except OSError:
             return True
-        return "<hard rules the executor must never break>" in text
+        return any(
+            marker in text
+            for marker in (
+                "<hard rules the executor must never break>",
+                "<each objectively checkable>",
+                "<usually: all acceptance criteria pass>",
+            )
+        )
 
     # --- directives -------------------------------------------------------------
     def next_directive_no(self) -> int:
@@ -254,6 +330,27 @@ class MissionStore:
                     except ValueError:
                         continue
         return highest + 1
+
+    def directive_path(self, number: int) -> Path:
+        """The expected file for directive ``number`` (may not exist yet)."""
+        first = next(
+            (
+                p
+                for p in sorted(self.directives.glob(f"{number:04d}-*.md"))
+                if p.is_file()
+            ),
+            None,
+        )
+        return first or self.directives / f"{number:04d}.md"
+
+    def archive_escalation(self) -> None:
+        """Retire a resolved escalation file so the reason cannot linger."""
+        escalation = self.run / "ESCALATION.md"
+        if not escalation.exists():
+            return
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        with contextlib.suppress(OSError):
+            escalation.rename(self.run / f"ESCALATION.resolved-{stamp}.md")
 
     def user_units_dir(self) -> Path:
         """systemd user unit directory (XDG-aware)."""

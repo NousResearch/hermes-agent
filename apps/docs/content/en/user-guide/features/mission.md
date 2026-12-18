@@ -20,14 +20,14 @@ per-cycle run budgets.
 ## Quick start [#quick-start]
 
 ```bash
-# 1. create the mission (dated dir under ~/plans/YYYY-MM/, never duplicated)
-hermes mission init ship-the-thing "Ship the thing"
+# 1. create the mission (a NEW dated dir under ~/plans/YYYY-MM/ per init)
+hermes mission init ship-the-thing --title "Ship the thing"
 
 # 2. fill the charter: Goal / Constraints / Acceptance criteria / Done means
 $EDITOR ~/plans/<month>/<...>_ship-the-thing/goal.md
 
 # 3. one-time: the evaluator profile (cloned so providers carry over)
-hermes profile create pmm-evaluator --clone
+hermes profile create mission-evaluator --clone
 
 # 4. start (default spine: systemd — reboot-proof, auto-restart)
 hermes mission start ~/plans/<month>/<...>_ship-the-thing
@@ -56,7 +56,7 @@ files are the state:
 | `log.md` | both | append-only history |
 | `directives/NNNN-*.md` | evaluator | verdicts + instructions, numbered and append-only |
 | `INBOX.md` | human | steering; acknowledged every cycle |
-| `run/` | supervisor | `state.json`, `SLEEP`/`PAUSE` flags, `ESCALATION.md`, locks, `supervisor.log` |
+| `run/` | supervisor | `state.json`, `spine.json`, `SLEEP`/`PAUSE` flags, `ESCALATION.md`, per-run `logs/`, `supervisor.log` |
 | `artifacts/` + `INDEX.md` | executor + swarm | worker outputs, indexed |
 
 ### Verdicts [#verdicts]
@@ -67,6 +67,11 @@ files are the state:
 | `GOAL_MET` | evaluator verified every criterion itself → sleep, clean exit |
 | `ESCALATE` / `BLOCKED` | `run/ESCALATION.md` + pause + desktop notification; answer in `INBOX.md`, then `hermes mission resume <dir>` |
 
+A verdict only counts when it is fresh: the evaluator must write the new
+numbered directive during the run it is judging. Missing, stale, unknown or
+conflicting verdicts are treated as evaluator failures — a mission halts
+rather than continuing on an ambiguous instruction.
+
 ## Failure behavior [#failure-behavior]
 
 | Failure | Response |
@@ -75,16 +80,20 @@ files are the state:
 | 3 consecutive crashes | pause + escalation + notification |
 | stall (status.md silent past `stall_minutes` while the executor lives) | watchdog kill + STALL evaluation |
 | evaluator failure | 2 attempts, then pause + escalation (a mission halts without instructions — fail-safe) |
-| reboot / supervisor death | the systemd spine restarts everything; state is rebuilt from `run/state.json`; the executor session resumes by id |
+| reboot / supervisor death | the systemd spine restarts everything; state is rebuilt from `run/state.json`; a pending evaluation runs before the next cycle; the executor session resumes by id |
 
 ## Tunables [#tunables]
 
-`run/state.json` keys — `stall_minutes`, `max_turns`, `run_budget_seconds`,
-`eval_run_budget_seconds`, `yolo` — are live-editable by you or the evaluator;
-the supervisor merges disk edits before every save and re-reads them before
+`run/state.json` keys — `stall_minutes`, `eval_run_budget_seconds`,
+`evaluator_profile`, `yolo` — are live-editable by you or the evaluator; the
+supervisor merges disk edits before every save and re-reads them before
 every cycle. CLI flags on `start` are applied to disk before the supervisor
 loads. The evaluator may retune `stall_minutes` itself when a STALL review
 shows the threshold is wrong for the mission's real cycle length.
+
+`max_turns` and `run_budget_seconds` are frozen at executor-session creation
+(the gateway rejects changed values on resume): they apply when a mission
+starts its first cycle, and to a fresh session if the old one dies.
 
 ## Spines [#spines]
 
@@ -100,7 +109,9 @@ the spines wrap).
 
 Supervision requires a POSIX OS (advisory locks); the file verbs
 (`init`, `inbox`, `status`, `sleep`, `pause`, `resume`, `list`) work
-everywhere.
+everywhere. `status` reads files only; its liveness probe depends on the
+recorded spine (a systemd probe reports `unknown` where `systemctl` is
+unavailable).
 
 ## Safety [#safety]
 

@@ -2,18 +2,22 @@
 
 * systemd (default) — user unit, ``Restart=on-failure``; survives reboots
   when lingering is enabled; sleep leaves the unit inactive.
-* daemon — detached process with a pidfile; simplest, no dependencies.
+* daemon — detached process with an identity-verified pidfile.
 * tmux — supervisor inside an attachable tmux session; live view, no
   reboot survival.
 
 All spines run the same entry point: ``hermes mission supervise <dir>``.
+The successfully activated spine (and the arguments that launched it) is
+recorded in ``run/spine.json``; ``wake`` only ever restarts that exact
+configuration, and ``stop`` knows what to stop.
 """
 
 from __future__ import annotations
 
-import shutil
+import contextlib
+import json
+import shlex
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -22,19 +26,54 @@ from hermes_cli.mission.store import MissionStore
 RESTART_SEC = 10
 
 
-def _hermes_bin() -> str:
-    resolved = shutil.which("hermes")
-    if resolved:
-        return resolved
-    return str(Path(sys.argv[0]).resolve())
+def supervise_argv(store: MissionStore, extra: list[str]) -> list[str]:
+    """The installation-aware argv that runs this mission's supervisor."""
+    from hermes_cli.chat_launch import hermes_command
+
+    return hermes_command(["mission", "supervise", str(store.root), *extra])
 
 
 def unit_name(store: MissionStore) -> str:
-    return f"hermes-mission-{store.root.name}.service"
+    """Unit name unique to this mission directory (not just its basename)."""
+    import hashlib
+
+    digest = hashlib.sha256(str(store.root).encode()).hexdigest()[:8]
+    return f"hermes-mission-{store.root.name}-{digest}.service"
 
 
-def supervise_argv(store: MissionStore, extra: list[str]) -> list[str]:
-    return [_hermes_bin(), "mission", "supervise", str(store.root), *extra]
+def tmux_session_name(store: MissionStore) -> str:
+    import hashlib
+
+    digest = hashlib.sha256(str(store.root).encode()).hexdigest()[:8]
+    return f"hermes-mission-{store.root.name}-{digest}"
+
+
+# --- spine.json ------------------------------------------------------------
+def spine_record(store: MissionStore) -> dict | None:
+    try:
+        return json.loads((store.run / "spine.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _save_spine(store: MissionStore, spine: str, extra: list[str], handle: str) -> None:
+    (store.run / "spine.json").write_text(
+        json.dumps(
+            {
+                "spine": spine,
+                "extra": extra,
+                "handle": handle,  # unit name / tmux session
+                "mission_dir": str(store.root),
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+
+def _clear_spine(store: MissionStore) -> None:
+    (store.run / "spine.json").unlink(missing_ok=True)
 
 
 def _run_checked(argv: list[str], what: str) -> None:
@@ -59,7 +98,7 @@ def write_systemd_unit(store: MissionStore, extra: list[str]) -> Path:
     unit_dir = store.user_units_dir()
     unit_dir.mkdir(parents=True, exist_ok=True)
     unit_path = unit_dir / unit_name(store)
-    exec_start = " ".join(supervise_argv(store, extra))
+    exec_start = shlex.join(supervise_argv(store, extra))
     unit_path.write_text(
         "[Unit]\n"
         f"Description=Hermes mission supervisor — {store.root.name}\n"
@@ -83,9 +122,17 @@ def start_systemd(store: MissionStore, extra: list[str]) -> str:
     write_systemd_unit(store, extra)
     _run_checked(["systemctl", "--user", "daemon-reload"], "systemctl daemon-reload")
     _run_checked(
-        ["systemctl", "--user", "enable", "--now", unit_name(store)],
-        "systemctl enable --now",
+        ["systemctl", "--user", "enable", unit_name(store)],
+        "systemctl enable",
     )
+    # restart (not enable --now) so a unit that is already running with
+    # stale settings relaunches with the settings just written.
+    _run_checked(
+        ["systemctl", "--user", "restart", unit_name(store)],
+        "systemctl restart",
+    )
+    # Persist the spine only after activation succeeded.
+    _save_spine(store, "systemd", extra, unit_name(store))
     return unit_name(store)
 
 
@@ -110,15 +157,53 @@ def systemd_status(store: MissionStore) -> str:
 
 
 # --- daemon -----------------------------------------------------------------
+def _pidfile_entry(store: MissionStore) -> dict | None:
+    try:
+        return json.loads((store.run / "pid").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_pidfile(store: MissionStore, pid: int, birth: float | None) -> None:
+    (store.run / "pid").write_text(
+        json.dumps({"pid": pid, "birth": birth}) + "\n", encoding="utf-8"
+    )
+
+
+def daemon_pid(store: MissionStore) -> int | None:
+    """The live daemon supervisor's pid, verified by birth time and argv.
+
+    A bare ``/proc/<pid>`` check mistakes recycled pids for the supervisor;
+    identity is pid + process birth + the supervise argv marker.
+    """
+    entry = _pidfile_entry(store)
+    if not entry:
+        return None
+    pid = entry.get("pid")
+    if not isinstance(pid, int):
+        return None
+    try:
+        import psutil
+    except ImportError:
+        return None
+    try:
+        proc = psutil.Process(pid)
+        if not proc.is_running():
+            return None
+        if entry.get("birth") is not None and proc.create_time() != entry["birth"]:
+            return None  # recycled pid
+        cmdline = " ".join(proc.cmdline())
+        if "mission" not in cmdline or "supervise" not in cmdline:
+            return None
+        return pid
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        return None
+
+
 def start_daemon(store: MissionStore, extra: list[str]) -> int:
-    pidfile = store.run / "pid"
-    if pidfile.exists():
-        try:
-            pid = int(pidfile.read_text(encoding="utf-8-sig").strip())
-            if Path(f"/proc/{pid}").exists():
-                return pid  # already running
-        except (ValueError, OSError):
-            pass
+    live = daemon_pid(store)
+    if live is not None:
+        return live  # already running
     log_fh = (store.run / "supervisor.log").open("a", encoding="utf-8")
     proc = subprocess.Popen(
         supervise_argv(store, extra),
@@ -128,65 +213,64 @@ def start_daemon(store: MissionStore, extra: list[str]) -> int:
         # detached-spawn: ok — daemon spine: the supervisor must outlive the CLI launcher; lifecycle pinned by run/pid, stopped via `hermes mission stop`
         start_new_session=True,
     )
-    pidfile.write_text(str(proc.pid), encoding="utf-8")
+    birth = None
+    with contextlib.suppress(Exception):
+        import psutil
+
+        birth = psutil.Process(proc.pid).create_time()
+    _write_pidfile(store, proc.pid, birth)
     time.sleep(1)
     if proc.poll() is not None:
+        (store.run / "pid").unlink(missing_ok=True)
         raise RuntimeError(
             f"mission supervisor exited immediately (rc={proc.returncode}) — "
             f"see {store.run / 'supervisor.log'} for the cause"
         )
+    _save_spine(store, "daemon", extra, "")
     return proc.pid
 
 
 def stop_daemon(store: MissionStore) -> bool:
-    pidfile = store.run / "pid"
-    if not pidfile.exists():
+    pid = daemon_pid(store)
+    (store.run / "pid").unlink(missing_ok=True)
+    if pid is None:
         return False
-    try:
-        pid = int(pidfile.read_text(encoding="utf-8-sig").strip())
-    except ValueError:
-        pidfile.unlink(missing_ok=True)
-        return False
-    try:
-        proc_path = Path(f"/proc/{pid}")
-        if proc_path.exists():
-            import os
+    import os
+    import signal as signal_module
 
-            os.kill(pid, 15)
-            for _ in range(30):
-                if not proc_path.exists():
-                    break
-                time.sleep(1)
-            if proc_path.exists():
-                os.kill(pid, 9)
-    finally:
-        pidfile.unlink(missing_ok=True)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal_module.SIGTERM)
+        for _ in range(30):
+            if daemon_pid(store) is None:
+                break
+            time.sleep(1)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal_module.SIGKILL)
     return True
 
 
 # --- tmux ---------------------------------------------------------------------
-def tmux_session_name(store: MissionStore) -> str:
-    return f"hermes-mission-{store.root.name}"
-
-
 def start_tmux(store: MissionStore, extra: list[str]) -> str:
-    if shutil.which("tmux") is None:
+    from hermes_platform.resolver import locate_command
+
+    tmux = locate_command("tmux").command
+    if not tmux:
         raise RuntimeError(
             "tmux is not installed — install it or use the systemd/daemon spine instead"
         )
     name = tmux_session_name(store)
     proc = subprocess.run(
-        ["tmux", "has-session", "-t", name],
+        [*tmux, "has-session", "-t", name],
         capture_output=True,
         timeout=30,
         check=False,
     )
     if proc.returncode == 0:
         return name
-    exec_cmd = " ".join(supervise_argv(store, extra))
+    exec_cmd = shlex.join(supervise_argv(store, extra))
     _run_checked(
         [
-            "tmux",
+            *tmux,
             "new-session",
             "-d",
             "-s",
@@ -197,13 +281,37 @@ def start_tmux(store: MissionStore, extra: list[str]) -> str:
         ],
         "tmux new-session",
     )
+    _save_spine(store, "tmux", extra, name)
     return name
 
 
 def stop_tmux(store: MissionStore) -> None:
+    from hermes_platform.resolver import locate_command
+
+    tmux = locate_command("tmux").command
+    if not tmux:
+        return
     subprocess.run(
-        ["tmux", "kill-session", "-t", tmux_session_name(store)],
+        [*tmux, "kill-session", "-t", tmux_session_name(store)],
         capture_output=True,
         timeout=30,
         check=False,
     )
+
+
+def stop(store: MissionStore) -> None:
+    """Stop whichever spine this mission runs (per run/spine.json)."""
+    record = spine_record(store)
+    spine = record.get("spine") if record else None
+    if spine == "systemd":
+        stop_systemd(store)
+    elif spine == "tmux":
+        stop_tmux(store)
+    elif spine == "daemon":
+        stop_daemon(store)
+    else:
+        # Unknown/missing record: try each, best effort.
+        stop_systemd(store)
+        stop_daemon(store)
+        stop_tmux(store)
+    _clear_spine(store)

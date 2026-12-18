@@ -7,7 +7,7 @@ process exits, file changes and stalls — no scheduler.
 
 Quick start::
 
-    hermes mission init my-goal "Ship the thing"
+    hermes mission init my-goal --title "Ship the thing"
     $EDITOR ~/plans/<month>/<...>_my-goal/goal.md     # fill the charter
     hermes mission start <mission_dir>                # systemd spine
     hermes mission inbox <mission_dir> "steering note"
@@ -17,8 +17,7 @@ Quick start::
 from __future__ import annotations
 
 import argparse
-import json
-import subprocess
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -30,7 +29,7 @@ SPINES = ("systemd", "daemon", "tmux")
 
 
 def _store(args: argparse.Namespace) -> MissionStore:
-    root = Path(args.mission_dir).expanduser()
+    root = Path(args.mission_dir).expanduser().resolve()
     if not root.is_dir():
         raise SystemExit(
             f"mission directory not found: {root} — create one with "
@@ -44,31 +43,30 @@ def _apply_overrides(store: MissionStore, args: argparse.Namespace) -> None:
 
     CLI flags are just another external tunable edit: the supervisor merges
     tunables from disk before every save, so these survive later writes.
+    Flag ``dest`` values match the tunable keys exactly — a mismatched dest
+    silently drops the flag.
     """
     overrides = {}
-    for flag, key in (
-        ("--stall-minutes", "stall_minutes"),
-        ("--max-turns", "max_turns"),
-        ("--run-budget", "run_budget_seconds"),
-        ("--eval-budget", "eval_run_budget_seconds"),
+    for key in (
+        "stall_minutes",
+        "max_turns",
+        "run_budget_seconds",
+        "eval_run_budget_seconds",
     ):
         value = getattr(args, key, None)
         if value is not None:
             overrides[key] = value
     if getattr(args, "evaluator_profile", None):
         overrides["evaluator_profile"] = args.evaluator_profile
-    if getattr(args, "yolo", False):
-        overrides["yolo"] = True
+    if getattr(args, "yolo", None) is not None:
+        overrides["yolo"] = args.yolo
     if not overrides:
         return
     store.set_tunables(overrides)
 
 
-def _spine_of(args_or_state) -> str:
-    spine = getattr(args_or_state, "spine", None)
-    if spine is None and isinstance(args_or_state, dict):
-        spine = args_or_state.get("spine")
-    return spine or "systemd"
+def _active_profile(args: argparse.Namespace) -> str:
+    return getattr(args, "profile", None) or os.environ.get("HERMES_PROFILE", "default")
 
 
 # --- verbs ---------------------------------------------------------------------
@@ -93,9 +91,13 @@ def cmd_start(args: argparse.Namespace) -> int:
             "before starting; the evaluator verifies these criteria itself"
         )
     _apply_overrides(store, args)
+    # The executor profile is pinned at start (children pass --profile
+    # explicitly) so later launches cannot silently switch profiles.
     state = store.load_state()
+    state["profile"] = _active_profile(args)
     state["spine"] = args.spine
     store.save_state(state)
+    store.clear_flag("SLEEP")
     extra = ["--poll-interval", str(args.poll_interval)]
     if args.spine == "systemd":
         unit = spines.start_systemd(store, extra)
@@ -112,13 +114,9 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 def cmd_stop(args: argparse.Namespace) -> int:
     store = _store(args)
-    spine = _spine_of(store.load_state())
-    if spine == "systemd":
-        spines.stop_systemd(store)
-    elif spine == "daemon":
-        spines.stop_daemon(store)
-    else:
-        spines.stop_tmux(store)
+    record = spines.spine_record(store)
+    spine = record.get("spine") if record else "unknown"
+    spines.stop(store)
     print(f"stopped ({spine} spine)")
     return 0
 
@@ -135,17 +133,25 @@ def cmd_sleep(args: argparse.Namespace) -> int:
 def cmd_wake(args: argparse.Namespace) -> int:
     store = _store(args)
     store.clear_flag("SLEEP")
-    unit = store.user_units_dir() / spines.unit_name(store)
-    if unit.exists():
-        spines.start_systemd(store, ["--poll-interval", "5"])
-        print(f"awake: {spines.unit_name(store)} restarted")
-    else:
-        state = store.load_state()
-        spine = state.get("spine") or "systemd"
-        print(
-            f"sleep flag removed — start the supervisor: "
-            f"`hermes mission start {store.root} --spine {spine}`"
-        )
+    record = spines.spine_record(store)
+    if record and record.get("spine") == "systemd":
+        # Restart exactly the recorded configuration — never a leftover unit
+        # from a different spine or with different launch arguments.
+        spines.start_systemd(store, record.get("extra", []))
+        print(f"awake: {record.get('handle', spines.unit_name(store))} restarted")
+        return 0
+    if record and record.get("spine") == "daemon":
+        pid = spines.start_daemon(store, record.get("extra", []))
+        print(f"awake: daemon pid {pid}")
+        return 0
+    if record and record.get("spine") == "tmux":
+        name = spines.start_tmux(store, record.get("extra", []))
+        print(f"awake: tmux session {name}")
+        return 0
+    print(
+        "sleep flag removed — no recorded spine to restart; start the "
+        f"supervisor: `hermes mission start {store.root}`"
+    )
     return 0
 
 
@@ -174,22 +180,40 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_status(args: argparse.Namespace) -> int:
-    store = _store(args)
-    state = store.load_state()
-    spine = _spine_of(state)
+def _spine_liveness(store: MissionStore) -> str:
+    record = spines.spine_record(store)
+    spine = record.get("spine") if record else None
     if spine == "systemd":
-        liveness = spines.systemd_status(store)
-    elif spine == "daemon":
-        liveness = "running" if (store.run / "pid").exists() else "not running"
-    else:
+        try:
+            return spines.systemd_status(store)
+        except OSError:
+            return "unknown (systemctl unavailable)"
+    if spine == "daemon":
+        return "running" if spines.daemon_pid(store) is not None else "not running"
+    if spine == "tmux":
+        from hermes_platform.resolver import locate_command
+
+        tmux = locate_command("tmux").command
+        if not tmux:
+            return "unknown (tmux unavailable)"
+        import subprocess
+
         probe = subprocess.run(
-            ["tmux", "has-session", "-t", spines.tmux_session_name(store)],
+            [*tmux, "has-session", "-t", spines.tmux_session_name(store)],
             capture_output=True,
             timeout=30,
             check=False,
         )
-        liveness = "running" if probe.returncode == 0 else "not running"
+        return "running" if probe.returncode == 0 else "not running"
+    return "not running (no spine record)"
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    store = _store(args)
+    state = store.load_state()
+    record = spines.spine_record(store)
+    spine = record.get("spine") if record else state.get("spine") or "none"
+    liveness = _spine_liveness(store)
     flags = [f for f in ("SLEEP", "PAUSE") if store.has_flag(f)]
     print(f"mission:  {store.root}")
     print(f"spine:    {spine} ({liveness})")
@@ -279,25 +303,36 @@ def build_mission_parser(subparsers) -> None:
         help="persistence spine (default: systemd — reboot-proof)",
     )
     start_p.add_argument(
+        "--profile",
+        default=None,
+        help="profile for executor sessions (default: the profile this "
+        "command runs under; pinned into the mission)",
+    )
+    start_p.add_argument(
         "--stall-minutes",
+        dest="stall_minutes",
         type=float,
         default=None,
         help="kill a cycle when status.md is silent this long (default 20)",
     )
     start_p.add_argument(
         "--max-turns",
+        dest="max_turns",
         type=int,
         default=None,
-        help="tool-call cap per executor cycle (default 40)",
+        help="tool-call cap per executor cycle (default 40; frozen at first "
+        "cycle — later edits apply to new missions only)",
     )
     start_p.add_argument(
         "--run-budget",
+        dest="run_budget_seconds",
         type=int,
         default=None,
-        help="executor cycle budget in seconds (default 3600)",
+        help="executor cycle budget in seconds (default 3600; frozen at first cycle)",
     )
     start_p.add_argument(
         "--eval-budget",
+        dest="eval_run_budget_seconds",
         type=int,
         default=None,
         help="evaluator run budget in seconds (default 1200)",
@@ -305,7 +340,7 @@ def build_mission_parser(subparsers) -> None:
     start_p.add_argument(
         "--evaluator-profile",
         default=None,
-        help="profile for evaluator sessions (default pmm-evaluator; "
+        help="profile for evaluator sessions (default mission-evaluator; "
         "create with `hermes profile create <name> --clone`)",
     )
     start_p.add_argument(
@@ -316,9 +351,11 @@ def build_mission_parser(subparsers) -> None:
     )
     start_p.add_argument(
         "--yolo",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
+        default=None,
         help="bypass dangerous-command approval for executor cycles "
-        "(default off; cycles always run with --checkpoints)",
+        "(default off; cycles always run with --checkpoints; --no-yolo "
+        "turns a previously enabled mission back to approval mode)",
     )
     start_p.set_defaults(func=cmd_start)
 

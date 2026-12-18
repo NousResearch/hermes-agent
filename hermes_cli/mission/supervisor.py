@@ -4,13 +4,27 @@ Reacts to process exits, file changes and stalls only. Wall-clock appears
 solely in the stall watchdog and the run budgets. All durable state lives in
 the mission directory; the supervisor process itself is disposable (the
 systemd spine restarts it after crashes and reboots).
+
+Lifecycle invariants (each is pinned by a test):
+
+1. Exactly one supervisor admits work for a mission: a nonblocking
+   mission-wide lock is taken before any state is trusted or any child
+   spawned, and held for the supervisor's lifetime.
+2. A stopped role cannot keep working alongside its successor: children are
+   stopped signal-first (the CLI forwards an agent interrupt to the gateway,
+   which owns the turn), then process-group-killed as final cleanup.
+3. Every completed executor cycle gets a fresh, validated evaluation before
+   the next cycle starts: the pending evaluation trigger is persisted before
+   the evaluation runs and recovered after a supervisor restart.
+4. Verdicts fail closed: missing, stale, unknown or conflicting verdicts are
+   evaluator failures, never permission to continue.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -20,11 +34,11 @@ from pathlib import Path
 from typing import Protocol
 
 from hermes_cli.mission.prompts import EVALUATOR_PROMPT, EXECUTOR_GO_PROMPT
-from hermes_cli.mission.store import MissionStore
+from hermes_cli.mission.store import VERDICTS, MissionStore
 
-SESSION_ID_RE = re.compile(r"Session:\s+(\S+)")
-VERDICT_RE = re.compile(r"PMM-VERDICT:\s*(\w+)")
-DIRECTIVE_VERDICT_RE = re.compile(r"^verdict:\s*(\w+)", re.MULTILINE)
+SESSION_ID_RE = re.compile(r"session_id:\s+(\S+)")
+VERDICT_RE = re.compile(r"MISSION-VERDICT:\s*(\S+)")
+DIRECTIVE_VERDICT_RE = re.compile(r"^verdict:\s*(\S+)", re.MULTILINE)
 
 
 class Terminated(Exception):
@@ -34,69 +48,75 @@ class Terminated(Exception):
 class HermesRunner(Protocol):
     """Spawns a hermes one-shot process; injectable for tests."""
 
-    def spawn(self, argv: list[str]) -> subprocess.Popen: ...
+    def spawn(
+        self,
+        argv: list[str],
+        env: dict[str, str] | None = None,
+        stdout=None,
+    ) -> subprocess.Popen: ...
 
 
 class CliHermesRunner:
-    """Runs the real ``hermes`` CLI (resolved from PATH or this process)."""
-
-    def __init__(self, hermes_bin: str | None = None) -> None:
-        self._hermes_bin = hermes_bin
-
-    @property
-    def hermes_bin(self) -> str:
-        if self._hermes_bin is None:
-            self._hermes_bin = shutil.which("hermes") or sys.argv[0]
-        return self._hermes_bin
+    """Runs the real ``hermes`` CLI via the installation-aware launcher."""
 
     def executor_argv(self, state: dict, query_file: Path) -> list[str]:
-        argv = [self.hermes_bin]
+        from hermes_cli.chat_launch import hermes_command
+
+        args: list[str] = ["--profile", str(state.get("profile", "default"))]
         if state.get("yolo"):
-            argv.append("--yolo")
-        argv += [
-            "chat",
-            "--oneshot",
-            "--checkpoints",
-            "--max-turns",
-            str(state["max_turns"]),
-            "--run-budget",
-            str(state["run_budget_seconds"]),
-        ]
-        if state.get("executor_session"):
-            argv += ["--resume", str(state["executor_session"])]
-        return argv + ["--query-file", str(query_file)]
+            args.append("--yolo")
+        args += ["chat", "--oneshot", "--checkpoints"]
+        # max_turns / run_budget are frozen at session creation: the gateway
+        # rejects changed values on resume, so they are only passed when
+        # bootstrapping a fresh executor session.
+        if not state.get("executor_session"):
+            args += [
+                "--max-turns",
+                str(state["max_turns"]),
+                "--run-budget",
+                str(state["run_budget_seconds"]),
+            ]
+        else:
+            args += ["--resume", str(state["executor_session"])]
+        return hermes_command([*args, "--query-file", str(query_file)])
 
     def evaluator_argv(self, state: dict, query_file: Path) -> list[str]:
-        return [
-            self.hermes_bin,
-            "--profile",
-            str(state["evaluator_profile"]),
-            "chat",
-            "--oneshot",
-            "--ignore-rules",
-            "--run-budget",
-            str(state["eval_run_budget_seconds"]),
-            "--query-file",
-            str(query_file),
-        ]
+        from hermes_cli.chat_launch import hermes_command
 
-    def spawn(self, argv: list[str]) -> subprocess.Popen:
+        return hermes_command(
+            [
+                "--profile",
+                str(state["evaluator_profile"]),
+                "chat",
+                "--oneshot",
+                "--ignore-rules",
+                "--run-budget",
+                str(state["eval_run_budget_seconds"]),
+                "--query-file",
+                str(query_file),
+            ]
+        )
+
+    def spawn(
+        self, argv: list[str], env: dict[str, str] | None = None, stdout=None
+    ) -> subprocess.Popen:
         from hermes_cli.process_identity import spawn_owned
 
         # owned spawn: the child leads a new session/group AND dies with this
         # process by any cause (SIGKILL, OOM) — an executor orphaned by a
         # crashed supervisor would keep writing to the mission dir otherwise.
-        return spawn_owned(
-            argv,
-            purpose="hermes-mission",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
+        kwargs: dict = {
+            "env": env if env is not None else os.environ.copy(),
+            "text": True,
+        }
+        if stdout is not None:
+            kwargs["stdout"] = stdout
+            kwargs["stderr"] = subprocess.STDOUT
+        return spawn_owned(argv, purpose="hermes-mission", **kwargs)
 
 
 class _Flock:
-    """Advisory single-flight lock around one role's processes (POSIX only).
+    """Advisory single-flight lock (POSIX only).
 
     ``fcntl`` is imported lazily so the module (and the platform-neutral CLI
     verbs that never supervise) stays importable on non-POSIX systems.
@@ -131,76 +151,93 @@ class Supervisor:
         runner: HermesRunner | None = None,
         poll_interval: float = 5.0,
         evaluator_retries: int = 2,
+        notifier=None,
     ) -> None:
         self.store = store
         self.state = store.load_state()
         self.runner = runner or CliHermesRunner()
         self.poll_interval = poll_interval
         self.evaluator_retries = evaluator_retries
+        self.notifier = notifier or self._desktop_notify
         self.terminated = False
         self.child: subprocess.Popen | None = None
         self.killed_by_watchdog = False
-        self.consecutive_executor_crashes = 0
+        # Crash accounting is durable: a supervisor restart must not reset it.
+        self.consecutive_executor_crashes = int(
+            self.state.get("consecutive_crashes", 0)
+        )
 
     # --- process plumbing ---------------------------------------------------
     def _await_process(
         self,
         role: str,
         proc: subprocess.Popen,
+        log_path: Path,
         watchdog: bool,
         hard_timeout: float | None,
     ) -> tuple[int, str]:
-        """Poll until exit; applies the stall watchdog and hard timeouts."""
+        """Poll until exit; applies the stall watchdog and hard timeouts.
+
+        Child output goes to *log_path* (never an unread pipe: a child that
+        fills the 64 KiB pipe buffer would block forever and look stalled).
+        """
         last_status = self.store.status_size()
-        last_progress = started = time.time()
+        last_progress = started = time.monotonic()
         stall_seconds = float(self.state.get("stall_minutes", 20)) * 60
         while proc.poll() is None:
             if self.terminated:
-                self._terminate_child(proc)
+                self._log("sigterm", f"terminating {role}")
+                self._stop_child(proc, signal.SIGTERM, 30)
                 raise Terminated()
-            if hard_timeout is not None and time.time() - started > hard_timeout:
+            if hard_timeout is not None and time.monotonic() - started > hard_timeout:
                 self._log(
-                    "hard-timeout", f"{role} exceeded {hard_timeout:.0f}s, killing"
+                    "hard-timeout", f"{role} exceeded {hard_timeout:.0f}s, stopping"
                 )
-                self._kill_group(proc)
+                self._stop_child(proc, signal.SIGINT, 60)
             if watchdog:
                 current = self.store.status_size()
                 if current != last_status:
                     last_status = current
-                    last_progress = time.time()
-                elif time.time() - last_progress > stall_seconds:
+                    last_progress = time.monotonic()
+                elif time.monotonic() - last_progress > stall_seconds:
                     self._log(
                         "stall-kill", f"no status progress for {stall_seconds:.0f}s"
                     )
                     self.killed_by_watchdog = True
-                    self._kill_group(proc)
+                    self._stop_child(proc, signal.SIGINT, 60)
             time.sleep(self.poll_interval)
-        output = proc.stdout.read() if proc.stdout else ""
+        try:
+            output = log_path.read_text(encoding="utf-8-sig", errors="replace")
+        except (OSError, ValueError):
+            output = ""
         returncode = proc.returncode if proc.returncode is not None else -1
         return returncode, output
 
     @staticmethod
-    def _terminate_child(proc: subprocess.Popen) -> None:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+    def _stop_child(proc: subprocess.Popen, sig: int, wait_s: int) -> None:
+        """Stop a child the way the CLI can honor: signal first.
 
-    @staticmethod
-    def _kill_group(proc: subprocess.Popen) -> None:
-        """Kill the child and its whole process group (watchdog/timeouts).
-
-        Owned children lead their own group (spawn_owned), so a group kill
-        also reaps subagent grandchildren the executor dispatched.
+        The CLI forwards SIGINT as an agent-interrupt request to the gateway,
+        which owns the in-flight turn — a bare SIGKILL would orphan that turn
+        server-side. Group-SIGKILL is the final cleanup step only.
         """
+        with contextlib.suppress(ProcessLookupError):
+            proc.send_signal(sig)
+        try:
+            proc.wait(timeout=wait_s)
+            return
+        except subprocess.TimeoutExpired:
+            pass
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            import os
-
+            # POSIX-only: unreachable on Windows (fcntl lock raises first)
             os.killpg(  # windows-footgun: ok — POSIX-only: unreachable on Windows (fcntl lock raises first)
-                os.getpgid(proc.pid), getattr(signal, "SIGKILL", signal.SIGTERM)
+                os.getpgid(proc.pid),
+                getattr(signal, "SIGKILL", signal.SIGTERM),
             )
-        proc.kill()
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=10)
 
     @staticmethod
     def _release_group(proc: subprocess.Popen) -> None:
@@ -210,23 +247,41 @@ class Supervisor:
 
             release_process_group_once_empty(proc.pid, proc=proc)
 
+    def _stop_survivors(self) -> None:
+        """Final cleanup: stop anything left of the last child's group."""
+        if self.child is None:
+            return
+        with contextlib.suppress(Exception):
+            from hermes_cli.process_identity import stop_owned_group_survivors
+
+            stop_owned_group_survivors(self.child.pid)
+        self.child = None
+
     def _spawn_and_wait(
         self,
         role: str,
         argv: list[str],
-        lock_name: str,
+        tag: str,
         watchdog: bool = False,
         hard_timeout: float | None = None,
     ) -> tuple[int, str]:
-        self.child = self.runner.spawn(argv)
-        self.killed_by_watchdog = False
-        with _Flock(self.store.run / lock_name):
+        log_dir = self.store.run / "logs"
+        log_dir.mkdir(exist_ok=True)
+        log_path = log_dir / f"{role}-{tag}.log"
+        # The evaluator must never inherit executor autonomy settings.
+        env = None
+        if role == "evaluator":
+            env = {k: v for k, v in os.environ.items() if k != "HERMES_YOLO_MODE"}
+        with log_path.open("w", encoding="utf-8") as fh:
+            self.child = self.runner.spawn(argv, env=env, stdout=fh)
+            self.killed_by_watchdog = False
             try:
-                return self._await_process(role, self.child, watchdog, hard_timeout)
+                return self._await_process(
+                    role, self.child, log_path, watchdog, hard_timeout
+                )
             finally:
-                if self.child is not None:
-                    self._release_group(self.child)
-                self.child = None
+                child, self.child = self.child, None
+                self._release_group(child)
 
     # --- executor cycle --------------------------------------------------------
     def executor_cycle(self) -> int:
@@ -242,12 +297,13 @@ class Supervisor:
         else:
             argv = [str(query_file)]
         self._log("executor-start", f"cycle {cycle}")
-        started = time.time()
-        rc, out = self._spawn_and_wait("executor", argv, "executor.lock", watchdog=True)
+        started = time.monotonic()
+        rc, out = self._spawn_and_wait("executor", argv, f"cycle{cycle}", watchdog=True)
         self._log(
             "executor-exit",
             f"cycle {cycle} rc={rc} "
-            f"{'watchdog' if self.killed_by_watchdog else ''} {time.time() - started:.0f}s",
+            f"{'watchdog' if self.killed_by_watchdog else ''} "
+            f"{time.monotonic() - started:.0f}s",
         )
         self._capture_session_id(out)
         self.state["cycle"] = cycle
@@ -257,6 +313,8 @@ class Supervisor:
     def _capture_session_id(self, output: str) -> None:
         if self.state.get("executor_session"):
             return
+        # Machine-readable: the quiet CLI prints `session_id: <id>` on exit.
+        # (The display label "Session:" is localized and must not be parsed.)
         found = SESSION_ID_RE.findall(output)
         if found:
             self.state["executor_session"] = found[-1]
@@ -280,41 +338,63 @@ class Supervisor:
         else:
             argv = [str(query_file)]
         budget = float(self.state.get("eval_run_budget_seconds", 1200))
+        # Persist the pending evaluation before running it: a supervisor
+        # death between executor exit and verdict must not skip the review.
+        self.state["pending_eval"] = trigger
+        self.store.save_state(self.state)
         for attempt in range(1, self.evaluator_retries + 1):
             self._log(
                 "evaluator-start",
                 f"directive {next_no:04d} trigger={trigger} attempt={attempt}",
             )
             rc, out = self._spawn_and_wait(
-                "evaluator", argv, "evaluator.lock", hard_timeout=budget + 120
+                "evaluator",
+                argv,
+                f"d{next_no:04d}-a{attempt}",
+                hard_timeout=budget + 120,
             )
-            verdict = self._parse_verdict(rc, out)
+            verdict = self._parse_verdict(rc, out, next_no, query_file)
             if verdict:
                 self.state["last_directive"] = f"{next_no:04d}"
+                self.state["pending_eval"] = None
                 self.store.save_state(self.state)
                 self._log("verdict", f"{verdict} (directive {next_no:04d})")
                 return verdict
-            self._log("evaluator-failed", f"rc={rc} verdict={verdict}")
+            self._log("evaluator-failed", f"rc={rc} no valid verdict")
         return None
 
-    def _parse_verdict(self, rc: int, output: str) -> str | None:
+    def _parse_verdict(
+        self, rc: int, output: str, expected_no: int, eval_prompt: Path
+    ) -> str | None:
+        """Fail closed: a verdict counts only when it is fresh and valid.
+
+        Accepts a verdict only when the evaluator wrote a new directive with
+        the expected number during this run. Stale directives, unknown words,
+        and stdout/file conflicts are evaluator failures.
+        """
         if rc != 0:
             return None
-        found = VERDICT_RE.findall(output)
-        if found:
-            return found[-1]
-        files = (
-            sorted(self.store.directives.glob("*.md"))
-            if self.store.directives.is_dir()
-            else []
+        marker_lines = VERDICT_RE.findall(output)
+        stdout_verdict = None
+        if marker_lines:
+            valid = [v for v in marker_lines if v in VERDICTS]
+            if not valid:
+                return None  # markers exist but none is a verdict: failure
+            stdout_verdict = valid[-1]
+        directive = self.store.directive_path(expected_no)
+        if not directive.exists():
+            return None  # no fresh directive: never fall back to an older one
+        if directive.stat().st_mtime < eval_prompt.stat().st_mtime - 1:
+            return None  # directive predates this evaluation: stale
+        file_match = DIRECTIVE_VERDICT_RE.search(
+            directive.read_text(encoding="utf-8-sig")
         )
-        if files:
-            match = DIRECTIVE_VERDICT_RE.search(
-                files[-1].read_text(encoding="utf-8-sig")
-            )
-            if match:
-                return match.group(1)
-        return None
+        file_verdict = file_match.group(1) if file_match else None
+        if file_verdict is not None and file_verdict not in VERDICTS:
+            return None
+        if stdout_verdict and file_verdict and stdout_verdict != file_verdict:
+            return None  # conflicting signals: treat as failure
+        return stdout_verdict or file_verdict
 
     # --- verdict handling ------------------------------------------------------------
     def handle_verdict(self, verdict: str) -> bool:
@@ -347,41 +427,52 @@ class Supervisor:
         self.store.set_flag("PAUSE")
         self._log("escalated", reason)
         self.store.append_log("supervisor", f"escalated — {reason}")
-        self._notify(f"mission {self.store.root.name}: {reason}")
+        self.notifier(f"mission {self.store.root.name}: {reason}")
 
-    def _notify(self, text: str) -> None:
+    @staticmethod
+    def _desktop_notify(text: str) -> None:
         try:
-            subprocess.run(
-                ["notify-send", "Hermes mission", text], timeout=10, check=False
-            )
+            from hermes_platform.resolver import locate_command
+
+            cmd = locate_command("notify-send").command
+            if cmd:
+                subprocess.run([*cmd, "Hermes mission", text], timeout=10, check=False)
         except OSError:
-            pass  # notify-send is optional; the escalation file is authoritative
+            pass  # notifications are optional; the escalation file is authoritative
 
     # --- main loop -----------------------------------------------------------------
     def run(self) -> int:
         if threading.current_thread() is threading.main_thread():
             signal.signal(signal.SIGTERM, self._on_signal)
             signal.signal(signal.SIGINT, self._on_signal)
-        (self.store.run / "pid").write_text(str(_pid()), encoding="utf-8")
-        self._log(
-            "supervisor-start",
-            f"spine={self.state.get('spine')} "
-            f"cycle={self.state['cycle']} session={self.state.get('executor_session')}",
-        )
-        self.store.append_log("supervisor", f"start (cycle {self.state['cycle']})")
         try:
-            return self._run_loop()
+            # Invariant 1: admission is a mission-wide lock held for the
+            # supervisor's lifetime — before any state is trusted or spawned.
+            with _Flock(self.store.run / "supervisor.lock"):
+                self._write_pidfile()
+                self._log(
+                    "supervisor-start",
+                    f"spine={self.state.get('spine')} "
+                    f"cycle={self.state['cycle']} "
+                    f"session={self.state.get('executor_session')}",
+                )
+                self.store.append_log(
+                    "supervisor", f"start (cycle {self.state['cycle']})"
+                )
+                return self._run_loop()
         except Terminated:
             self._log("terminated", "sigterm during child run")
             return 0
+        except OSError as exc:  # lock contention
+            self._log("supervisor-lock", f"another supervisor owns this mission: {exc}")
+            return 0  # not a failure: the incumbent keeps the mission
+        finally:
+            self._stop_survivors()
+            if threading.current_thread() is threading.main_thread():
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
 
     def _run_loop(self) -> int:
-        if self.store.next_directive_no() == 0:
-            verdict = self.evaluate("BOOTSTRAP")
-            if verdict is None:
-                self.escalate("evaluator failed during bootstrap")
-            elif self.handle_verdict(verdict):
-                return 0
         while True:
             self.store.refresh_tunables(self.state)
             if self.store.has_flag("SLEEP"):
@@ -389,10 +480,30 @@ class Supervisor:
                 self.store.append_log("supervisor", "sleep flag — exiting")
                 return 0
             if self.store.has_flag("PAUSE"):
-                self._wait_for_unpause()
+                if self._wait_for_unpause():
+                    return 0  # SLEEP arrived while paused
                 verdict = self.evaluate("INBOX")
                 if verdict is None:
                     self.escalate("evaluator failed after unpause")
+                else:
+                    self.store.archive_escalation()
+                    if self.handle_verdict(verdict):
+                        return 0
+                continue
+            # Invariant 3: a persisted pending evaluation runs first.
+            pending = self.state.get("pending_eval")
+            if pending:
+                self._log("recovery", f"pending evaluation {pending} before next cycle")
+                verdict = self.evaluate(pending)
+                if verdict is None:
+                    self.escalate(f"evaluator failed on recovered {pending}")
+                elif self.handle_verdict(verdict):
+                    return 0
+                continue
+            if self.store.next_directive_no() == 0:
+                verdict = self.evaluate("BOOTSTRAP")
+                if verdict is None:
+                    self.escalate("evaluator failed during bootstrap")
                 elif self.handle_verdict(verdict):
                     return 0
                 continue
@@ -404,6 +515,7 @@ class Supervisor:
         rc = self.executor_cycle()
         if self.killed_by_watchdog:
             self.consecutive_executor_crashes = 0  # a watchdog kill is not a crash
+            self.store.save_state(self.state)
             self.store.append_log(
                 "supervisor",
                 f"stall — cycle {self.state['cycle']} killed by "
@@ -412,6 +524,8 @@ class Supervisor:
             verdict: str | None = self.evaluate("STALL")
         elif rc != 0:
             self.consecutive_executor_crashes += 1
+            self.state["consecutive_crashes"] = self.consecutive_executor_crashes
+            self.store.save_state(self.state)
             self._log(
                 "executor-crash", f"consecutive={self.consecutive_executor_crashes}"
             )
@@ -424,29 +538,45 @@ class Supervisor:
             verdict = self.evaluate("CRASH")
         else:
             self.consecutive_executor_crashes = 0
+            self.state["consecutive_crashes"] = 0
+            self.store.save_state(self.state)
             verdict = self.evaluate("CYCLE_END")
         if verdict is None:
             self.escalate("evaluator failed after retries")
             return False
         return self.handle_verdict(verdict)
 
-    def _wait_for_unpause(self) -> None:
+    def _wait_for_unpause(self) -> bool:
+        """Wait for PAUSE removal; True if SLEEP arrived while waiting."""
         self._log("paused", "waiting for run/PAUSE removal")
         while self.store.has_flag("PAUSE") and not self.terminated:
+            if self.store.has_flag("SLEEP"):
+                self._log("sleep-flag", "sleep while paused — exiting")
+                return True
             time.sleep(max(self.poll_interval, 2))
         if self.terminated:
             raise Terminated()
         self._log("unpaused", "")
         self.store.append_log("supervisor", "unpaused — processing INBOX")
+        return False
 
     def _on_signal(self, _signum, _frame) -> None:
         self.terminated = True
 
+    def _write_pidfile(self) -> None:
+        """Identity-carrying pidfile (see spines.daemon_pid)."""
+        import contextlib
+        import json
+
+        birth = None
+        with contextlib.suppress(Exception):
+            import psutil
+
+            birth = psutil.Process().create_time()
+        (self.store.run / "pid").write_text(
+            json.dumps({"pid": os.getpid(), "birth": birth}) + "\n",
+            encoding="utf-8",
+        )
+
     def _log(self, event: str, detail: str = "") -> None:
         self.store.append_supervisor_log(event, detail)
-
-
-def _pid() -> int:
-    import os
-
-    return os.getpid()

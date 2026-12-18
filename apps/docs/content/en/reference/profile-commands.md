@@ -549,6 +549,43 @@ Authoring a distribution is just a git push:
 Use git tags for versioned releases — recipients who clone `HEAD` get your
 latest state, and you can always bump `version:` in the manifest.
 
+Or let Hermes do the push and keep track of it:
+
+```bash
+hermes profile publish <name> --to <git-remote-url> [--branch main] [-y]
+hermes profile publish <name>        # later versions: same remote, shows the diff first
+hermes profile withdraw <name> [-y]
+```
+
+`publish` ships only sanitized inputs: `SOUL.md`, your own skill text (not
+bundled or Skills Hub skills) and scheduled-task definitions (name, prompt,
+skills, schedule), always paused, with delivery targets, origins, workdirs and run
+history removed. `config.yaml`, `mcp.json`, `.env`, memories and sessions are
+never published. It fails closed instead of guessing: a `distribution_owned:`
+entry outside `SOUL.md`/`skills`/`cron`, a task that runs a local script or
+monitor, a non-text skill file, or text that looks like a key or token stops the
+publish with nothing pushed.
+
+Before pushing, the preview lists new, changed and removed files, the full text
+diff of the persona and skills against the published commit, and each task's
+schedule and prompt. After the push, Hermes reads the remote back and records a
+receipt (remote, branch, exact commit) in the profile's `local/publication.json`.
+
+`publish` and `withdraw` never replace content this profile did not publish. A
+first publish needs the branch to be absent. A later publish or a withdrawal
+needs the remote branch to still be at the receipt's exact commit. The push
+carries that commit as an expected value, so the remote refuses atomically if
+the branch moved, and the branch is left untouched.
+
+People who already installed keep their copy unchanged until they run
+`hermes profile update`. `withdraw` deletes the published branch and checks the
+remote no longer serves it, so new installs from the link fail. An update from a
+withdrawn (now empty) repository reports that the author may have withdrawn it
+and leaves the installed copy as it is. If the remote refuses the delete (for
+example a host that protects its default branch), the command prints the host's
+error, exits non-zero and keeps the receipt marked published. Withdrawing never
+removes copies other people already installed.
+
 ## `hermes -p` / `hermes --profile`
 
 ```bash

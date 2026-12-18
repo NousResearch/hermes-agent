@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { artifactVersionHash } from '@/lib/preview-annotate/artifact-notes'
+import { artifactContentHash } from '@/lib/artifact-detect'
 import { $artifactNotes } from '@/store/artifact-notes'
 import {
   $artifactRegistry,
@@ -112,8 +112,8 @@ describe('ArtifactPreview comments', () => {
     expect(composer.insert).toHaveBeenCalledTimes(1)
     expect(composer.submit).not.toHaveBeenCalled()
     const [prompt] = composer.insert.mock.calls[0]!
-    const v2 = artifactVersionHash(VERSIONS[1]!)
-    const v3 = artifactVersionHash(VERSIONS[2]!)
+    const v2 = artifactContentHash(VERSIONS[1]!)
+    const v3 = artifactContentHash(VERSIONS[2]!)
     expect(prompt).toContain(`Comment 1 — on v2 (${v2})`)
     expect(prompt).toContain(`Comment 2 — on v2 (${v2})`)
     expect(prompt).toContain(`Comment 3 — on v2 (${v2})`)

@@ -10,7 +10,6 @@ import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink, MessageSquareText } from '@/lib/icons'
-import { artifactVersionHash } from '@/lib/preview-annotate/artifact-notes'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
@@ -192,11 +191,6 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   }, [artifactId])
 
   const record = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
-  const versionIndex = record
-    ? Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
-    : 0
-  const versionContent = record?.versions[versionIndex]?.content ?? ''
-  const versionHash = useMemo(() => artifactVersionHash(versionContent), [versionContent])
 
   if (!record) {
     return (
@@ -211,6 +205,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const renderable = record.kind === 'html' || record.kind === 'svg'
   const modes: PreviewViewMode[] = renderable ? ['rendered', 'source'] : ['source']
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
+  const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
   const commentable = record.kind === 'html' && mode === 'rendered'
 
@@ -293,7 +288,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
             artifactId={artifactId}
             commenting={commenting}
             title={record.title}
-            versionHash={versionHash}
+            versionHash={version.hash}
             versionNumber={versionIndex + 1}
           />
         )}

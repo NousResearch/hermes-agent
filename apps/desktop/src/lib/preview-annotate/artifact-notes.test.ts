@@ -1,16 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { addArtifactNote, artifactNotesPrompt, artifactVersionHash, emptyArtifactNoteStack } from './artifact-notes'
+import { addArtifactNote, artifactNotesPrompt, emptyArtifactNoteStack } from './artifact-notes'
 
 describe('artifact notes', () => {
-  it('fingerprints versions distinctly and stably', () => {
-    expect(artifactVersionHash('<h1>a</h1>')).toBe(artifactVersionHash('<h1>a</h1>'))
-    expect(artifactVersionHash('<h1>a</h1>')).not.toBe(artifactVersionHash('<h1>b</h1>'))
-    expect(artifactVersionHash('')).toMatch(/^[0-9a-f]{12}$/)
-  })
-
   it('names the original version in the prompt and clamps drawn areas into the page', () => {
-    const hash = artifactVersionHash('v1')
+    const hash = 'k3x9a1'
     const stack = addArtifactNote(emptyArtifactNoteStack(), {
       area: { height: 2, width: 2, x: -1, y: 0.5 },
       note: '  wider  ',

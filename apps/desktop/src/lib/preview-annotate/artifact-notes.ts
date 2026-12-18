@@ -25,7 +25,7 @@ export interface ArtifactNote {
   id: string
   note: string
   number: number
-  /** Content fingerprint of the version the comment was written on. */
+  /** Content fingerprint of the version the comment was written on (the registry's version hash). */
   versionHash: string
   /** 1-based version number as shown in the stepper. */
   versionNumber: number
@@ -40,24 +40,6 @@ export type ArtifactNoteDraft = Omit<ArtifactNote, 'id' | 'number'>
 
 export function emptyArtifactNoteStack(): ArtifactNoteStack {
   return { nextNumber: 1, notes: [] }
-}
-
-/**
- * Stable, short fingerprint of one version's content (FNV-1a, 64-bit as two
- * 32-bit lanes). Not a security hash: it only has to tell two versions of the
- * same page apart in a prompt, synchronously, on every platform.
- */
-export function artifactVersionHash(content: string): string {
-  let a = 0x811c9dc5
-  let b = 0xcbf29ce4
-
-  for (let i = 0; i < content.length; i++) {
-    const code = content.charCodeAt(i)
-    a = Math.imul(a ^ code, 0x01000193) >>> 0
-    b = Math.imul(b ^ (code + i), 0x01000193) >>> 0
-  }
-
-  return (a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0')).slice(0, 12)
 }
 
 const clamp01 = (value: number) => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0)

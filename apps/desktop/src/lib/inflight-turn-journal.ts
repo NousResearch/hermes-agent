@@ -693,6 +693,11 @@ function promptSubmissionId(message: ChatMessage): string | undefined {
   return message.submissionId || SUBMITTED_PROMPT_ID.exec(message.id)?.[1]
 }
 
+// A stored row the owner ran as a batch holds every batched send, the first one's id first.
+function promptHoldsSubmission(message: ChatMessage, submissionId: string): boolean {
+  return promptSubmissionId(message) === submissionId || Boolean(message.submissionIds?.includes(submissionId))
+}
+
 function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
   const compatible = (message: ChatMessage) =>
     message.role === 'user' &&
@@ -701,7 +706,7 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
 
   // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
   if (submissionId) {
-    const exact = messages.findLastIndex(message => compatible(message) && promptSubmissionId(message) === submissionId)
+    const exact = messages.findLastIndex(message => compatible(message) && promptHoldsSubmission(message, submissionId))
 
     if (exact >= 0) {
       return exact
@@ -901,7 +906,8 @@ function journalTailAlreadyCommitted(
   const lastTurnStart = baseMessages.findLastIndex(message => message.role === 'user')
   const lastSubmission = lastTurnStart >= 0 ? promptSubmissionId(baseMessages[lastTurnStart]) : undefined
   const journalSubmission = journalPrompt && promptSubmissionId(journalPrompt)
-  const canMatchByText = !lastSubmission || !journalSubmission || lastSubmission === journalSubmission
+  const canMatchByText =
+    !lastSubmission || !journalSubmission || promptHoldsSubmission(baseMessages[lastTurnStart], journalSubmission)
 
   const identityCovers = (base: ChatMessage, index: number, journaled: ChatMessage) =>
     base.id === journaled.id ||

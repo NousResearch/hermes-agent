@@ -22,6 +22,8 @@ def _open_link_bracket(text: str) -> int:
     Escaped brackets are plain text: platform formatters (Telegram MarkdownV2) escape
     literal ``[]()`` in prose, so an unescaped ``[...](…)`` run really is a link.
     """
+    if "[" not in text:
+        return -1
     i, open_at, in_dest = 0, -1, False
     while i < len(text):
         ch = text[i]

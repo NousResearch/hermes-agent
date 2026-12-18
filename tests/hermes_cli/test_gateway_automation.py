@@ -67,6 +67,36 @@ def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
     assert mgr.state.status == 'done'
 
 
+def test_cli_queued_goal_respects_pause_and_does_not_swallow_matching_user_text(cli, monkeypatch):
+    import queue
+    from hermes_cli.goals import manager as goals
+    from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
+
+    viewer = cli.cli
+    viewer._pending_input = queue.Queue()
+    viewer._last_assistant_response_text = lambda: "not finished"
+    mgr = viewer._get_goal_manager()
+    mgr.set("finish the report")
+    other = goals.GoalManager(viewer.session_id)
+    monkeypatch.setattr(goals, "judge_goal", lambda *a, **k: ("continue", "next", False, None, False))
+    viewer._pending_input.put("/goal pause")
+    viewer._maybe_continue_goal_after_turn()
+    assert viewer._pending_input.get_nowait() == "/goal pause"
+    other.pause()
+    reminder = viewer._pending_input.get_nowait()
+    unwrap = CLIProcessNotificationsMixin._tui_unwrap_input
+    assert not unwrap(viewer, reminder)[0]
+    assert unwrap(viewer, str(reminder))[0] == reminder
+
+    mgr.resume()
+    def clear_during_judgment(*args, **kwargs):
+        goals.GoalManager(viewer.session_id).clear()
+        return "continue", "obsolete", False, None, False
+    monkeypatch.setattr(goals, "judge_goal", clear_during_judgment)
+    assert not mgr.evaluate_after_turn("progress")["should_continue"]
+    assert not mgr.is_active()
+
+
 def test_idle_polls_cost_no_round_trip(cli):
     hb = cli.cli._get_heartbeat_manager()
     loop = cli.cli._get_loop_manager()

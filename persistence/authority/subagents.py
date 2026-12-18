@@ -6,7 +6,7 @@ Writes the caller computes from a record it read (a run's start or stop record, 
 
 Every write is for an existing profile store: a write whose profile was removed must not create its store again; the store reports it as a write that did nothing.
 
-"Owed" (:attr:`SubagentRecord.owed`) is a record whose stop promised an automatic resume (``auto_promised``) and whose one give-up failure has not been delivered (``auto_gave_up`` unset): its parent is owed exactly one report.
+"Owed" (:attr:`SubagentRecord.owed`) is a record whose stop promised an automatic resume (``auto_promised``) and whose give-up has not been recorded (``auto_gave_up`` unset): its parent is owed exactly one report.
 """
 
 from __future__ import annotations
@@ -78,7 +78,7 @@ class SubagentRecord:
 
     @property
     def owed(self) -> bool:
-        """Promised an automatic resume and no give-up delivered yet."""
+        """Promised an automatic resume and no give-up recorded yet."""
         return bool(self.document.get("auto_promised")) and self.document.get("auto_gave_up") is None
 
 
@@ -138,7 +138,9 @@ class AutoRefusal(StrEnum):
 
 
 class GiveUpOutcome(StrEnum):
-    """``not_owed`` (a cancel cleared the debt: nothing written), ``no_route`` (marked, no unit row to report on), ``route_moved`` (the unit row changed since the caller read it: nothing written), ``recorded`` (marked and its failed completion recorded pending)."""
+    """``not_owed`` means this decision no longer applies, not that the parent has no outstanding promise.
+    Neither it nor ``route_moved`` changes the record. ``no_route`` marks the give-up without a report;
+    ``recorded`` also inserts the failed completion as a pending ledger row."""
 
     NOT_OWED = "not_owed"
     NO_ROUTE = "no_route"
@@ -163,9 +165,8 @@ class DelegationRoute:
 
 @dataclass(frozen=True, slots=True)
 class GaveUpCompletion:
-    """The one failed completion a give-up records, built outside the store from the unit's :class:`DelegationRoute`: inserted (never replacing a row) only while the unit row still has ``unit_updated_at``. ``event`` and ``result`` are caller-redacted; the row's id is ``event["delegation_id"]``."""
+    """The one failed completion a give-up records, built outside the store from the :class:`DelegationRoute` of the ``unit_id`` passed to ``give_up_auto_resume``: inserted only while that unit row still has ``unit_updated_at``, and never replacing a row (an occupied report ID raises ``AuthorityRefusal("admission_conflict")`` and writes nothing). ``event`` and ``result`` are caller-redacted; the row's id is ``event["delegation_id"]``."""
 
-    unit_id: DelegationId
     unit_updated_at: float
     event: Mapping[str, JsonValue]
     result: Mapping[str, JsonValue]
@@ -283,8 +284,16 @@ class SubagentLedger(Protocol):
         """Only the automatic claim by ``owner_pid`` at ``claimed_at`` may settle; cancelled and transient refusals refund only the attempt count on stopped or superseded rows. For a continue refused before anything ran: ``cancelled`` and ``transient`` store ``auto_attempts`` ``attempts`` (``transient`` also ``auto_note``), ``permanent`` stores ``auto_off`` and ``auto_note``; ``auto_claim`` removed; a row ``claimed`` by ``owner_pid`` returns to ``resumable``. ``updated_at`` does not move."""
         ...
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
-        """A promised record will not be resumed, in one write: an owed ``resumable`` or ``expired`` row takes ``auto_gave_up``, ``auto_off`` and ``auto_note`` ``reason`` and ``updated_at``; then, with ``completion`` and its unit row present, the failed completion is inserted (state ``failed``, delivery ``pending``, never replacing a row). See :class:`GiveUpOutcome`; ``route_moved`` and ``not_owed`` write nothing."""
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
+        """Settle only the promise for ``unit_id``, the unit the caller observed on the record (None for a child
+        without a unit), in one write: an owed ``resumable`` or ``expired`` row whose ``unit_id`` matches takes
+        ``auto_gave_up``, ``auto_off`` and ``auto_note`` ``reason`` and ``updated_at``. With a completion built from
+        that unit's row, the same write inserts its failed completion (state ``failed``, delivery ``pending``), so a
+        crash leaves the report replayable and never doubled; an occupied report ID raises
+        ``AuthorityRefusal("admission_conflict")`` and writes nothing. ``route_moved`` when the unit row is not as
+        observed: with a completion, gone or a different ``updated_at``; without one, present. See
+        :class:`GiveUpOutcome`."""
         ...
 
     def supersede_subagents_for_session(self, *, note: str, session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", promised_only: bool = False) -> int:

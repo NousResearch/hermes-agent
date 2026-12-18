@@ -26,6 +26,7 @@ import {
 } from './parts'
 import { parsePluginCard } from './plugin-card'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
@@ -110,7 +111,7 @@ function persistedMediaRefs(text: string) {
     .join('')
     .trim()
 
-  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
@@ -436,10 +437,10 @@ function timelineDisplayText(metadata: SessionMessage['display_metadata']): stri
   return typeof text === 'string' && text.trim() ? text : undefined
 }
 
-function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId'> {
-  const id = message.role === 'user' ? parseDisplayMetadata(message.display_metadata)?.submission_id : undefined
+function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId' | 'submissionIds'> {
+  const [first, ...rest] = message.role === 'user' ? storedSubmissionIds(message.display_metadata) : []
 
-  return typeof id === 'string' && id ? { submissionId: id } : {}
+  return first ? { submissionId: first, ...(rest.length > 0 ? { submissionIds: [first, ...rest] } : {}) } : {}
 }
 
 // `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.

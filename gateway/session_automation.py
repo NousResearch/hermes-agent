@@ -16,7 +16,7 @@ from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
-from session_rules.automation import automation_descriptor as _descriptor
+from session_rules.automation import admits_identity, automation_descriptor as _descriptor, encode_completion_identity
 
 logger = logging.getLogger(__name__)
 
@@ -44,23 +44,22 @@ def producer_identity(runner, event):
     identity = runner._completion_delivery_identity(event)
     if identity is None:
         raise AuthorityRefusal('invalid_params')
-    return json.dumps(identity, separators=(',', ':'))
+    return encode_completion_identity(identity)
 
 
-def completion_admission(runner, event):
+def completion_admission(runner, event, *, route=None):
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     if authority is None:
         return None
     from gateway.session_detached import route_entry
-    entry = route_entry(authority, str(event.get('session_key') or ''))
+    entry = route_entry(authority, str(route or event.get('session_key') or ''))
     if entry is None:
         return None
     identity = producer_identity(runner, event)
     rows = authority_persistence(authority).admissions.list(session_id=_route_owner(authority, entry), pending_only=False)
     for row in rows:
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in descriptor.get('identities', [descriptor.get('identity')]):
+        if admits_identity(row.payload, identity):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
@@ -288,15 +287,12 @@ def _process_completed(runner, authority, owner, event):
         {'type': 'completion', 'session_id': event.get('session_id'), 'started_at': event.get('started_at')})
     if completion is None:
         return False
-    identity = json.dumps(completion, separators=(',', ':'))
+    identity = encode_completion_identity(completion)
     store = authority_persistence(authority)
     if store.admissions.match(session_id=owner, request_id=identity):
         return True
-    for row in store.admissions.list(session_id=owner, pending_only=False):
-        descriptor = row.payload.get('local_automation_v1') or row.payload.get('native_text_v1', {}).get('automation', {})
-        if identity in (descriptor.get('identities') or ()):
-            return True
-    return False
+    rows = store.admissions.list(session_id=owner, pending_only=False)
+    return any(admits_identity(row.payload, identity) for row in rows)
 
 
 def _identities(raws):
@@ -603,6 +599,29 @@ def _identity_origin(descriptor):
     return _IDENTITY_ORIGINS.get(parts[0])
 
 
+GOAL_WAKE = 'goal-continuation'
+
+
+def goal_wake_round(request_id):
+    """``(is a /goal continuation wake, its goal round or None)``, read from the admission identity
+    ``route_wake_identity`` gave it (``[producer, route, '<round>:<nonce>']``). A wake admitted before
+    rounds were recorded carries a bare nonce and reads as round ``None``."""
+    try:
+        parts = json.loads(request_id) if isinstance(request_id, str) and request_id.startswith('[') else None
+    except ValueError:
+        return False, None
+    if not isinstance(parts, list) or len(parts) != 3 or parts[0] != GOAL_WAKE or not isinstance(parts[2], str):
+        return False, None
+    head, sep, _nonce = parts[2].partition(':')
+    return True, head if sep else None
+
+
+def queued_goal_wakes(rows, route):
+    """The route's still-queued /goal continuation rows (never a user's input or another producer's)."""
+    return [row for row in rows if row.status == 'queued' and row.principal_id == 'automation:' + route
+            and goal_wake_round(row.request_id) == (True, None)]
+
+
 def restore_origin(event, descriptor):
     """Re-name a restored automation event's producer from its row (``_identity_origin``): any other
     producer's row restores as ``None``. ``internal``, execution trust, stays as it is."""
@@ -716,8 +735,10 @@ def restore_local_automation(authority, ref, row):
     return restore_origin(event, descriptor)
 
 
-async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None):
-    """``replaces``: a queued automation row of the same session this input supersedes (a liveness
+async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None,
+                           coalesce=None):
+    """``coalesce``: a predicate over the session's rows; a queued row it accepts answers this
+    admission instead of a new write, checked inside the same ordered write. ``replaces``: a queued automation row of the same session this input supersedes (a liveness
     tick carrying the output of the one still waiting). Its cancellation commits in this admission's
     own transaction, so neither lands without the other. ``fold``: ``replaces`` is a completion this
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
@@ -751,6 +772,16 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
         # (its output already ran) refuses the replacement. A folded completion must also still be the
         # queued tail but for the finishing process's ticks. An existing-only replay's gate refuses the
         # new write the store would otherwise make; the gate is bypassed only by an exact existing row.
+        epoch = getattr(event, '_stop_epoch', None)
+        if epoch is not None and authority.route_epoch(entry.session_key) != epoch:
+            raise AuthorityRefusal('stale_generation', field='route')
+        if coalesce is not None:
+            waiting = next((r for r in store.admissions.list(session_id=ref.session_id)
+                            if r.status == 'queued' and coalesce(r)), None)
+            if waiting is not None:
+                if replay is not None:
+                    replay.created = False
+                return admission_row(waiting)
         gate = authority.gate_refusal()
         if gate is None and replay is not None and replay.existing_only:
             gate = _EXISTING_ONLY
@@ -959,7 +990,7 @@ def route_wake_identity(runner, source, producer, request_id=None) -> str:
 
 
 async def admit_route_wake(runner, adapter, source, text, producer, metadata=None, *, request_id=None, replay=None,
-                           heartbeat_session_id=None):
+                           heartbeat_session_id=None, coalesce=None, stop_epoch=None):
     """Commit a producer wake (Kanban push wake, /loop tick) for ``source``'s route into the
     authority FIFO, like heartbeats and process completions, instead of a classic turn that
     interrupts or races the admitted one. ``False`` when no authority serves the scope or the
@@ -991,7 +1022,7 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                                                             **(metadata or {})})
         event._heartbeat_session_id = heartbeat_session_id
         restore_origin(event, {'identity': identity})
-        await authority.admit_automation(adapter, event, identity, replay=replay)
+        await authority.admit_automation(adapter, event, identity, replay=replay, coalesce=coalesce)
         return True
     from gateway.session_envelope import restore_native
     envelope = committed_route_envelope(authority, entry)
@@ -1004,8 +1035,10 @@ async def admit_route_wake(runner, adapter, source, text, producer, metadata=Non
                          message_id=identity, metadata={'gateway_session_key': key,
                                                         'gateway_session_id': entry.session_id,
                                                         **(metadata or {})})
+    if stop_epoch is not None:
+        event._stop_epoch = stop_epoch  # ty: ignore[missing-attribute]  # transient, like _as_fifo_turn
     # A heartbeat-form wake (``/loop … --later --forever``) delivers as quietly as a heartbeat did.
     event._heartbeat_session_id = heartbeat_session_id
     restore_origin(event, {'identity': identity})
-    await authority.admit_automation(adapter, event, identity, replay=replay)
+    await authority.admit_automation(adapter, event, identity, replay=replay, coalesce=coalesce)
     return True

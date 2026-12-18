@@ -165,6 +165,26 @@ class RemotePluginContext:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "webhook_delivery_platforms")
         return None if result is None else tuple(result)
 
+    def register_locale(self, lang: str, source: Any, **kwargs: Any) -> Any:
+        # A path names a file of this host's. It is read here, under the host's launcher, and only
+        # the catalog crosses: Hermes opens no file a plugin points at.
+        from agent.i18n_layers import load_locale_source
+        return self._runtime.ctx_call(self._plugin_key, self._load, "register_locale", lang,
+                                      load_locale_source(source), **kwargs)
+
+    def register_locale_dir(self, path: Any, *, metadata: Optional[dict] = None) -> list:
+        """``PluginContext.register_locale_dir``, with the directory scanned and read in this host."""
+        from agent.i18n_layers import scan_locale_dir
+        handles = []
+        for lang_id, surface, file in scan_locale_dir(Path(path)):
+            meta = dict((metadata or {}).get(lang_id) or {})
+            try:
+                handles.append(self.register_locale(
+                    lang_id, file, surface=surface, endonym=meta.get("endonym"), rtl=bool(meta.get("rtl", False))))
+            except Exception as exc:  # health: allow BLE001 -- one broken file never disables the pack, as in-process
+                logger.warning("Plugin '%s' locale file %s skipped: %s", self.manifest.name, file, exc)
+        return handles
+
     def spawn_task(self, coro: Any, *, name: Optional[str] = None) -> Any:
         return self._runtime.spawn(coro, name=name)
 

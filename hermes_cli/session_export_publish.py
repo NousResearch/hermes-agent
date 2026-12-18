@@ -10,6 +10,7 @@ so another destination is one entry, not a new code path.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import getpass
 import os
 import re
 import secrets
@@ -71,7 +72,6 @@ def _current_umask() -> int:
 def _posix_audience(folder_st: os.stat_result, file_mode: int) -> str:
     """Estimated readers of a new file: a class needs the folder's search bit AND the file's read bit."""
     import grp
-    import pwd
 
     def _name(lookup, ident):
         try:
@@ -83,7 +83,7 @@ def _posix_audience(folder_st: os.stat_result, file_mode: int) -> str:
         return "any account that can reach this folder"
     if folder_st.st_mode & stat.S_IXGRP and file_mode & stat.S_IRGRP:
         return f"members of group '{_name(grp.getgrgid, folder_st.st_gid)}' who can reach this folder"
-    return f"only account '{_name(pwd.getpwuid, os.getuid())}'"
+    return f"only account '{getpass.getuser()}'"
 
 
 def _folder(dest: str, *, number: int, suffix: str) -> Destination:

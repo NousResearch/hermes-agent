@@ -20,6 +20,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.connectors.gateway.names import parse_connector_name
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -439,17 +440,21 @@ def make_tool_result_message(
     tool_call_id: str,
     *,
     effect_disposition: str | None = None,
+    source_tool: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is
-    wrapped in untrusted-data delimiters — the defense against indirect prompt injection.
+    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*, Hosted
+    Artifacts reads) is wrapped in untrusted-data delimiters — the defense against indirect
+    prompt injection. ``source_tool`` names the tool that produced ``content`` when that is
+    not ``name`` (an entry of a ``tool_call`` batch).
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
+    source = source_tool or name
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content)
-    wrapped = _maybe_wrap_untrusted(name, _maybe_append_elision_notice(name, content))
+    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(source, content))
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -458,7 +463,7 @@ def make_tool_result_message(
         "tool_call_id": tool_call_id,
     })
     try:
-        risk_metadata = _tool_output_risk_metadata(name, content)
+        risk_metadata = _tool_output_risk_metadata(source, content)
     except Exception as exc:
         logger.debug("Tool output risk scan failed for %s: %s", name, exc)
     else:
@@ -472,6 +477,8 @@ def make_tool_result_message(
 # Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
 _UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
+# Hosted Artifacts tools that return what other people wrote: page text, titles, llms.md, SQLite rows, comments.
+_UNTRUSTED_ARTIFACTS_TOOLS = frozenset({"READ", "LIST", "DB", "COMMENTS"})
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 
 # Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
@@ -479,7 +486,29 @@ _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
-    return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
+    return bool(name) and (
+        name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES) or _is_untrusted_artifacts_tool(name)
+    )
+
+
+def _is_untrusted_artifacts_tool(name: str) -> bool:
+    # The gateway matches the connector in any case and retries a slug that keeps its ARTIFACTS_ prefix.
+    parsed = parse_connector_name(name)
+    return (
+        parsed is not None
+        and parsed.connector.lower() == "artifacts"
+        and parsed.tool.upper().removeprefix("ARTIFACTS_") in _UNTRUSTED_ARTIFACTS_TOOLS
+    )
+
+
+def untrusted_batch_entry(name: str, args: Any) -> Optional[str]:
+    """First untrusted entry of a ``tool_call`` connector batch, whose output the one batch result carries."""
+    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+
+    if name != TOOL_CALL_NAME or not isinstance(args, dict):
+        return None
+    entries, _error = normalize_tool_call_entries(args)
+    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
 
 
 def _is_text_item(item: Any) -> bool:
@@ -611,4 +640,5 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "make_tool_result_message",
+    "untrusted_batch_entry",
 ]

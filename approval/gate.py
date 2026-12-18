@@ -11,7 +11,7 @@ Leaves read facade-owned state (``_lock``, queues, denial breaker) back through 
 call time; sibling-defined names are imported from their defining module.
 """
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 import importlib
 import logging
@@ -1013,30 +1013,32 @@ _COMMAND_GATE = _GateSpec(
     cli_denied="BLOCKED: User denied this command." + _STOP_COMMAND + "{breaker}",
     smart_log="Smart approval: auto-approved '{command}' ({description})",
 )
-_EXECUTE_CODE_GATE = _GateSpec(
-    noun="code", transport=True, user_approved=True, redact_cli=True, pending_keys=True,
-    notify_failed="BLOCKED: Failed to send execute_code approval request to user. Do NOT retry.",
-    gateway_refused=(
-        "BLOCKED: execute_code script {reason}.{reason_addendum} The user has "
-        "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
-        "script, and do NOT attempt the same outcome via a different tool.{timeout_addendum}{breaker}"
-    ),
-    transport_denied=(
-        "BLOCKED: User denied execute_code through the selected approval transport. The user has NOT consented."
-    ),
-    cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
-                + " Silence is not consent.{breaker}",
-    cli_denied=(
-        "BLOCKED: User denied execute_code script execution (matched "
-        "'{description}'). Do NOT retry — the user has explicitly rejected it.{breaker}"
-    ),
-    smart_log="Smart approval: auto-approved execute_code for session {session_key}",
-)
-# browser_exec's harness exec()s its code in a Python process on this host (#157913): the same
-# whole-script gate, under its own approval key and wording so an answer for one tool never covers the other.
-_BROWSER_EXEC_GATE = replace(_EXECUTE_CODE_GATE, **{
-    field: getattr(_EXECUTE_CODE_GATE, field).replace("execute_code", "browser_exec")
-    for field in ("notify_failed", "gateway_refused", "transport_denied", "cli_denied", "smart_log")})
+def _code_gate(tool: str) -> _GateSpec:
+    """The whole-script gate for a tool that runs model-written Python on this host: execute_code, and
+    browser_exec, whose harness exec()s its code here (#157913), each under its own name and approval key."""
+    return _GateSpec(
+        noun="code", transport=True, user_approved=True, redact_cli=True, pending_keys=True,
+        notify_failed=f"BLOCKED: Failed to send {tool} approval request to user. Do NOT retry.",
+        gateway_refused=(
+            f"BLOCKED: {tool} script {{reason}}.{{reason_addendum}} The user has "
+            "NOT consented to running this code. Do NOT retry, do NOT rephrase the "
+            "script, and do NOT attempt the same outcome via a different tool.{timeout_addendum}{breaker}"
+        ),
+        transport_denied=(
+            f"BLOCKED: User denied {tool} through the selected approval transport. The user has NOT consented."
+        ),
+        cli_timeout="BLOCKED: Action timed out without user response." + _STOP_ACTION
+                    + " Silence is not consent.{breaker}",
+        cli_denied=(
+            f"BLOCKED: User denied {tool} script execution (matched "
+            "'{description}'). Do NOT retry — the user has explicitly rejected it.{breaker}"
+        ),
+        smart_log=f"Smart approval: auto-approved {tool} for session {{session_key}}",
+    )
+
+
+_EXECUTE_CODE_GATE = _code_gate("execute_code")
+_BROWSER_EXEC_GATE = _code_gate("browser_exec")
 # Plugin-escalated tool calls / protected writes: no transport, no breaker,
 # no user_approved marker (parity with the historical gate).
 _ACTION_GATE = _GateSpec(

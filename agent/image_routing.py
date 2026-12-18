@@ -277,18 +277,19 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
 
 def _entry_probe_key(cfg: dict[str, Any], owner: dict[str, Any], base_url: str) -> str:
     """Keep the named route's pool and host-paired defaults without borrowing a sibling's key."""
-    from hermes_cli.runtime_provider_custom import _entry_credential, _named_entry_probe_key, _owning_entry, _rp
+    from hermes_cli.runtime_provider_custom import _named_entry_key, _named_entry_probe_key, _owning_entry, _rp
 
     rp = _rp()
     slug = next((k for k, row in _dict_or_empty(cfg.get("providers")).items() if row is owner), None)
     name = _clean_str(slug or owner.get("name"))
-    # The pool resolver can match a same-named legacy row first. If it doesn't
-    # identify the selected entry, use only that entry's own declaration.
     with rp.frozen_runtime_config(cfg):
+        # The pool resolver checks the URL but can find a same-named legacy row
+        # first. Only use a pool when both endpoint and entry identity match.
         route = _owning_entry(rp, base_url, name)
         if route and route.get("provider_key") == slug and (slug or route.get("name") == name):
             return _named_entry_probe_key(rp, route, base_url) or ""
-    key = _entry_credential(rp, owner, name)
+    # Ambiguous pool ownership doesn't invalidate a default paired with this URL.
+    key = _named_entry_key(rp, owner, base_url, name)
     return key if isinstance(key, str) else ""
 
 

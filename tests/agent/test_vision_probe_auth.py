@@ -37,12 +37,60 @@ def test_named_vision_probe_keeps_own_credential(monkeypatch, port, credential, 
     if legacy:
         cfg["custom_providers"] = [{"name": legacy, "base_url": url, "api_key": "other-account"}]
     save_config(cfg)
+    _assert_vision_requests(load_config(), url, key)
+
+
+@pytest.mark.parametrize("port,same_url", [(19129, True), (19130, False)])
+def test_paired_default_survives_same_named_legacy_row(monkeypatch, port, same_url):
+    url = f"http://127.0.0.1:{port}/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", url)
+    monkeypatch.setenv("OPENAI_API_KEY", "paired-example")
+    save_config({
+        "model": {"provider": "custom:studio"},
+        "providers": {"studio": {"base_url": url}},
+        "custom_providers": [{"name": "studio", "base_url": url if same_url else "http://127.0.0.1:19899/v1"}],
+    })
+    _assert_vision_requests(load_config(), url, "paired-example")
+
+
+@pytest.mark.parametrize("port,declared", [(19132, True), (19133, False)])
+def test_legacy_row_cannot_supply_an_unpaired_or_unset_key(monkeypatch, port, declared):
+    url = f"http://127.0.0.1:{port}/v1"
+    other = "http://127.0.0.1:19899/v1"
+    monkeypatch.setenv("OPENAI_BASE_URL", url if declared else other)
+    monkeypatch.setenv("OPENAI_API_KEY", "other-example")
+    monkeypatch.delenv("MISSING_STUDIO_KEY", raising=False)
+    row = {"base_url": url}
+    if declared:
+        row["key_env"] = "MISSING_STUDIO_KEY"
+    save_config({
+        "model": {"provider": "custom:studio"},
+        "providers": {"studio": row},
+        "custom_providers": [{"name": "studio", "base_url": other, "api_key": "legacy-example"}],
+    })
+    _assert_vision_requests(load_config(), url, None)
+
+
+def test_vision_probe_uses_supplied_snapshot_after_live_edit():
+    url = "http://127.0.0.1:19131/v1"
+
+    def config(key):
+        return {"model": {"provider": "custom:studio"}, "providers": {"studio": {"base_url": url, "api_key": key}}}
+
+    save_config(config("example-first"))
     saved = load_config()
+    save_config(config("example-second"))
+    assert load_config()["providers"]["studio"]["api_key"] == "example-second"
+    _assert_vision_requests(saved, url, "example-first")
+
+
+def _assert_vision_requests(saved, url, key):
     seen = []
+    expected = f"Bearer {key}" if key else None
 
     def respond(request):
         seen.append(request.url.path)
-        if request.headers.get("authorization") != f"Bearer {key}":
+        if request.url.port != httpx.URL(url).port or request.headers.get("authorization") != expected:
             return httpx.Response(401)
         if request.url.path in ("/api/tags", "/api/show"):
             return httpx.Response(200, json={"models": [], "capabilities": ["vision"]})

@@ -5,6 +5,7 @@ import atexit
 import base64
 from collections.abc import Callable, Iterable
 from contextlib import ExitStack, contextmanager, suppress
+import errno
 import hashlib
 import json
 import logging
@@ -358,12 +359,41 @@ def collect_generations(
             if leases_held(generation):
                 if leased_generations is not None:
                     leased_generations.append(generation)
-            elif ((generation / INCOMPLETE_GENERATION_MARKER).is_file()
-                  or time.time() - marker.stat().st_mtime >= min_age_seconds):
+            elif (generation / INCOMPLETE_GENERATION_MARKER).is_file():
+                try:
+                    _remove_interrupted_build(generation)
+                except OSError as exc:
+                    LOG.warning("interrupted dependency build kept for the next collection: %s", exc)
+                    continue
+                removed.append(generation)
+            elif time.time() - marker.stat().st_mtime >= min_age_seconds:
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)
     return removed
+
+
+def _remove_interrupted_build(generation: Path) -> None:
+    """Remove a build that never finished, its markers last.
+
+    A build child can outlive its killed parent (uv, a build backend) and keep writing here after
+    the install lock is gone. Removing its output first means a removal that fails part way, or
+    finds output written meanwhile, keeps both markers, so the next collection retries instead of
+    leaving an unmarked tree that no collection visits.
+    """
+    markers = (generation / INCOMPLETE_GENERATION_MARKER, generation / ".lease-managed")
+    for entry in generation.iterdir():
+        if entry in markers:
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(long_root(entry))
+        else:
+            entry.unlink()
+    if any(entry not in markers for entry in generation.iterdir()):
+        raise OSError(errno.ENOTEMPTY, "an interrupted build is still writing", str(generation))
+    for marker in markers:
+        marker.unlink()
+    generation.rmdir()
 
 
 def leases_held(generation: Path) -> bool:

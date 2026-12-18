@@ -189,3 +189,22 @@ def test_native_anthropic_inherits_sdk_default_origin(monkeypatch, url, expected
         assert _child_kwargs(parent, {"base_url": url})["api_key"] == expected
     finally:
         parent.close()
+
+
+def test_continue_native_anthropic_with_implicit_endpoint(monkeypatch):
+    """An unpinned child saved before the upgrade must resume on the same SDK default."""
+    from agent.subagents.spawn import _build_child_agent
+    from run_agent import AIAgent
+
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    parent = AIAgent(provider="anthropic", model="claude-sonnet-4-5", api_key="constructor-only",
+                     base_url=None, quiet_mode=True, enabled_toolsets=[])
+    try:
+        child = _build_child_agent(task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=1,
+                                   parent_agent=parent, task_count=1, expect_endpoint=("anthropic", None))
+        try:
+            assert child._anthropic_client.base_url == parent._anthropic_client.base_url
+        finally:
+            child.close()
+    finally:
+        parent.close()

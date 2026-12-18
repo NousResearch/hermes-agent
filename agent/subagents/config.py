@@ -239,13 +239,15 @@ def _inherit_parent_capabilities(parent_agent, override_provider, override_base_
         return None
     return {key: value for key, value in parent_caps.items() if isinstance(key, str) and isinstance(value, bool)}
 
-def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surface_api_key: Any) -> tuple:
+def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surface_api_key: Any, *,
+                             for_pin: bool = False) -> tuple:
     """``(base_url, api_key)`` the parent is actually calling, taken from ONE source. ``parent_agent.base_url`` /
     ``api_key`` can lag the live client (old OpenRouter URL vs local Ollama; a fallback runtime the surface attributes
     have not caught up with), and pairing the live endpoint with the surface key hands the child a (base_url, key)
     pair that was never valid anywhere — an instant, non-retryable 401 (#90009). The live client's key travels with
-    its URL. Native Anthropic can have an SDK default URL and no surface URL."""
-    if (getattr(parent_agent, "provider", None) == "anthropic"
+    its URL. Compare pins against the native SDK URL, but preserve the implicit URL on pure inheritance:
+    previously saved children identify the SDK default by None, not a URL digest."""
+    if (for_pin and getattr(parent_agent, "provider", None) == "anthropic"
             and getattr(parent_agent, "api_mode", None) == "anthropic_messages"):
         native = getattr(parent_agent, "_anthropic_client", None)
         url = _normalized_runtime_url(getattr(native, "base_url", None))
@@ -533,7 +535,8 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
             if values["api_mode"]:
                 named["api_mode"] = values["api_mode"]
             return named
-        parent_base_url = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None), None)[0]
+        parent_base_url = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
+                                                   None, for_pin=True)[0]
         return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "",
                                             getattr(parent_agent, "model", None))
     if not values["provider"]:
@@ -694,7 +697,8 @@ def _resolve_child_runtime(
 
     # A pinned route carries its own key; the parent's key may follow only to the origin it is used on.
     if override_provider or override_base_url:
-        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key)
+        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key,
+                                                             for_pin=True)
         if not same_base_url_origin(parent_url or "", effective_base_url or ""):
             parent_api_key = None
     kwargs: dict[str, Any] = {

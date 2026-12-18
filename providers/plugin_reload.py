@@ -280,11 +280,10 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         layer.errors[plugin_dir.name] = error
 
 
-def withdraw(layer, base_name: str, plugin: str) -> None:
+def withdraw(layer, base_name: str) -> None:
     """Disabling is an empty publication, not a failed import. Forget the tree so it can return unchanged."""
     import providers as P
 
-    layer.errors.pop(plugin, None)
     if base_name in layer.trees:
         _publish(layer, base_name, None, P._HomeLayer())
 
@@ -299,13 +298,17 @@ def _publish(layer, base_name: str, tree: tuple[str, str] | None, staging) -> No
     with P._HOME_LAYERS_LOCK:
         live = layer.trees.get(base_name)
         previous = {n for n, owner in layer.owner.items() if owner == base_name}
+        taken = set()
         for name, profile in staging.registry.items():
             if live is not None and layer.owner.get(name, base_name) != base_name:
                 continue
+            if layer.owner.get(name, base_name) != base_name:
+                taken.add(name)
             layer.registry[name] = profile
             layer.owner[name] = base_name
-        # The plugin's aliases go with its registrations: one the new release dropped stops resolving.
-        aliases = {a: t for a, t in layer.aliases.items() if t not in previous}
+        # Aliases go with their owner's registrations: one the new release dropped, or one whose name another
+        # plugin took over, stops resolving.
+        aliases = {a: t for a, t in layer.aliases.items() if t not in previous | taken}
         aliases.update({a: t for a, t in staging.aliases.items() if layer.owner.get(t) == base_name})
         layer.aliases = aliases
         for name in previous - staging.registry.keys():

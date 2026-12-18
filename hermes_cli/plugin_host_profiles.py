@@ -80,11 +80,21 @@ def _fingerprint(plugin_dir: Path) -> str:
     return digest.hexdigest()
 
 
-def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
-    from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+def _cache_file(plugin_dir: Path) -> Path:
+    from hermes_constants import get_hermes_home
     # Keyed by the full path too: a user and a project plugin may share a directory name.
     path_key = hashlib.sha256(str(plugin_dir.resolve()).encode("utf-8")).hexdigest()[:12]
-    cache = get_hermes_home() / "cache" / "plugin_host" / "model-providers" / f"{plugin_dir.name}-{path_key}.json"
+    return get_hermes_home() / "cache" / "plugin_host" / "model-providers" / f"{plugin_dir.name}-{path_key}.json"
+
+
+def forget_hosted_profiles(plugin_dir: Path) -> None:
+    """Drop the cached extraction of a plugin the bound home no longer loads: its next load imports it again."""
+    _cache_file(Path(_host_address(plugin_dir))).unlink(missing_ok=True)
+
+
+def _cached_extraction(plugin_dir: Path, module_name: str) -> dict[str, Any]:
+    from hermes_constants import mkdir_under_hermes_home
+    cache = _cache_file(plugin_dir)
     fingerprint = _fingerprint(plugin_dir)
     try:
         cached = json.loads(cache.read_text(encoding="utf-8-sig"))

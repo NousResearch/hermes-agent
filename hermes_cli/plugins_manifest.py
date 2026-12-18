@@ -37,6 +37,7 @@ _KNOWN_MANIFEST_FIELDS: set[str] = {
     "manifest_version", "api_version", "requires_plugins", "python_dependencies", "config_schema",
     "license", "homepage", "tags", "capabilities", "emits", "listens", "hermes", "depends",
     "requires_hermes", "python_runtime", "provides_locales", "requires_auth", "oauth", "config_keys",
+    "provides_model_providers",
 }
 
 # Highest manifest schema version this Hermes understands.
@@ -421,6 +422,32 @@ class PluginManifest:
     # ``hermes config get/set`` recognizes them while the plugin is active (hermes_cli/config_runtime_keys.py).
     config_keys: list[str] = field(default_factory=list)
     provides_middleware: list[str] = field(default_factory=list)
+    # Directories directly inside the plugin, each a ``kind: model-provider`` package that provider discovery
+    # loads from there only while this plugin passes its own load gate.
+    provides_model_providers: list[str] = field(default_factory=list)
+
+
+def companion_providers(raw: object, parent: Path) -> list[str]:
+    """Only direct model-provider packages inside the declaring plugin can be loaded."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("provides_model_providers must be a list of directory names")
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+
+    names: list[str] = []
+    for name in raw:
+        if (not isinstance(name, str) or not name or name.startswith((".", "_"))
+                or "/" in name or "\\" in name or Path(name).drive or name in names):
+            raise ValueError(f"Invalid or repeated provides_model_providers directory: {name!r}")
+        folder = parent / name
+        if folder.is_symlink() or not (folder / "__init__.py").is_file():
+            raise ValueError(f"Expected a local Python package at {name!r}")
+        manifest = native_manifest_file(folder)
+        if not manifest or read_native_manifest(manifest).get("kind") != "model-provider":
+            raise ValueError(f"Companion {name!r} must declare kind: model-provider")
+        names.append(name)
+    return names
 
 
 def parse_provides_locales(raw: Any, key: str = "") -> tuple[list[str], dict[str, dict[str, Any]]]:
@@ -615,6 +642,7 @@ def parse_manifest_file(
             optional_env=_env_name_list(data.get("optional_env")),
             provides_tools=data.get("provides_tools", []),
             provides_middleware=data.get("provides_middleware", []),
+            provides_model_providers=companion_providers(data.get("provides_model_providers"), plugin_dir),
             # ``hooks:`` is the spelling the bundled manifests carried for months; external copies of it
             # must keep declaring the same thing (#108371).
             provides_hooks=data.get("provides_hooks", data.get("hooks", [])), source=source, path=str(plugin_dir),

@@ -1,6 +1,6 @@
 name: kanban-ops
-repo: https://gitee.com/ecuzu/hermes-kanban-ops
-sha: dd52e8fdb5af783778853769210937d9fcbd2ca6
+repo: https://github.com/ecuzucom/hermes-kanban-ops
+sha: 33a218656dbd8e669926e68cb8b285e59ac80cf1
 description: >-
   Operations guardrails for the Hermes kanban board, as a native Hermes plugin with no
   core changes: (1) on kanban_task_completed, writes a four-line handoff comment
@@ -18,7 +18,7 @@ maintainer: ecuzu
 tier: community
 category: automation
 version: "0.1.0"
-docs_url: https://gitee.com/ecuzu/hermes-kanban-ops
+docs_url: https://github.com/ecuzucom/hermes-kanban-ops
 platforms:
   - linux
   - macos

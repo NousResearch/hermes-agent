@@ -32,13 +32,14 @@ _PROGRESS_EVERY = 10_000
 
 #: What a non-elevated Hermes opens to start, under the home, granted before the bulk walk: the home,
 #: config and credentials, the state DB with its WAL, the gateway's pid/state files, the session
-#: index, the token locks (each lock file in it), the logs it appends to, cron's jobs, memory, and the
+#: index, the token locks (each lock file in it), the logs it appends to, cron's jobs, memory (MEMORY.md,
+#: USER.md and their locks), and the
 #: service launchers. ``"dir/*"`` is every entry directly in ``dir``.
 STARTUP_PATHS = (
     "", "config.yaml", ".env", "auth.json", "state.db", "state.db-wal", "state.db-shm",
     "gateway.pid", "gateway_state.json", "sessions", "sessions/sessions.json",
     "gateway-locks", "gateway-locks/*", "logs", "logs/agent.log", "logs/errors.log", "logs/gateway.log",
-    "cron", "cron/jobs.json", "memories", "gateway-service", "gateway-service/*",
+    "cron", "cron/jobs.json", "memories", "memories/*", "gateway-service", "gateway-service/*",
 )
 
 

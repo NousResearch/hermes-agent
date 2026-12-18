@@ -422,7 +422,9 @@ def _grant_named(root: Path, real_root: str, names: tuple[str, ...], deadline: f
     listed: list[str] = []
     try:
         for path in _named(root, names, deadline, listed):
-            if not os.path.lexists(path):
+            # A name below a linked dir would grant whatever the link reaches: refused, as the walk does.
+            if not os.path.lexists(path) or any(is_reparse_point(parent) for parent in path.parents
+                                                if parent != root and root in parent.parents):
                 if path in pending:
                     pending.remove(path)
                 continue

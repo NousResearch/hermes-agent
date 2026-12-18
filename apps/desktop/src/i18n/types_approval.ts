@@ -8,6 +8,7 @@ export interface ApprovalCopy {
   command: string
   commandDetails: string
   moreOptions: string
+  allowTask: string
   allowSession: string
   alwaysAllowMenu: string
   jumpToApproval: string

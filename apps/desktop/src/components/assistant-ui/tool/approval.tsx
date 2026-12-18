@@ -58,7 +58,7 @@ import { isApprovalActivity } from './approval-activity'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 
-type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+type ApprovalChoice = 'once' | 'task' | 'session' | 'always' | 'deny'
 // A deny reason is one short line for the agent.
 const DENY_REASON_MAX = 500
 export const ApprovalPlacementContext = createContext<'inline' | 'floating'>('inline')
@@ -558,6 +558,19 @@ function DenyReasonForm({
   )
 }
 
+/** Which answers the card's options menu offers, from the choices the backend advertised. */
+function commandApprovalOptions(request: ApprovalCardProps['request']) {
+  // false when the backend won't honor a permanent allow → hide "Always allow".
+  const allowPermanent = request.allowPermanent !== false
+  const choices = request.choices ?? (request.smartDenied ? ['once', 'deny'] : undefined)
+  const allowSession = choices ? choices.includes('session') : true
+  // Only a backend that advertises it can honor a task-scoped answer.
+  const allowTask = choices?.includes('task') ?? false
+  const allowAlways = choices ? choices.includes('always') : allowPermanent
+
+  return { allowTask, allowSession, allowAlways, hasMoreOptions: allowTask || allowSession || allowAlways }
+}
+
 const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
@@ -569,12 +582,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
   const present = stack.active
   const busy = submitting !== null || !present || stack.busy
 
-  // false when the backend won't honor a permanent allow → hide "Always allow".
-  const allowPermanent = request.allowPermanent !== false
-  const choices = request.choices ?? (request.smartDenied ? ['once', 'deny'] : undefined)
-  const allowSession = choices ? choices.includes('session') : true
-  const allowAlways = choices ? choices.includes('always') : allowPermanent
-  const hasMoreOptions = allowSession || allowAlways
+  const { allowTask, allowSession, allowAlways, hasMoreOptions } = commandApprovalOptions(request)
   const hasCommand = request.command.trim().length > 0
   // A plugin `approve` rule escalates through the same gate with a synthetic
   // display target (`<tool> (plugin approval rule)`) while the real command /
@@ -624,6 +632,11 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
+              {allowTask && (
+                <DropdownMenuItem data-approval-task="" onSelect={() => void respond('task')}>
+                  {copy.allowTask}
+                </DropdownMenuItem>
+              )}
               {allowSession && (
                 <DropdownMenuItem onSelect={() => void respond('session')}>{copy.allowSession}</DropdownMenuItem>
               )}

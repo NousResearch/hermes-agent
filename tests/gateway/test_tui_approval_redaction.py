@@ -63,8 +63,8 @@ class TestTuiApprovalEmitRedaction:
     @pytest.mark.parametrize(
         ("allow_session", "allow_permanent", "expected"),
         [
-            (True, True, ["once", "session", "always", "deny"]),
-            (True, False, ["once", "session", "deny"]),
+            (True, True, ["once", "task", "session", "always", "deny"]),
+            (True, False, ["once", "task", "session", "deny"]),
             (False, False, ["once", "deny"]),
         ],
     )

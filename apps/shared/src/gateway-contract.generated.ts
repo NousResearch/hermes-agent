@@ -1884,7 +1884,7 @@ export interface GroupsApproveParams {
   choice: ApprovalChoice
   request_id: string
 }
-export type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+export type ApprovalChoice = 'once' | 'task' | 'session' | 'always' | 'deny'
 /** ``result`` is the local ``approval.respond`` answer or the peer's run-action receipt. */
 export interface GroupsApproveResult {
   approved?: boolean

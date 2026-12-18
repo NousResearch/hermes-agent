@@ -6,6 +6,7 @@ export const ruApproval: Partial<ApprovalCopy> = {
   run: 'Выполнить',
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
+  allowTask: 'Разрешить до моего следующего сообщения',
   allowSession: 'Разрешить в этом сеансе',
   alwaysAllowMenu: 'Всегда разрешать…',
   jumpToApproval: 'Нужно подтверждение',

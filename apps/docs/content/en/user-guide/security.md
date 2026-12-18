@@ -314,6 +314,21 @@ The four options:
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
 
+### Allow until my next message (desktop app)
+
+In the desktop app, an approval card's options menu also offers **Allow until
+my next message**. It approves the same kind of action a session answer would
+(the flagged pattern shown on the card), in this chat only, for the task you
+just asked for. Later commands of that kind in the same task run without a
+second card. It ends at the start
+of the next turn in that chat (your next message, or a turn the chat runs on
+its own such as a background notice), when the chat ends (`/new`, reset), or
+when Hermes restarts. Nothing is saved to `config.yaml`.
+
+Approvals that are always one operation (a smart-approval refusal you override,
+a command the scanners could not read to the end) never offer it, and an answer
+of `task` sent for them counts for that one operation only.
+
 ### Approval Flow (Gateway/Messaging)
 
 On messaging platforms, the agent sends the dangerous command details to the chat and waits for the user to reply:

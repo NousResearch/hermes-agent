@@ -6,6 +6,7 @@ export const zhApproval: Partial<ApprovalCopy> = {
   run: '运行',
   command: '命令',
   moreOptions: '更多审批选项',
+  allowTask: '允许至我的下一条消息',
   allowSession: '允许本会话',
   alwaysAllowMenu: '始终允许…',
   jumpToApproval: '需要审批',

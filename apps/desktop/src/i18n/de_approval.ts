@@ -10,6 +10,7 @@ export const deApproval: Partial<ApprovalCopy> = {
   run: 'Ausführen',
   command: 'Befehl',
   moreOptions: 'Weitere Genehmigungsoptionen',
+  allowTask: 'Bis zu meiner nächsten Nachricht erlauben',
   allowSession: 'Diese Session erlauben',
   alwaysAllowMenu: 'Immer erlauben…',
   jumpToApproval: 'Genehmigung erforderlich',

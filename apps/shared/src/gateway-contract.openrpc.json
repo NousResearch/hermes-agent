@@ -5532,6 +5532,7 @@
       "ApprovalChoice": {
         "enum": [
           "once",
+          "task",
           "session",
           "always",
           "deny"

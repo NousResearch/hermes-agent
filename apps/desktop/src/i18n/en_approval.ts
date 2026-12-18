@@ -12,6 +12,7 @@ export const enApproval: ApprovalCopy = {
   command: 'Command',
   commandDetails: 'Command details',
   moreOptions: 'More approval options',
+  allowTask: 'Allow until my next message',
   allowSession: 'Allow this session',
   alwaysAllowMenu: 'Always allow…',
   jumpToApproval: 'Approval needed',

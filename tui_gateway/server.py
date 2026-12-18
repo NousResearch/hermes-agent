@@ -647,7 +647,7 @@ def _approval_request_payload(data: dict | None) -> dict:
     if "choices" not in payload:
         choices = ["once"]
         if not payload.get("smart_denied") and payload.get("allow_session") is not False:
-            choices.append("session")
+            choices += ["task", "session"]
             if payload.get("allow_permanent") is not False:
                 choices.append("always")
         payload["choices"] = choices + ["deny"]

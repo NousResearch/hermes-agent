@@ -337,6 +337,7 @@ export const arAssistant = {
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
+      allowTask: 'السماح حتى رسالتي التالية',
       allowSession: 'السماح لهذه الجلسة',
       alwaysAllowMenu: 'السماح دائما',
       jumpToApproval: 'الموافقة مطلوبة',

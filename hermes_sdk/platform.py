@@ -100,14 +100,15 @@ class ChatInfo(_Payload):
 class Platform:
     """Declare a text transport for one profile. Supply functions or bound methods.
 
-    `available` is a passive dependency check that receives the plugin's services. `connect` receives a reconnect flag
+    `available` checks dependencies with zero arguments or the plugin's services.
+    `connect` receives a reconnect flag
     and returns whether the connection succeeded. The gateway calls `disconnect`
     when it stops the adapter. Use plugin setup for activation-wide resources.
     """
 
     name: str
     label: str
-    available: Callable[[Services], bool]
+    available: Callable[[], bool] | Callable[[Services], bool]
     connect: Callable[[bool], Awaitable[bool]]
     disconnect: Callable[[], Awaitable[None]]
     send: Callable[[Outbound], Awaitable[SendResult]]

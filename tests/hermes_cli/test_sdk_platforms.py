@@ -91,7 +91,7 @@ async def info(chat_id):
         return ChatInfo(name=','.join(observed), type='dm')
     return ChatInfo(name='Room ' + chat_id, type='group')
 
-group.platform(Platform(name='courier', label='Courier', available=lambda services: True,
+group.platform(Platform(name='courier', label='Courier', available=lambda: True,
     connect=connect, disconnect=disconnect, send=register, get_chat_info=info))
 plugin.include(group)
 """

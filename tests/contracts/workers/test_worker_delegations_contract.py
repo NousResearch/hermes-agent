@@ -5,9 +5,11 @@ Each receipted verb is one operation of the worker receipt transaction with its 
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from persistence.authority.coordination import DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
+from persistence.authority.coordination import DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
 from persistence.conversation.sessions import NewSession
 from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationView
 from persistence.workers.executions import WorkerExecutionId
@@ -323,6 +325,24 @@ def test_a_live_claim_blocks_another_claimant(backend, scope_a):
     assert worker.deliver("claim", "b") is False
     assert worker.deliver("ack", "b") is False
     assert worker.read().delivery_attempts == 1
+
+
+def test_worker_cannot_take_over_a_spent_delivery(backend, scope_a, monkeypatch):
+    worker = _completed(backend, scope_a)
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    for index in range(DELEGATION_MAX_DELIVERY_ATTEMPTS):
+        now += DELEGATION_CLAIM_STALE_SECONDS + 1
+        assert worker.deliver("claim", f"c{index}") is True
+    now += DELEGATION_CLAIM_STALE_SECONDS
+    assert worker.deliver("claim", "live") is False
+    assert worker.row().delivery_state is DeliveryState.PENDING
+    now += 1
+    assert worker.deliver("claim", "stale") is False
+    assert worker.deliver("claim", "stale", sequence=worker.sequence) is False
+    view = worker.read()
+    assert (view.delivery_state, view.delivery_attempts) == ("dropped", DELEGATION_MAX_DELIVERY_ATTEMPTS)
+    assert worker.pending_event() is None
 
 
 def test_defer_refunds_and_release_drops_at_the_cap(backend, scope_a):

@@ -17,6 +17,7 @@ import {
   queuedSubmissionId,
   reconcileOwnerQueueHold,
   removeQueuedPrompt,
+  removeSentQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   resolveQueuedPromptTransport,
   shouldAutoDrain,
@@ -46,6 +47,15 @@ function stubRevokeObjectURL() {
 }
 
 describe('composer queue store', () => {
+  it('keeps edits and new arrivals while acknowledging the popped snapshot', () => {
+    const enqueue = (text: string) => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text })!
+    const sent = [enqueue('one'), enqueue('two')]
+    updateQueuedPrompt(SESSION_KEY, sent[1]!.id, { text: 'edited' })
+    enqueue('late')
+    removeSentQueuedPrompt(SESSION_KEY, sent)
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['edited', 'late'])
+  })
+
   beforeEach(() => {
     window.localStorage.removeItem(QUEUE_STORAGE_KEY)
     $queuedPromptsBySession.set({})

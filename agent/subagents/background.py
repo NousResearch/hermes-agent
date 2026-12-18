@@ -352,10 +352,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
 
 def restore_undelivered_completions(target_queue) -> int:
     """Enqueue durable pending completions as fresh turns after process start.
-    Restored events are stamped ``restored=True`` in memory only: they came from a PREVIOUS
-    process, so drains without an ownership filter must leave them for a consumer that can
-    prove ownership. Rows older than ``_MAX_COMPLETION_REPLAY_AGE_S`` are terminally dropped
-    instead of replaying a turn nobody is waiting on.
+
+    Past the replay window, leave a live claim to its consumer and drop other pending events.
 
     Every restored event is stamped ``restored=True`` (in-memory only — the stamp is added after the durable
     payload is deserialized and is never persisted). Restored events originate from a *previous* process, so
@@ -380,9 +378,10 @@ def restore_undelivered_completions(target_queue) -> int:
 
 
 def _offer_pending(completions, target_queue, *, startup: bool = False) -> int:
-    """Put each pending completion's event on ``target_queue`` stamped ``restored`` (the store already dropped
-    rows past ``_MAX_COMPLETION_REPLAY_AGE_S``). Records the offer so the orphan sweep skips the row until the
-    copy is handed back (``return_completion_offer``)."""
+    """Put each pending completion's event on ``target_queue`` stamped ``restored``.
+
+    Records the offer so the orphan sweep skips the row until the copy is handed back (``return_completion_offer``).
+    """
     home, restored = hermes_home_key(get_hermes_home()), 0
     for completion in completions:
         delegation_id = completion.delegation_id
@@ -771,6 +770,14 @@ def _session_records(statuses, session_key: str, origin_ui_session_id: str, pare
                 and any(str(r.get(field) or "") == wanted for field, wanted in selectors)]
 
 
+def owed_result_count(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> int:
+    """Live units of a session whose completion has NOT yet been handed to the delivery queue. A
+    ``finalizing`` record stays live until its status flips, which lands just AFTER the publish; a
+    parent turn that consumed that result must not count it (it would wait for a wake already spent)."""
+    return sum(1 for r in _session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
+               if not r.get("_result_published"))
+
+
 def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> bool:
     """Whether a session still owns any live (running/stalling/finalizing) delegation."""
     return bool(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
@@ -1106,6 +1113,12 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
     return evt, result, silent
 
 
+def _mark_result_published(delegation_id: Optional[str]) -> None:
+    with _records_lock:
+        if delegation_id in _records:
+            _records[delegation_id]["_result_published"] = True
+
+
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
     """Push a type='async_delegation' event onto the shared completion queue. Batch records
     (``is_batch``) carry the per-task ``results`` list (plus live transcript paths, the
@@ -1132,6 +1145,7 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
                     record.get("delegation_id"))
         return
+    _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:
         process_registry.completion_queue.put(evt)
     except Exception as exc:  # pragma: no cover

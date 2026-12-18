@@ -262,12 +262,12 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
     cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
-    if value is None:
+    if not value:
         body = reset_envelope(error, getattr(error, "body", None))
         if isinstance(body, dict):
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))
-            if value is None and isinstance(nested, dict):
+            if not value and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
     return value if value is not None and value > 0 else None

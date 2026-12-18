@@ -64,13 +64,15 @@ def test_429_usable_duration_survives_missing_or_invalid_epoch(fields):
     assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
 
 
-@pytest.mark.parametrize("invalid", [10**400, "inf", "NaN"])
+@pytest.mark.parametrize("invalid", [10**400, "inf", "NaN", 0, -1])
 def test_invalid_retry_after_does_not_mask_a_usable_outer_wait(invalid):
     from agent.error_classifier import classify_api_error
 
     error = _codex_429(reset_at="bad", retry_after=invalid)
     error.status_code = 429
     error.body["retry_after"] = 750
+    from agent.retry_utils import provider_retry_after_seconds
+    assert provider_retry_after_seconds(error) == 750
     deadline = time.time() + 750
     assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
     assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
@@ -94,7 +96,8 @@ def test_invalid_reset_is_not_recovered_from_sdk_error_text(value):
     assert reset_delay_from_message("{'resets_in_seconds': 30995}") == 30995
 
 
-@pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3)])
+@pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3), ("0", 19), ("-1", 19),
+                                               ("Sun, 06 Nov 1994 08:49:37 GMT", 19)])
 @pytest.mark.parametrize("inner", [{"message": "rate limit exceeded"}, "rate limit exceeded"])
 def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected, inner):
     import httpx

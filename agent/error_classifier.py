@@ -1732,7 +1732,7 @@ def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> O
         if (reset := body_reset(payload)) is not None:
             return reset[1]
     for value in (response_headers, *(p.get("retry_after") for p in payloads)):
-        if (seconds := parse_retry_after_seconds(value)) is not None:
+        if seconds := parse_retry_after_seconds(value):
             return seconds
     return reset_delay_from_message(error_msg)
 

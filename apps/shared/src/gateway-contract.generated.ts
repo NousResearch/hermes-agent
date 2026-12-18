@@ -5537,6 +5537,18 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``). */
+export interface WorkerAdoption {
+  execution_id: string
+  session_id: string
+  kind: string
+  owner_epoch: number
+  generation: number
+  status: string
+  last_sequence: number
+  dispatch_receipts: boolean
+  [key: string]: unknown
+}
 export interface WorkerPersistParams {
   profile_id: string
   session_id: string
@@ -7844,7 +7856,7 @@ export interface CanonicalRpcMethods {
   /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
-  'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
+  'worker.adopt': { params: WorkerScopeParams; result: WorkerAdoption }
   /** Sequence-fenced typed persistence write from an adopted worker. */
   'worker.persist': { params: WorkerPersistParams; result: WorkerPersistResult }
   /** Register a compute worker execution on an idle session. */

@@ -207,7 +207,8 @@ def _owned(conn, session_id, execution_id, delegation_id):
     return row
 
 
-# ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session.
+# ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session; on an
+# occupied id a passing-probe ``refusal_receipt`` dispatch records ``{'refused': 'admission_conflict'}`` instead.
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
     units = dispatch_units(payload)
     _number(payload['dispatched_at'])
@@ -223,6 +224,8 @@ def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, ow
         raise AuthorityRefusal('permission_denied')
     for did in units:
         if conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (did,)).fetchone():
+            if payload.get('refusal_receipt') and probe_refused is None:
+                return {'refused': 'admission_conflict'}
             _owned(conn, session_id, execution_id, did)
             raise AuthorityRefusal('admission_conflict')
     # The caller probed the verified worker process before the call.

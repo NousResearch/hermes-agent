@@ -67,7 +67,9 @@ class WorkerDelegationLedger:
                         raise AuthorityRefusal('invalid_params')
                     sibling['task'].pop(key, None)
             dispatch_units(payload)
-        return call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)['value']
+        receipt = call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)
+        if 'refused' in receipt:
+            raise AuthorityRefusal(receipt['refused'])
 
     def complete(self, event, result, delivery='pending'):
         return self.store._apply('delegation.complete', {'event': event, 'result': result}

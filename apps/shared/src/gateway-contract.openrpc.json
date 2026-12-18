@@ -54513,6 +54513,56 @@
         "title": "WakeUnheardPhrase",
         "type": "object"
       },
+      "WorkerAdoption": {
+        "additionalProperties": true,
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``).",
+        "properties": {
+          "execution_id": {
+            "title": "Execution Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "owner_epoch": {
+            "title": "Owner Epoch",
+            "type": "integer"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "last_sequence": {
+            "title": "Last Sequence",
+            "type": "integer"
+          },
+          "dispatch_receipts": {
+            "title": "Dispatch Receipts",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_id",
+          "session_id",
+          "kind",
+          "owner_epoch",
+          "generation",
+          "status",
+          "last_sequence",
+          "dispatch_receipts"
+        ],
+        "title": "WorkerAdoption",
+        "type": "object"
+      },
       "WorkerExecution": {
         "additionalProperties": true,
         "description": "A ``worker_executions`` row without its adoption digest.",
@@ -55852,7 +55902,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/WorkerExecution"
+          "$ref": "#/components/schemas/WorkerAdoption"
         }
       }
     },

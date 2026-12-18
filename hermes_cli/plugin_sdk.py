@@ -4,13 +4,13 @@ import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
     from hermes_sdk import Plugin, SessionService
-    from hermes_sdk.plugin import OutputHandler, Tool
+    from hermes_sdk.plugin import Subscription, Tool
 
     _Registrar = PluginContext | RemotePluginContext
 
@@ -94,34 +94,24 @@ class _Activation:
 
         return handle
 
-    def output_handler(self, fn: "OutputHandler") -> Callable[..., str | None]:
-        from hermes_sdk import HookContext, ModelOutput
+    def hook_handler(self, subscription: "Subscription") -> Callable[..., object]:
+        from hermes_sdk import HookContext
+        from hermes_sdk.hooks import lower
 
-        def apply(
-            response_text: str,
-            session_id: str,
-            model: str,
-            platform: str,
-            turn_id: str | None = None,
-        ) -> str | None:
-            event = ModelOutput(response_text, session_id, model, platform, turn_id)
-            context = HookContext(
+        def apply(event: Any, session_id: str) -> object:
+            hook = subscription.hook
+            if isinstance(event, dict):
+                event = hook.restore(event)
+            ctx = HookContext(
                 self.ctx.plugin_id,
                 _services=self.services,
                 _session=self.session(session_id),
             )
-            result = fn(context, event)
-            if result is not None and not isinstance(result, str):
-                raise TypeError(
-                    f"{self.ctx.plugin_id}: model.output must return str or None"
-                )
-            return result
+            return lower(hook, subscription.callback(ctx, event))
 
         return apply
 
     def bind(self, declaration: "Plugin") -> None:
-        from hermes_sdk import model
-
         for tool in declaration.tools:
             self.ctx.register_tool(
                 name=tool.name,
@@ -130,9 +120,15 @@ class _Activation:
                 handler=self.tool_handler(tool),
                 check_fn=tool.available,
                 strict_args=True,
+                validate_args=tool.validate,
             )
-        for fn in declaration.outputs:
-            self.ctx.register_hook(model.output.value, self.output_handler(fn))
+        for sub in declaration.subscriptions:
+            self.ctx.register_hook(
+                sub.hook.name,
+                self.hook_handler(sub),
+                hold_stream=sub.hold_stream,
+                sdk_phase=sub.hook.phase,
+            )
 
     def start(self, declaration: "Plugin") -> None:
         from hermes_sdk import SetupContext

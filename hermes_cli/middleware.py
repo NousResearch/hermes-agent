@@ -6,6 +6,7 @@ wrapping the actual execution callback. Agent-loop call sites and plugins share 
 
 from __future__ import annotations
 
+import json
 import logging
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -148,6 +149,30 @@ def run_tool_execution_middleware(
     return _run_execution_chain(
         TOOL_EXECUTION_MIDDLEWARE, next_call,
         tool_name=tool_name, args=args, original_args=context.pop("original_args", args), **context)
+
+
+def run_checked_tool_execution(
+    tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
+) -> Any:
+    """Execution wrappers can short-circuit but must not change an already checked request."""
+    from hermes_cli.plugins import _delivery_manager
+    from tools.registry import tool_error
+
+    manager = _delivery_manager()
+    if not manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE):
+        return next_call(args)
+    if not manager.has_hook("pre_tool_call") and tool_name not in {"write_file", "patch"}:
+        return run_tool_execution_middleware(tool_name, args, next_call, **context)
+    checked = deepcopy(args)
+    # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+    fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
+
+    def dispatch(proposed: dict[str, Any]) -> Any:
+        if json.dumps(proposed, allow_nan=False, sort_keys=True) != fingerprint:
+            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
+        return next_call(checked)
+
+    return run_tool_execution_middleware(tool_name, args, dispatch, **context)
 
 
 class _DownstreamExecutionError(Exception):

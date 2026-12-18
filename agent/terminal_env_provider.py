@@ -10,7 +10,7 @@ a ``TerminalEnvironment``; the factory stamps
 """
 
 import abc
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import IO, Literal, Protocol
 
@@ -42,7 +42,7 @@ class TerminalEnvironment(Protocol):
         rewrite_compound_background: bool = True, bounded_capture: bool = False,
         yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None,
         allow_cwd_fallback: bool = False,
-    ) -> Mapping[str, object]: ...
+    ) -> dict[str, object]: ...
 
     def get_temp_dir(self) -> str: ...
     def cleanup(self) -> None: ...

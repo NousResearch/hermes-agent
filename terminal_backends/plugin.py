@@ -28,8 +28,10 @@ class SandboxedShell(LocalEnvironment):
         return prefix
 
     def cleanup(self) -> None:
-        super().cleanup()
-        self._sandbox.close()
+        try:
+            super().cleanup()
+        finally:
+            self._sandbox.close()
 
 
 class TransportShell(BaseEnvironment):
@@ -50,5 +52,7 @@ class TransportShell(BaseEnvironment):
         return self._backend.start(ShellScript(cmd_string, login, timeout, stdin_data))
 
     def cleanup(self) -> None:
-        self.stop_all_processes()
-        self._backend.close()
+        try:
+            self.stop_all_processes()
+        finally:
+            self._backend.close()

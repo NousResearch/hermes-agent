@@ -72,7 +72,7 @@ class AcmeBoxEnvironment:
         self.cwd, self.timeout, self.task_id = cwd, timeout, task_id
 
     def get_temp_dir(self):
-        return "/tmp"  # inside the remote sandbox
+        return "/sandbox/scratch"  # inside the remote sandbox
 
     def execute(self, command, cwd="", *, timeout=None, **kwargs):
         ...  # run the command in the sandbox

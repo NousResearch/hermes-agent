@@ -99,3 +99,37 @@ def test_script_backend_tracks_cwd_and_delivers_stdin(tmp_path: Path) -> None:
         assert str(reply["output"]).strip() == f"example:{tmp_path}/work"
     finally:
         shell.cleanup()
+
+
+def test_rejected_cwd_is_not_saved_as_session_default(tmp_path: Path) -> None:
+    from tools.terminal_tool import _resolve_command_cwd, clear_session_cwd, record_session_cwd
+    from tools.terminal_tool_result import finalize_foreground_result
+
+    session_key = "test-rejected-cwd-session"
+    clear_session_cwd(session_key)
+    record_session_cwd(session_key, str(tmp_path))
+    shell = Box().open(cwd=str(tmp_path), timeout=15, scratch=str(tmp_path))
+    try:
+        result = shell.execute("mkdir scratch; cd scratch")
+        assert result["cwd"] == str(tmp_path / "scratch")
+        assert result["cwd_accepted"] is False
+        finalize_foreground_result(
+            command="mkdir scratch; cd scratch",
+            result=result,
+            env=shell,
+            env_type="fixturebox",
+            effective_task_id="default",
+            task_id="default",
+            session_id=session_key,
+            session_key=session_key,
+            workdir=None,
+            command_cwd=str(tmp_path),
+            approval_note=None,
+        )
+        next_cwd = _resolve_command_cwd(
+            workdir=None, default_cwd=str(tmp_path), session_key=session_key, env_type="fixturebox", env=shell,
+        )
+        assert next_cwd == str(tmp_path)
+    finally:
+        shell.cleanup()
+        clear_session_cwd(session_key)

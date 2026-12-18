@@ -639,7 +639,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         poller) must never expose ``/`` to a concurrent file op, even briefly."""
         self._parse_cwd_marker(result)
         if move_session and result.get("cwd_observed"):
-            if self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"]):
+            accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            result["cwd_accepted"] = accepted
+            if accepted:
                 self.cwd = result["cwd"]
 
     def _parse_cwd_marker(self, result: dict):

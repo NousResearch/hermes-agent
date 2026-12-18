@@ -39,7 +39,7 @@ def _seed(db):
 @pytest.mark.parametrize("target", ["seg-2", "seg-1", "fork", "plain", "nope"])
 def test_resume_read_carries_the_separate_prefix_read(store, target):
     _seed(store.holder())
-    resume = store.messages.read_resume_conversations(target, with_ancestor_prefix=True)
+    resume = store.messages.read_resume_with_prefix(target)
     assert resume.ancestor_prefix == store.lineage.ancestor_display_prefix(target)
     if target == "seg-2":
         assert len(resume.ancestor_prefix) > 0
@@ -57,7 +57,7 @@ def test_prefix_is_opt_in_so_callers_that_discard_it_pay_nothing(store, monkeypa
     monkeypatch.setattr(M, "_rows_to_conversation", lambda *a, **k: decodes.append(1) or real(*a, **k))
     plain = store.messages.read_resume_conversations("seg-2")
     assert plain.ancestor_prefix is None and len(decodes) == 2
-    full = store.messages.read_resume_conversations("seg-2", with_ancestor_prefix=True)
+    full = store.messages.read_resume_with_prefix("seg-2")
     assert (full.model, full.display) == (plain.model, plain.display) and full.ancestor_prefix
 
 
@@ -74,7 +74,7 @@ def test_deeply_nested_stored_ancestor_payload_reads_into_the_prefix(store):
     end_session(db, "deep-0", "compression")
     create_session(db, session_id="deep-1", source="tui", parent_session_id="deep-0")
     M.append_messages_batch(db, "deep-1", [{"role": "user", "content": "q2"}])
-    resume = store.messages.read_resume_conversations("deep-1", with_ancestor_prefix=True)
+    resume = store.messages.read_resume_with_prefix("deep-1")
     assert resume.ancestor_prefix == store.lineage.ancestor_display_prefix("deep-1")
     assert resume.ancestor_prefix[1].as_openai_message()["reasoning_details"][0]["x"] == nested
 

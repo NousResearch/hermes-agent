@@ -1,6 +1,5 @@
 """Bounded retry for replay-safe transcript reads during session resume."""
 
-import inspect
 import time
 from typing import Callable, TypeVar
 
@@ -32,20 +31,11 @@ def child_history(persistence, target: str, *, repair: bool) -> list:
         target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
 
 
-def _accepts_prefix_flag(read) -> bool:
-    try:
-        params = inspect.signature(read).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(p.name == "with_ancestor_prefix" or p.kind is p.VAR_KEYWORD for p in params)
-
-
 def resume_with_prefix(persistence, target: str) -> tuple[list, list, list]:
-    """``(model, display, ancestor_prefix)`` as message dicts for a gateway resume. Opts into the backend's
-    one-read prefix (``with_ancestor_prefix``); a backend without the flag, or one that leaves
-    ``ancestor_prefix`` None, gets the separate ``ancestor_display_prefix`` read."""
-    read = persistence.messages.read_resume_conversations
-    resume = read(target, with_ancestor_prefix=True) if _accepts_prefix_flag(read) else read(target)
+    """Use a combined read when supported, otherwise fetch the prefix separately."""
+    messages = persistence.messages
+    read = getattr(messages, "read_resume_with_prefix", None)
+    resume = read(target) if read is not None else messages.read_resume_conversations(target)
     prefix = getattr(resume, "ancestor_prefix", None)
     if prefix is None:
         prefix = persistence.lineage.ancestor_display_prefix(target)

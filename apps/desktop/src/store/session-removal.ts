@@ -313,7 +313,7 @@ export function releaseOwnedTombstones(
 ): void {
   const owner = removalOwner(source)
 
-  const owned = ids.filter((id) => {
+  const owned = ids.filter(id => {
     const trimmed = id?.trim()
 
     if (

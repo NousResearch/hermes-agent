@@ -53,7 +53,8 @@ export interface PluginCatalogEntry {
 export type PluginCatalogLookupError = 'invalid_name' | 'unavailable' | 'unknown'
 
 export type PluginCatalogLookup =
-  { ok: false; error: PluginCatalogLookupError } | { ok: true; entry: PluginCatalogEntry }
+  | { ok: false; error: PluginCatalogLookupError }
+  | { ok: true; entry: PluginCatalogEntry }
 
 /** Mirrors `plugin_catalog_presence._first_sentence`, so the dialog and the setup card agree. */
 function firstSentence(text: string): string | undefined {

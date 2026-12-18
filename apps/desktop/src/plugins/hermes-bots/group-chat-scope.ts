@@ -27,7 +27,9 @@ export interface GatewayHosting {
 }
 
 type ProfilesListResult = { install_id?: unknown; profiles?: Partial<RosterRow>[] } | null | undefined
-type Seated = { members?: Partial<GroupMember>[] } & Partial<Pick<GroupChat, 'sessionOwners' | 'sessions' | 'watermarks'>>
+type Seated = { members?: Partial<GroupMember>[] } & Partial<
+  Pick<GroupChat, 'sessionOwners' | 'sessions' | 'watermarks'>
+>
 
 /** Hosting facts from one gateway's `profiles.list` answer. */
 export function gatewayHosting(result: ProfilesListResult, connectionId: string): GatewayHosting {
@@ -67,14 +69,18 @@ export function memberHostedOn(member: Partial<GroupMember>, gateway: GatewayHos
     return member.installId === gateway.installId
   }
 
-  return (ownNames && Boolean(member?.connectionId) && member.connectionId === gateway.connectionId) ||
+  return (
+    (ownNames && Boolean(member?.connectionId) && member.connectionId === gateway.connectionId) ||
     servesName(gateway, String(member?.name || ''))
+  )
 }
 
 export function roomHostedOn(room: Seated | null | undefined, gateway: GatewayHosting) {
   const own = drivenHere(room)
 
-  return (Array.isArray(room?.members) ? room.members : []).some(member => memberHostedOn(member, gateway, own && !member?.mirrored))
+  return (Array.isArray(room?.members) ? room.members : []).some(member =>
+    memberHostedOn(member, gateway, own && !member?.mirrored)
+  )
 }
 
 /** The room as the mirror on `gateway` should carry it: a member this

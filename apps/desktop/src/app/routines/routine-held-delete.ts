@@ -71,10 +71,10 @@ function isMarker(value: unknown): value is Marker {
 
   return Boolean(
     marker &&
-      typeof marker.id === 'string' &&
-      typeof marker.holder === 'string' &&
-      typeof marker.beat === 'number' &&
-      typeof marker.scope?.profile === 'string'
+    typeof marker.id === 'string' &&
+    typeof marker.holder === 'string' &&
+    typeof marker.beat === 'number' &&
+    typeof marker.scope?.profile === 'string'
   )
 }
 

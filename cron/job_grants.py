@@ -5,9 +5,11 @@ would ask about, because nobody is there to answer. The gate records each refusa
 trial run (``hermes cron rehearse <job>``) a person can see what the job actually tried and allow
 individual commands for that job only (``hermes cron grants <job> --allow N``).
 
-A grant binds four things, all re-checked at call time: the job id, the profile it runs for, the
-job's definition (:data:`cron.job_definition.JOB_DEFINITION_FIELDS`; any edit voids it) and the
-exact command text (another target is another command, so it is refused and listed for review).
+A grant binds five things, all re-checked at call time: the job id, the profile it runs for, the
+job's definition (:data:`cron.job_definition.JOB_DEFINITION_FIELDS`; any edit voids it), the exact
+command text, and the resource each of its words resolves to (:func:`resources`). Another target is
+refused and listed for review, whether it is another command or the same text now reaching another
+file (a retargeted symlink, a path that appeared or vanished).
 Revoking deletes the grant from the file the gate reads on every call, so it holds from the next
 command on. Grants only narrow the unattended deny: the hardline floor and ``approvals.deny`` are
 decided before any approval and never consult this store. The file is a protected Hermes store
@@ -19,7 +21,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
+import shlex
 from pathlib import Path
 from typing import Any, Optional
 
@@ -58,9 +62,43 @@ def _profile() -> str:
     return current_profile_name("default") or "default"
 
 
-def _running() -> Optional[tuple[CronExecution, str]]:
-    """The cron fire this code runs inside and the definition hash of the job copy it was admitted
-    with, or None outside one (and inside a delegated child, which is not the scheduled occurrence).
+_MAX_RESOURCE_WORDS = 64
+
+
+def _words(command: str, depth: int = 0) -> list[str]:
+    """Shell words of *command*, re-split inside quoted words that hold a script (``sh -c '...'``)."""
+    try:
+        words = shlex.split(command, posix=True)
+    except ValueError:
+        words = command.split()
+    out: list[str] = []
+    for word in words:
+        out.extend(_words(word, depth + 1) if depth < 2 and any(c.isspace() for c in word) else [word])
+    return out
+
+
+def resources(command: str, workdir: Optional[str]) -> Optional[dict[str, Optional[str]]]:
+    """What each non-option word of *command* resolves to on this host: its real path, or None when
+    nothing is there. Relative words resolve against the job's workdir (else the process cwd).
+
+    Every word counts, not a guessed list of path arguments, so any change in what the text reaches
+    fails toward review. None (never equal to a stored binding) when the command has too many words
+    to bind cheaply."""
+    base = workdir or os.getcwd()
+    words = [w for w in _words(command) if w and not w.startswith("-")]
+    if len(words) > _MAX_RESOURCE_WORDS:
+        return None
+    bound: dict[str, Optional[str]] = {}
+    for word in words:
+        path = os.path.expanduser(word)
+        path = path if os.path.isabs(path) else os.path.join(base, path)
+        bound[word] = os.path.realpath(path) if os.path.lexists(path) else None
+    return bound
+
+
+def _running() -> Optional[tuple[CronExecution, str, Optional[str]]]:
+    """The cron fire this code runs inside, the definition hash of the job copy it was admitted
+    with and that job's workdir, or None outside one (and inside a delegated child, which is not the scheduled occurrence).
 
     None too when the stored job no longer has that definition: a run admitted before an edit is
     neither granted the new version's commands nor files its refusals under it."""
@@ -69,12 +107,15 @@ def _running() -> Optional[tuple[CronExecution, str]]:
     if execution is None or admitted is None:
         return None
     job = get_job(execution.job_id)
-    return (execution, admitted) if job is not None and definition_hash(job) == admitted else None
+    if job is None or definition_hash(job) != admitted:
+        return None
+    return execution, admitted, (job.get("workdir") or "").strip() or None
 
 
 def refusal_id(entry: dict[str, Any]) -> str:
     """Stable id of one refused command for one job version and profile (``--allow <id>``)."""
     key = "\0".join(str(entry.get(k) or "") for k in ("definition", "profile", "command"))
+    key += "\0" + json.dumps(entry.get("resources"), sort_keys=True)
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
 
 
@@ -105,16 +146,19 @@ def _entry(data: dict[str, Any], job_id: str) -> dict[str, list]:
 
 def covers(command: str) -> bool:
     """True when the running cron job holds a grant for exactly *command* at its current
-    definition and profile. False outside a cron run."""
+    definition and profile, and the command still reaches the resources it was allowed for.
+    False outside a cron run."""
     running = _running()
     if running is None:
         return False
-    execution, definition = running
-    grants = (_load().get(execution.job_id) or {}).get("grants") or []
-    return any(
-        grant.get("command") == command and grant.get("definition") == definition
-        and grant.get("profile") == execution.profile
-        for grant in grants if isinstance(grant, dict))
+    execution, definition, workdir = running
+    grants = [grant for grant in (_load().get(execution.job_id) or {}).get("grants") or []
+              if isinstance(grant, dict) and grant.get("command") == command
+              and grant.get("definition") == definition and grant.get("profile") == execution.profile]
+    if not grants:
+        return False
+    now = resources(command, workdir)
+    return now is not None and any(grant.get("resources") == now for grant in grants)
 
 
 def note_refused(command: str, pattern_keys: list[str], description: str) -> None:
@@ -122,14 +166,15 @@ def note_refused(command: str, pattern_keys: list[str], description: str) -> Non
     running = _running()
     if running is None:
         return
-    execution, definition = running
+    execution, definition, workdir = running
+    bound = resources(command, workdir)
     with _jobs_lock():
         data = _load()
         refused = _entry(data, execution.job_id)["refused"]
         refused[:] = [r for r in refused if not (r.get("command") == command and r.get("definition") == definition)]
         refused.append({
             "command": command, "pattern_keys": list(pattern_keys), "description": description,
-            "definition": definition, "profile": execution.profile, "execution_id": execution.execution_id,
+            "resources": bound, "definition": definition, "profile": execution.profile, "execution_id": execution.execution_id,
             "at": _hermes_now().isoformat(),
         })
         del refused[:-MAX_REFUSED_PER_JOB]
@@ -139,15 +184,23 @@ def note_refused(command: str, pattern_keys: list[str], description: str) -> Non
 def review(job: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """``{"grants": [...], "refused": [...]}`` for *job*. Each grant carries ``active`` (still bound
     to this definition and profile); ``refused`` lists only refusals at the current definition that
-    no active grant covers, oldest first, numbered from 1 by the CLI."""
+    no active grant covers, oldest first, numbered from 1 by the CLI. A refusal whose command an
+    active grant names, but for other resources, carries ``target_changed``."""
     current, profile = definition_hash(job), _profile()
     entry = _load().get(str(job["id"])) or {}
     grants = [dict(g, active=g.get("definition") == current and g.get("profile") == profile)
               for g in entry.get("grants") or [] if isinstance(g, dict)]
-    allowed = {g["command"] for g in grants if g["active"]}
-    refused = [dict(r, id=refusal_id(r)) for r in entry.get("refused") or [] if isinstance(r, dict)
-               and r.get("definition") == current and r.get("profile") == profile and r.get("command") not in allowed]
+    allowed = {(g["command"], _key(g.get("resources"))) for g in grants if g["active"]}
+    named = {command for command, _ in allowed}
+    refused = [dict(r, id=refusal_id(r), target_changed=r.get("command") in named)
+               for r in entry.get("refused") or [] if isinstance(r, dict)
+               and r.get("definition") == current and r.get("profile") == profile
+               and (r.get("command"), _key(r.get("resources"))) not in allowed]
     return {"grants": grants, "refused": refused}
+
+
+def _key(bound: Any) -> str:
+    return json.dumps(bound, sort_keys=True)
 
 
 def allow(job: dict[str, Any], refused: dict[str, Any]) -> dict[str, Any]:
@@ -157,11 +210,15 @@ def allow(job: dict[str, Any], refused: dict[str, Any]) -> dict[str, Any]:
     grant = {
         "id": secrets.token_hex(4), "command": refused["command"],
         "pattern_keys": list(refused.get("pattern_keys") or []), "description": refused.get("description", ""),
-        "definition": refused["definition"], "profile": _profile(), "granted_at": _hermes_now().isoformat(),
+        "resources": refused.get("resources"), "definition": refused["definition"], "profile": _profile(), "granted_at": _hermes_now().isoformat(),
     }
     with _jobs_lock():
         data = _load()
         entry = _entry(data, str(job["id"]))
+        # The new review replaces an older grant of the same text for this version: one resource each.
+        entry["grants"] = [g for g in entry["grants"] if not (
+            g.get("command") == grant["command"] and g.get("definition") == grant["definition"]
+            and g.get("profile") == grant["profile"])]
         entry["grants"].append(grant)
         entry["refused"] = [r for r in entry["refused"] if r.get("command") != grant["command"]]
         _save(data)

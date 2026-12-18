@@ -176,7 +176,8 @@ assert job_grants.definition_hash(dict(job, repeat={"times": None, "completed": 
 assert job_grants.definition_hash(dict(job, interpreter="/usr/bin/python3")) != base
 assert job_grants.definition_hash(dict(job, repeat={"times": 3, "completed": 2})) == base
 cmd = "sh -c 'cat note.txt'"
-data = {"probe": {"grants": [{"id": "g1", "command": cmd, "definition": base, "profile": "default"}], "refused": []}}
+data = {"probe": {"grants": [{"id": "g1", "command": cmd, "definition": base, "profile": "default",
+                              "resources": job_grants.resources(cmd, None)}], "refused": []}}
 job_grants._save(data)
 token = enter_cron_execution(job, "e1", {"source": "builtin"})
 try:
@@ -209,6 +210,165 @@ assert monitor.check_monitor(get_job("probe")).changed  # a real fire still sees
 assert get_job("probe")["monitor_state"]["last_output_hash"] != "old"
 print("ok")
 '''
+
+
+_TARGET = '''
+import os, sys
+from cron import job_grants
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.jobs import get_job
+data_dir = sys.argv[1]
+link = os.path.join(data_dir, "current.txt")
+cmd = f"sh -c 'cat {link}'"
+token = enter_cron_execution(get_job("probe"), "e1", {"source": "rehearsal"})
+try:
+    job_grants.note_refused(cmd, ["k"], "shell -c")
+finally:
+    exit_cron_execution(token)
+(entry,) = job_grants.review(get_job("probe"))["refused"]
+job_grants.allow(get_job("probe"), entry)
+
+
+def covered():
+    token = enter_cron_execution(get_job("probe"), "e2", {"source": "builtin"})
+    try:
+        if not job_grants.covers(cmd):
+            job_grants.note_refused(cmd, ["k"], "shell -c")
+            return False
+        return True
+    finally:
+        exit_cron_execution(token)
+
+
+assert covered(), "the reviewed resource is allowed"
+os.remove(link)
+os.symlink(os.path.join(data_dir, "secret.txt"), link)  # same text, another file
+assert not covered(), "a retargeted path used the grant"
+review = job_grants.review(get_job("probe"))
+(changed,) = review["refused"]
+assert changed["target_changed"] and changed["id"] != entry["id"]
+assert len([g for g in review["grants"] if g["active"]]) == 1
+job_grants.allow(get_job("probe"), changed)  # a fresh review of the new target replaces the old grant
+assert covered() and len(job_grants.review(get_job("probe"))["grants"]) == 1
+os.remove(link)
+os.symlink(os.path.join(data_dir, "note.txt"), link)
+assert not covered(), "the replaced grant still allowed the first target"
+print("ok")
+'''
+
+# The same grants file in another profile's store (a cloned profile) grants that profile nothing.
+_OTHER_PROFILE = '''
+import sys
+from cron import job_grants
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.jobs import get_job
+from hermes_cli.profiles import current_profile_name
+assert current_profile_name("default") == "work", current_profile_name("default")
+cmd = sys.argv[1]
+token = enter_cron_execution(get_job("probe"), "e3", {"source": "builtin"})
+try:
+    assert not job_grants.covers(cmd), "a grant crossed profiles"
+    job_grants.note_refused(cmd, ["k"], "shell -c")
+finally:
+    exit_cron_execution(token)
+review = job_grants.review(get_job("probe"))
+assert [g["active"] for g in review["grants"]] == [False]
+assert [r["profile"] for r in review["refused"]] == ["work"]
+print("ok")
+'''
+
+
+def _job_home(home: Path) -> None:
+    (home / "cron").mkdir(parents=True)
+    (home / "cron" / "jobs.json").write_text(json.dumps({"jobs": [{
+        "id": "probe", "name": "probe", "prompt": "read the note", "schedule": {"kind": "interval", "minutes": 240},
+        "next_run_at": None, "enabled": False, "state": "paused", "deliver": "local",
+        "repeat": {"times": None, "completed": 0}}]}))
+
+
+def test_a_grant_covers_only_the_reviewed_resource_and_only_in_its_profile(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "note.txt").write_text("synthetic note\n")
+    (data / "secret.txt").write_text("synthetic other\n")
+    (data / "current.txt").symlink_to(data / "note.txt")
+    root = tmp_path / "root"
+    _job_home(root)
+    assert _run(root, "-c", _TARGET, str(data)).stdout.strip().endswith("ok")
+    work = root / "profiles" / "work"
+    _job_home(work)
+    (work / "cron" / "grants.json").write_text((root / "cron" / "grants.json").read_text())
+    cmd = f"sh -c 'cat {data / 'current.txt'}'"
+    assert _run(work, "-c", _OTHER_PROFILE, cmd).stdout.strip().endswith("ok")
+
+
+# A rehearsal interrupted (Ctrl-C) after its run was admitted, then one interrupted at the prompt.
+_INTERRUPTED = '''
+import builtins, sys
+from argparse import Namespace
+from cron import job_grants, scheduler, scheduler_authority
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
+from cron.executions import list_executions
+from cron.jobs import get_job
+from hermes_cli import cron as cron_cli
+cmds = ["sh -c 'cat a.txt'", "sh -c 'cat b.txt'"]
+
+
+def interrupted_run(job, *, execution_id=None, **_kw):
+    journal = scheduler_authority.journal_path(job["id"], execution_id)
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text("{}")  # admitted, result unknown
+    token = enter_cron_execution(job, execution_id, {"source": "rehearsal"})
+    try:
+        for cmd in cmds:
+            job_grants.note_refused(cmd, ["k"], "shell -c")
+    finally:
+        exit_cron_execution(token)
+    raise KeyboardInterrupt
+
+
+scheduler.run_job = interrupted_run
+try:
+    cron_cli.cron_rehearse(Namespace(job_id="probe"))
+    raise AssertionError("the interrupt was swallowed")
+except KeyboardInterrupt:
+    pass
+review = job_grants.review(get_job("probe"))
+assert review["grants"] == [] and len(review["refused"]) == 2, review  # reviewable, nothing allowed
+claim = get_job("probe")["fire_claim"]
+assert claim and ":rehearsal:" in claim["by"]  # a scheduled fire cannot overlap the unknown trial
+assert job_grants.claim_trial("probe") is None
+assert [e["status"] for e in list_executions(job_id="probe")] == ["running"]  # visible to run recovery
+
+# Ctrl-C at the second question of a finished rehearsal keeps only the first answer.
+answers = iter(["y"])
+
+
+def answer(_prompt):
+    try:
+        return next(answers)
+    except StopIteration:
+        raise KeyboardInterrupt from None
+
+
+builtins.input = answer
+sys.stdin = type("Tty", (), {"isatty": lambda self: True})()
+scheduler.run_job = lambda job, **_kw: (True, "", "done", None)
+from cron.jobs import update_job
+update_job("probe", {"fire_claim": None})
+try:
+    cron_cli.cron_rehearse(Namespace(job_id="probe"))
+except KeyboardInterrupt:
+    pass
+assert [g["command"] for g in job_grants.review(get_job("probe"))["grants"]] == cmds[:1]
+print("ok")
+'''
+
+
+def test_an_interrupted_rehearsal_allows_nothing_and_keeps_the_job_claimed(tmp_path):
+    home = tmp_path / "home"
+    _job_home(home)
+    assert _run(home, "-c", _INTERRUPTED).stdout.strip().endswith("ok")
 
 
 def test_grants_bind_to_the_admitted_version_and_trials_neither_overlap_nor_consume_monitor_state(tmp_path):

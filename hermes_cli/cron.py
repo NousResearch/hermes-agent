@@ -1068,8 +1068,9 @@ def _print_grant_review(job: dict[str, Any]) -> list[dict[str, Any]]:
     if review["refused"]:
         print(color("Refused by the approval policy in its runs (not allowed):", Colors.YELLOW))
         for entry in review["refused"]:
+            changed = " It now reaches a different file than the one allowed." if entry.get("target_changed") else ""
             print(f"  [{entry['id']}] {entry['command']}\n     {entry.get('description', '')} "
-                  f"(last refused {entry.get('at', '?')})")
+                  f"(last refused {entry.get('at', '?')}).{changed}")
         print(f"  Allow one for this job only:  hermes cron grants {job['id']} --allow <id>")
     if review["grants"]:
         print(f"  Revoke:  hermes cron grants {job['id']} --revoke <id|all>")

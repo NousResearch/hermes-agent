@@ -1044,6 +1044,13 @@ def native_responses_replay_items(
     if route is None or not isinstance(messages, list):
         return None
     try:
+        # Stored history keeps enriched request text separate. Mirror request construction
+        # without changing the rows used for anchors or persisted chat display.
+        if any("api_content" in msg for msg in messages):
+            from agent.turn_context import substitute_api_content
+            messages = [dict(msg) for msg in messages]
+            for msg in messages:
+                substitute_api_content(msg)
         return _chat_messages_to_responses_input(messages, **route._asdict(), native_compaction_eligible=True)
     except Exception:
         logger.debug(

@@ -118,6 +118,20 @@ def test_checkpoint_invalidates_the_pre_compaction_meter_until_usage_arrives():
         assert measured["context_source"] == "provider_usage"
 
 
+def test_checkpoint_estimates_price_retained_api_content_without_rewriting_history():
+    agent = _codex_agent()
+    messages = _history_with_checkpoint()
+    saved = {"role": "user", "content": "visible", "api_content": "memory " * 4000}
+    messages.append(dict(saved))
+    wire = [*messages[:-1], {"role": "user", "content": saved["api_content"]}]
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        expected = compute_session_context_breakdown(agent, wire)["estimated_total"]
+        assert compute_session_context_breakdown(agent, messages)["estimated_total"] == expected
+    native = estimate_native_responses_preflight_tokens(agent, messages)
+    assert native is not None and native == estimate_native_responses_preflight_tokens(agent, wire)
+    assert messages[-1] == saved
+
+
 def test_context_estimate_never_refreshes_the_account_catalog_for_a_priority_request():
     agent = _codex_agent(api_key="fixture", request_overrides={"service_tier": "priority"})
     messages = _history_with_checkpoint()

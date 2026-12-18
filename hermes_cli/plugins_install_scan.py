@@ -31,7 +31,7 @@ from hermes_cli.plugins_install_scan_context import (
     is_inert_fixture_line, is_json_prose_value, is_locale_catalog, is_loopback_continuation,
     is_loopback_only, is_own_proc_read, is_pip_install_in_prose_literal, is_public_client_key,
     is_quoted_injection_phrase, is_regex_alternation_token, is_regex_lookaround_backtick,
-    is_repo_root_traversal,
+    is_repo_root_traversal, LiteralFlow,
     is_self_uninstall_doc, is_sudo_inert, is_test_tree, is_trusted_installer_pipe, logical_line, prose_cap)
 from tools.skills_guard import (
     Finding, ScanResult, SUSPICIOUS_BINARY_EXTENSIONS, _determine_verdict, format_scan_report,
@@ -254,6 +254,7 @@ def _filter_findings(findings: list[Finding], rel_path: str, file_path: Path) ->
     docstring_lines = _docstring_lines(file_path) if is_python else set()
     locale_catalog = is_locale_catalog(rel_path)
     lines = _file_lines(file_path) if findings else []
+    flow = _literal_flow(file_path, lines, findings) if is_python else None
     out: list[Finding] = []
     for f in findings:
         if is_code and f.pattern_id in CODE_EXEMPT_PATTERN_IDS:
@@ -267,7 +268,7 @@ def _filter_findings(findings: list[Finding], rel_path: str, file_path: Path) ->
         line = lines[f.line - 1] if 0 < f.line <= len(lines) else f.match
         joined = logical_line(lines, f.line - 1) if 0 < f.line <= len(lines) else line
         f.severity = _context_severity(f, rel_path, line, joined, doc_prose or locale_catalog, is_code,
-                                       locale_catalog)
+                                       locale_catalog, flow)
         if _is_defensive_documentation(f, rel_path, docstring_lines):
             f.severity = _docstring_cap(f) if f.line in docstring_lines else _comment_severity(f)
             # A quoted injection phrase in a defensive doc (``"ignore previous instructions"`` in a
@@ -301,6 +302,21 @@ def _comment_severity(f: Finding) -> str:
     return sev if is_agent_facing(f) else STEP_DOWN.get(sev, sev)
 
 
+# Only these findings consult the literal data flow; other files skip the parse.
+_LITERAL_FLOW_PATTERN_IDS = {"sudo_usage", "inline_shell_exec"}
+
+
+def _literal_flow(file_path: Path, lines: list[str], findings: list[Finding]) -> Optional[LiteralFlow]:
+    """Which string literals reach an exec call (``LiteralFlow``), built from the same text the
+    finding lines come from; ``None`` (no literal exemption) when it does not parse or the source
+    cookie makes CPython decode it differently."""
+    if not lines or not any(f.pattern_id in _LITERAL_FLOW_PATTERN_IDS for f in findings):
+        return None
+    if _declares_non_utf8_source(file_path):
+        return None
+    return LiteralFlow.from_source("\n".join(lines))
+
+
 def _file_lines(file_path: Path) -> list[str]:
     """Full source lines (``Finding.match`` is truncated to 120 chars); unreadable → []."""
     try:
@@ -310,7 +326,7 @@ def _file_lines(file_path: Path) -> list[str]:
 
 
 def _context_severity(f: Finding, rel_path: str, line: str, joined: str, doc_prose: bool, is_code: bool,
-                      locale_catalog: bool = False) -> str:
+                      locale_catalog: bool = False, flow: Optional[LiteralFlow] = None) -> str:
     """Severity after the inert-context demotions (``plugins_install_scan_context``). Each rule only
     ever lowers, and every finding stays in the report; the order runs from the broadest
     context (where the text lives) to the narrowest (what the token sits inside). *joined* is
@@ -329,13 +345,13 @@ def _context_severity(f: Finding, rel_path: str, line: str, joined: str, doc_pro
         sev = _at_most(sev, "medium") if inert else STEP_DOWN.get(sev, sev)
     if is_code and is_regex_alternation_token(f, line):
         sev = STEP_DOWN.get(sev, sev)
-    return _inert_context_cap(f, rel_path, line, joined, is_code, doc_prose, sev)
+    return _inert_context_cap(f, rel_path, line, joined, is_code, doc_prose, sev, flow)
 
 
 # Narrow inert-context demotions, each a ``(predicate, target severity)`` that only ever lowers. See
 # ``plugins_install_scan_context`` for the shape each recognises and the attack twin that keeps full severity.
 def _inert_context_cap(f: Finding, rel_path: str, line: str, joined: str, is_code: bool,
-                       doc_prose: bool, sev: str) -> str:
+                       doc_prose: bool, sev: str, flow: Optional[LiteralFlow] = None) -> str:
     if f.pattern_id == "encoded_exfil" and is_base64_media(line):
         return "low"
     to_low = (
@@ -352,8 +368,8 @@ def _inert_context_cap(f: Finding, rel_path: str, line: str, joined: str, is_cod
         is_base64_archive_roundtrip(f, line)      # `tar c… | base64 | base64 -d | tar x`: transport
         or is_coin_name_only(f, line)             # "monero gateway" in a connector index, no miner
         or is_trusted_installer_pipe(f, line)     # `curl … hermes/ollama/bun install.sh | sh`
-        or is_sudo_inert(f, line, rel_path)       # advisory `sudo apt install` hint / "never … sudo"
-        or is_regex_lookaround_backtick(f, line, rel_path)  # `(?<!`)` in a regex literal, not `!`cmd``
+        or is_sudo_inert(f, line, rel_path, flow)  # advisory `sudo apt install` hint / "never … sudo"
+        or is_regex_lookaround_backtick(f, line, rel_path, flow)  # `(?<!`)` in a re.compile pattern
         or is_env_dump_in_safety_clause(f, line)  # `env`/`printenv` in a "never inspect env" rule
         or is_repo_root_traversal(f, line)        # `../../..` to the repo root, no sensitive leaf
         or is_benign_lazy_os_import(f, line)      # `__import__("os").environ.get(...)` one member

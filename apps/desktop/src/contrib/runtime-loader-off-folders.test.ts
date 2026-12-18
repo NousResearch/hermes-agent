@@ -73,6 +73,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   restore()
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
@@ -217,24 +218,47 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().quick).toBeUndefined()
   })
 
-  it('a plugin uninstalled while its module is evaluating leaves nothing registered', async () => {
-    const gate = globalThis as unknown as { __release?: () => void; __gate?: Promise<void> }
-    gate.__gate = new Promise<void>(resolve => (gate.__release = resolve))
+  it.each(['uninstall', 'replace', 'replace-fail', 'disable-fail'])('ignores a late enable after %s', async action => {
+    const id = `slow-${action}`
+    const register = vi.fn()
+    let release!: () => void
+    vi.stubGlobal('__gate', new Promise<void>(resolve => (release = resolve)))
+    vi.stubGlobal('__register', register)
+    const started = vi.fn()
+    vi.stubGlobal('__started', started)
     const folders: Folders = {
-      slowpoke: { 'plugin.js': `${countingPlugin('slowpoke')}\nawait globalThis.__gate` }
+      [id]: {
+        'plugin.js': `globalThis.__started()
+          await globalThis.__gate
+          ${action.endsWith('fail') ? 'throw new Error("old revision")' : ''}
+          export default { id: "${id}", register: globalThis.__register }`
+      }
     }
     stubDisk(folders)
-    await setPluginEnabled('slowpoke', false)
+    await setPluginEnabled(id, false)
     await discoverRuntimePlugins()
 
-    const enabling = setPluginEnabled('slowpoke', true)
-    await vi.waitFor(() => expect(evaluated('slowpoke')).toBe(1), { timeout: 10_000 })
-    await uninstallDiskPlugin('slowpoke', async () => ({ ok: true }))
-    delete folders.slowpoke
-    gate.__release!()
+    const enabling = setPluginEnabled(id, true)
+    await vi.waitFor(() => expect(started).toHaveBeenCalledOnce())
+    if (action === 'uninstall') {
+      await uninstallDiskPlugin(id, async () => ({ ok: true }))
+      delete folders[id]
+    } else if (action === 'disable-fail') {
+      await setPluginEnabled(id, false)
+    } else {
+      folders[id]['plugin.js'] = countingPlugin(id, 1)
+      await discoverRuntimePlugins()
+      expect($pluginRecords.get()[id].status).toBe('loaded')
+    }
+    release()
     await enabling
 
-    expect($pluginRecords.get().slowpoke).toBeUndefined()
+    expect(register).not.toHaveBeenCalled()
+    if (action === 'uninstall') {
+      expect($pluginRecords.get()[id]).toBeUndefined()
+    } else {
+      expect($pluginRecords.get()[id].status).toBe(action === 'disable-fail' ? 'disabled' : 'loaded')
+    }
   })
 
   it('a plugin uninstalled while an oversize read is pending gets no error row', async () => {

@@ -64,6 +64,7 @@ interface LoadOptions {
   /** The id the module must export (disk plugins: their folder name, which their on/off choice is
    *  checked under before the module is imported). */
   expectedId?: string
+  isCurrent?: () => boolean
   /** Absolute plugin.js path (disk plugins) — recorded for reveal/inventory. */
   file?: string
   /** Inventory bucket; the disk door is the default runtime source. */
@@ -441,6 +442,10 @@ export async function loadRuntimePlugin(
       URL.revokeObjectURL(url)
     }
 
+    if (options.isCurrent && !options.isCurrent()) {
+      return null
+    }
+
     const plugin = mod.default
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
@@ -555,6 +560,10 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
+    if (options.isCurrent && !options.isCurrent()) {
+      return null
+    }
+
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
     publishPlugin({
@@ -713,6 +722,7 @@ interface DiskPlugin {
   packageVersion?: string
   /** Loaded plugin id (null while broken — kept so a fixing save reloads). */
   id: null | string
+  loadToken?: symbol
   /** Origin label (folder name) — the toast/inventory name for load errors. */
   origin: string
   /** Linked dev package only: the SOURCE `desktop/plugin.js` this copy came from. */
@@ -793,7 +803,9 @@ const diskReloadHandle = (entry: DiskPlugin) => ({
       void scanDiskPlugins()
     }
   },
-  deactivate: () => undefined
+  deactivate: () => {
+    entry.loadToken = undefined
+  }
 })
 
 /** The inventory row of a disk plugin that is off, built without importing its module. */
@@ -840,12 +852,16 @@ function publishInertDiskPlugin(entry: DiskPlugin): void {
  *  live ghost for a missing entry. */
 async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   const prevId = entry.id
+  // A rescan reuses the entry, but supersedes an enable still reading or evaluating its file.
+  const token = Symbol()
+  entry.loadToken = token
+  const isCurrent = () => disk.get(entry.file) === entry && entry.loadToken === token
+  const isWanted = () => isCurrent() && pluginActive(entry.origin, entry.defaultEnabled ?? true)
 
   try {
     const text = await readPluginSourceText(entry.file)
 
-    // Retired (uninstalled, folder gone) while its file was being read: nothing loads.
-    if (disk.get(entry.file) !== entry) {
+    if (!isCurrent()) {
       return true
     }
 
@@ -866,20 +882,15 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     const id = await loadRuntimePlugin(text, entry.origin, {
       defaultEnabled: entry.defaultEnabled,
       expectedId: entry.origin,
+      isCurrent: isWanted,
       file: entry.file,
       packageName: entry.packageName,
       packageOrigin: entry.packageOrigin,
       packageVersion: entry.packageVersion
     })
 
-    // Retired while its module was evaluating: drop what that load registered and published, and
-    // load a reinstall of the same folder that it may have replaced.
-    if (disk.get(entry.file) !== entry) {
-      unloadRuntimePlugin(entry.origin)
-      dropPlugin(entry.origin)
-      const current = disk.get(entry.file)
-
-      return current ? loadDiskPlugin(current) : true
+    if (!isWanted()) {
+      return true
     }
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
@@ -905,7 +916,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
     return true
   } catch (error) {
-    if (disk.get(entry.file) !== entry) {
+    if (!isCurrent()) {
       return true
     }
 

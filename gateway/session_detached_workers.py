@@ -220,9 +220,7 @@ async def _run_unverified_check_loop(authority, hold):
                 _warn_hold_outlived_checks(hold)
                 return
     finally:
-        tasks = getattr(authority, '_detached_hold_checks', None)
-        if isinstance(tasks, dict):
-            tasks.pop(execution_id, None)
+        authority._detached_hold_checks.pop(execution_id, None)
 
 
 def _warn_hold_outlived_checks(hold):
@@ -240,12 +238,7 @@ def read_hold_slots(authority):
 
 def schedule_unverified_checks(authority):
     """Start one bounded verification task per durable unverified hold (no overlap, no deadline reset)."""
-    holds = getattr(authority, 'detached_hold_slots', None)
-    if not holds:
-        return
-    tasks = getattr(authority, '_detached_hold_checks', None)
-    if tasks is None:
-        tasks = authority._detached_hold_checks = {}
+    holds, tasks = authority.detached_hold_slots, authority._detached_hold_checks
     now = time.time()
     for execution_id, hold in tuple(holds.items()):
         existing = tasks.get(execution_id)

@@ -200,7 +200,13 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
+        # gateway.detached_workers: verified survivors waiting for their drain, unverified holds waiting
+        # for their first re-check, the running re-check per hold, and the sessions whose worker handshake
+        # is in flight (set True by a stop a successor follows: the worker is handed on, not Stopped).
         self.detached_resume_slots = {}
+        self.detached_hold_slots = {}
+        self._detached_hold_checks = {}
+        self._managed_reattaching = {}
         self.waiters = {}
         self.events = {}
         self.native_waiters = set()

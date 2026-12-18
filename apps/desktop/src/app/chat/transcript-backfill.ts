@@ -20,6 +20,7 @@ import {
   dropPageRowsOfStoppedTurns,
   dropReceiptTurnsThePageHolds,
   restoreBoundaryReply,
+  storesLiveReply,
   swapPageRowsCutByTheBoundaryForLiveCopy,
   withStoredToolResults
 } from '@/app/chat/transcript-receipt-turns'
@@ -504,8 +505,12 @@ function withoutPairedPrompts(trailing: ChatMessage[], copies: StoredPromptCopie
     )
   const kept: ChatMessage[] = []
   let storedReplies: Map<string, number> | undefined
+  let pairedUntil = 0
 
   for (const [index, message] of trailing.entries()) {
+    if (index < pairedUntil) {
+      continue
+    }
     if (message.role === 'user') {
       // Leave a stopped last send in place until its interrupted completion binds the prompt.
       storedReplies =
@@ -523,6 +528,13 @@ function withoutPairedPrompts(trailing: ChatMessage[], copies: StoredPromptCopie
       }
     }
 
+    if (message.interim && storedReplies) {
+      pairedUntil = storedNarrationEnd(trailing, index, storedReplies, page)
+      if (pairedUntil > index) {
+        continue
+      }
+    }
+
     if (message.role === 'assistant' && storedReplies && pairStoredReply(message, storedReplies, page)) {
       continue
     }
@@ -533,35 +545,65 @@ function withoutPairedPrompts(trailing: ChatMessage[], copies: StoredPromptCopie
   return kept.length === trailing.length ? trailing : kept
 }
 
-/** Pair each stored reply once, enriching only the freshly assembled page.
- * A silent tool step has no text for the pending reconciler to match. Keep
- * the pending suffix if its tool cards prove it owns the stored step. */
+function storedNarrationEnd(
+  trailing: ChatMessage[],
+  index: number,
+  slots: Map<string, number>,
+  page: ChatMessage[]
+): number {
+  let end = index + 1
+  while (trailing[end]?.role === 'assistant') {
+    end++
+  }
+  const run = trailing.slice(index, end)
+  const rows = [...slots.values()].reverse().map(slot => page[slot])
+  return !run.some(row => row.pending || row.error) && storesLiveReply(rows, run) ? end : index
+}
+
+/** Pair each stored reply once, enriching only the freshly assembled page. */
 function pairStoredReply(live: ChatMessage, slots: Map<string, number>, page: ChatMessage[]): boolean {
   const text = chatMessageText(live).trim()
-  const slot = slots.get(text)
-  const silent = slots.get('')
-
-  if (slot !== undefined && text) {
-    slots.delete(text)
-    page[slot] = withLiveTools(page[slot], live)
+  for (const [reply, slot] of slots) {
+    const stored = page[slot]
+    if (live.pending && ownsStoredStep(live, stored)) {
+      page[slot] = withStoredToolResults(live, stored)
+    } else if (text && (text === reply || (live.interrupted && reply.startsWith(text)))) {
+      page[slot] = withLiveTools(stored, live)
+    } else if (live.interrupted && !reply && ownsStoredStep(live, stored)) {
+      page[slot] = withStoredToolResults(live, stored)
+    } else {
+      continue
+    }
+    slots.delete(reply)
     return true
   }
-
-  if (silent !== undefined && live.pending && ownsStoredTools(live, page[silent])) {
-    slots.delete('')
-    page[silent] = withStoredToolResults(live, page[silent])
-    return true
-  }
-
   return false
 }
 
-function ownsStoredTools(live: ChatMessage, stored: ChatMessage): boolean {
+function ownsStoredStep(live: ChatMessage, stored: ChatMessage): boolean {
   const ids = new Set(live.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
   return (
+    chatMessageText(live).trim().startsWith(chatMessageText(stored).trim()) &&
     stored.parts.some(part => part.type === 'tool-call') &&
-    stored.parts.every(part => part.type === 'tool-call' && !!part.toolCallId && ids.has(part.toolCallId))
+    stored.parts.every(part => part.type !== 'tool-call' || (!!part.toolCallId && ids.has(part.toolCallId)))
   )
+}
+
+/** After the first refresh the prompt is bound. Match the same pending
+ * stream by that prompt on later reads, even for a silent tool step. */
+function retainPendingStep(previous: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const stream = previous.findLastIndex(message => message.role === 'assistant' && message.pending)
+  const prompt = previous[stream - 1]
+  if (prompt?.role !== 'user' || prompt.rowId === undefined) {
+    return page
+  }
+  const slot = page.findIndex(row => row.role === 'user' && row.rowId === prompt.rowId) + 1
+  const step = page[slot]
+  if (!slot || slot !== page.length - 1 || step?.role !== 'assistant' || !ownsStoredStep(previous[stream], step)) {
+    return page
+  }
+
+  return [...page.slice(0, slot), withStoredToolResults(previous[stream], step)]
 }
 
 function withLiveTools(stored: ChatMessage, live: ChatMessage): ChatMessage {
@@ -570,10 +612,12 @@ function withLiveTools(stored: ChatMessage, live: ChatMessage): ChatMessage {
   const parts = missing.length ? [...missing, ...stored.parts] : stored.parts
 
   if (live.pending) {
-    return { ...live, parts }
+    return { ...live, parts, rowId: stored.rowId }
   }
 
-  return missing.length ? { ...stored, parts } : stored
+  return missing.length || live.interrupted
+    ? { ...stored, parts, interrupted: live.interrupted ?? stored.interrupted }
+    : stored
 }
 
 function isUnboundPrompt(message: ChatMessage): boolean {
@@ -740,7 +784,8 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...page, ...previousTrailing, ...unplaced]
 }
 
-export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+export function graftRefreshedTailOntoBackfill(page: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
+  const refreshedTail = retainPendingStep(previous, page)
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }
@@ -781,7 +826,7 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     const tail = restoreBoundaryReply(previous.slice(0, anchor + 1), refreshedTail)
     const refreshedIds = new Set(tail.map(message => message.id))
 
-    const prefix = earlier.filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
+    const prefix = earlier.filter(message => !refreshedIds.has(message.id))
 
     return retainCompletedTurnTools(prefix.length ? [...prefix, ...tail] : tail, previous)
   }

@@ -283,6 +283,58 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       )
     })
 
+    it('keeps an interrupted reply with its own prompt when the stored text extends it', () => {
+      const window: ChatMessage[] = [
+        ...settled(),
+        { ...runningTurn('first')[0], id: 'user-first' },
+        { id: 'assistant-stopped', role: 'assistant', interrupted: true, parts: [{ type: 'text', text: 'partial' }] },
+        ...runningTurn('second')
+      ]
+      const merged = refresh(
+        toChatMessages([
+          ...watched.slice(5),
+          ...next,
+          user(25, 'first'),
+          answer(26, 'partial continued'),
+          user(27, 'second')
+        ]),
+        window
+      )
+      expect(merged.slice(-4).map(chatMessageText)).toEqual(['first', 'partial continued', 'second', 'working on it'])
+    })
+
+    it.each([true, false])('pairs a receiptless reply by its bound prompt (narration: %s)', narrated => {
+      const sent = toChatMessages([next[0]])
+      const step: ChatMessage = {
+        id: 'i1',
+        role: 'assistant',
+        interim: true,
+        parts: [{ type: 'text', text: 'Checking' }, liveCall('shared')]
+      }
+      const final: ChatMessage = {
+        id: 'f',
+        role: 'assistant',
+        pending: false,
+        parts: [{ type: 'text', text: 'answer c' }]
+      }
+      const window = [
+        ...toChatMessages(older),
+        ...watchedTurn(watched, 'old-b', false),
+        ...sent,
+        ...(narrated ? [step] : []),
+        final,
+        ...runningTurn(PROMPT)
+      ]
+      const rows = narrated ? [{ ...narration(22, 'shared'), content: 'Checking' }, tool(23, 'shared')] : []
+      const merged = refresh(
+        toChatMessages([...watched.slice(5), next[0], ...rows, answer(24, 'answer c'), stored]),
+        window
+      )
+      expect(count(merged, 'answer c')).toBe(1)
+      expect(merged.slice(-2).map(chatMessageText)).toEqual([PROMPT, 'working on it'])
+      expect(toolCards(merged).filter(id => id === 'shared')).toHaveLength(narrated ? 1 : 0)
+    })
+
     it('keeps a just-sent prompt with no reply drawn yet after an earlier paired send', () => {
       const window: ChatMessage[] = [
         ...settled(),
@@ -341,18 +393,45 @@ describe('a mid-turn refresh against rows the window drew live (#162028)', () =>
       expect(count(merged, 'continue')).toBe(1)
     })
 
-    it('reconciles a stored tool step before an identical queued follow-up', () => {
-      const stream = runningTurn('continue')
-      stream[1].parts.unshift(liveCall('one-call'))
-      const queued = { ...stream[0], id: 'user-sub-next' }
-      const step = { ...narration(26, 'one-call'), content: 'working on it' }
-      const tail = toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), step, tool(27, 'one-call')])
-      const merged = refresh(tail, [...settled(), ...stream, queued])
+    it.each(['working on it', 'working', ''])(
+      'reconciles stored step %s before an identical queued follow-up',
+      content => {
+        const stream = runningTurn('continue')
+        stream[1].parts.unshift(liveCall('one-call'))
+        const queued = { ...stream[0], id: 'user-sub-next' }
+        const step = { ...narration(26, 'one-call'), content }
+        const tail = toChatMessages([...watched.slice(5), ...next, user(25, 'continue'), step, tool(27, 'one-call')])
+        const merged = refresh(tail, [...settled(), ...stream, queued])
+        for (const result of [merged, refresh(tail, merged)]) {
+          expect(result.slice(-3).map(chatMessageText)).toEqual(['continue', 'working on it', 'continue'])
+          expect(toolCards(result).filter(id => id === 'one-call')).toHaveLength(1)
+          expect(count(result, 'continue')).toBe(2)
+          expect(result.at(-1)?.id).toBe(queued.id)
+        }
+      }
+    )
 
-      expect(count(merged, 'working on it')).toBe(1)
-      expect(toolCards(merged).filter(id => id === 'one-call')).toHaveLength(1)
-      expect(count(merged, 'continue')).toBe(2)
-      expect(merged.at(-1)?.id).toBe(queued.id)
+    it('keeps a narrated reply with the earlier send that owns it', () => {
+      const window: ChatMessage[] = [
+        ...settled(),
+        { ...runningTurn('first')[0], id: 'user-first' },
+        { id: 'i1', role: 'assistant', interim: true, parts: [{ type: 'text', text: 'Checking' }, liveCall('shared')] },
+        { id: 'f', role: 'assistant', pending: false, parts: [{ type: 'text', text: 'result' }] },
+        ...runningTurn('second')
+      ]
+      const page = toChatMessages([
+        ...watched.slice(5),
+        ...next,
+        user(25, 'first'),
+        { ...narration(26, 'shared'), content: 'Checking' },
+        tool(27, 'shared'),
+        answer(28, 'result'),
+        user(29, 'second')
+      ])
+      const merged = refresh(page, window)
+      expect(count(merged, 'result')).toBe(1)
+      expect(toolCards(merged).filter(id => id === 'shared')).toHaveLength(1)
+      expect(merged.slice(-2).map(chatMessageText)).toEqual(['second', 'working on it'])
     })
 
     it('keeps a queued follow-up with the same words as the running prompt', () => {
@@ -469,14 +548,33 @@ describe('a turn the page cut at its boundary keeps the window bubble (#162028)'
     expectEachCardOnce(merged, [...watched, ...unrelated, ...next])
   })
 
+  it('keeps identical replies with reused call ids on their own turns', () => {
+    const first = watchedTurn(watched, 'old-b', false)
+    delete first[1].persistedTurn
+    const prior = first.map((row, index) => ({ ...row, id: 'earlier-' + index, rowId: index ? undefined : 1 }))
+    const window = [...prior, ...watchedTurn(watched, 'old-b', false), ...toChatMessages(next)]
+    const merged = graftRefreshedTailOntoBackfill(page(), window)
+    expect(merged[1].id).toBe(prior[1].id)
+    expect(count(merged, 'old-b answer')).toBe(2)
+  })
+
   it('keeps the bubble when the page anchors on a row the window holds after an earlier prefix', () => {
     // graft's prefix branch: the page's first stored row (old-c's prompt, 21) is one the window
     // holds after an earlier prefix (old-a, then old-b's live bubble).
-    const window = [...toChatMessages(older), ...watchedTurn(unstored, 'old-b', false), ...toChatMessages(next)]
+    const held = watchedTurn(unstored, 'old-b', false)
+    held[1].parts = held[1].parts.map(part =>
+      part.type === 'tool-call' && part.toolCallId === 'old-b-5'
+        ? { ...part, result: undefined, completedAt: undefined }
+        : part
+    )
+    const window = [...toChatMessages(older), ...held, ...toChatMessages(next)]
     const merged = graftRefreshedTailOntoBackfill(toChatMessages([...unstored.slice(5), ...next]), window)
     const at = (text: string) => merged.findIndex(m => chatMessageText(m).includes(text))
 
     expectEachCardOnce(merged, [...unstored, ...next])
+    expect(
+      merged.flatMap(m => m.parts).find(part => part.type === 'tool-call' && part.toolCallId === 'old-b-5')
+    ).toMatchObject({ result: 'ok' })
     expect(count(merged, 'old-b answer')).toBe(1)
     expect(count(merged, 'old-c prompt')).toBe(1)
     expect(at('old-b prompt')).toBeLessThan(at('old-b answer'))

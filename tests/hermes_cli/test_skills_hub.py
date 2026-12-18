@@ -585,6 +585,21 @@ def test_scan_distinguishes_controls_from_literal_escapes(monkeypatch, tmp_path,
         assert sink.getvalue().count(f"a{suffix}b.py:1") == 1
 
 
+@pytest.mark.parametrize("value", ["demo:[red]:rocket:", "demo:[red]🚀", r"file\[1].py"])
+def test_install_confirmation_keeps_literal_values(monkeypatch, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    bundle = SkillBundle(value, {}, "official", "official/demo", "trusted", {"upstream_repo": f"owner/{value}"})
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    sink = StringIO()
+    hub._confirm_install(Console(file=sink, width=200, color_system=None), bundle, "", True)
+    expected = value.replace("\\", "\\\\")
+    assert f"https://github.com/owner/{expected} " in sink.getvalue()
+    assert f"/skills/{expected}/" in sink.getvalue()
+    assert f"Install '{expected}'?" in sink.getvalue()
+
+
 def test_install_preserves_backslash_before_closing_tag(monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub_models import SkillBundle

@@ -5,6 +5,7 @@ import {
   readThreadScrollResizeMetrics,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  THREAD_SCROLL_STICKY_THRESHOLD_PX,
   type ThreadScrollRestoreResizeMetrics,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
@@ -100,6 +101,36 @@ export function shouldAbsorbViewportGrowClamp(
   )
 }
 
+// Display scaling makes scrollTop fractional: use-stick-to-bottom pins to an
+// integer maximum, so a parked view reads back up to ~0.8px short of the exact
+// end on scaled displays. A ≤1px test classifies that parked position as "not
+// at the end" (#170752). Two pixels cover the subpixel overshoot without
+// reaching the 8px sticky band's reader-intent semantics.
+const AT_END_EPSILON_PX = 2
+
+// The restore loop's own scrollTop writes are attributed here, mirroring its
+// `ownScrollTop` bookkeeping: every write records its landing value, and the
+// drop latch consumes a marker when a drop lands on a restore-written value
+// (within half a pixel). The restore's writes are then never re-decided as
+// reader drops (#170752), while a real reader drop is never swallowed by a
+// blanket time window.
+let restoreWriteValues: number[] = []
+const RESTORE_WRITE_MATCH_EPSILON_PX = 0.5
+export function markThreadRestoreWrite(top: number): void {
+  restoreWriteValues.push(top)
+  if (restoreWriteValues.length > 4) {
+    restoreWriteValues.shift()
+  }
+}
+export function consumeThreadRestoreWrite(top: number): boolean {
+  const i = restoreWriteValues.findIndex((v) => Math.abs(v - top) <= RESTORE_WRITE_MATCH_EPSILON_PX)
+  if (i < 0) {
+    return false
+  }
+  restoreWriteValues.splice(i, 1)
+  return true
+}
+
 export interface UseThreadResizePinOptions {
   clearanceRef: RefObject<HTMLDivElement | null>
   hold: ReaderHold
@@ -123,6 +154,9 @@ export interface UseThreadResizePinOptions {
  * - Keeps `previousResizeMetrics` intact when the queued `scroll` event from
  *   our own synchronous pin fires after newer DOM content already grew
  *   `scrollHeight` before the same frame's `ResizeObserver` runs.
+ * - Never latches the reader hold on a drop without reader intent while a run
+ *   is active, and absorbs content-shrink clamps deterministically, so
+ *   auto-follow survives layout settling (#170752).
  */
 export function useThreadResizePin({
   clearanceRef,
@@ -194,27 +228,115 @@ export function useThreadResizePin({
     }
 
     let lastTop = el.scrollTop
+    // Wall-clock time of the most recent observed content growth — feeds the
+    // layoutRounding exemption below (#170752).
+    let lastGrowthAt = 0
+
+    // A hold latch with no reader behind it is what freezes auto-follow for
+    // the rest of a stream (#170752): a geometric scrollTop drop during a run
+    // — a browser clamp from content shrinking above the fold, anchoring
+    // compensation once the lock escaped and data-following flipped
+    // overflow-anchor to auto, a virtualized turn snapping to a stale
+    // remembered height — reads as "the reader scrolled up", and the hold's
+    // release is event-gated, so it may never fire again. Track explicit
+    // scroll intent (wheel / touch / pointer / scroll keys) and, during an
+    // active run, require fresh intent before latching: layout drops no longer
+    // freeze follow, while a real scroll-up — which always arrives with an
+    // input event — still latches immediately.
+    const USER_INTENT_WINDOW_MS = 750
+    let lastUserIntentAt = -USER_INTENT_WINDOW_MS
+
+    const markIntent = () => {
+      lastUserIntentAt = performance.now()
+    }
+    const onIntentWheel = () => markIntent()
+    const onIntentPointer = () => markIntent()
+    const onIntentTouch = () => markIntent()
+    const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'])
+    const onIntentKey = (event: KeyboardEvent) => {
+      if (!SCROLL_KEYS.has(event.key)) {
+        return
+      }
+      const target = event.target as HTMLElement | null
+      if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) {
+        return
+      }
+      markIntent()
+    }
+    el.addEventListener('wheel', onIntentWheel, { passive: true, capture: true })
+    el.addEventListener('pointerdown', onIntentPointer, { passive: true, capture: true })
+    el.addEventListener('touchstart', onIntentTouch, { passive: true, capture: true })
+    document.addEventListener('keydown', onIntentKey, { capture: true })
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
+      if (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight) {
+        lastGrowthAt = performance.now()
+      }
 
       const top = el.scrollTop
-      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
-      // A one-pixel drop in the same event as a content resize is the browser
+      // Subpixel-tolerant end test — see AT_END_EPSILON_PX (#170752).
+      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= AT_END_EPSILON_PX
+      // A small drop in the same event as a content resize is the browser
       // rounding the pinned scrollTop while rows grow, not a reader leaving the
-      // end. Holding on it froze follow for the rest of the chat. Any real
-      // scroll-up, however small, still holds.
+      // end; holding on it froze follow for the rest of the chat. The
+      // exemption spans the app's own 8px sticky band (within 8px of the end
+      // IS "bottom" for every other classification here), and counts a small
+      // drop within 250ms of observed growth as rounding even when the
+      // growth's ResizeObserver already fired (Order A) — a same-event-only
+      // check missed those. Any real scroll-up, however small, still holds
+      // (#170752).
       const layoutRounding =
-        lastTop - top <= 1 &&
+        lastTop - top <= THREAD_SCROLL_STICKY_THRESHOLD_PX &&
         (nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
-          nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight)
+          nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight ||
+          performance.now() - lastGrowthAt < 250)
       if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
         if (top < lastTop && !atEnd && !layoutRounding) {
-          hold.set(true)
+          // The restore loop's own writes land here as drops; it owns the view
+          // while writing, so do not re-decide them (#170752).
+          if (!consumeThreadRestoreWrite(top)) {
+            // Clamp signature: content above the fold shrank in the same event
+            // and the browser clamped the parked view down into the app's own
+            // at-bottom band. That is settling, not reader intent; never latch
+            // on it (#170752).
+            const gapAfter = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
+            const clampSettle =
+              nextResizeMetrics.scrollHeight < previousResizeMetrics.scrollHeight &&
+              gapAfter <= THREAD_SCROLL_STICKY_THRESHOLD_PX
+            // During an active run, latch only on fresh user input — a drop
+            // with no wheel/touch/pointer/key behind it is a layout artifact,
+            // and latching on it froze follow for the rest of the stream.
+            // Idle keeps the classic geometry-only latch.
+            const intentFresh = performance.now() - lastUserIntentAt < USER_INTENT_WINDOW_MS
+            if (!clampSettle && (!isRunningRef.current || intentFresh)) {
+              hold.set(true)
+            }
+          }
         } else if (hold.active && atEnd && top > lastTop) {
           hold.set(false)
           void scrollToBottom('instant')
         }
       }
+      // Content shrinking above the fold (a table's columns settling as rows
+      // arrive, a virtualized turn snapping to a stale remembered height)
+      // clamps a parked-at-bottom view's scrollTop down. The library's own
+      // ResizeObserver usually absorbs that via resizeDifference, but the
+      // RO-vs-scroll ordering is a race — when it loses, the clamp reads as a
+      // scroll-up: the lock escapes, data-following flips false, native
+      // anchoring switches on, and every later settle shoves the view. Absorb
+      // it deterministically; the clamp lands at the new max, so a parked
+      // reader loses nothing (#170752). Runs before `lastTop = top` so the
+      // previous value is still visible here.
+      if (
+        lastTop > top &&
+        previousResizeMetrics.clientHeight === nextResizeMetrics.clientHeight &&
+        nextResizeMetrics.scrollHeight < previousResizeMetrics.scrollHeight &&
+        previousResizeMetrics.scrollHeight - previousResizeMetrics.clientHeight - lastTop <= THREAD_SCROLL_STICKY_THRESHOLD_PX &&
+        nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= THREAD_SCROLL_STICKY_THRESHOLD_PX
+      ) {
+        absorbScrollBeforeResize(-(previousResizeMetrics.scrollHeight - nextResizeMetrics.scrollHeight))
+      }
+
       lastTop = top
 
       const isStaleOwnPin =
@@ -254,6 +376,12 @@ export function useThreadResizePin({
 
     const onResize = () => {
       const nextResizeMetrics = resizeMetrics()
+      // Record growth here too — when the ResizeObserver fires before the
+      // browser's clamped scroll event, the scroll handler's own comparison
+      // would otherwise miss the growth signal (#170752).
+      if (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight) {
+        lastGrowthAt = performance.now()
+      }
       const settledLive = loadSettledRef.current && !isHistorical
       // The one read of the frame, taken before any write below. Every comparison and the final
       // live-state record reuse it instead of forcing a fresh layout after the pin.
@@ -284,7 +412,18 @@ export function useThreadResizePin({
       if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
         const gap = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
         if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
-          hold.set(true)
+          // Latch as before — except when the transcript itself grew in the
+          // same delivery. Then the pin branch below re-pins a following view
+          // anyway, and latching on the transient gap>1 between growth and
+          // re-pin froze follow for the rest of the stream (#170752).
+          // Composer-only growth (transcript height unchanged) keeps the
+          // classic protect-the-reading-line latch.
+          const transcriptBefore =
+            previousResizeMetrics.scrollHeight - Math.max(0, previousResizeMetrics.clearanceHeight)
+          const transcriptAfter = nextResizeMetrics.scrollHeight - Math.max(0, nextResizeMetrics.clearanceHeight)
+          if (transcriptAfter <= transcriptBefore || !isRunningRef.current) {
+            hold.set(true)
+          }
         } else if (gap <= 1 && hold.active) {
           hold.set(false)
           void scrollToBottom('instant')
@@ -329,6 +468,10 @@ export function useThreadResizePin({
     return () => {
       clearPendingGrow()
       el.removeEventListener('scroll', update)
+      el.removeEventListener('wheel', onIntentWheel, { capture: true })
+      el.removeEventListener('pointerdown', onIntentPointer, { capture: true })
+      el.removeEventListener('touchstart', onIntentTouch, { capture: true })
+      document.removeEventListener('keydown', onIntentKey, { capture: true })
       observer.disconnect()
     }
   }, [

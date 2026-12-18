@@ -62,7 +62,7 @@ import { type ReaderHold, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { markThreadRestoreWrite, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
@@ -186,6 +186,7 @@ export const transcriptBackfillFrameCount = (
 // frame. Treat a subpixel remainder as achieved; larger gaps still follow new
 // streamed content normally.
 const SCROLL_TARGET_EPSILON_PX = 0.5
+
 
 // True while the user holds a non-collapsed text selection inside the
 // transcript. use-stick-to-bottom only pauses for a selection while the mouse
@@ -1210,6 +1211,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // the scroll handler already treats as "ours".
       if (Math.abs(node.scrollTop - top) > SCROLL_TARGET_EPSILON_PX) {
         node.scrollTop = top
+        // Attribute this write to the restore loop so the resize-pin hook's
+        // drop latch does not re-decide it as reader intent (#170752).
+        markThreadRestoreWrite(top)
       }
 
       ownScrollTop = top

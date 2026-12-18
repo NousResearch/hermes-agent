@@ -1708,3 +1708,245 @@ describe('list session-scroll restore', () => {
     })
   })
 })
+
+describe('list session-scroll follow gates', () => {
+  /** A ResizeObserver stub with manual content delivery, per this file's pattern. */
+  function installTestObserver() {
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    return {
+      deliver(height: number) {
+        for (const observer of [...observers]) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length === 0) {
+            continue
+          }
+
+          observer.callback(
+            targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+            observer as unknown as ResizeObserver
+          )
+        }
+      },
+      restore() {
+        vi.stubGlobal('ResizeObserver', previousObserver)
+      }
+    }
+  }
+
+  it('keeps following a running transcript when a layout drop arrives without reader input', async () => {
+    // #170752: a geometric scrollTop drop during a run with no wheel/touch/
+    // pointer/key behind it is a layout artifact — a clamp, anchoring
+    // compensation, a virtualizer snap. Latching the hold on it froze
+    // auto-follow for the rest of the stream, because the release is
+    // event-gated and may never fire again.
+    const observer = installTestObserver()
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('gate-drop')} sessionKey="gate-drop" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+      act(() => observer.deliver(scrollHeightValue))
+      await settleScroll(3)
+      // Prime the engine's last-known scrollTop at the parked position.
+      await act(() => vp.dispatchEvent(new Event('scroll')))
+      await settleScroll(3)
+
+      // Content above the fold shrinks; the ResizeObserver lands first (the
+      // library absorbs the resulting clamp), and the view ends up a few px
+      // above the new end — the drop signature of a layout artifact.
+      act(() => {
+        scrollHeightValue -= 50
+        observer.deliver(scrollHeightValue)
+        vp.scrollTop = scrollHeightValue - CLIENT_H - 5
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(6)
+
+      act(() => {
+        scrollHeightValue += 120
+        observer.deliver(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      // The hold never latched, so the growth follow lands at the new bottom.
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 2)
+    } finally {
+      unmount()
+      observer.restore()
+    }
+  })
+
+  it('treats a subpixel off-end landing as the end instead of a reader drop', async () => {
+    // #170752: display scaling makes scrollTop fractional — a parked view can
+    // read up to ~1px short of the integer maximum. A landing 1.5px off the
+    // end is that same parked position, but the strict ≤1px end test called it
+    // "not at the end" and latched the hold on it.
+    const observer = installTestObserver()
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('gate-subpixel')} sessionKey="gate-subpixel" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+      act(() => observer.deliver(scrollHeightValue))
+      await settleScroll(3)
+      // Prime the engine's last-known scrollTop at the parked position.
+      await act(() => vp.dispatchEvent(new Event('scroll')))
+      await settleScroll(3)
+
+      // A shrink clamp that lands 1.5px off the new end: beyond the old ≤1px
+      // end test, inside the subpixel-tolerant one. The RO lands first so the
+      // library absorbs the clamp itself — the decision under test is the
+      // engine's, not the library's.
+      act(() => {
+        scrollHeightValue -= 10
+        observer.deliver(scrollHeightValue)
+        vp.scrollTop = scrollHeightValue - CLIENT_H - 1.5
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(6)
+
+      act(() => {
+        scrollHeightValue += 120
+        observer.deliver(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 2)
+    } finally {
+      unmount()
+      observer.restore()
+    }
+  })
+
+  it('follows through a dock growth when the transcript grows in the same delivery', async () => {
+    // #170752: the composer clearance growing while the reader sits near the
+    // end used to latch the hold unconditionally. When the transcript itself
+    // grew in the same delivery, the follow branch re-pins a following view
+    // anyway — latching on the transient gap froze follow for the rest of the
+    // stream. Composer-only growth keeps the classic protect-the-line latch
+    // (covered above); transcript growth with it must not latch.
+    const observer = installTestObserver()
+    const { container, unmount } = render(
+      <ScrollHarness
+        clampToComposer
+        isRunning
+        messages={sessionMessages('gate-clearance')}
+        sessionKey="gate-clearance"
+      />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      const clearance = vp.querySelector('[data-slot="aui_composer-clearance"]')
+
+      if (!clearance) {
+        return
+      }
+
+      await settleScroll(10)
+      act(() => observer.deliver(scrollHeightValue))
+      await settleScroll(3)
+
+      // The dock grows by 168 AND the transcript by 120 in one delivery.
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return this.getAttribute?.('data-slot') === 'aui_composer-clearance' ? CLIENT_H + 168 : CLIENT_H
+        }
+      })
+      scrollHeightValue += 288
+
+      act(() => observer.deliver(scrollHeightValue))
+      await settleScroll(6)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 2)
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get() {
+          return CLIENT_H
+        }
+      })
+      unmount()
+      observer.restore()
+    }
+  })
+
+  it('keeps following through a late-order shrink clamp', async () => {
+    // #170752: content shrinking above the fold clamps a parked-at-bottom
+    // view's scrollTop down. When the clamp's scroll event lands before the
+    // ResizeObserver (the ordering race the library's own absorption loses),
+    // the clamp reads as a scroll-up and the library's lock escapes. The
+    // engine absorbs the clamp so the lock survives intact; the restore
+    // loop's re-apply is a second safety net for a parked view. Either way,
+    // the user-visible guarantee pinned here: a late-order clamp never costs
+    // the view its follow. (This passes on the pre-fix tree as well — it is
+    // a behavior guarantee, not the absorption regression test; the
+    // absorption itself is covered by the live telemetry of the same name.)
+    const observer = installTestObserver()
+    const { container, unmount } = render(
+      <ScrollHarness messages={sessionMessages('gate-clamp')} sessionKey="gate-clamp" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+      act(() => observer.deliver(scrollHeightValue))
+      await settleScroll(3)
+      // Prime the engine's last-known scrollTop at the parked position.
+      await act(() => vp.dispatchEvent(new Event('scroll')))
+      await settleScroll(3)
+      expect(vp.dataset.following).toBe('true')
+
+      // The browser clamps first; the ResizeObserver delivery never lands
+      // (the race's losing order).
+      act(() => {
+        scrollHeightValue -= 50
+        vp.scrollTop = scrollHeightValue - CLIENT_H
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(6)
+
+      expect(vp.dataset.following).toBe('true')
+
+      // The stream keeps growing: only an absorbed clamp leaves the lock
+      // intact, so only that path lands the view at the new bottom.
+      act(() => {
+        scrollHeightValue += 120
+        observer.deliver(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 2)
+    } finally {
+      unmount()
+      observer.restore()
+    }
+  })
+})

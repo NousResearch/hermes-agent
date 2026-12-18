@@ -1183,10 +1183,10 @@ def test_catalog_update_preserves_warning_text(monkeypatch, tmp_path):
     from hermes_cli import plugins_cmd_catalog as catalog
 
     warning = r"reviewed :rocket: path\\[1] [bold]note[/bold]"
-    result = catalog.RepinResult("abc123", True, "demo", [warning])
+    result = catalog.RepinResult("abc123", True, "demo", [warning, "Local edits to 2 tracked files"])
     monkeypatch.setattr(catalog, "repin_catalog_plugin", lambda *a, **kw: result)
     monkeypatch.setattr("hermes_cli.plugins_cmd._read_manifest", lambda *_: {})
-    sink = StringIO()
-    console = Console(file=sink, width=120, color_system=None)
+    console = Console(file=StringIO(), width=120, record=True, force_terminal=True, color_system="standard")
     assert catalog.cmd_update_catalog("demo", tmp_path / "demo", {}, console)
-    assert f"⚠ {warning}" in sink.getvalue()
+    assert f"⚠ {warning}" in console.export_text(clear=False)
+    assert "\x1b[1;33m2\x1b[0m" in console.export_text(styles=True)

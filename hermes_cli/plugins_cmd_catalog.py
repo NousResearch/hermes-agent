@@ -806,7 +806,10 @@ def cmd_update_catalog(name: str, target: Path, sidecar: dict, console, *, inter
     console.print(f"[green]✓[/green] Plugin [bold]{result.installed_name}[/bold] {verb} {result.sha[:8]}.")
     for warning in result.warnings:
         # A warning may quote catalog text (a reviewed finding's reason): never parsed as Rich markup.
-        console.print(f"⚠ {warning}", style="yellow", markup=False, emoji=False, highlight=False)
+        line = console.render_str(f"⚠ {warning}", markup=False, emoji=False)
+        # Apply yellow after highlighting so numbers keep their emphasis but not their color.
+        line.stylize("yellow")
+        console.print(line)
     if result.changed:
         # PM admitted Python dependencies before publishing the replacement. Host capabilities use
         # their separate grant store, so additions stay ungranted until the user consents here.

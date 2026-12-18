@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { PREVIEW_SCRIPT_CAPABILITY } from '@/contrib/plugin-preview'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
 import { notify } from '@/store/notifications'
 import { $previewScriptGrants, revokePreviewScript } from '@/store/plugin-preview-grants'
@@ -11,7 +11,7 @@ import { Pill } from '../../settings/primitives'
 
 interface PluginPageAccessProps {
   /** The Desktop half of the package; absent for agent-only packages. */
-  plugin?: null | Pick<PluginRecord, 'capabilities' | 'id'>
+  plugin?: null | Pick<PluginRecord, 'capabilities' | 'grantId' | 'id'>
   pluginName: string
 }
 
@@ -26,11 +26,12 @@ export function PluginPageAccess({ plugin, pluginName }: PluginPageAccessProps) 
   const copy = t.skills.plugins
   const grants = useStore($previewScriptGrants)
 
-  if (!plugin) {
+  const pluginId = pluginGrantId(plugin)
+
+  if (!plugin || !pluginId) {
     return null
   }
 
-  const pluginId = plugin.id
   const origins = grants[pluginId] ?? []
   const hasSavedAccess = Array.isArray(origins) && origins.length > 0
 

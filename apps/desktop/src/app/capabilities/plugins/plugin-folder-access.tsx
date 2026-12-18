@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { PLUGIN_FOLDER_GRANTS_KEY } from '@/contrib/plugin-files'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { useI18n } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { notify, notifyError } from '@/store/notifications'
@@ -25,7 +25,7 @@ export function PluginFolderAccess({ plugin, name }: PluginFolderAccessProps) {
   const { t } = useI18n()
   const copy = t.skills.plugins.folderAccess
   const door = window.hermesDesktop?.pluginFiles
-  const pluginId = plugin?.id ?? ''
+  const pluginId = pluginGrantId(plugin) ?? ''
 
   const {
     data: grants = [],

@@ -22,6 +22,8 @@ export interface PluginRecord {
   description?: string
   /** Disk decision key, known before the module exports its runtime id. */
   folder?: string
+  /** A provisional disk row is not a runtime id. Null means no confirmed grant owner yet. */
+  grantId?: null | string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]
   /** Load/registration failure message (status 'error'). */
@@ -92,7 +94,42 @@ function saveDecisions(next: Record<string, boolean>) {
   }
 }
 
+// Inert folders cannot be imported to reconstruct the id that owns their grants after restart.
+export function diskGrantId(file: string, update?: null | string): null | string {
+  const key = `hermes.desktop.pluginGrantId.v1:${file}`
+
+  try {
+    if (update === undefined) {
+      return window.localStorage.getItem(key)
+    }
+
+    if (update === null) {
+      window.localStorage.removeItem(key)
+    } else {
+      window.localStorage.setItem(key, update)
+    }
+  } catch {
+    // As with decisions, keep the current window usable if persistence is unavailable.
+  }
+
+  return update ?? null
+}
+
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
+
+/** A cached export is for revocation, never a claim on a different plugin's grants. */
+export function pluginGrantId(row?: null | Pick<PluginRecord, 'grantId' | 'id'>): null | string {
+  if (!row || row.grantId === null) {
+    return null
+  }
+  if (row.grantId === undefined) {
+    return row.id
+  }
+
+  const owner = $pluginRecords.get()[row.grantId]
+
+  return owner && owner.id !== row.id && owner.grantId === undefined ? null : row.grantId
+}
 
 /** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
 interface PluginHandle {
@@ -105,6 +142,15 @@ const handles = new Map<string, PluginHandle>()
 
 /** Publish/refresh a plugin's record + its activate/deactivate handles. */
 export function publishPlugin(record: PluginRecord, handle?: PluginHandle): void {
+  // A file has one row even when an enable replaces a provisional key with an exported id.
+  if (record.file && $pluginRecords.get()[record.id]?.file !== record.file) {
+    const prior = Object.values($pluginRecords.get()).find(row => row.file === record.file)
+
+    if (prior) {
+      dropPlugin(prior.id)
+    }
+  }
+
   $pluginRecords.set({ ...$pluginRecords.get(), [record.id]: record })
 
   if (handle) {

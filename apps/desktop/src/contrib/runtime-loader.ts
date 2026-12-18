@@ -47,10 +47,12 @@ import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
 import {
   $pluginRecords,
+  diskGrantId,
   dropPlugin,
   type PackageOrigin,
   patchPlugin,
   pluginActive,
+  pluginGrantId,
   type PluginKind,
   publishPlugin
 } from './plugins-store'
@@ -396,6 +398,7 @@ export function unloadRuntimePlugin(id: string): void {
 function publishDiskShadow(id: string, { file, kind }: LoadOptions, name = id): void {
   publishPlugin({
     id: `${id}:disk-shadowed`,
+    grantId: null,
     name: `${name} (stale disk copy)`,
     description: `Shadowed by the bundled "${id}" plugin — this folder is no longer used and can be deleted.`,
     kind: kind ?? 'disk',
@@ -408,7 +411,25 @@ function publishDiskShadow(id: string, { file, kind }: LoadOptions, name = id): 
 function folderRowId(folder: string, file?: string): string {
   const records = $pluginRecords.get()
 
-  return Object.hasOwn(records, folder) && records[folder].file !== file ? `${folder}:disk-folder` : folder
+  return file && Object.hasOwn(records, folder) && records[folder].file !== file ? `disk-folder:${file}` : folder
+}
+
+/** A provisional row can use a free id for display, but cannot reserve it for a module. */
+function claimRuntimeId(id: string, file?: string): void {
+  const owner = $pluginRecords.get()[id]
+
+  if (!owner || owner.file === file) {
+    return
+  }
+
+  const entry = owner.file && disk.get(owner.file)
+
+  if (!entry || owner.status === 'loaded') {
+    throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
+  }
+
+  entry.id = null
+  publishPlugin({ ...owner, id: `disk-folder:${entry.file}`, grantId: entry.grantId }, diskReloadHandle(entry))
 }
 
 /** Evaluate + register one runtime plugin. Returns its id, or null on failure. */
@@ -481,11 +502,7 @@ export async function loadRuntimePlugin(
     // copy): the FIRST loaded owns the id. Silently letting the second win
     // disposed the first's registrations and made each file's hot-reload flip
     // ownership; instead the later file errors on its own folder row.
-    const owner = $pluginRecords.get()[plugin.id]
-
-    if (owner && owner.file !== options.file) {
-      throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
-    }
+    claimRuntimeId(plugin.id, options.file)
 
     const capabilities = declaredCapabilities(plugin)
 
@@ -727,6 +744,8 @@ interface DiskPlugin {
   packageVersion?: string
   /** Loaded plugin id (null while broken — kept so a fixing save reloads). */
   id: null | string
+  /** Last confirmed export, for revocation only. Never used to claim a runtime id. */
+  grantId: null | string
   loadToken?: symbol
   /** Origin label (folder name) — the toast/inventory name for load errors. */
   origin: string
@@ -804,25 +823,20 @@ const diskReloadHandle = (entry: DiskPlugin) => ({
 
 /** The inventory row of a disk plugin that is off, built without importing its module. */
 function publishInertDiskPlugin(entry: DiskPlugin): void {
-  const id = entry.id ?? folderRowId(entry.origin, entry.file)
+  const previous = diskRow(entry.file)
+  const id = previous?.folder ? previous.id : folderRowId(entry.origin, entry.file)
 
   if (entry.id) {
     unloadRuntimePlugin(entry.id)
+    entry.id = null
   }
 
-  // Same visible skip as an imported copy of a plugin that ships bundled.
-  if (!entry.id && $pluginRecords.get()[entry.origin]?.kind === 'bundled') {
-    publishDiskShadow(entry.origin, entry)
-
-    return
-  }
-
-  entry.id = id
   publishPlugin(
     {
       id,
       folder: entry.origin,
-      name: id,
+      grantId: entry.grantId,
+      name: entry.origin,
       kind: 'disk',
       file: entry.file,
       packageName: entry.packageName,
@@ -838,8 +852,6 @@ function publishInertDiskPlugin(entry: DiskPlugin): void {
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
 async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
-  const prevId = entry.id
-  const previous = diskRow(entry.file)
   // A rescan reuses the entry, but supersedes an enable still reading or evaluating its file.
   const token = Symbol()
   entry.loadToken = token
@@ -880,22 +892,21 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     // error, timeout, duplicate). Otherwise the old module's contributions and
     // its activate handle stay live beside the error row — the Plugins tab
     // would show a broken file as "loaded" and re-enable stale code.
-    if (prevId && prevId !== id) {
-      unloadRuntimePlugin(prevId)
+    // A competing import can move a provisional row while this file is being read.
+    if (entry.id && entry.id !== id) {
+      unloadRuntimePlugin(entry.id)
     }
 
     const row = $pluginRecords.get()[folderRowId(entry.origin, entry.file)]
-    const failed = !id && row?.file === entry.file && row.status === 'error'
 
-    if (previous && previous.id !== id && $pluginRecords.get()[previous.id] === previous) {
-      dropPlugin(previous.id)
-    }
-
-    if (failed) {
-      publishPlugin(row, diskReloadHandle(entry))
+    if (!id && row?.file === entry.file && row.status === 'error') {
+      publishPlugin({ ...row, grantId: entry.grantId }, diskReloadHandle(entry))
     }
 
     entry.id = id
+    if (id && id !== entry.grantId) {
+      entry.grantId = diskGrantId(entry.file, id)
+    }
 
     return true
   } catch (error) {
@@ -913,6 +924,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       notifyError(error, `Plugin "${entry.origin}" failed to load`)
       publishPlugin({
         id: diskRow(entry.file)?.id ?? folderRowId(entry.origin, entry.file),
+        grantId: entry.grantId,
         folder: entry.origin,
         name: entry.origin,
         kind: 'disk',
@@ -1124,6 +1136,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         const record: DiskPlugin = {
           file,
           id: null,
+          grantId: diskGrantId(file),
           origin: dir.name,
           ...(await readFolderIdentity(desktop, dir.path)),
           sourceWatchId: null,
@@ -1163,11 +1176,14 @@ const diskRow = (file: string) => Object.values($pluginRecords.get()).find(row =
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
   if (record.id) {
     unloadRuntimePlugin(record.id)
-    // A later plugin reusing this id must ask the user again, never inherit.
-    forgetPluginPreviewAccess(record.id)
   }
 
   const row = diskRow(file)
+  diskGrantId(file, null)
+  record.grantId = pluginGrantId(row)
+  if (record.grantId) {
+    forgetPluginPreviewAccess(record.grantId)
+  }
 
   if (row) {
     dropPlugin(row.id)
@@ -1222,9 +1238,9 @@ export async function uninstallDiskPlugin(
   // A reinstall under the same id must ask for its folders again (ctx.files).
   // A revoke that fails is reported: the plugin's row is gone, so the user
   // could not revoke it there any more.
-  if (record.id) {
+  if (record.grantId) {
     try {
-      await window.hermesDesktop?.pluginFiles?.revoke(record.id)
+      await window.hermesDesktop?.pluginFiles?.revoke(record.grantId)
     } catch (error) {
       return {
         ok: false,

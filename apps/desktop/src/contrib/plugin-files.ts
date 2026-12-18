@@ -12,7 +12,7 @@ import { translateNow } from '@/i18n/runtime'
 import { queryClient } from '@/lib/query-client'
 import { notify } from '@/store/notifications'
 
-import { $pluginRecords } from './plugins-store'
+import { $pluginRecords, pluginGrantId } from './plugins-store'
 
 export const PLUGIN_FOLDER_GRANTS_KEY = ['plugin-folder-grants'] as const
 
@@ -83,7 +83,7 @@ const refreshGrantList = () => void queryClient.invalidateQueries({ queryKey: PL
  *  (and its grants) in place while another profile still installs it. A
  *  failed revoke rejects, so the caller can tell the user. */
 export async function revokeGrantsIfUninstalled(pluginId: string): Promise<boolean> {
-  if ($pluginRecords.get()[pluginId]) {
+  if (Object.values($pluginRecords.get()).some(row => pluginGrantId(row) === pluginId)) {
     return false
   }
 

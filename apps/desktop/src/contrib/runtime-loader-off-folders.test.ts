@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
+import { fireEvent, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PluginPageAccess } from '@/app/capabilities/plugins/plugin-page-access'
 import type { HermesReadDirResult } from '@/global'
+import { grantPreviewScript, hasPreviewScriptGrant } from '@/store/plugin-preview-grants'
 
 import {
   $pluginDecisions,
   $pluginRecords,
   dropPlugin,
+  enableCatalogDesktopPlugin,
   enablePackageDesktopHalf,
   pluginActive,
   publishPlugin,
@@ -198,18 +203,73 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().shared).toMatchObject({ status: 'loaded', folder: 'first' })
     const duplicate = Object.values($pluginRecords.get()).find(row => row.name === 'shared' && row.status === 'error')
     expect(duplicate?.error).toContain('duplicate id "shared"')
+    const remove = vi.fn(async () => ({ ok: true }))
+    await uninstallDiskPlugin(duplicate!.id, remove)
+    expect(remove).toHaveBeenCalledWith({ name: 'shared' })
+    expect($pluginRecords.get().shared.status).toBe('loaded')
   })
 
-  it('a folder named like a bundled plugin that is off stays a visible stale copy, not its row', async () => {
-    publishPlugin({ id: 'twin', kind: 'bundled', name: 'Twin', status: 'disabled' })
-    await setPluginEnabled('twin', false)
-    stubDisk({ twin: { 'plugin.js': countingPlugin('twin') } })
-
+  it.each(['apricot-tool', 'aaa-tool'])('an inert package cannot reserve the id exported by %s', async tool => {
+    $pluginDecisions.set({})
+    const exported = `saffron-${tool}`
+    stubDisk({
+      apricot: { '.hermes-package.json': packageMarker('apricot'), 'plugin.js': countingPlugin(exported) },
+      [tool]: { 'plugin.js': countingPlugin('apricot') }
+    })
     await discoverRuntimePlugins()
+    expect($pluginRecords.get().apricot).toMatchObject({ status: 'loaded', folder: tool })
+    expect(evaluated(exported)).toBe(0)
+    await enablePackageDesktopHalf('apricot')
+    expect($pluginRecords.get()[exported].status).toBe('loaded')
+    await setPluginEnabled(exported, false)
+    await enablePackageDesktopHalf('apricot', { keepUserChoice: true })
+    expect($pluginRecords.get()[exported].status).toBe('disabled')
+    await uninstallDiskPlugin(exported, async () => ({ ok: true }))
+    expect($pluginRecords.get().apricot.status).toBe('loaded')
+  })
 
-    expect(evaluated('twin')).toBe(0)
-    expect($pluginRecords.get().twin.kind).toBe('bundled')
-    expect($pluginRecords.get()['twin:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+  it('catalog enable checks the actual export of an off bundled namesake', async () => {
+    publishPlugin({ id: 'ruby', kind: 'bundled', name: 'Ruby', status: 'disabled' })
+    await setPluginEnabled('ruby', false)
+    const origin = { catalogName: 'ruby-catalog', repo: 'https://github.com/example/example', sha: 'a'.repeat(40) }
+    stubDisk({ ruby: { 'plugin.js': countingPlugin('otherRuby'), '.hermes-origin.json': JSON.stringify(origin) } })
+    await discoverRuntimePlugins()
+    expect(evaluated('otherRuby')).toBe(0)
+    await enableCatalogDesktopPlugin('ruby-catalog')
+    expect($pluginRecords.get().otherRuby).toMatchObject({ status: 'loaded', folder: 'ruby' })
+    expect($pluginRecords.get().ruby.kind).toBe('bundled')
+  })
+
+  it('keeps Revoke and forgets the confirmed export on cold off uninstall', async () => {
+    const files = { 'plugin.js': countingPlugin('lemon') }
+    stubDisk({ 'lemon-folder': files })
+    await discoverRuntimePlugins()
+    grantPreviewScript('lemon', 'https://mail.example.com')
+    grantPreviewScript('lemon', 'https://docs.example.com')
+    await setPluginEnabled('lemon', false)
+
+    // Restart the loader with only persisted state. Different bytes expose any accidental import.
+    files['plugin.js'] = countingPlugin('lemon', 1)
+    $pluginRecords.set({})
+    vi.resetModules()
+    const cold = await import('./runtime-loader')
+    const store = await import('./plugins-store')
+    await cold.discoverRuntimePlugins()
+    expect(evaluated('lemon')).toBe(1)
+    const row = Object.values(store.$pluginRecords.get()).find(record => record.folder === 'lemon-folder')!
+    const page = render(createElement(PluginPageAccess, { plugin: row, pluginName: row.name }))
+    const revoke = page.queryByRole('button', { name: 'Revoke access to https://mail.example.com' })
+    expect.soft(revoke).not.toBeNull()
+    if (revoke) {
+      fireEvent.click(revoke)
+      expect(hasPreviewScriptGrant('lemon', 'https://mail.example.com')).toBe(false)
+    }
+    page.unmount()
+    const revokeFiles = vi.fn()
+    Object.assign(window.hermesDesktop!, { pluginFiles: { revoke: revokeFiles } })
+    await cold.uninstallDiskPlugin(row.id, async () => ({ ok: true }))
+    expect(hasPreviewScriptGrant('lemon', 'https://docs.example.com')).toBe(false)
+    expect(revokeFiles).toHaveBeenCalledWith('lemon')
   })
 
   it('a bundled namesake retains its toggle when an off folder is removed', async () => {
@@ -225,11 +285,12 @@ describe('disk plugins that are off', () => {
 
     expect(evaluated('elsewhere')).toBe(0)
     expect($pluginRecords.get()['built-in'].kind).toBe('bundled')
-    expect($pluginRecords.get()['built-in:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+    const off = Object.values($pluginRecords.get()).find(row => row.folder === 'built-in')!
+    expect(off).toMatchObject({ name: 'built-in', kind: 'disk', status: 'disabled' })
 
     stubDisk({})
     await discoverRuntimePlugins()
-    expect($pluginRecords.get()['built-in:disk-shadowed']).toBeUndefined()
+    expect($pluginRecords.get()[off.id]).toBeUndefined()
     expect($pluginRecords.get()['built-in'].kind).toBe('bundled')
     await setPluginEnabled('built-in', true)
     expect(activate).toHaveBeenCalledOnce()
@@ -311,7 +372,7 @@ describe('disk plugins that are off', () => {
     }
   })
 
-  it('a plugin uninstalled while an oversize read is pending gets no error row', async () => {
+  it.each(['removed', 'disabled'])('ignores a pending oversize read when %s', async action => {
     const folders: Folders = { hefty: { 'plugin.js': countingPlugin('hefty') } }
     stubDisk(folders)
     await setPluginEnabled('hefty', false)
@@ -334,12 +395,16 @@ describe('disk plugins that are off', () => {
     })
     const enabling = setPluginEnabled('hefty', true)
     await reached
-    await uninstallDiskPlugin('hefty', async () => ({ ok: true }))
-    delete folders.hefty
+    if (action === 'removed') {
+      await uninstallDiskPlugin('hefty', async () => ({ ok: true }))
+      delete folders.hefty
+    } else {
+      await setPluginEnabled('hefty', false)
+    }
     release()
     await enabling
 
-    expect($pluginRecords.get().hefty).toBeUndefined()
+    expect($pluginRecords.get().hefty?.status).toBe(action === 'removed' ? undefined : 'disabled')
   })
 
   it('turning on a plugin whose file cannot be read right now shows the failure and can retry', async () => {

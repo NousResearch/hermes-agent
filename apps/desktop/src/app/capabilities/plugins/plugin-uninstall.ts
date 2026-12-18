@@ -2,7 +2,7 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { SettingsOwner } from '@/app/settings/profile-scope'
 import { revokeGrantsIfUninstalled } from '@/contrib/plugin-files'
-import type { PluginRecord } from '@/contrib/plugins-store'
+import { pluginGrantId, type PluginRecord } from '@/contrib/plugins-store'
 import { discoverRuntimePlugins, uninstallDiskPlugin } from '@/contrib/runtime-loader'
 import type { Translations } from '@/i18n/types'
 import { isBrowserHostedDesktop } from '@/lib/platform'
@@ -52,7 +52,7 @@ export async function rescanAll(requestGateway: GatewayRequest, scope: null | st
 export async function runAgentPluginUninstall(
   request: GatewayRequest,
   row: Pick<AgentPluginRow, 'key' | 'name'>,
-  desktop: null | Pick<PluginRecord, 'id'>,
+  desktop: null | Pick<PluginRecord, 'grantId' | 'id'>,
   target: { owner: SettingsOwner | undefined; scope: null | string; scopeLabel: string },
   p: PluginsCopy
 ): Promise<boolean> {
@@ -74,8 +74,9 @@ export async function runAgentPluginUninstall(
   }
 
   notify({ kind: 'success', message: p.uninstalled(row.name) })
+  const grantId = pluginGrantId(desktop)
   void rescanAll(request, scope, owner)
-    .then(() => desktop && revokeGrantsIfUninstalled(desktop.id))
+    .then(() => (grantId ? revokeGrantsIfUninstalled(grantId) : false))
     .catch(error => notifyError(error, p.folderAccess.revokeFailed(row.name)))
 
   return true

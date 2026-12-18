@@ -35,7 +35,7 @@ JITTER_KEY = "jitter_seconds"
 MIN_GRACE_MINUTES = 0
 MAX_GRACE_MINUTES = 24 * 60
 
-# Longest random start delay a job may ask for (one hour).
+# Longest late start a job may ask for (one hour); see occurrences.spread_offset_seconds.
 MAX_JITTER_SECONDS = 3600
 
 # A corrupt persisted value would otherwise log on every 60s scan. Warn once per distinct value.

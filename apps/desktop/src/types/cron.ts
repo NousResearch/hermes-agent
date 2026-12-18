@@ -178,7 +178,12 @@ export interface CronSuggestionReview {
   spec_digest: string
 }
 
+/** The profile's `cron.proactive`: `on` (or unset), `off`, or `unavailable` (a value that is neither). */
+export type CronSuggestionPolicy = 'off' | 'on' | 'unavailable'
+
 export interface CronSuggestionList {
+  /** Offers are listed only when `on`; any other value (or none, from an older backend) shows nothing. */
+  policy?: CronSuggestionPolicy
   profile: string
   /** The store's last write; a list with an older revision is stale. */
   revision: string

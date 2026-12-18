@@ -35,7 +35,7 @@ afterEach(() => {
 it('delivers an opened draft to the composer that asked, not one that took the target before the timer', async () => {
   $suggestionOffers.set({ items: [], owner: null, revision: '', status: 'idle' })
   $offerTombstones.set(new Set())
-  api.list.mockResolvedValue({ profile: 'default', revision: 'r1', suggestions: [pack] })
+  api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r1', suggestions: [pack] })
   let settle: (value: unknown) => void = () => {}
   api.accept.mockImplementation(() => new Promise(resolve => (settle = resolve)))
   const received: string[] = []
@@ -44,7 +44,7 @@ it('delivers an opened draft to the composer that asked, not one that took the t
   render(<SuggestionOffers target="main" />)
   fireEvent.click(await screen.findByRole('button', { name: en.suggestionOffers.openDraft }))
   vi.useFakeTimers({ toFake: ['setTimeout'] })
-  api.list.mockResolvedValue({ profile: 'default', revision: 'r2', suggestions: [] })
+  api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r2', suggestions: [] })
   await act(async () => settle({ draft: pack.draft, id: 'pack', kind: 'step', opened: true }))
 
   // Chat A's composer unmounts and chat B's subscribes to `main` before any deferred delivery runs.

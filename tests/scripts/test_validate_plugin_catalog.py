@@ -139,6 +139,20 @@ def test_screenshots_and_readme_are_validated_when_present(tmp_path):
     assert run_validator(str(path)).returncode == 0
 
 
+def test_starter_prompts_are_short_reviewed_lines(tmp_path):
+    """Starter prompts are staged verbatim in a user's composer: at most three short, single-line
+    strings, and the key is part of the contract (no unknown-key warning)."""
+    _expect_error(tmp_path, {"starter_prompts": "Make a teapot"}, "starter_prompts")
+    _expect_error(tmp_path, {"starter_prompts": ["a", "b", "c", "d"]}, "at most 3")
+    _expect_error(tmp_path, {"starter_prompts": ["line one\nline two"]}, "starter_prompts")
+    _expect_error(tmp_path, {"starter_prompts": ["x" * 241]}, "starter_prompts")
+    _expect_error(tmp_path, {"starter_prompts": ["  "]}, "starter_prompts")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "starter_prompts": ["Make a low-poly teapot"]}, "ok.yaml")
+    result = run_validator("--json", str(path))
+    assert result.returncode == 0, result.stdout
+    assert "unknown top-level key" not in result.stdout
+
+
 def test_bad_name_fails(tmp_path):
     _expect_error(tmp_path, {"name": "Bad Name!"}, "name")
 

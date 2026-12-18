@@ -16,6 +16,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { catalogIcon, CatalogImage } from './catalog-card'
 import { catalogAuthor, type CatalogEntry, type CatalogKind } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata } from './catalog-metadata'
+import { type CatalogStarters, CatalogStarterSection } from './catalog-starters'
 
 interface CatalogDetailProps {
   entry: CatalogEntry
@@ -27,6 +28,8 @@ interface CatalogDetailProps {
   onTag?: (tag: string) => void
   onSearch?: (value: string) => void
   onRelated?: (entry: CatalogEntry) => void
+  /** Reviewed starter prompts for this entry: absent on surfaces that cannot open a chat. */
+  starters?: CatalogStarters
   /** Inside the modal: the hero bleeds to the edges and paging scrolls back to the top. */
   dialog: boolean
 }
@@ -73,6 +76,7 @@ export function CatalogDetail({
   onTag,
   onSearch,
   onRelated,
+  starters,
   dialog
 }: CatalogDetailProps) {
   const { t } = useI18n()
@@ -137,6 +141,10 @@ export function CatalogDetail({
       </div>
 
       {management}
+
+      {starters && Boolean(entry.starterPrompts?.length) && (
+        <CatalogStarterSection name={entry.name} prompts={entry.starterPrompts ?? []} starters={starters} />
+      )}
 
       {Boolean(entry.screenshots?.length) && (
         // One lightbox gallery: an open screenshot steps to its siblings.

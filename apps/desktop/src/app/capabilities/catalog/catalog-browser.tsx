@@ -73,6 +73,7 @@ import {
   sortCatalog
 } from './catalog-query'
 import { CatalogSkeleton } from './catalog-skeleton'
+import type { CatalogStarters } from './catalog-starters'
 import {
   categoryValues,
   distinctCategoryCount,
@@ -124,6 +125,8 @@ interface CatalogBrowserProps {
   drilldownActive?: boolean
   /** Tells the page shell to hide its own header while the category page is open. */
   onDrilldownChange?: (active: boolean) => void
+  /** How the detail offers an entry's reviewed starter prompts; unset hides them. */
+  starters?: (entry: CatalogEntry) => CatalogStarters
 }
 
 const PAGE_SIZE = 24
@@ -1268,7 +1271,8 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   onQueryChange,
   searchHints,
   drilldownActive,
-  onDrilldownChange
+  onDrilldownChange,
+  starters
 }: CatalogBrowserProps) {
   const { t } = useI18n()
   const c = t.catalog
@@ -1524,6 +1528,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
       onSearch={searchFor}
       onTag={toggleTag}
       related={related}
+      starters={starters?.(selected)}
     />
   ) : null
 

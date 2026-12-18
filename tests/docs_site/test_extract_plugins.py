@@ -189,6 +189,24 @@ def test_page_fields_screenshots_readme_url_and_maintainer_slug(mod, tmp_path):
 # Full run: outputs + graceful degradation
 # --------------------------------------------------------------------------
 
+def test_starter_prompts_reach_the_feed_and_invalid_ones_are_dropped(mod, tmp_path):
+    """The feed carries only prompts the validator would accept, so a client never stages a
+    multi-line or oversized prompt even from an entry that bypassed catalog CI."""
+    catalog = tmp_path / "plugin-catalog"
+    catalog.mkdir()
+    _write_entry(
+        catalog,
+        "starter",
+        starter_prompts=["Make a low-poly teapot", "two\nlines", "x" * 241, "Render it", "List it", "Fourth"],
+    )
+    _write_entry(catalog, "plain")
+
+    rows = {e["name"]: e for e in mod.load_catalog_entries(catalog)}
+
+    assert rows["starter"]["starterPrompts"] == ["Make a low-poly teapot", "Render it", "List it"]
+    assert rows["plain"]["starterPrompts"] == []
+
+
 def test_main_writes_catalog_and_meta(mod, tmp_path):
     catalog = tmp_path / "plugin-catalog"
     catalog.mkdir()

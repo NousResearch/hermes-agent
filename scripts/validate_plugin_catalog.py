@@ -79,6 +79,7 @@ KNOWN_KEYS = {
     "onboarding",
     "default",
     "known_issues",
+    "starter_prompts",
     "attested_binaries",
     "reviewed_scan_findings",
 }
@@ -92,6 +93,10 @@ MAX_SCREENSHOTS = 6
 # ``readme: true`` makes the docs site render the README from the pinned commit; the build knows
 # the raw-file URL scheme of these forges only.
 README_REPO_HOSTS = ("github.com", "gitlab.com")
+# ``starter_prompts`` are staged verbatim as an editable draft in the user's composer (never sent
+# or installed by themselves), so they stay few, short and one line each.
+MAX_STARTER_PROMPTS = 3
+MAX_STARTER_PROMPT_CHARS = 240
 REQUIRED_KEYS = ("name", "repo", "sha", "description", "maintainer")
 
 # One comparator clause of a requires_hermes spec, e.g. ">=0.19" or "!=1.2.3".
@@ -144,6 +149,28 @@ def _check_page_fields(data: dict, errors: list[str]) -> None:
             errors.append(f"readme must be true or false, got {readme!r}")
         elif readme and _repo_host(data.get("repo")) not in README_REPO_HOSTS:
             errors.append(f"readme: true needs a repo on {list(README_REPO_HOSTS)} (the site fetches it from the pinned commit); omit it for other forges")
+
+
+def is_starter_prompt(value: object) -> bool:
+    """One staged example: a non-empty single line of at most ``MAX_STARTER_PROMPT_CHARS``."""
+    return (
+        isinstance(value, str)
+        and value.strip() != ""
+        and len(value.strip()) <= MAX_STARTER_PROMPT_CHARS
+        and not any(ch in value for ch in "\r\n")
+    )
+
+
+def _check_starter_prompts(data: dict, errors: list[str]) -> None:
+    prompts = data.get("starter_prompts")
+    if prompts is None:
+        return
+    if not isinstance(prompts, list) or not all(is_starter_prompt(p) for p in prompts):
+        errors.append(
+            f"starter_prompts must be a list of single-line strings of 1-{MAX_STARTER_PROMPT_CHARS} characters"
+        )
+    elif len(prompts) > MAX_STARTER_PROMPTS:
+        errors.append(f"starter_prompts lists {len(prompts)} prompts; at most {MAX_STARTER_PROMPTS} are shown")
 
 
 def _check_requires_hermes(spec: object, errors: list[str]) -> None:
@@ -229,6 +256,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
         errors.append(f"image {image!r} must be an https URL on {list(IMAGE_HOSTS)} or *{IMAGE_HOST_SUFFIX}")
 
     _check_page_fields(data, errors)
+    _check_starter_prompts(data, errors)
 
     platforms = data.get("platforms", [])
     if platforms is None:

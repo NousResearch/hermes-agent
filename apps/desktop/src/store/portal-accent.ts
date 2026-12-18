@@ -11,7 +11,7 @@
  * (`app/redesign/tokens/raw.css`), so classic never changes colour.
  */
 
-import { ensureContrast, readableOn } from '@hermes/shared/color'
+import { ensureContrast, mix, readableOn } from '@hermes/shared/color'
 import { atom, computed } from 'nanostores'
 
 import { persistentAtom } from '@/lib/persisted'
@@ -58,8 +58,11 @@ export function installPortalAccentAttribute(root: HTMLElement = document.docume
       root.dataset.portalAccent = 'custom'
       root.style.setProperty('--portal-custom-fill', accent)
       root.style.setProperty('--portal-custom-on', readableOn(accent))
-      root.style.setProperty('--portal-custom-light', ensureContrast(accent, '#f2f2f2', 5, 0.05))
-      root.style.setProperty('--portal-custom-dark', ensureContrast(accent, '#0b0b24', 5, 0.05))
+      // Selected controls use brand text over the accent tints in tokens/raw.css.
+      const lightSelection = mix('#f2f2f2', accent, 0.12)
+      const darkSelection = mix('#0b0b24', accent, 0.25)
+      root.style.setProperty('--portal-custom-light', ensureContrast(accent, lightSelection, 5, 0.05))
+      root.style.setProperty('--portal-custom-dark', ensureContrast(accent, darkSelection, 5, 0.05))
       return
     }
 

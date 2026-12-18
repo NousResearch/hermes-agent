@@ -68,6 +68,7 @@ from gateway.platforms.base import (
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
+from hermes_cli.profiles import get_active_profile_name
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
 
 
@@ -1475,7 +1476,11 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if self._allowed_pubkeys and pubkey not in self._allowed_pubkeys:
             if pubkey in self._reaction_only_pubkeys and _p_tagged(event, self._self_pubkey) and self._is_mentioned(content):
                 await self.send_reaction(channel_id, event_id, "👀")
-            logger.debug("Buzz: ignoring message from unauthorized pubkey %s…", pubkey[:8])
+            logger.info(
+                "Buzz[%s]: dropped addressed message from %s… in channel %s: not in BUZZ_ALLOWED_USERS",
+                self._owner_profile or get_active_profile_name(),  # launch profile, pre-identity
+                pubkey[:8], channel_id[:8],
+            )
             return
         # Strip a leading @mention (DMs often open with one too) so "@Chip /whoami" is recognized as a command.
         dispatch_text = self._strip_mention(content)

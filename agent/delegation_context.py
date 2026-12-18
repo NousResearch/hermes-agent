@@ -196,3 +196,18 @@ def delegated_child_subprocess_env(
             or (env and (env.get("HERMES_KANBAN_TASK") or env.get(DELEGATED_CHILD_ENV_MARKER)))):
         return None if env is None else dict(env)
     return scrub_kanban_env(os.environ if env is None else env)
+
+
+def kanban_workspace_grant(config: Mapping[str, object]) -> str | None:
+    """Host workspace the Kanban dispatcher granted this Docker worker, else None.
+
+    Unlike ``TERMINAL_CWD`` this is a per-task grant, not profile policy: it must
+    survive a profile that disables the generic cwd mount or isolates sessions.
+    Only an existing absolute directory is accepted.
+    """
+    workspace = os.environ.get("HERMES_KANBAN_WORKSPACE", "")
+    if config.get("env_type") != "docker" or not owned_kanban_task():
+        return None
+    if workspace and os.path.isabs(workspace) and os.path.isdir(workspace):
+        return os.path.abspath(workspace)
+    return None

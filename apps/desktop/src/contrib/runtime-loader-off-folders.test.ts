@@ -17,7 +17,7 @@ import {
   publishPlugin,
   setPluginEnabled
 } from './plugins-store'
-import { discoverRuntimePlugins, uninstallDiskPlugin } from './runtime-loader'
+import { discoverRuntimePlugins, uninstallDiskPlugin, watchRuntimePlugins } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
 // A disk plugin that is off never has its module imported: importing runs the module's top-level
@@ -557,6 +557,129 @@ describe('disk plugins that are off', () => {
 
     expect(evaluated('racer')).toBe(1)
     expect($pluginRecords.get().racer.status).toBe('disabled')
+  })
+
+  it('keeps an opt-in package off when its listed marker cannot be read, even on enable', async () => {
+    stubDisk({ fig: { '.hermes-package.json': packageMarker('fig'), 'plugin.js': countingPlugin('fig') } })
+    await discoverRuntimePlugins()
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.endsWith('.hermes-package.json')) {
+        throw new Error('temporarily unavailable')
+      }
+
+      return read(file)
+    })
+    await discoverRuntimePlugins()
+    expect.soft(evaluated('fig')).toBe(0)
+    await setPluginEnabled('fig', true)
+    expect(evaluated('fig')).toBe(0)
+    expect($pluginRecords.get().fig.status).toBe('disabled')
+    readFileText.mockImplementation(read)
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().fig.status).toBe('loaded')
+  })
+
+  it('does not trust a partial folder listing even if it includes plugin.js', async () => {
+    stubDisk({ guava: { 'plugin.js': countingPlugin('guava') } })
+    const list = readDir.getMockImplementation()!
+    let incomplete = true
+    readDir.mockImplementation(async dir => {
+      const listing = await list(dir)
+      if (dir === `${root}/guava` && incomplete) {
+        incomplete = false
+
+        return { ...listing, error: 'partial listing' }
+      }
+
+      return listing
+    })
+    await discoverRuntimePlugins()
+    expect(evaluated('guava')).toBe(0)
+    await discoverRuntimePlugins()
+    expect(evaluated('guava')).toBe(1)
+  })
+
+  it('never treats a malformed marker as a standalone install', async () => {
+    stubDisk({ papaya: { '.hermes-package.json': '{}', 'plugin.js': countingPlugin('papaya') } })
+    await discoverRuntimePlugins()
+    expect(evaluated('papaya')).toBe(0)
+  })
+
+  it('file watch refreshes the install kind before importing a replacement package half', async () => {
+    const files: Record<string, string> = { 'plugin.js': countingPlugin('changing') }
+    stubDisk({ changing: files })
+    const desktop = window.hermesDesktop!
+    watchRuntimePlugins()
+    await vi.waitFor(() => expect(desktop.watchPreviewFile).toHaveBeenCalledWith(`${root}/changing/plugin.js`))
+    const before = $pluginRecords.get().changing
+    files['.hermes-package.json'] = packageMarker('changing')
+    files['plugin.js'] = countingPlugin('changed-half')
+    const change = vi.mocked(desktop.onPreviewFileChanged).mock.calls[0][0]
+    change({ id: 'w', path: `${root}/changing/plugin.js`, url: '' })
+    await vi.waitFor(() => expect($pluginRecords.get().changing).not.toBe(before))
+    expect(evaluated('changed-half')).toBe(0)
+    expect($pluginRecords.get().changing).toMatchObject({ packageName: 'changing', status: 'disabled' })
+  })
+
+  it('an imported opt-in module owns its id before registration', async () => {
+    stubDisk({
+      first: { 'plugin.js': 'export default { id: "tangerine", defaultEnabled: false, register() {} }' },
+      second: { 'plugin.js': countingPlugin('tangerine') }
+    })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().tangerine).toMatchObject({ file: `${root}/first/plugin.js`, status: 'disabled' })
+    expect($pluginRecords.get().second.error).toContain('duplicate id')
+  })
+
+  it('disabling a confirmed export does not hand its id to a duplicate on rescan', async () => {
+    const files = { 'plugin.js': countingPlugin('plum') }
+    stubDisk({ plum: files, zplum: { 'plugin.js': countingPlugin('plum', 2) } })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().zplum.error).toContain('duplicate id')
+    await setPluginEnabled('plum', false)
+    files['plugin.js'] = countingPlugin('plum', 1)
+    const evaluations = evaluated('plum')
+    await discoverRuntimePlugins()
+    expect.soft(evaluated('plum')).toBe(evaluations)
+    expect($pluginRecords.get().plum).toMatchObject({ file: `${root}/plum/plugin.js`, status: 'disabled' })
+    expect($pluginRecords.get().zplum.error).toContain('duplicate id')
+  })
+
+  it('keeps legacy same-name grants revocable before first load and clears them on uninstall', async () => {
+    const origin = 'https://mail.example.com'
+    const revoke = vi.fn()
+    Object.assign(window.hermesDesktop!, { pluginFiles: { revoke } })
+    grantPreviewScript('peach', origin)
+    await setPluginEnabled('peach', false)
+    stubDisk({ peach: { 'plugin.js': countingPlugin('peach') } })
+    await discoverRuntimePlugins()
+    expect.soft(evaluated('peach')).toBe(0)
+    const plugin = $pluginRecords.get().peach
+    const page = render(createElement(PluginPageAccess, { plugin, pluginName: plugin.name }))
+    expect.soft(page.queryByRole('button', { name: `Revoke access to ${origin}` })).not.toBeNull()
+    page.unmount()
+    await uninstallDiskPlugin(plugin.id, async () => ({ ok: true }))
+    expect.soft(hasPreviewScriptGrant('peach', origin)).toBe(false)
+    expect(revoke).toHaveBeenCalledWith('peach')
+  })
+
+  it('retiring a cold alias clears its association but leaves the current owner’s grants alone', async () => {
+    const origin = 'https://mail.example.com'
+    const folders: Folders = { apples: { 'plugin.js': countingPlugin('apple') } }
+    stubDisk(folders)
+    await discoverRuntimePlugins()
+    await setPluginEnabled('apple', false)
+    folders.berry = { 'plugin.js': countingPlugin('apple', 22) }
+    vi.resetModules()
+    const cold = await import('./runtime-loader')
+    const store = await import('./plugins-store')
+    await cold.discoverRuntimePlugins()
+    expect(store.$pluginRecords.get().apple.folder).toBe('berry')
+    grantPreviewScript('apple', origin)
+    await cold.uninstallDiskPlugin('apples', async () => ({ ok: true }))
+    expect(hasPreviewScriptGrant('apple', origin)).toBe(true)
+    expect(store.diskGrantId(`${root}/apples/plugin.js`)).toBeNull()
   })
 
   it('turning on a package half that fails to load shows its error', async () => {

@@ -11,9 +11,10 @@ from uuid import UUID, uuid4
 
 import anthropic
 import httpx
-import nemo_relay
 import openai
 import pytest
+
+nemo_relay = pytest.importorskip("nemo_relay")
 
 from agent import relay_llm, relay_runtime
 from agent.agent_runtime_helpers import create_openai_client

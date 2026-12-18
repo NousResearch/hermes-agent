@@ -23,7 +23,8 @@ from contextlib import suppress
 from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from hermes_cli.gateway_connection import (DISCONNECTED, NOT_SENT, CallStopped, UploadNotDeclared, lost_before,
+                                           usage_warm_until)
 
 logger = logging.getLogger(__name__)
 
@@ -798,7 +799,6 @@ class GatewayAgent:
         if isinstance(user_message, list):
             # Main's native image turn: OpenAI content parts built from local files. The gateway takes
             # text plus staged attachments and routes the images itself (native or described).
-            self._declare_explicit_attachments()
             user_message, attachments = self._stage_content_parts(user_message)
             if isinstance(persist_user_message, list):
                 persist_user_message = user_message
@@ -859,23 +859,6 @@ class GatewayAgent:
         """The local files the user attached to the next turn (main's composer / ``--image`` list): the
         only files ``_stage_content_parts`` may read and upload. Replaced on every turn main builds."""
         self._turn_attachment_paths = tuple(str(p) for p in paths or ())
-
-    def _declare_explicit_attachments(self):
-        """One ``runtime.describe`` per socket before this client's first upload on it. Every submit names
-        its uploads (``attachments``), so the owner must not also queue them for a later plain submit: a
-        turn abandoned after staging (Ctrl-C, a refused file) would hand its image to the next text-only
-        turn. An owner without the verb keeps its legacy queue; a lost call is retried on the next upload."""
-        # ``_prepare_submit`` already redialled a dropped socket, so ``epoch`` names the one uploads use.
-        if getattr(self, "_explicit_attachments_epoch", None) == self.connection.epoch:
-            return
-        try:
-            self.connection.call("runtime.describe", timeout=10)
-        except GatewayRPCError:
-            pass  # answered without the verb: its legacy queue stays (not asked again on this socket)
-        except GatewayClientError as exc:
-            logger.debug("runtime.describe before upload failed: %s", exc)
-            return
-        self._explicit_attachments_epoch = self.connection.epoch
 
     def _stage_content_parts(self, parts):
         """``[{type: text}, {type: image_url, image_url: {url: data:...}}, ...]`` -> (text, attachments): each
@@ -941,6 +924,8 @@ class GatewayAgent:
                 return self._failed(history, user_message, "Stopped before the prompt was sent; nothing was sent.")
             except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
                 return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
+            except UploadNotDeclared as exc:  # an upload's socket could not declare explicit attachments
+                return self._unadmitted(history, user_message, str(exc))
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.

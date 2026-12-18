@@ -780,6 +780,9 @@ export interface SessionInfo {
    *  The sidebar paints it as the muted provisional row under its agent; it is
    *  never part of session history and disappears with its unsent tab. */
   provisional?: boolean
+  /** Client-only: the name of the archived project this chat is filed under, while a search or
+   *  filter lists it loose (an archived project has no section to show it in). */
+  archived_project?: string
   /** Client-only: why a server search matched this chat, while a search is on screen. */
   search_match?: SessionSearchMatch
 }

@@ -18,6 +18,16 @@ export interface AgentSessionBuckets<Row> {
  * session, so it is kept apart from the stored chats a project counts and pages.
  * While searching or filtering, drafts stay loose like before.
  */
+/** A loose row whose stored membership names one of its own agent's archived projects says so; a
+ *  row with no membership (an older gateway's search hit) or another agent's id names nothing, so a
+ *  chat never borrows a project it was not filed under. */
+function withArchivedProject<Row extends SessionInfo>(row: Row, agentProjects: AgentPortalProjects): Row {
+  const id = typeof row.project_id === 'string' ? row.project_id : ''
+  const project = id ? agentProjects.projects.find(candidate => candidate.archived && candidate.id === id) : undefined
+
+  return project ? { ...row, archived_project: project.name } : row
+}
+
 export function bucketAgentSessions<Row extends SessionInfo>(
   ordered: readonly Row[],
   context: {
@@ -55,7 +65,7 @@ export function bucketAgentSessions<Row extends SessionInfo>(
     const projectId = projectOf(row)
 
     if (!projectId) {
-      buckets.looseSessions.push(row)
+      buckets.looseSessions.push(context.draftsLoose ? withArchivedProject(row, context.agentProjects) : row)
       continue
     }
 

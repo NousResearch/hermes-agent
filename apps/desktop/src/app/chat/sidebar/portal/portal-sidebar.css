@@ -716,13 +716,13 @@ button.portal-section-title:hover {
   min-width: 0;
 }
 
-.portal-session-item:has(> .portal-session-excerpt) {
+.portal-session-row:has(> .portal-session-excerpt) {
   flex-wrap: wrap;
 }
 
 /* A message-only search hit shows the words that matched under its title, two lines at most. The
    row's ⋯ button stays centred on the title line instead of the taller item. */
-.portal-sidebar .portal-session-item:has(> .portal-session-excerpt) > .portal-row-action {
+.portal-sidebar .portal-session-item:has(> .portal-session-row > .portal-session-excerpt) > .portal-row-action {
   top: 0.125rem;
   transform: none;
 }

@@ -46,7 +46,14 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import {
+  $activeSessionId,
+  $freshDraftReady,
+  $messages,
+  knownSessionOwner,
+  ownerLookupSessionRows,
+  sessionPinId
+} from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -431,7 +438,13 @@ function sessionRowAccessibleName(
 /** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
  *  visible "Archived", and the row attribute that steps its title back. */
 function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
-  const label = mark && row.archived ? t.sidebar.filter.archived : undefined
+  // An archived chat says so; a live chat filed under an archived project names that project.
+  const label =
+    mark && row.archived
+      ? t.sidebar.filter.archived
+      : row.archived_project
+        ? `${row.archived_project} · ${t.sidebar.filter.archived}`
+        : undefined
 
   return {
     attr: label ? ('true' as const) : undefined,
@@ -916,6 +929,8 @@ function StoredSessionRow({
         row={row}
         showAgent={props.showAgent}
       />
+      {/* Inside the row, so a click on the matched words opens the chat like the title does. */}
+      <SearchMatchExcerpt id={excerptId} match={searchMatch} />
     </div>
   )
 
@@ -950,7 +965,6 @@ function StoredSessionRow({
           <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
         </Tooltip>
       )}
-      <SearchMatchExcerpt id={excerptId} match={searchMatch} />
     </div>
   )
 
@@ -1199,10 +1213,7 @@ export function SimplifiedSessionList({
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
     props.showAgent
       ? [clusters]
-      : [
-          clusters.filter(cluster => isPinned(cluster.parent)),
-          clusters.filter(cluster => !isPinned(cluster.parent))
-        ]
+      : [clusters.filter(cluster => isPinned(cluster.parent)), clusters.filter(cluster => !isPinned(cluster.parent))]
 
   const orderedClusters = partitionClusters(allClusters).flat()
 

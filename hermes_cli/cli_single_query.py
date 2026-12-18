@@ -261,7 +261,9 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
             )
 
         _report_turn(result)
-        if isinstance(result, dict) and not result.get("failed"):
+        if getattr(cli, "_unattended_job", False) is True:
+            cli._quiet_notify_linger_done = True
+        elif isinstance(result, dict) and not result.get("failed"):
             history = result.get("messages") or cli.conversation_history
 
             def _follow_up(text):

@@ -65,6 +65,7 @@ def _gateway_launch(cli):
             "pass_session_id": getattr(cli, "pass_session_id", False) or None,
             "ignore_rules": getattr(cli, "ignore_rules", False) or None,
             "run_budget": getattr(cli, "_explicit_run_budget", None),
+            "budgeted_job": getattr(cli, "_unattended_job", False) or None,
             "verbose": getattr(cli, "verbose", False) or None,
             "skills": _explicit_launch_skills(cli)}
 

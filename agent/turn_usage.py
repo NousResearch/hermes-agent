@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -141,6 +142,28 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+# Stream workers inherit the turn context. Delegates can inherit it too, so
+# require the actual owner before attributing a call, delta or usage report.
+job_capture: ContextVar[tuple[object, Any] | None] = ContextVar("job_capture", default=None)
+
+
+def job_progress_for(agent):
+    bound = job_capture.get()
+    return bound[1] if bound is not None and bound[0] is agent else None
+
+
+def stream_chunk_usage(agent, usage):
+    """Both text and final, choice-free frames can carry cumulative usage."""
+    if usage and (progress := job_progress_for(agent)) is not None:
+        progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=False)
+    return usage
+
+
+def _record_job_usage(agent, usage):
+    if (progress := job_progress_for(agent)) is not None:
+        progress.usage(usage)
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -176,6 +199,7 @@ def record_response_usage(
     # OWN model rate and added as dollars below.
     aggregator_usage = canonical_usage
     _moa_client, canonical_usage, _moa_ref_cost = _fold_moa_usage(agent, canonical_usage)
+    _record_job_usage(agent, canonical_usage)
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens

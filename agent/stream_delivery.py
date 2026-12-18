@@ -8,6 +8,7 @@ import re
 import threading
 from typing import Any, Dict, List
 
+from agent.turn_usage import job_progress_for
 from agent.memory_context import fence_recalled_context
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
@@ -159,6 +160,8 @@ class StreamDeliveryMixin:
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
         if getattr(self, "_hold_stream", False) or getattr(self, "_hold_silence_reply", False) is True:
             return False
+        if (progress := job_progress_for(self)) is not None:
+            progress.delta(text)
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
 

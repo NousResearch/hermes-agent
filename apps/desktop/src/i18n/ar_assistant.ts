@@ -304,6 +304,9 @@ export const arAssistant = {
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
       copyFullResponse: 'نسخ الرد الكامل',
+      saveToProject: 'حفظ في المشروع',
+      savedToProject: (project, label) => `تم الحفظ في ${project} باسم @source:${label}`,
+      saveToProjectFailed: 'تعذّر الحفظ في المشروع',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
       failedTurnRetry: {

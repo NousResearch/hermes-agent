@@ -4019,6 +4019,9 @@ export const ruOverrides = {
       stopReading: 'Остановить чтение',
       readAloud: 'Зачитать вслух',
       copyFullResponse: 'Копировать весь ответ',
+      saveToProject: 'Сохранить в проект',
+      savedToProject: (project, label) => `Сохранено в ${project} как @source:${label}`,
+      saveToProjectFailed: 'Не удалось сохранить в проект',
       readAloudFullResponseHint: 'Shift+клик: прочитать весь ответ',
       contentRefusedNotice: 'Это сообщение отклонено фильтром безопасности модели — попробуйте другой запрос.',
       failedTurnRetry: {

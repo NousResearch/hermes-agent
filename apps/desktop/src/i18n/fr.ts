@@ -5550,6 +5550,9 @@ export const frOverrides = {
       stopReading: 'Arrêter la lecture',
       readAloud: 'Lire à voix haute',
       copyFullResponse: 'Copier la réponse complète',
+      saveToProject: 'Enregistrer dans le projet',
+      savedToProject: (project, label) => `Enregistré dans ${project} sous @source:${label}`,
+      saveToProjectFailed: 'Impossible d’enregistrer dans le projet',
       readAloudFullResponseHint: 'Maj+clic : lire la réponse complète',
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
       failedTurnRetry: {

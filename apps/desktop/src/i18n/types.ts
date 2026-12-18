@@ -4388,6 +4388,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       stopReading: string
       readAloud: string
       copyFullResponse: string
+      saveToProject: string
+      savedToProject: (project: string, label: string) => string
+      saveToProjectFailed: string
       readAloudFullResponseHint: string
       editMessage: string
       expandMessage: string

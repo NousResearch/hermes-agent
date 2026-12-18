@@ -77,6 +77,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
+  Bookmark,
   GitForkIcon,
   Loader2Icon,
   MoreHorizontal,
@@ -99,6 +100,7 @@ import { startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
+import { saveReplyToProject } from '@/store/save-reply'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
@@ -1440,6 +1442,21 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
       }
     : undefined
 
+  // Save to project: a stored reply is addressed by its row; a live reply that
+  // has no row id yet is only offered when it is the chat's newest reply, which
+  // is the row the backend resolves without one.
+  const saveSessionId = useStore(useSessionView().$runtimeId)
+  const saveRowId = useAuiState(s => (s.message.metadata?.custom as undefined | { rowId?: number })?.rowId)
+  const newestReply = useAuiState(s => s.thread.messages.findLast(m => m.role === 'assistant')?.id === s.message.id)
+
+  const saveToProject =
+    saveSessionId && (saveRowId !== undefined || newestReply)
+      ? () => {
+          triggerHaptic('selection')
+          void saveReplyToProject(saveSessionId, saveRowId, copy)
+        }
+      : undefined
+
   const copyButton = (
     <CopyButton
       appearance="icon"
@@ -1486,6 +1503,11 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
           {fullResponseAvailable && (
             <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
           )}
+          {saveToProject && (
+            <TooltipIconButton data-slot="aui_save-to-project" onClick={saveToProject} tooltip={copy.saveToProject}>
+              <Bookmark className="size-3.5" />
+            </TooltipIconButton>
+          )}
           <ReadAloudButton action={readAloud} />
           <TooltipIconButton disabled={reloadDisabled} onClick={reload} tooltip={copy.refresh}>
             <RefreshCwIcon className="size-3.5" />
@@ -1514,6 +1536,13 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
                       text={getFullResponseText}
                     />
                   )}
+                  {saveToProject &&
+                    renderActionItem(kit, {
+                      iconNode: <Bookmark className="size-3.5" />,
+                      key: 'save-to-project',
+                      label: copy.saveToProject,
+                      onSelect: saveToProject
+                    })}
                   {renderActionItem(kit, {
                     iconNode: <AudioLines className="size-3.5" />,
                     key: 'read-aloud',

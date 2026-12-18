@@ -337,8 +337,32 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     receipt['card'] = True
 
 
+async def _save_reply(authority, ws, reader, sid, marker, receipt):
+    from tests.gateway.fixtures.local_recovery_probe import rpc
+    from gateway.session_ancillary import physical_target
+    from gateway.session_contract import SessionRef
+    from hermes_cli import projects_db as pdb
+    target = physical_target(authority, SessionRef(authority.profile_id, sid))
+    seed_messages(authority.persistence, target, {'role': 'user', 'content': 'What did the build say?'},
+                  {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {
+                      'name': 'terminal', 'arguments': '{}'}}]},
+                  {'role': 'tool', 'content': 'TOOL-PAYLOAD', 'tool_call_id': 'c1', 'tool_name': 'terminal'},
+                  {'role': 'assistant', 'content': 'SAVED_REPLY_TEXT'})
+    refused = await rpc(ws, 'projects.save_reply', session_id=sid)
+    assert _error(refused) == 'not_found', refused  # the session folder is in no project yet
+    with pdb.connect_closing() as conn:
+        pid = pdb.create_project(conn, name='Tracker', folders=[str(Path(os.environ['HERMES_HOME']) / 'session-work')])
+    saved = await rpc(ws, 'projects.save_reply', session_id=sid, label='verdict')
+    source = saved.get('result', {}).get('source', {})
+    assert source.get('body') == 'SAVED_REPLY_TEXT' and source.get('origin_session_id') == target, saved
+    assert saved['result']['project']['id'] == pid, saved
+    denied = await _call(reader, 'projects.save_reply', session_id=sid)
+    assert _error(denied) == 'permission_denied', denied
+    receipt['saved'] = True
+
+
 MODES = {'react': _react, 'control': _control, 'control_refusals': _control_refusals, 'commands': _commands,
-         'connection_card': _connection_card}
+         'connection_card': _connection_card, 'save_reply': _save_reply}
 
 
 if __name__ == '__main__':

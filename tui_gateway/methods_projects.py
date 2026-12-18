@@ -126,6 +126,40 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, {"active_id": pdb.get_active_id(conn)})
 
 
+@method("projects.save_reply")
+def _save_reply(rid, params: dict) -> dict:
+    """Save one assistant reply of a live chat as an editable project source (a text snapshot keyed
+    to its session and message row). Targets ``project_id`` or the project owning the chat's folder.
+    Server helpers (``_ok``/``_err``/``_sessions``...) are rebound onto server.py globals at install."""
+    g = globals()
+    ok, err = g["_ok"], g["_err"]
+    session = g["_sessions"].get(str(params.get("session_id") or ""))
+    if session is None:
+        return err(rid, 4001, "session not found")
+    try:
+        with g["_session_db"](session) as db, g["_persistence_for"](db) as persistence:
+            if persistence is None:
+                return g["_db_unavailable_error"](rid, code=_E_PROJECTS)
+            row_session = g["_submit_row_target_key"](session)
+            rows = [r.as_wire_row() for r in persistence.messages.read_transcript(row_session)]
+        from hermes_cli import projects_db as pdb
+        mid, text = pdb.pick_reply(rows, params.get("message_id"))
+        with g["_session_profile_runtime_scope"](session), pdb.connect_closing() as conn:
+            ref = str(params.get("project_id") or "").strip()
+            proj = pdb.get_project(conn, ref) if ref else pdb.project_for_path(
+                conn, g["_completion_cwd"]({"session_id": params.get("session_id")}))
+            if proj is None:
+                return err(rid, _E_NO_PROJECT, "this chat is not in a project")
+            label = str(params.get("label") or "").strip() or f"reply-{row_session[:12]}-{mid}"
+            src = pdb.add_reply_source(conn, proj.id, body=text, label=label, session_id=row_session,
+                                       message_id=mid or None)
+        return ok(rid, {"source": src.to_dict(), "project": proj.to_dict()})
+    except ValueError as e:
+        return err(rid, _E_PROJECT_ARG, str(e))
+    except Exception as e:  # health: allow BLE001 -- RPC boundary: every failure answers a JSON-RPC error, as _projects_method does
+        return err(rid, _E_PROJECTS, str(e))
+
+
 @_projects_method("projects.for_cwd")
 def _(rid, params, pdb, conn) -> dict:
     cwd = _completion_cwd(

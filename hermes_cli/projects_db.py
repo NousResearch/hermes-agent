@@ -726,6 +726,27 @@ def add_reply_source(
                           origin_session_id=session_id, origin_message_id=None if message_id is None else str(message_id))
 
 
+def pick_reply(rows, message_id=None) -> tuple[str, str]:
+    """``(message_id, text)`` of the assistant reply to save from transcript wire rows: the row
+    ``message_id`` names, else the newest assistant row with text. Only that row's own text is kept;
+    tool calls, tool results and reasoning around it are never part of the snapshot."""
+    def text_of(row) -> str:
+        content = row.get("content")
+        return content.strip() if row.get("role") == "assistant" and isinstance(content, str) else ""
+
+    if message_id not in (None, ""):
+        row = next((r for r in rows if str(r.get("id")) == str(message_id)), None)
+        if row is None:
+            raise ValueError(f"no message {message_id} in this conversation")
+        if not text_of(row):
+            raise ValueError("only an assistant reply with text can be saved")
+        return str(row.get("id")), text_of(row)
+    for row in reversed(list(rows)):
+        if text_of(row):
+            return str(row.get("id") or ""), text_of(row)
+    raise ValueError("this conversation has no assistant reply with text yet")
+
+
 def list_sources(conn: sqlite3.Connection, project_id: str) -> list[ProjectSource]:
     folders = _project_folder_paths(conn, project_id)
     rows = conn.execute("SELECT * FROM project_sources WHERE project_id = ? ORDER BY added_at ASC, label ASC", (project_id,))

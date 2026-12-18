@@ -489,14 +489,23 @@ Add `--publish ADAPTER:DEST` to send the reply somewhere other people read. You 
 hermes sessions export --session-id 20250305_091523_a1b2c3d4 --reply 2 --format md --publish folder:/srv/team-share
 ```
 
-A published reply also names no local path. On top of the `--reply` redaction, every local path reference is replaced by `«path»`: home-relative (`~/notes/x.md`), absolute Unix (`/etc/app.yaml`), Windows (`C:\Users\…`, `\\server\share\…`), `file://` URLs and relative project paths (`./run.sh`, `src/app/main.py`). Network URLs (`https://…`) and prose such as `and/or` stay as written. Plain `--reply` exports to a file or stdout keep their existing output.
+A published reply also has the local path references Hermes recognises replaced by `«path»`, on top of the `--reply` redaction:
+
+- home-relative (`~/notes/x.md`) and absolute Unix (`/etc/app.yaml`) paths
+- Windows paths (`C:\Users\…`, `\\server\share\…`) and `file://` URLs
+- relative project paths (`./run.sh`, `src/app`, `src/app/main.py`)
+- bare file names with a known extension (`deploy.md`)
+- quoted paths that contain spaces (`"C:\Program Files\App"`, `'~/My Docs/plan v2.md'`)
+
+Network URLs (`https://…`) and common prose such as `and/or`, `TCP/IP`, `24/7` or `Node.js` stay as written. Recognition is pattern-based, not exhaustive: it can miss an unusual path or replace a path-like word. The preview says so and shows the exact result, so read it before confirming. Plain `--reply` exports to a file or stdout keep their existing output.
 
 Before anything is written, Hermes prints a preview:
 
 - the adapter and the exact file it will create
-- an **estimated reader** scope, worked out from the folder's and the new file's permission bits: any account that can reach the folder, one group, or only you, plus the file mode after your umask
+- an **estimated reader** scope, worked out from the folder's and the new file's permission bits: any account that can reach the folder, one group, or only you, plus the file mode after your umask. Hermes reads the umask without changing it (Linux `/proc`); where it cannot, the scope is reported as unknown
 - the **limits** of that estimate: parent folders, ACLs, mounts, backups and sync or sharing services can narrow or widen it (on Windows the scope is reported as unknown)
-- what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments, and how many paths were replaced)
+- what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments)
+- a path check: how many paths were replaced, and that recognition is not exhaustive
 - exactly the text that will be written
 
 It then asks `Publish this reply to …? [y/N]`. Answering anything but `y` prints `Cancelled: nothing was published.` and writes nothing. A run with no terminal to answer writes nothing and exits 1 unless you pass `--yes`, which skips the question but still prints the preview.

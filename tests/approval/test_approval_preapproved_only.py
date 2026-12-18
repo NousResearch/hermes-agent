@@ -9,6 +9,7 @@ from approval import context as approval_context
 from approval import gate as mod
 from approval import preapproved
 from approval.prompt import request_elicitation_consent
+from hermes_cli import approval_mode, config as hermes_config
 
 SESSION_KEY = "test-preapproved-only"
 
@@ -64,3 +65,29 @@ def test_preapproved_only_refuses_unapproved_prompts_without_asking(monkeypatch)
     finally:
         preapproved.disable(SESSION_KEY)
         mod.unregister_gateway_notify(SESSION_KEY)
+
+
+def test_approvals_preapproved_is_per_chat_and_manual_lists_what_was_skipped(monkeypatch):
+    writes = []
+    monkeypatch.setattr(hermes_config, "set_config_value", lambda key, value: writes.append((key, value)))
+    monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual"})
+    other = SESSION_KEY + "-other"
+    try:
+        mod.enable_session_yolo(SESSION_KEY)
+        refused = approval_mode.run_approval_mode_command("preapproved", session_key=SESSION_KEY)
+        assert not refused.ok and not preapproved.is_active(SESSION_KEY), "a bypassed chat cannot claim the mode"
+        mod.disable_session_yolo(SESSION_KEY)
+
+        on = approval_mode.run_approval_mode_command("preapproved", session_key=SESSION_KEY)
+        assert on.ok and preapproved.is_active(SESSION_KEY) and not preapproved.is_active(other)
+        assert writes == [], "preapproved-only must not change the profile"
+        preapproved.refuse(SESSION_KEY, kind="command", target="git push --force origin main")
+        assert "1 skipped" in approval_mode.run_approval_mode_command(None, session_key=SESSION_KEY).message
+
+        off = approval_mode.run_approval_mode_command("manual", session_key=SESSION_KEY)
+        assert off.ok and not preapproved.is_active(SESSION_KEY)
+        assert "command: git push --force origin main" in off.message
+    finally:
+        mod.disable_session_yolo(SESSION_KEY)
+        preapproved.disable(SESSION_KEY)

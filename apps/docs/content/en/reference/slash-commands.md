@@ -90,7 +90,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/statusbar` (alias: `/sb`) | Toggle the context/model status bar on or off. `/statusbar battery [on\|off\|status]` toggles a color-coded battery read-out as the first status-bar element (off by default; no-op without a battery). `/statusbar indicator [kaomoji\|emoji\|unicode\|ascii]` (CLI-only) picks the TUI busy-indicator style. |
 | `/voice [on\|off\|tts\|status]` | Toggle CLI voice mode and spoken playback. Recording uses `voice.record_key` (default: `Ctrl+B`). |
 | `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. |
-| `/approvals [manual\|smart\|off]` | Show or set the persistent dangerous-command approval mode. |
+| `/approvals [manual\|smart\|off\|preapproved]` | Show or set the persistent dangerous-command approval mode. `preapproved` applies to this chat only: prompts are refused at once and listed (see [Preapproved-only chats](../user-guide/security.md#preapproved-only-chats-approvals-preapproved)). |
 | `/footer [on\|off\|status]` | Toggle the gateway runtime-metadata footer on final replies (shows model, context %, and cwd). |
 | `/busy [queue\|steer\|interrupt\|status]` | Control what happens when you message while Hermes is working — queue the new message, steer mid-turn, or interrupt immediately. Works in the CLI and messaging gateway. |
 | `/autoprune [on\|off\|later\|status]` | Decide automatic pruning of old ended sessions (off by default). Hermes asks once when the disk holding `state.db` runs low; `on`/`off` save `sessions.auto_prune` and end the question, `later` reminds you in a week. Works in the CLI, TUI, Desktop and messaging gateway (on Slack: `/hermes autoprune`). |

@@ -1040,23 +1040,24 @@ class TestSessionReadsThroughTheStorageInterface:
 
 
 class TestConversationStartedAfterSessionReset:
-    """/new, /reset and idle resets create a child row (parent_session_id=<previous>) that is NOT a
-    compression continuation. 'Conversation started' must show the NEW session's birth, not the
-    first session of the chat; a compression continuation keeps the root's."""
+    """Resets start a new conversation; compression keeps the original start date."""
 
     @staticmethod
-    def _start_after(tmp_path, parent_end_reason, parent_id, child_id):
+    def _start_after(tmp_path, parent_end_reason, *session_ids, source="telegram"):
         from agent.system_prompt import _session_start_like
         from persistence.conversation.sessions import NewSession
         from persistence_assembly import open_persistence, profile_scope
 
         handle = open_persistence(profile_scope(home=tmp_path))
         try:
-            handle.sessions.create(NewSession(session_id=parent_id, source="telegram"))
-            handle.sessions.end(parent_id, parent_end_reason)
-            handle.sessions.create(NewSession(session_id=child_id, source="telegram", parent_session_id=parent_id))
+            parent_id = None
+            for session_id in session_ids:
+                if parent_id is not None:
+                    handle.sessions.end(parent_id, parent_end_reason)
+                handle.sessions.create(NewSession(session_id=session_id, source=source, parent_session_id=parent_id))
+                parent_id = session_id
             agent = SimpleNamespace(
-                session_id=child_id, session_start=None, _session_db=object(), persistence=handle)
+                session_id=session_ids[-1], session_start=None, _session_db=object(), persistence=handle)
             now = datetime(2026, 11, 19, 10, 8, tzinfo=ZoneInfo("UTC"))
             return _session_start_like(agent, now).strftime("%Y-%m-%d")
         finally:
@@ -1069,3 +1070,8 @@ class TestConversationStartedAfterSessionReset:
     def test_compression_chain_still_reports_root_start(self, tmp_path):
         assert self._start_after(
             tmp_path, "compression", "20261117_090000_root", "20261119_100754_seg") == "2026-11-17"
+
+    def test_tool_rotations_keep_the_original_start(self, tmp_path):
+        assert self._start_after(
+            tmp_path, "compression", "20261117_090000_root", "20261118_090000_seg1", "20261119_090000_seg2",
+            source="tool") == "2026-11-17"

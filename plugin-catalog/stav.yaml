@@ -1,15 +1,15 @@
 name: stav
 repo: https://github.com/stavhq/hermes-provider-stav
-sha: "a931cb9ec363e2dd225b4f9559f0b05a02e663b1"
+sha: "3db7298d6267ecf660ed81e9e2311780c17939af"
 subdir: stav
 title: Stav
-description: "Stav, an EU AI gateway from Norway, as a Hermes model provider (`--provider stav`, or Stav in `hermes model`). A workspace policy decides where requests may run (the EU, the EEA or one country) and Stav routes each request to an inference provider inside it. The picker lists the tool-capable chat models the key may use, with `auto` (Stav's router) first. `/reasoning` maps onto `reasoning_effort` (`ultra` sent as `max`, off as `none`) for models Stav marks as reasoning-capable; context windows come from the same listing. Disclosure — chat requests go to https://api.stav.ai/v1 (or STAV_BASE_URL) through Hermes' own client with STAV_API_KEY, which Hermes reads; the plugin itself fetches GET /v1/models with that key (read through agent.secret_scope), once per process, sometimes on a short-lived background thread, with the User-Agent hermes-provider-stav/<version>. No other headers, telemetry, file access or processes. The plugin also ships the Stav skills as plain files in `stav/skills/` and documents how to add Stav's hosted MCP server at https://stav.ai/mcp with `trust: untrusted`, so Hermes asks before each call to it; both are opt-in config steps the user runs, and no code loads them. Once added, the skills use that server to create keys and Routers, revoke keys, change the workspace policy, delete recordings and run billed reruns and comparisons, and may suggest launching the Stav CLI via npx."
+description: "Stav, an EU AI gateway from Norway, as a Hermes model provider (`--provider stav`, or Stav in `hermes model`). A workspace policy decides where requests may run (the EU, the EEA or one country) and Stav routes each request to an inference provider inside it. The picker lists the tool-capable chat models the key may use, with `auto` (Stav's router) first. `/reasoning` maps onto `reasoning_effort` (`ultra` sent as `max`, off as `none`) for models Stav marks as reasoning-capable; context windows come from the same listing. Disclosure — chat requests go to https://api.stav.ai/v1 (or STAV_BASE_URL) through Hermes' own client with STAV_API_KEY, which Hermes reads; the plugin itself fetches GET /v1/models with that key (read through agent.secret_scope), once per process, sometimes on a short-lived background thread, with the User-Agent hermes-provider-stav/<version>. No other headers, telemetry, file access or processes. The plugin also ships the Stav skills as plain files in `stav/skills/` and documents how to add Stav's hosted MCP server at https://stav.ai/mcp with `trust: untrusted`, so Hermes asks before each call to it; both are opt-in config steps the user runs, and no code loads them. Once added, the skills use that server to create keys and Routers, revoke keys, change the workspace policy, may show an app's setup steps from Stav's apps catalogue and ask before running a command from them, and may suggest launching the Stav CLI via npx."
 maintainer: stavhq
 tier: community
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/stavhq/hermes-provider-stav#readme
-version: "0.1.2"
+version: "0.1.3"
 capabilities:
   provides_tools: []
   provides_hooks: []

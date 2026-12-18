@@ -1,21 +1,36 @@
-"""``!skill-name`` rewrite in Slack threads."""
+"""Slack bang input resolves installed skills in both messages and replies."""
+
+import pytest
+
+from gateway.platforms.event import MessageType
+
+pytest_plugins = ("tests.gateway.test_slack",)  # adapter fixture
 
 
-class TestBangSkillCommands:
-    """``!skill-name`` works in threads (where Slack blocks native slashes) like ``!queue``."""
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mentioned_reply", [False, True])
+async def test_bang_dispatches_installed_skill(adapter, tmp_path, monkeypatch, mentioned_reply):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    skill = tmp_path / "skills" / "my-report"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: my-report\ndescription: Daily report\n---\nSummarize today.\n")
+    event = {"text": "!my-report today", "user": "U_USER", "channel": "D123", "channel_type": "im", "ts": "123.001"}
+    if mentioned_reply:
+        event.update(text="<@U_BOT> !my-report today", channel="C123", channel_type="channel", thread_ts="122.001")
 
-    def test_bang_rewrites_installed_skill_command(self, monkeypatch):
-        import agent.skill_commands as sc
-        from plugins.platforms.slack.adapter import _rewrite_known_bang_command
+    await adapter._handle_slack_message(event)
 
-        monkeypatch.setattr(
-            sc, "resolve_skill_command_key",
-            lambda name, **_kw: "/my-report" if name == "my-report" else None)
-        assert _rewrite_known_bang_command("!my-report today") == "/my-report today"
+    message = adapter.handle_message.await_args.args[0]
+    assert message.message_type == MessageType.COMMAND
+    assert message.text == "/my-report today"
 
-    def test_bang_unknown_name_is_left_alone(self, monkeypatch):
-        import agent.skill_commands as sc
-        from plugins.platforms.slack.adapter import _rewrite_known_bang_command
 
-        monkeypatch.setattr(sc, "resolve_skill_command_key", lambda name, **_kw: None)
-        assert _rewrite_known_bang_command("!definitely-not-a-skill hi") == "!definitely-not-a-skill hi"
+@pytest.mark.asyncio
+async def test_unknown_bang_stays_plain_text(adapter):
+    text = "!definitely-not-a-skill hi"
+    await adapter._handle_slack_message(
+        {"text": text, "user": "U_USER", "channel": "D123", "channel_type": "im", "ts": "123.001"})
+
+    message = adapter.handle_message.await_args.args[0]
+    assert message.message_type == MessageType.TEXT
+    assert message.text == text

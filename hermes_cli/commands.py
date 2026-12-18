@@ -533,12 +533,17 @@ def is_gateway_known_command(name: str | None) -> bool:
         plugin_name == name for plugin_name, _d, _h in _iter_plugin_command_entries())
 
 
-def is_command_on_input(name: str | None) -> bool:
+def is_command_on_input(name: str | None, *, include_skills: bool = False) -> bool:
     """True when a typed ``name`` must reach the gateway as a command, never as chat: a gateway
     command or alias, a plugin command, or a retired name (the gateway answers its rename notice).
     The rule every adapter's input normalizer (``!cmd``, Slack ``/hermes <cmd>``) uses; menus list
-    the registry, never retired names."""
-    return is_gateway_known_command(name) or retired_command(name) is not None
+    the registry, never retired names. Skill lookup is opt-in because it can scan the filesystem."""
+    if is_gateway_known_command(name) or retired_command(name) is not None:
+        return True
+    if not include_skills or not name:
+        return False
+    from agent.skill_commands import resolve_skill_command_key
+    return resolve_skill_command_key(name) is not None
 
 
 # Commands with explicit mid-run handling (busy_policy != "reject"). Kept

@@ -81,6 +81,7 @@ def cmd_list(args: Any | None = None) -> None:
     enabled = _pc()._get_enabled_set()
     disabled = _pc()._get_disabled_set()
     keys = {entry[5] for entry in entries}
+    errors = entries.errors
     entries = _filter_plugin_entries(entries, args, enabled, disabled)
     from hermes_cli import plugins_cmd_catalog as catalog
     # Source shows catalog provenance (``catalog:<tier>@<sha8>``) or a ``--ref`` pin
@@ -96,7 +97,7 @@ def cmd_list(args: Any | None = None) -> None:
         name, version, description, source, directory, _key = entry
         status = _entry_status(entry, enabled, disabled, active, keys)
         # Filter by configured activation before replacing the display label with a diagnostic.
-        if status == "enabled" and source != "entrypoint" and (error := _pc()._manifest_parse_error(directory)):
+        if status == "enabled" and source != "entrypoint" and (error := errors.get(directory)):
             status = "invalid manifest"
             manifest_errors.append((name, error))
         pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
@@ -162,16 +163,18 @@ def cmd_list(args: Any | None = None) -> None:
 def cmd_show(name: str) -> None:
     """Show details for a single plugin, including declared emits/listens."""
     console = _pc()._console()
-    match = _pc()._find_plugin_entry(name)
+    entries = _pc()._discover_all_plugins()
+    match = _pc()._find_plugin_entry(name, entries=entries)
     if match is None:
-        _pc()._fail(console, _pc()._unknown_plugin_message(name))
+        _pc()._fail(console, _pc()._unknown_plugin_message(name, entries=entries))
 
     pname, version, description, source, dir_path, key = match
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
-    status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key)
-    manifest_error = _pc()._manifest_parse_error(dir_path) if dir_path and source != "entrypoint" else ""
+    status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key,
+                                  keys={row[5] for row in entries})
+    manifest_error = entries.errors.get(dir_path, "") if source != "entrypoint" else ""
     if status == "enabled" and manifest_error:
         status = "invalid manifest"
     console.print()

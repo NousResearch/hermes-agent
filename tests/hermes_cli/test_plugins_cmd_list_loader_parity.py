@@ -683,3 +683,16 @@ def test_remove_masked_install_clears_full_key(plugin_home, tmp_path, fallback):
     assert not broken.exists() and sibling.is_dir()
     saved = load_config()["plugins"]
     assert set(saved["enabled"]) == set(saved["entries"]) == {"tools/same", "control"}
+
+
+@pytest.mark.parametrize("view", ["list", "show"])
+def test_manifest_warning_once_per_view(plugin_home, caplog, view):
+    home, _, enable = plugin_home
+    enable("tools/demo")
+    _write_plugin(home / "plugins", "tools/demo", "name: example\nprovides_locales: 42\n")
+    _write_plugin(home / "plugins", "extras/demo", "name: [\n")
+    if view == "list":
+        plugins_cmd.cmd_list(_args())
+    else:
+        plugins_cmd.cmd_show("demo")
+    assert sum("provides_locales must" in message for message in caplog.messages) == 1

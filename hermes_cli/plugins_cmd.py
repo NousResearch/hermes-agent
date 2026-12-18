@@ -508,9 +508,10 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
     return target
 
 
-def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> Text:
+def _unknown_plugin_message(name: str, *, downloaded_only: bool = False, entries=None) -> Text:
     """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
-    entries = _discover_all_plugins(for_maintenance=True) if downloaded_only else _discover_all_plugins()
+    if entries is None:
+        entries = _discover_all_plugins(for_maintenance=True) if downloaded_only else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
@@ -773,20 +774,29 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
     return hits[0] if len(hits) == 1 else None
 
 
-def _leaf_matches(entries: list, name: str, *, for_maintenance: bool = False) -> list:
+class _PluginInventory(list):
+    """Six-field plugin rows plus the diagnostics from the same directory scan."""
+
+    def __init__(self, rows=()):
+        super().__init__(rows)
+        self.errors: dict[Path, str] = {}
+
+
+def _leaf_matches(entries: _PluginInventory, name: str, *, for_maintenance: bool = False) -> list:
     matches = [row for row in entries if isinstance(row[5], str) and row[5].rsplit("/", 1)[-1] == name]
     if for_maintenance or len(matches) < 2:
         return matches
-    return [row for row in matches if row[3] == "entrypoint" or not _manifest_parse_error(row[4])] or matches
+    return [row for row in matches if row[3] == "entrypoint" or row[4] not in entries.errors] or matches
 
 
-def _find_plugin_entry(name: str, *, for_maintenance: bool = False) -> Optional[tuple]:
+def _find_plugin_entry(name: str, *, for_maintenance: bool = False, entries=None) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
     entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
     ``web/exa``) only when unique; else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
-    entries = _discover_all_plugins(for_maintenance=True) if for_maintenance else _discover_all_plugins()
+    if entries is None:
+        entries = _discover_all_plugins(for_maintenance=True) if for_maintenance else _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias
     target = legacy_plugin_alias(name) or name  # ``observability/langfuse`` -> its catalog plugin
     name_matches = [entry for entry in entries if target == entry[0]]
@@ -813,7 +823,7 @@ def _find_plugin_entry(name: str, *, for_maintenance: bool = False) -> Optional[
     if for_maintenance and target is not None and not any(row[4] == target for row in entries):
         # An activation winner can hide a repairable install. Match only scanned user trees.
         hidden = {}
-        _scan_level(_plugins_dir(), "user", set(), "", 0, {}, hidden)
+        _scan_level(_plugins_dir(), "user", set(), "", 0, {}, hidden, {})
         entries = list(hidden.values())
     return next((entry for entry in entries if target is not None and entry[4] and Path(str(entry[4])) == target),
                 None)
@@ -987,7 +997,8 @@ def _default_on(dir_path, source: str) -> bool:
     return kind == "model-provider" or (source == "bundled" and kind in _BUNDLED_DEFAULT_ON_KINDS)
 
 
-def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict) -> None:
+def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict,
+                errors: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
     if not base.is_dir():
         return
@@ -1008,12 +1019,13 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
             continue
         if info is None:
             if depth == 0:
-                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken)
+                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken, errors)
             continue
         name, version, description, key = info
         src_label = "git" if source == "user" and (d / ".git").exists() else source
         row = (name, version, description, src_label, d, key)
-        if _manifest_parse_error(d):
+        if error := _manifest_parse_error(d):
+            errors[d] = error
             if key not in broken or source != "bundled":
                 broken[key] = row
         elif key not in seen or source != "bundled":
@@ -1047,12 +1059,13 @@ def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> lis
     return list(seen.values())
 
 
-def _discover_all_plugins(*, for_maintenance: bool = False) -> list:
+def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
     """``(name, version, description, source, dir_path, key)`` for every plugin the loader sees,
     in ``PluginManager.discover_and_load`` order: bundled, user, then entry points — which never
     displace a directory plugin of the same key (see ``PluginManager._discover_and_load_inner``)."""
     seen: dict = {}
     broken: dict = {}
+    inventory = _PluginInventory()
     # memory/, context_engine/, computer_use/, model-providers/ and config_backends/ load through dedicated
     # paths, not the PluginManager opt-in surface, so listing them as toggleable plugins would mislead.
     from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
@@ -1060,11 +1073,12 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> list:
         (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
         (_plugins_dir(), "user", set()),
     ):
-        _scan_level(base, source, skip, "", 0, seen, broken)
+        _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
-    return _with_diagnostics(seen, broken, for_maintenance=for_maintenance)
+    inventory.extend(_with_diagnostics(seen, broken, for_maintenance=for_maintenance))
+    return inventory
 
 
 def _category_active_names() -> set:

@@ -1639,7 +1639,17 @@ def _decision_model_step(command: str, findings: list[tuple[str, str]],
         # without a prompt is shown with its id, so a person can answer a pass nobody was asked about.
         if (pending is None and result is not None and not held and config.get("calibration_notice") is True
                 and not (verdict.changes_behaviour and verdict.disposition == "passed_by_model" and findings)):
-            decision_model_notify.deliver_calibration(session_key, record, config)
+            # The notice is a surface, so it carries the same redacted command the pass notice does;
+            # the log record keeps what was scored. A redaction failure skips the notice, never the
+            # raw text.
+            try:
+                notice_record = {**record,
+                                 "command": redact_sensitive_text(record.get("command") or "", force=True)}
+            except Exception as exc:
+                logger.debug("Decision model calibration redaction failed (%s: %s)",
+                             type(exc).__name__, exc, exc_info=True)
+            else:
+                decision_model_notify.deliver_calibration(session_key, notice_record, config)
         if held:
             prompted = verdict.disposition == "prompted_by_model"
             return None, (verdict.reason if prompted else ""), prompted

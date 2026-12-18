@@ -47,3 +47,17 @@ async def test_unauthorized_addressed_message_names_the_profile(caplog):
         "ops-bot" in r.getMessage() and "not in BUZZ_ALLOWED_USERS" in r.getMessage()
         and r.levelno == logging.INFO for r in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_drop_log_without_owner_names_the_launch_profile(caplog):
+    adapter = _adapter()
+    event = {
+        "id": "e2", "pubkey": STRANGER_PUBKEY, "content": "@Chip hello", "created_at": 1, "kind": 9,
+        "tags": [["h", CHANNEL], ["p", SELF_PUBKEY]],
+    }
+
+    with caplog.at_level(logging.INFO):
+        await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
+
+    assert any("Buzz[default]" in r.getMessage() for r in caplog.records)

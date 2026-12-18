@@ -53,7 +53,7 @@ def test_zip_bomb_shape_is_bounded_by_the_budget(tmp_path):
 
 def test_corrupt_archive_yields_a_note(tmp_path):
     broken = tmp_path / "broken.zip"
-    broken.write_bytes(os.urandom(256))
+    broken.write_bytes(bytes(range(256)))
 
     assert dt.document_text(str(broken), "broken.zip") == "[broken.zip could not be opened as a zip archive]"
 
@@ -105,6 +105,90 @@ def test_binary_text_extension_and_other_types_are_not_inlined(tmp_path):
     assert dt.document_text(str(pdf), "doc.pdf") == ""
 
 
+def test_non_inflate_compression_methods_are_listed_not_read(tmp_path):
+    path = tmp_path / "bz.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_BZIP2) as zf:
+        zf.writestr("big.txt", b"A" * (2 * 1024 * 1024))
+        zf.writestr("note.md", b"x")
+
+    assert dt.document_text(str(path), "bz.zip") == "[bz.zip: not shown as text: big.txt, note.md]"
+
+
+def test_hostile_archive_yields_a_note_and_never_raises(tmp_path):
+    path = tmp_path / "hostile.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("abcd.txt", b"x")
+    raw = bytearray(path.read_bytes())
+    central = raw.index(b"PK\x01\x02")
+    raw[central + 9] |= 0x08  # flag bit 0x800 (UTF-8 names) in the central directory
+    raw[raw.index(b"abcd.txt", central)] = 0xFF  # invalid UTF-8 in the member name
+    path.write_bytes(raw)
+    with pytest.raises(UnicodeDecodeError):
+        zipfile.ZipFile(path)
+
+    assert dt.document_text(str(path), "hostile.zip") == "[hostile.zip could not be opened as a zip archive]"
+
+
+@pytest.mark.asyncio
+async def test_documents_text_survives_unreadable_files_and_flags_inlined_ones(tmp_path):
+    good = _zip(tmp_path, "ok.zip", [("a.txt", b"hola")])
+    missing = CachedMedia(str(tmp_path / "gone.txt"), "text/plain", "document", "gone.txt")
+    attachments = [
+        CachedMedia(good, "application/zip", "document", "ok.zip"),
+        CachedMedia(str(tmp_path / "x.png"), "image/png", "image", "x.png"),
+        missing,
+    ]
+
+    text, flags = await dt.documents_text(attachments)
+
+    assert flags == [True, False, False]
+    assert "[Content of ok.zip/a.txt]:\nhola" in text
+    assert "[gone.txt could not be read]" in text
+
+
+def test_member_name_is_sanitized_in_its_content_header(tmp_path):
+    path = _zip(tmp_path, "n.zip", [("a<b>|c.txt", b"hi")])
+
+    assert "[Content of n.zip/a_b__c.txt]:\nhi" in dt.document_text(path, "n.zip")
+
+
+@pytest.mark.asyncio
+async def test_handle_event_keeps_file_content_untouched_and_marks_it_inlined(tmp_path):
+    adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={"relay_url": "https://test.relay"}))
+    adapter._self_pubkey = SELF_PUBKEY
+    adapter._display_name = "Chip"
+    adapter._user_names[SENDER_PUBKEY] = "Sender"
+    adapter.set_authorization_check(lambda *_args: True)
+    adapter._channel_state[CHANNEL] = {"chat_type": "group", "last_ts": 0, "seen": {}}
+    body = "line one\n\n\nsee https://test.relay/media/" + "d" * 64 + ".png\n   indented\n"
+    path = _zip(tmp_path, "scripts.zip", [("deploy.sh", body.encode())])
+    adapter._cache_inbound_attachments = AsyncMock(
+        return_value=[CachedMedia(path, "application/zip", "document", "scripts.zip")]
+    )
+    adapter._run_cli = AsyncMock(return_value=(1, "", ""))
+    adapter._message_handler = AsyncMock()
+    adapter.send_reaction = AsyncMock(return_value=True)
+    events = []
+
+    async def capture(event):
+        events.append(event)
+
+    adapter.handle_message = capture
+    event = {
+        "id": "e1", "pubkey": SENDER_PUBKEY, "content": "@Chip look", "created_at": 1, "kind": 9,
+        "tags": [["h", CHANNEL], [
+            "imeta", "url https://test.relay/media/a.zip", "m application/zip", "x " + "a" * 64,
+            "size 10", "filename scripts.zip",
+        ]],
+    }
+
+    await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
+
+    assert f"[Content of scripts.zip/deploy.sh]:\n{body}" in events[0].text
+    adapter._run_cli.assert_not_called()
+    assert events[0].media_text_inlined == [True]
+
+
 @pytest.mark.asyncio
 async def test_handle_event_dispatches_zip_member_content(tmp_path):
     adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={"relay_url": "https://test.relay"}))
@@ -133,5 +217,6 @@ async def test_handle_event_dispatches_zip_member_content(tmp_path):
 
     await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
 
-    assert "look at this" in dispatched[0]["text"]
-    assert "[Content of scripts.zip/deploy.sh]:\necho deploying" in dispatched[0]["text"]
+    assert dispatched[0]["text"] == "look at this"
+    assert "[Content of scripts.zip/deploy.sh]:\necho deploying" in dispatched[0]["document_text"]
+    assert dispatched[0]["media_text_inlined"] == [True]

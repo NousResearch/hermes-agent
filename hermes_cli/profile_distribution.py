@@ -812,7 +812,7 @@ def read_publication_receipt(profile_dir: Path) -> dict[str, Any]:
     import json
     path = profile_dir.joinpath(*PUBLICATION_RECEIPT_REL)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -852,9 +852,9 @@ def _own_skill_dirs(profile_dir: Path) -> set[Path]:
     names: set[str] = set()
     with contextlib.suppress(OSError):
         names |= {line.split(":", 1)[0].strip() for line in
-                  (skills / ".bundled_manifest").read_text(encoding="utf-8").splitlines() if line.strip()}
+                  (skills / ".bundled_manifest").read_text(encoding="utf-8-sig").splitlines() if line.strip()}
     with contextlib.suppress(OSError, ValueError, AttributeError):
-        names |= set(json.loads((skills / ".hub" / "lock.json").read_text(encoding="utf-8"))["installed"])
+        names |= set(json.loads((skills / ".hub" / "lock.json").read_text(encoding="utf-8-sig"))["installed"])
     return {md.parent for md in skills.rglob("SKILL.md") if md.parent.name not in names}
 
 

@@ -148,15 +148,17 @@ def test_hydration_locks_per_home_and_still_fetches_once(tmp_path, monkeypatch):
         home.mkdir()
     for name in ("a", "c"):
         (homes[name] / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
-    real_apply_all = registry.apply_all
+    from types import SimpleNamespace
+
     entered, release, calls = threading.Event(), threading.Event(), []
 
-    def _apply_all(cfg, home, environ=None):
+    def _apply_all(cfg, home, environ=None):  # a successful source on every OS (``command`` is POSIX-only)
         calls.append(Path(home).name)
         if Path(home).name == "a":
             entered.set()
             release.wait(timeout=20)
-        return real_apply_all(cfg, home, environ=environ)
+        ok = SimpleNamespace(name="fake", result=SimpleNamespace(ok=True), skipped_existing=())
+        return SimpleNamespace(sources=[ok], provenance={})
 
     monkeypatch.setattr(registry, "apply_all", _apply_all)
     env_loader.hydrate_profile_secret_sources(homes["c"])

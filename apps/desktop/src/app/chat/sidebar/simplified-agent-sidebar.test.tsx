@@ -141,6 +141,12 @@ describe('Portal sidebar', () => {
     )
   }
 
+  /** Opens the ⋮ menu of the agent group whose name matches `group`. */
+  function openAgentMenu(group: RegExp) {
+    const button = within(screen.getByRole('group', { name: group })).getByRole('button', { name: /^Agent actions:/ })
+    fireEvent.keyDown(button, { key: 'Enter' })
+  }
+
   /** Types into session search, bringing the field out from the header's search button first. */
   function searchFor(value: string) {
     if (!screen.queryByRole('textbox', { name: 'Search sessions' })) {
@@ -556,12 +562,7 @@ describe('Portal sidebar', () => {
     $profiles.set([])
     const original = $sessions.get()
     const view = mount()
-    fireEvent.keyDown(
-      within(screen.getByRole('group', { name: /^research · alpha$/i })).getByRole('button', {
-        name: /^Agent actions:/
-      }),
-      { key: 'Enter' }
-    )
+    openAgentMenu(/^research · alpha$/i)
     fireEvent.click(await screen.findByRole('menuitem', { name: /Hide from chat list/ }))
     expect($hiddenSidebarAgents.get()).toEqual([agentSidebarKey({ connectionId: 'alpha', profile: 'research' })])
     expect(screen.queryByText('Alpha notes')).toBeNull()
@@ -852,10 +853,7 @@ describe('Portal sidebar', () => {
   })
   it('opens the clicked agent settings, including agents with no chats', async () => {
     mount()
-    fireEvent.keyDown(
-      within(screen.getByRole('group', { name: /^Research ·/ })).getByRole('button', { name: /^Agent actions:/ }),
-      { key: 'Enter' }
-    )
+    openAgentMenu(/^Research ·/)
     fireEvent.click(await screen.findByRole('menuitem', { name: 'View and manage agent' }))
     await waitFor(() => expect($settingsScopeProfile.get()).toBe('research'))
     await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('?agentProfile=research'))
@@ -1041,12 +1039,10 @@ describe('Portal sidebar', () => {
 
   it('leaves new chats to the row\'s + button: the agent menu manages the agent and its visibility', async () => {
     mount()
-    fireEvent.keyDown(
-      within(screen.getByRole('group', { name: /^Research ·/ })).getByRole('button', { name: /^Agent actions:/ }),
-      { key: 'Enter' }
-    )
+    openAgentMenu(/^Research ·/)
     await screen.findByRole('menu')
     expect(screen.getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual([
+      'New temporary chat…',
       'View and manage agent',
       'New project',
       'Export profile…',

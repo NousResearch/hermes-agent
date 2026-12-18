@@ -587,6 +587,24 @@ def test_catalog_name_reaches_hidden_install(plugin_home, monkeypatch, tmp_path,
     assert plugins_cmd._user_installed_plugin_dir("cat-demo") == installed
     entry = plugins_cmd._find_plugin_entry("demo")
     assert entry and entry[3] == winner
+    assert plugins_cmd._find_plugin_entry("cat-demo") is None
+
+
+def test_catalog_fallback_does_not_adopt_valid_shadowed_install(plugin_home, monkeypatch):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    _write_plugin(root, "demo", "name: shared\n")
+    winner = _write_plugin(root, "winner", "name: shared\n")
+    plugins_cmd._write_install_metadata({"demo": {"catalog": {"name": "cat-demo"}}})
+    # The other install can disappear between inventory and the catalog fallback.
+    lookup = plugins_cmd._catalog_installed_dir
+
+    def after_discovery(name):
+        (winner / "plugin.yaml").unlink()
+        return lookup(name)
+
+    monkeypatch.setattr(plugins_cmd, "_catalog_installed_dir", after_discovery)
+    assert plugins_cmd._user_installed_plugin_dir("cat-demo") is None
 
 
 @pytest.mark.parametrize("flag", ["user", "no_bundled"])

@@ -141,6 +141,15 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _call_cost(model: str, usage: Any, **route: Any) -> CostResult:
+    """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
+    try:
+        return estimate_usage_cost(model, usage, **route)
+    except Exception:
+        logger.warning("Cost estimation failed for %s; recording unknown cost", model, exc_info=True)
+        return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -304,14 +313,10 @@ def record_response_usage(
     _cache_event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
-    try:
-        cost_result = estimate_usage_cost(
-            _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
-            base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
-        )
-    except Exception:  # pricing is optional: a failed lookup books the call at unknown cost, never drops it
-        logger.warning("Cost estimation failed for %s; recording unknown cost", _agg_cost_model, exc_info=True)
-        cost_result = CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
+    cost_result = _call_cost(
+        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
+        base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
+    )
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
     # token counts.

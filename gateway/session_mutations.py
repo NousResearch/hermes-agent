@@ -294,6 +294,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
                 # no eviction.
                 return {'session_id': ref.session_id, 'operation': operation, **prepared}
+    # A model pick's cache estimate answers this request only: the stored receipt never carries it.
+    estimate = prepared.pop('prefix_at_risk', None) if isinstance(prepared, dict) else None
     applied = False
     result = None
     async with commit_lock or nullcontext():
@@ -339,6 +341,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             if operation == 'compress' and applied and (prepared or {}).get('post_compaction'):
                 from gateway.session_mutation_compress import fire_post_compaction_hook
                 await fire_post_compaction_hook(authority, prepared, result)
+    if estimate is not None and applied:
+        result = {**result, 'prefix_at_risk': estimate}
     if operation == 'delete':
         # After the synchronous projections (no yield before retirement), off the loop: the
         # retired-media owner check is a messages-table pass (exact retries repeat it too).

@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 from dataclasses import asdict, replace
+from decimal import Decimal
 from typing import NamedTuple
 
 from gateway.session_route_identity import ROUTE_BOUND_KEYS
@@ -78,11 +79,13 @@ async def prepare_model(authority, live, payload, prepared):
         custom_providers=get_compatible_custom_providers(resolution))
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed')
+    context = await _selection_context(authority, live, prepared['snapshot'], current)
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
-        authority, live, payload, prepared['snapshot'], current, result)
+        authority, live, payload, prepared['snapshot'], current, result, context)
+    estimate = await _prefix_at_risk(context, current, result)
     if refusal is not None:
-        return refusal
+        return {**refusal, **estimate}
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
@@ -158,7 +161,33 @@ async def prepare_model(authority, live, payload, prepared):
         key = None
     policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
                              config_secrets=secrets)
-    return dict(prepared, policy=asdict(policy))
+    return dict(prepared, policy=asdict(policy), **estimate)
+
+
+async def _prefix_at_risk(context, current, result):
+    """``{'prefix_at_risk': {tokens, rewrite_usd}}`` for a pick that leaves the session's route: the
+    last measured prompt the first reply on the target re-reads uncached (providers key caches per
+    model), priced at the target's rates when it publishes any. Empty for the same route, an
+    unmeasured or compacted session, or a prefix too small to be cached. Rides on the RPC answer
+    only, never on the stored receipt; it sends no request to the model."""
+    from agent.prompt_cache_lifecycle.economics import prefix_at_risk
+    from agent.usage_pricing import get_pricing_entry
+    if context is None or (result.new_model, result.target_provider) == (current.model, current.provider):
+        return {}
+
+    def price():
+        try:
+            return get_pricing_entry(result.new_model, provider=result.target_provider,
+                                     base_url=result.base_url or current.base_url,
+                                     api_key=switch_probe_key(result, current.api_key, current.base_url))
+        except Exception:  # health: allow BLE001 -- an unpriced route still shows its token count
+            logger.debug('switch estimate: no price for %s; tokens only', result.new_model, exc_info=True)
+            return None
+    estimate = prefix_at_risk(context.context_tokens, await asyncio.to_thread(price))
+    if estimate is None:
+        return {}
+    usd = None if estimate.rewrite_usd is None else str(estimate.rewrite_usd.quantize(Decimal('0.000001')))
+    return {'prefix_at_risk': {'tokens': estimate.tokens, 'rewrite_usd': usd}}
 
 
 def is_model_reset(payload):
@@ -347,7 +376,20 @@ def _persisted_selection_context(authority, snapshot, current):
     return SelectionContext(context_tokens=tokens, current_model=current.model or None) if tokens else None
 
 
-async def _selection_guard_refusal(authority, live, payload, snapshot, current, result):
+async def _selection_context(authority, live, snapshot, current):
+    """The context a pick puts at stake: the resident agent's last measured prompt, else the
+    session's persisted usage anchor (evicted by the previous switch, or an owner restart)."""
+    from hermes_cli.model_selection_guards import selection_context_for_agent
+    lookup = (getattr(authority.runner, '_resident_agent_for', None)
+              or getattr(authority.runner, '_cached_agent_for', None))
+    agent = lookup(live.route) if live is not None and callable(lookup) else None
+    context = selection_context_for_agent(agent)
+    if context is None:
+        context = await asyncio.to_thread(_persisted_selection_context, authority, snapshot, current)
+    return context
+
+
+async def _selection_guard_refusal(authority, live, payload, snapshot, current, result, context):
     """The shared selection-guard registry (cost, data-policy, large-context switch) runs before the
     commit. A flagged target is refused with ``status: confirmation_required`` and a ``confirm``
     token bound to the resolved target, the selection it replaces and the session revision; nothing
@@ -355,17 +397,8 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     token (target re-resolved elsewhere, another switch landed, a turn settled) gets a fresh
     refusal, never a silent apply."""
     import hashlib
-    from hermes_cli.model_selection_guards import combined_message, selection_context_for_agent, selection_warnings
+    from hermes_cli.model_selection_guards import combined_message, selection_warnings
     from hermes_cli.route_identity import normalize_route_base_url
-    lookup = (getattr(authority.runner, '_resident_agent_for', None)
-              or getattr(authority.runner, '_cached_agent_for', None))
-    agent = lookup(live.route) if live is not None and callable(lookup) else None
-    context = selection_context_for_agent(agent)
-    if context is None:
-        # No resident agent (evicted by the previous switch, or an owner restart): the session's
-        # persisted usage anchor still measures the context at stake, so the large-context guard
-        # does not go quiet on exactly the switch that follows another one.
-        context = await asyncio.to_thread(_persisted_selection_context, authority, snapshot, current)
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,

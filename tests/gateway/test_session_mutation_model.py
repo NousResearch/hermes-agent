@@ -738,3 +738,67 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_model_pick_answers_with_the_prefix_it_re_reads_uncached(tmp_path, monkeypatch):
+    """A canonical pick that leaves the session's route answers with the measured prompt the next
+    reply re-reads uncached, priced at the target's cache-write rate; an unpriced target shows
+    tokens only. The estimate rides on the RPC answer, never on the stored receipt."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from agent import usage_pricing
+    from agent.usage_anchor import capture_usage_anchor
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from hermes_cli import model_selection_guards, model_switch
+    monkeypatch.setattr(run, '_load_gateway_config', lambda *a: {})
+    monkeypatch.setattr(model_selection_guards, '_context_cache_threshold', lambda: 0)
+    monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+        success=True, new_model=k['raw_input'], target_provider='custom', base_url='http://127.0.0.1:9/v1'))
+    priced = SimpleNamespace(source='official_docs_snapshot', cache_write_cost_per_million=Decimal('3.75'),
+                             input_cost_per_million=Decimal(3))
+    monkeypatch.setattr(usage_pricing, 'get_pricing_entry',
+                        lambda model, **k: priced if model == 'priced' else None)
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    db = store.persistence
+    runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
+                             _resolve_session_agent_runtime=lambda **k: ('frozen', {}))
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(db.scope.profile_dir),
+                                 epoch=db.runtime.begin_epoch(instance_id='owner'))
+    owner = AuthorityConnection(authority, object(), {'user_id': 'human'})
+    ref = create_local_session(authority, owner.actor, dict(request_id='m', source='cli', cwd=str(tmp_path),
+                                                            model='frozen', toolsets=[]))
+
+    async def pick(model, request_id, params=None):
+        snap = session_row(db, ref.session_id)
+        params = params or {'session_id': ref.session_id, 'request_id': request_id, 'operation': 'model',
+                            'payload': {'model': model}, 'expected_revision': snap['runtime_revision'],
+                            'expected_generation': snap['runtime_generation']}
+        response = await owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': params})
+        assert 'result' in response, response
+        return response['result'], params
+    try:
+        seed_messages(db, ref.session_id, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
+        db.sessions.patch_model_config(ref.session_id, {
+            USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(40_000, 10, conversation(db, ref.session_id))})
+        applied, params = await pick('priced', 'one')
+        assert applied['model'] == 'priced'
+        estimate = applied['prefix_at_risk']
+        assert estimate['tokens'] >= 40_000
+        assert Decimal(estimate['rewrite_usd']) == (Decimal('3.75') * estimate['tokens'] / 1_000_000).quantize(
+            Decimal('0.000001'))
+        retried, _ = await pick('priced', 'one', params)
+        assert 'prefix_at_risk' not in retried, 'the stored receipt must not carry a stale estimate'
+        unpriced, _ = await pick('unpriced', 'two')
+        assert unpriced['prefix_at_risk']['rewrite_usd'] is None and unpriced['prefix_at_risk']['tokens'] >= 40_000
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

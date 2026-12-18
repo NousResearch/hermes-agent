@@ -3469,6 +3469,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       commentsCount: (count: number) => string
       commentsSelected: (selected: number, total: number) => string
       includeCommentInSend: string
+      prStudioHandoff: string
+      prStudioHandoffTip: string
+      prStudioUnavailable: string
+      prStudioAlready: (count: number) => string
+      prStudioDelivered: (count: number) => string
+      prStudioUnconfirmed: string
+      prStudioRefusal: {
+        noPullRequest: string
+        notBranchScope: string
+        notPushed: string
+        outdatedStoredReview: string
+        staleNotes: string
+        tooMany: string
+      }
       commentsNotRechecked: (files: string) => string
       clearComments: string
       removeComment: string

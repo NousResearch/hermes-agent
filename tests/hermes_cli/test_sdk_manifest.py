@@ -79,6 +79,30 @@ def test_author_updates_manifest_and_check_never_repairs_drift(tmp_path, capsys)
     assert manifest.read_bytes() == current
 
 
+def test_only_strict_validation_rejects_legacy_public_imports(tmp_path, capsys):
+    (tmp_path / "plugin.yaml").write_text(
+        "name: voice\nversion: 1.0.0\ndescription: Voice\n"
+    )
+    entry = tmp_path / "__init__.py"
+    entry.write_text(
+        "from hermes_sdk import Plugin\nfrom . import helper\nplugin = Plugin()\n"
+    )
+    (tmp_path / "helper.py").write_text(
+        "from tools.registry import tool_error\nimport agent.secret_scope as scope\n"
+    )
+    with pytest.raises(SystemExit) as normal:
+        _cli("validate", "--json", str(tmp_path))
+    default_report = capsys.readouterr().out
+    assert normal.value.code == 0, default_report
+    assert "private core imports" not in default_report
+    with pytest.raises(SystemExit) as strict:
+        _cli("validate", "--json", "--require-sdk", str(tmp_path))
+    report = capsys.readouterr().out
+    assert strict.value.code == 1, report
+    assert "helper.py:1 tools.registry.tool_error" in report
+    assert "helper.py:2 agent.secret_scope" in report
+
+
 def test_strict_validation_requires_the_selected_entry_and_exact_lists(
     tmp_path, capsys
 ):

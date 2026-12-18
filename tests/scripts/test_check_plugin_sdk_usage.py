@@ -37,21 +37,34 @@ def test_sdk_contract_and_new_packages_are_checked_against_git(tmp_path, monkeyp
     old.mkdir(parents=True)
     (old / "plugin.yaml").write_text("name: old")
     (old / "__init__.py").write_text("def register(ctx): pass")
+    migrated = tmp_path / "plugins/migrated"
+    migrated.mkdir()
+    (migrated / "plugin.yaml").write_text("name: migrated")
+    (migrated / "__init__.py").write_text(
+        "from hermes_sdk import Plugin\nplugin = Plugin()\n"
+    )
     git("add", ".")
     git("commit", "-qm", "base")
     assert not guard.check("HEAD")
     (sdk / "__init__.py").write_text("__all__ = ['Plugin']")
     (sdk / "plugin.py").write_text("class Plugin: pass")
+    (migrated / "jobs.py").write_text("from agent.secret_scope import get_secret\n")
     new = tmp_path / "plugins/new"
     new.mkdir()
     (new / "plugin.yaml").write_text("name: new")
     (new / "__init__.py").write_text("def register(ctx): pass")
+    (new / "helper.py").write_text("import tools.registry\n")
     git("add", ".")
     failures = guard.check("HEAD")
     assert any("hermes_sdk.ToolCall" in message for message in failures)
     assert any("Plugin.tool" in message for message in failures)
     assert any(
         "plugins/new" in message and "register(ctx)" in message for message in failures
+    )
+    assert any("helper.py:1 tools.registry" in message for message in failures)
+    assert any(
+        "plugins/migrated: jobs.py:1 agent.secret_scope" in message
+        for message in failures
     )
     assert all("plugins/old" not in message for message in failures)
 
@@ -60,15 +73,47 @@ def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
     command = [sys.executable, "-IB", guard.__file__, "--plugin-dir", str(tmp_path)]
 
     def inspect_plugin():
-        return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+        return subprocess.run(
+            command, cwd=tmp_path, capture_output=True, text=True, check=False
+        )
 
     assert inspect_plugin().returncode == 2
     (tmp_path / "plugin.yaml").write_text("name: example")
     source = tmp_path / "__init__.py"
     declaration = "from hermes_sdk import Plugin\nplugin = Plugin()\n"
-    source.write_text(declaration + "raise RuntimeError('do not import')\n")
+    dashboard = tmp_path / "dashboard"
+    dashboard.mkdir()
+    (dashboard / "plugin_api.py").write_text(
+        "from hermes_cli.plugins_state import PluginState\n"
+    )
+    source.write_text(
+        declaration + "from hermes_sdk.hooks import Notice\nfrom . import helper\n"
+        "raise RuntimeError('do not import')\n"
+    )
+    helper = tmp_path / "helper.py"
+    helper.write_text("import httpx\nfrom hermes_sdk import middleware\n")
     clean = inspect_plugin()
     assert clean.returncode == 0 and not clean.stdout and not clean.stderr
-    source.write_text(declaration + "import hermes_cli.plugins_loader\n")
+    helper.write_text(
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import hermes_cli.plugins_loader\n"
+        "from .dashboard import plugin_api\nimport hermes_sdk.plugin\n"
+        "from hermes_sdk import services\nfrom hermes_sdk.providers import Provider\n"
+        "import importlib as libs\nlibs.import_module('tools.registry')\n"
+        "TARGET = 'hermes_constants'\nlibs.import_module(name=TARGET)\n"
+        "__import__('gateway.config')\n"
+        "try:\n    from agent.secret_scope import get_secret\nexcept ImportError:\n    pass\n"
+    )
     failure = inspect_plugin()
-    assert failure.returncode == 1 and "hermes_cli.plugins_loader" in failure.stdout
+    assert failure.returncode == 1
+    for target in (
+        "hermes_cli.plugins_loader",
+        "dashboard/plugin_api.py:1 hermes_cli.plugins_state.PluginState",
+        "hermes_sdk.plugin",
+        "hermes_sdk.services",
+        "hermes_sdk.providers.Provider",
+        "tools.registry",
+        "hermes_constants",
+        "gateway.config",
+        "agent.secret_scope.get_secret",
+    ):
+        assert target in failure.stdout, failure.stdout

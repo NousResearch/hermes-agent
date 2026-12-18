@@ -2,9 +2,12 @@
 
 import ast
 from collections.abc import Iterator
+from functools import lru_cache
 from pathlib import Path
 
-from hermes_cli.plugin_validate_private_imports import private_attribute_findings, private_import_findings
+from hermes_cli._startup_fast import project_root_str
+from hermes_cli.plugin_validate_core_override import _python_files
+from hermes_cli.plugin_validate_private_imports import _hermes_packages, _public_api, private_attributes
 
 
 def sdk_applicable(plugin_dir: Path) -> bool:
@@ -79,6 +82,125 @@ def _legacy_register(tree: ast.Module) -> int | None:
     return None
 
 
+def sdk_exports(source: str, path: str) -> set[str]:
+    """Read the same symbol contract for package admission and release compatibility."""
+    body = ast.parse(source, filename=path).body
+    for node in body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
+        ):
+            return set(ast.literal_eval(node.value))
+    names = set()
+    for node in body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return {name for name in names if not name.startswith("_")}
+
+
+@lru_cache(maxsize=1)
+def _sdk_surface() -> dict[str, set[str]]:
+    root = Path(project_root_str())
+    modules = {m for m in _public_api() if m == "hermes_sdk" or m.startswith("hermes_sdk.")}
+    surface = {}
+    for module in modules:
+        path = root.joinpath(*module.split("."))
+        source = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
+        surface[module] = sdk_exports(source.read_text(encoding="utf-8"), str(source))
+    for module in modules - {"hermes_sdk"}:
+        parent, _, name = module.rpartition(".")
+        surface[parent].add(name)
+    return surface
+
+
+def _module_name(arg: ast.expr, constants: dict[str, str]) -> str:
+    if isinstance(arg, ast.Name):
+        return constants.get(arg.id, "")
+    if isinstance(arg, ast.JoinedStr) and arg.values:
+        head = arg.values[0]
+        if isinstance(head, ast.Constant) and "." in str(head.value):
+            return f"{head.value}{{…}}"
+    return arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else ""
+
+
+def _imports(tree: ast.Module, rel: Path) -> Iterator[tuple[int, str, str]]:
+    constants = {
+        target.id: node.value.value
+        for node in tree.body if isinstance(node, ast.Assign)
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+        for target in node.targets if isinstance(target, ast.Name)
+    }
+    loaders = {"__import__", "import_module", "importlib.import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "importlib" and alias.asname:
+                    loaders.add(f"{alias.asname}.import_module")
+                yield node.lineno, alias.name, ""
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                parents = rel.parts[:-node.level]
+                base = ".".join((*parents, module)).strip(".")
+                for alias in node.names:
+                    yield node.lineno, "." + base, alias.name
+                continue
+            for alias in node.names:
+                if module == "importlib" and alias.name == "import_module":
+                    loaders.add(alias.asname or alias.name)
+                yield node.lineno, module, alias.name
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, (ast.Name, ast.Attribute)):
+            continue
+        if ast.unparse(call.func) not in loaders:
+            continue
+        args = call.args[:1] or [kw.value for kw in call.keywords if kw.arg == "name"]
+        for arg in args:
+            if module := _module_name(arg, constants):
+                yield call.lineno, module, ""
+
+
+def _sdk_dependencies(root: Path) -> Iterator[str]:
+    surface = _sdk_surface()
+    core = _hermes_packages() | {"hermes_plugins", "hermes_sdk"}
+    dashboard = Path("dashboard/plugin_api.py")
+    files: dict[Path, ast.Module] = {}
+    violations: set[tuple[Path, int, str]] = set()
+    standalone = True
+    for path, rel in _python_files(root):
+        if any(part.startswith(".") for part in rel.parts[:-1]):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(rel))
+        files[rel] = tree
+        for line, module, name in _imports(tree, rel):
+            target = f"{module}.{name}" if name else module
+            if rel != dashboard and "dashboard.plugin_api" in (module.lstrip("."), target.lstrip(".")):
+                standalone = False
+            if module.partition(".")[0] not in core:
+                continue
+            if module not in surface or (name and name != "*" and name not in surface[module]):
+                violations.add((rel, line, target))
+    # The dashboard host loads this entry point separately. Shared helpers stay SDK-only.
+    if standalone:
+        files.pop(dashboard, None)
+    for rel, line, target in sorted(violations):
+        if rel in files:
+            yield f"{rel.as_posix()}:{line} {target}: only public hermes_sdk imports are allowed"
+    for site in private_attributes(list(files.items())):
+        yield f"private Hermes attribute: {site}"
+
+
+def declares_sdk(plugin_dir: Path) -> bool:
+    """Recognize packages already on the SDK without opting legacy entries into migration."""
+    root = plugin_dir.resolve()
+    path = root / "__init__.py"
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
+    return _legacy_register(tree) is None and _exports_plugin(tree, "plugin", path, root, {path})
+
+
 def sdk_issues(plugin_dir: Path) -> list[str]:
     """Return source findings. The capability probe checks the actual object and manifest."""
     if not sdk_applicable(plugin_dir):
@@ -92,8 +214,7 @@ def sdk_issues(plugin_dir: Path) -> list[str]:
             issues.append("__init__.py:1 export plugin = hermes_sdk.Plugin() instead of legacy register(ctx)")
         elif line := _legacy_register(tree):
             issues.append(f"__init__.py:{line} legacy register(ctx) overrides the hermes_sdk declaration")
-        issues.extend(f"private Hermes import: {site}" for site in private_import_findings(root))
-        issues.extend(f"private Hermes attribute: {site}" for site in private_attribute_findings(root))
+        issues.extend(_sdk_dependencies(root))
     except (OSError, SyntaxError, ValueError, RecursionError) as exc:
         issues.append(f"cannot inspect Python SDK declaration: {exc}")
     return issues

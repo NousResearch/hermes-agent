@@ -366,4 +366,36 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().differentId.status).toBe('disabled')
     expect(evaluated('differentId')).toBe(before)
   })
+
+  it.each(['remove', 'replace', 'failed', 'disable'])('drops a late first import after %s', async action => {
+    const register = vi.fn()
+    const started = vi.fn()
+    let release!: () => void
+    vi.stubGlobal('recordVersion', register)
+    vi.stubGlobal('started', started)
+    vi.stubGlobal('waitForVersion', new Promise<void>(resolve => (release = resolve)))
+    const files = {
+      'plugin.js': `globalThis.started(); await globalThis.waitForVersion;
+        ${action === 'failed' ? "throw new Error('old')" : ''}
+        export default {id:'wave',register(){globalThis.recordVersion('A')}} // ${action}`
+    }
+    $pluginDecisions.set({ wave: false })
+    stubDisk({ wave: files })
+    await discoverRuntimePlugins()
+    const pending = setPluginEnabled('wave', true)
+    await vi.waitFor(() => expect(started).toHaveBeenCalled())
+    if (action === 'remove') {
+      await uninstallDiskPlugin('wave', async () => ({ ok: true }))
+    } else if (action === 'disable') {
+      await setPluginEnabled('wave', false)
+    } else {
+      files['plugin.js'] = `export default {id:'wave',register(){globalThis.recordVersion('B')}}`
+      await discoverRuntimePlugins()
+    }
+    release()
+    await pending
+    const replaced = action === 'replace' || action === 'failed'
+    expect(register.mock.calls).toEqual(replaced ? [['B']] : [])
+    expect($pluginRecords.get().wave?.status).toBe(replaced ? 'loaded' : action === 'disable' ? 'disabled' : undefined)
+  })
 })

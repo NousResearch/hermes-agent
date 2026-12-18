@@ -56,6 +56,7 @@ import {
 } from './plugins-store'
 
 interface LoadOptions {
+  current?: () => boolean
   folder?: string
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
    *  row, off until the user toggles) even if the plugin says otherwise. The
@@ -433,6 +434,11 @@ export async function loadRuntimePlugin(
       URL.revokeObjectURL(url)
     }
 
+    // A top-level await can outlive the installation or a newer load.
+    if (options.current?.() === false) {
+      return null
+    }
+
     const plugin = mod.default
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
@@ -546,6 +552,9 @@ export async function loadRuntimePlugin(
 
     return plugin.id
   } catch (error) {
+    if (options.current?.() === false) {
+      return null
+    }
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
     publishPlugin({
@@ -817,7 +826,10 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       return deferDiskPlugin(entry, identity)
     }
 
-    const id = await loadRuntimePlugin(text, entry.origin, { ...identity, folder: entry.origin, file: entry.file })
+    const id = await loadRuntimePlugin(text, entry.origin, { ...identity, current, folder: entry.origin, file: entry.file })
+    if (!current()) {
+      return true
+    }
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
     // is unloaded here when the file no longer yields it: a hot-edit that
@@ -1134,7 +1146,6 @@ export async function uninstallDiskPlugin(
     return { ok: false, error: 'not an installed desktop plugin' }
   }
 
-  const [file, record] = found
   const remove = removeDesktop ?? window.hermesDesktop?.removeDesktopPlugin
 
   if (!remove) {

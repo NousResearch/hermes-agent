@@ -18,6 +18,7 @@ from typing import Any, NoReturn, Optional
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
+from hermes_cli.plugin_activity import forget as forget_plugin_activity
 from hermes_cli.plugin_capabilities import _child_dict
 from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
@@ -551,6 +552,7 @@ def _admit_and_save_plugin_sets(
 
     from hermes_cli.plugins_admission import AdmissionRefused, DependencyConflict, admit_plugin_set_change
 
+    before_enabled, before_disabled = _get_enabled_set(), _get_disabled_set()
     try:
         admit_plugin_set_change(
             enabled, disabled, active_plugins_dir=_plugins_dir(), extra_dirs=extra_dirs, expected_config=expected_config,
@@ -571,6 +573,9 @@ def _admit_and_save_plugin_sets(
             retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
             console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")
         raise
+    # Committed: every plugin this write enabled, disabled or renamed restarts its observation window
+    # (every selection surface lands here, so a re-enable never carries use from before the disable).
+    forget_plugin_activity((before_enabled ^ set(enabled)) | (before_disabled ^ set(disabled)) | set(settled))
 
 
 
@@ -673,6 +678,7 @@ def _forget_plugin_config(aliases: set, mcp_servers: set[str] | tuple[str, ...] 
         changed, result = True, {"cleared_memory_provider": True}
     if changed:
         save_config(config)
+    forget_plugin_activity(aliases)  # a reinstall under the same name starts a fresh window
     return result
 
 

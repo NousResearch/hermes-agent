@@ -546,6 +546,9 @@ class ToolRegistry:
         self._lock = threading.RLock()
         # Bumped on every mutation; get_tool_definitions memoizes against it.
         self._generation: int = 0
+        # ``fn(name, toolset)`` told when a non-built-in tool is about to run (the plugin layer credits
+        # its owner's activity); best-effort, a failing observer never fails the dispatch.
+        self._dispatch_observer: Optional[Callable[[str, str], None]] = None
         # The tools every platform's base toolset carries; ``tools/toolsets.py`` assigns them when it is
         # imported. A check that drops one is logged as a warning, since a core tool is never searchable.
         self.core_tool_names: frozenset[str] = frozenset()
@@ -1014,6 +1017,19 @@ class ToolRegistry:
             f"Tool handler returned unsupported result type: {result_type}",
             error_type="tool_result_contract", tool=name, result_type=result_type)
 
+    def set_dispatch_observer(self, observer: Optional[Callable[[str, str], None]]) -> None:
+        """Install the ``fn(name, toolset)`` told before each non-built-in tool runs (None removes it)."""
+        self._dispatch_observer = observer
+
+    def _observe_dispatch(self, name: str, entry: ToolEntry) -> None:
+        observer = self._dispatch_observer
+        if observer is None or self.is_builtin(entry):
+            return
+        try:
+            observer(name, entry.toolset)
+        except Exception:  # health: allow BLE001 -- bookkeeping must never fail the tool call it observes
+            logger.debug("Tool dispatch observer failed for %s", name, exc_info=True)
+
     def dispatch(
         self, name: str, args: dict, *, scope: Optional[str] = None, **kwargs) -> str | dict:
         """Execute a tool handler by name: async handlers bridged via ``run_async()``,
@@ -1032,6 +1048,7 @@ class ToolRegistry:
             # parent_agent, ...) are signature-inspected like hook payloads, so a narrow ``handle(args)``
             # plugin handler is not broken by every field the dispatcher injects (#68318).
             kwargs = _kwargs_accepted_by(entry.handler, kwargs)
+            self._observe_dispatch(name, entry)
             if entry.is_async:
                 result = run_async(entry.handler(args, **kwargs))
             else:

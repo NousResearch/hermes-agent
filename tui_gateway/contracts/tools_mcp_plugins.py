@@ -740,6 +740,32 @@ class PluginServerRow(Result):
     sentence: str
 
 
+class PluginActivityState(WireEnum):
+    required = "required"
+    active = "active"
+    idle = "idle"
+    unknown = "unknown"
+
+
+class PluginActivityComponent(Result):
+    """One plugin component (``hook:<name>``, ``tool:<name>``, ``command:<name>``) and when it last ran."""
+
+    component: str
+    last_used: float
+
+
+class PluginActivity(Result):
+    """``hermes_cli.plugin_activity.classify``: local, content-free last observed use. ``unknown`` until
+    the plugin has been watched for ``window_days`` (fresh installs, just re-enabled); ``required``
+    plugins are never offered for disable."""
+
+    state: PluginActivityState
+    last_used: float | None = None
+    observed_since: float | None = None
+    window_days: int
+    components: list[PluginActivityComponent] = Field(default_factory=list)
+
+
 class AgentPluginRow(Result):
     """``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance."""
 
@@ -767,6 +793,8 @@ class AgentPluginRow(Result):
     # Exact tool names this package's own code registered (native + its MCP servers' tools):
     # Desktop renders a plugin's tool-media renderer only for these.
     tools: list[str] = Field(default_factory=list)
+    # Last observed use by component (absent from older gateways).
+    activity: PluginActivity | None = None
 
 
 class PluginLiveServer(Result):

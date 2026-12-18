@@ -2901,12 +2901,12 @@ def _advertise_agent_env() -> None:
 def _attach_plugin_cli_command(subparsers, cmd_info) -> None:
     """Register one plugin-provided top-level command from its descriptor."""
     plugin_parser = subparsers.add_parser(
-        cmd_info["name"],
-        help=cmd_info["help"],
-        description=cmd_info.get("description", ""),
+        cmd_info["name"], help=cmd_info["help"], description=cmd_info.get("description", ""),
         formatter_class=__import__("argparse").RawDescriptionHelpFormatter,
     )
     cmd_info["setup_fn"](plugin_parser)
+    if owner := cmd_info.get("plugin_key"):
+        plugin_parser.set_defaults(_plugin_activity_owner=(owner, cmd_info["name"]))
     if cmd_info.get("handler_fn") is not None:
         plugin_parser.set_defaults(func=cmd_info["handler_fn"])
 

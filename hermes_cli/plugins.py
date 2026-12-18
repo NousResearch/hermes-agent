@@ -37,6 +37,8 @@ from hermes_cli.config_env_routing import note_loaded_plugin_env
 from hermes_cli.middleware import VALID_MIDDLEWARE
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV, legacy_relay_plugin_keys
+from hermes_cli.plugin_activity import record_tool
+from tools.registry import registry as _tool_registry
 # Sibling modules' names are re-exported here (origin) so plugins and tests keep one import path.
 from hermes_cli.plugins_manifest import (
     _CONFIG_SCHEMA_TYPES, SUPPORTED_MANIFEST_VERSION, PluginManifest, _portable_data_namespace,
@@ -802,6 +804,25 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
 
+    def plugin_tool_owner(self, name: str, toolset: str) -> Optional[str]:
+        """The loaded plugin key that owns tool *name*, else None: the one plugin whose own code
+        registered it, or the portable package an ``mcp-<server>`` toolset's server belongs to. A name
+        two plugins registered, a core tool and the user's own MCP servers belong to no plugin."""
+        if toolset.startswith("mcp-"):
+            server = toolset[len("mcp-"):]
+            owner = self._portable_mcp_server_plugins.get(server)
+            if not owner:
+                return None
+            native = load_config_readonly().get("mcp_servers")
+            if isinstance(native, dict) and server in native:
+                identity = importlib.import_module("tools.mcp.transport").server_identity
+                if identity(native[server]) != identity(self._portable_mcp_servers.get(server)):
+                    return None
+            return owner
+        owners = [key for key, loaded in list(self._plugins.items())
+                  if name in (getattr(loaded, "tools_registered", None) or ())]
+        return owners[0] if len(owners) == 1 else None
+
     def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
         """Map each portable MCP server name to its owning plugin manifest description."""
         out: dict[str, str] = {}
@@ -1524,6 +1545,24 @@ def get_plugin_command_handler(name: str) -> Optional[Callable]:
     """Return the handler for a plugin-registered slash command, or ``None``."""
     entry = _ensure_plugins_discovered()._plugin_commands.get(name)
     return entry["handler"] if entry else None
+
+
+def plugin_command_owner(handler: Callable) -> Optional[tuple[str, str]]:
+    """``(owner plugin key, registered name)`` of the loaded command whose handler IS *handler*, else
+    None. Read without discovery: a handler being invoked was already loaded by this home's manager."""
+    for name, entry in list(get_plugin_manager()._plugin_commands.items()):
+        if isinstance(entry, dict) and entry.get("handler") is handler:
+            owner = entry.get("plugin_key") or entry.get("plugin")
+            return (owner, name) if isinstance(owner, str) and owner else None
+    return None
+
+
+def _note_plugin_tool_dispatch(name: str, toolset: str) -> None:
+    """Tool-dispatch observer (``tools.registry``): credit a plugin-owned tool's run to its owner key."""
+    record_tool(get_plugin_manager().plugin_tool_owner(name, toolset), name)
+
+
+_tool_registry.set_dispatch_observer(_note_plugin_tool_dispatch)
 
 
 def registered_plugin_command(name: str) -> Optional[str]:

@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from hermes_cli.plugin_activity import record_hook, record_middleware
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -323,6 +324,14 @@ class PluginDispatchMixin:
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
         return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
 
+    def _note_hook_activity(self, hook_name: str, cb: Callable) -> None:
+        """A plugin's hook ran: background use counts toward "still useful" (content-free, local)."""
+        record_hook(self._tracked_hook_owner(hook_name, cb), hook_name)
+
+    def _note_middleware_activity(self, kind: str, cb: Callable) -> None:
+        """A plugin's middleware ran: it shapes every request, so each call is use."""
+        record_middleware(self._tracked_hook_owner(f"middleware:{kind}", cb), kind)
+
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""
         owners = getattr(self, "_hook_owners", None)
@@ -373,6 +382,7 @@ class PluginDispatchMixin:
                         continue
                 else:
                     ret = self._invoke_hook_callback(cb, kwargs)
+                self._note_hook_activity(hook_name, cb)
                 if ret is not None:
                     results.append(ret)
             except (Exception, SystemExit) as exc:  # health: allow BLE001 -- moved from invoke_hook: plugin callbacks are untrusted; each failure is reported and isolated
@@ -708,6 +718,7 @@ class PluginDispatchMixin:
                 ret = cb(**self._hook_callback_kwargs(cb, kwargs))
                 if inspect.isawaitable(ret):
                     ret = await (asyncio.wait_for(ret, timeout) if use_timeout else ret)
+                self._note_hook_activity(hook_name, cb)
                 if ret is not None:
                     results.append(ret)
             except TimeoutError:
@@ -831,6 +842,7 @@ class PluginDispatchMixin:
                 original_key = "original_" + _payload_key
                 call_kwargs = {**kwargs, _payload_key: _safe_copy(kwargs[_payload_key]),
                                original_key: _safe_copy(kwargs[original_key])}
+            self._note_middleware_activity(kind, cb)
             try:
                 ret = cb(**self._hook_callback_kwargs(cb, call_kwargs))  # narrow signatures, as hooks
                 if ret is not None:

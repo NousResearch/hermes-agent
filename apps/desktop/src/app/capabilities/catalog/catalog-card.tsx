@@ -71,6 +71,8 @@ interface CatalogCardProps {
   onCategory: (category: string) => void
   onTag: (tag: string) => void
   onSearch: (value: string) => void
+  /** Installed-state pill (e.g. "Unused for 30 days"), drawn on its own line under the title. */
+  status?: ReactNode
   style?: CSSProperties
 }
 
@@ -91,7 +93,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, action, accentIndex, onOpen, onCategory, onTag, onSearch, status, variant = 'default', style }: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -129,6 +131,13 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
             </span>
           )}
         </div>
+        {/* Its own line, never the header row: a pill beside the switch squeezed the title to an
+            ellipsis. `relative` lifts it over the title button's card-wide ::after. */}
+        {status && (
+          <div className="relative flex min-w-0" data-slot="catalog-card-status">
+            {status}
+          </div>
+        )}
         {/* In a fixed-height grid cell the description is what gives way. */}
         <div className="flex min-h-0 min-w-0 flex-col gap-2">
           {variant === 'default' && <span className="flex w-full items-center gap-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">

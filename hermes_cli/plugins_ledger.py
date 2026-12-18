@@ -69,6 +69,7 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _middleware: dict[str, list[Callable]]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -171,6 +172,8 @@ class PluginLedgerMixin:
             mapping.pop(key, None)
         if mapping is self._hooks and not any(cb is callback for cb in callbacks):
             self._hook_owners.pop((key, id(callback)), None)
+        elif mapping is self._middleware and not any(cb is callback for cb in callbacks):
+            self._hook_owners.pop((f"middleware:{key}", id(callback)), None)
 
     def _restore_mapping(self, mapping: dict[str, Any], key: str, current: Any, previous: Optional[Any]) -> bool:
         """Restore a manager-local mapping only when *current* is still present."""

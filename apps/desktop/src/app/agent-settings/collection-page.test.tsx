@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -282,6 +282,80 @@ describe('PluginsCollection', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it.each(['confirm', 'switched agent', 'retry'])(
+    'marks only this agent’s idle plugin once and turns off only its agent half, for this owner (%s)',
+    async outcome => {
+      const idle = { components: [], last_used: 1, observed_since: 0, state: 'idle' as const, window_days: 30 }
+      $agentPlugins.set([
+        {
+          activity: idle,
+          description: '',
+          has_desktop_half: true,
+          key: 'xpanel',
+          name: 'xpanel',
+          source: 'user',
+          status: 'enabled',
+          tools: ['xpanel_lookup'],
+          version: '1'
+        },
+        {
+          activity: { ...idle, state: 'active' },
+          description: '',
+          key: 'busy',
+          name: 'busy',
+          source: 'user',
+          status: 'enabled',
+          tools: ['busy_lookup'],
+          version: '1'
+        }
+      ])
+      publishPlugin(
+        { id: 'xpanel-ui', kind: 'disk', name: 'XPanel', packageName: 'xpanel', status: 'loaded' },
+        { activate: () => undefined, deactivate: () => undefined }
+      )
+      request.mockImplementation(async (_method, params) =>
+        params?.action === 'toggle'
+          ? { ok: true, plugin: { key: 'xpanel', name: 'xpanel', status: 'not enabled' } }
+          : { plugins: $agentPlugins.get() }
+      )
+
+      renderPlugins()
+
+      // One marker, on the agent row only: not on the active plugin, not on its app-wide desktop half.
+      const markers = screen.getAllByTestId('plugin-unused-marker')
+      expect(markers).toHaveLength(1)
+      expect(markers[0].closest('.agent-collection-row')?.textContent).toContain('xpanel')
+      fireEvent.click(markers[0])
+      // This page switches the agent half only, so the review never warns about every agent.
+      expect((await screen.findByTestId('plugin-disable-review')).textContent).toContain('xpanel_lookup')
+      expect(screen.queryByTestId('plugin-disable-desktop-wide')).toBeNull()
+
+      if (outcome === 'switched agent') {
+        act(() => $agentPluginsOwnerKey.set('["homelab","otherbot"]'))
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull())
+        expect(manageCall('toggle')).toBeUndefined()
+
+        return
+      }
+
+      if (outcome === 'retry') {
+        request.mockResolvedValueOnce({ ok: false })
+        fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+        await waitFor(() => expect(screen.getByRole('dialog').textContent).toContain('Couldn’t save'))
+        expect($agentPlugins.get()[0].status).toBe('enabled')
+      }
+
+      fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+      await waitFor(() =>
+        expect(manageCall('toggle')).toEqual(
+          expect.objectContaining({ enable: false, key: 'xpanel', profile: 'workbot' })
+        )
+      )
+      expect($pluginDecisions.get()['xpanel-ui']).toBeUndefined()
+      expect($pluginRecords.get()['xpanel-ui']?.status).toBe('loaded')
+    }
+  )
 
   it('lists bundled and user-installed desktop plugins under Runs in the app', async () => {
     $agentPlugins.set([

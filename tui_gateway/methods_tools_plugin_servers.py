@@ -11,16 +11,19 @@ from .method_ctx import bind_module
 
 
 def _plugin_server_rows(
-    plugin_dir: Path | None, key: str, *, portable: bool,
-    catalog_titles: dict[str, str] | None = None,
+    plugin_dir: Path | None, key: str, *, portable: bool, native: dict,
+    registered: tuple[dict, dict], catalog_titles: dict[str, str] | None = None,
 ) -> list[dict]:
     if not portable or plugin_dir is None:
         return []
-    package = _tools_mod("hermes_cli.agent_plugins").load_agent_plugin(plugin_dir, plugin_dir)
-    namespace = package.manifest.get("extensions", {}).get("com.nousresearch.hermes", {})
-    declared = namespace.get("servers", {})
-    if not isinstance(declared, dict):
-        return []
+    from hermes_cli.agent_plugins import load_agent_plugin
+    from hermes_cli.plugins_manifest import _portable_data_namespace
+    from hermes_constants import get_hermes_home
+
+    data_dir = get_hermes_home() / "plugin-data" / _portable_data_namespace(key)
+    package = load_agent_plugin(plugin_dir, data_dir)
+    # mcp.json defines the servers. Optional extension metadata only describes them.
+    declared = package.mcp_servers
     server_name_for = _tools_mod("hermes_cli.plugins_manifest").portable_mcp_server_name
     liveness = _tools_mod("tools.mcp.errors")
     store = _tools_mod("tools.mcp.models").get_runtime_store()
@@ -37,8 +40,14 @@ def _plugin_server_rows(
         if title:
             display_name = title
     rows = []
+    owners, configs = registered
     for name in sorted(declared):
         internal_name = server_name_for(key, name)
+        # A duplicate declaration skipped by the loader cannot disable the winner's server.
+        if owners.get(internal_name, key) != key:
+            continue
+        if not _package_server_matches(native, internal_name, configs.get(internal_name, declared[name])):
+            continue
         connection_key = resolve_key(internal_name)
         server = store.servers.get(connection_key)
         connected = server is not None and (server.session is not None or server._is_recycled_stdio())
@@ -58,15 +67,11 @@ def _plugin_server_rows(
     return rows
 
 
-def _server_identity(cfg: object) -> tuple:
-    """What a server config runs: a same-name native entry that runs the same thing is the user
-    widening the package server's trust; anything else is the user's own, different server. Both
-    sides compare after the connect-time ``${VAR}`` expansion (``load_config`` already expanded the
-    native entry; the package's declaration keeps its placeholders until connect)."""
-    cfg = _tools_mod("tools.mcp.transport")._interpolate_env_vars(cfg if isinstance(cfg, dict) else {})
-    args = cfg.get("args") or ()
-    return (str(cfg.get("command") or ""), tuple(str(a) for a in (args if isinstance(args, list) else [args])),
-            str(cfg.get("url") or ""))
+def _package_server_matches(native: dict, name: str, config: dict | None) -> bool:
+    if name not in native:
+        return True
+    identity = _tools_mod("tools.mcp.transport").server_identity  # ty: ignore[unresolved-reference]  # bound by method_ctx
+    return identity(native[name]) == identity(config)
 
 
 def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
@@ -79,8 +84,7 @@ def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
     listed: dict[str, set[str]] = {}
     for server_name, owner in manager.get_portable_mcp_server_plugins().items():
         names = listed.setdefault(owner, set())
-        if server_name in native and _server_identity(native[server_name]) != _server_identity(
-                declared.get(server_name)):
+        if not _package_server_matches(native, server_name, declared.get(server_name)):
             continue
         key = resolve_key(server_name)
         names.update(getattr(store.servers.get(key), "_registered_tool_names", None) or ())
@@ -88,7 +92,7 @@ def _portable_server_tools(manager, native: dict) -> dict[str, set[str]]:
     return listed
 
 
-def _plugin_tool_ownership() -> dict[str, list[str]]:
+def _plugin_tool_ownership() -> tuple[dict[str, list[str]], dict]:
     """The exact tool names each loaded plugin's OWN code registered, by manifest key.
 
     Desktop lets a plugin's desktop half render media only from these, so the answer comes
@@ -103,17 +107,18 @@ def _plugin_tool_ownership() -> dict[str, list[str]]:
     plugins_mod.discover_plugins()
     manager = plugins_mod.get_plugin_manager()
     native = _tools_mod("hermes_cli.config").load_config().get("mcp_servers")
+    native = native if isinstance(native, dict) else {}
     builtin = set(toolsets._HERMES_CORE_TOOLS)
     for entry in toolsets.TOOLSETS.values():
         builtin.update(entry.get("tools", ()))
     listed = {key: set(loaded.tools_registered) - builtin for key, loaded in manager._plugins.items()}
-    for owner, names in _portable_server_tools(manager, native if isinstance(native, dict) else {}).items():
+    for owner, names in _portable_server_tools(manager, native).items():
         listed.setdefault(owner, set()).update(names)
     seen: dict[str, int] = {}
     for names in listed.values():
         for name in names:
             seen[name] = seen.get(name, 0) + 1
-    return {key: sorted(n for n in names if seen[n] == 1) for key, names in listed.items()}
+    return {key: sorted(n for n in names if seen[n] == 1) for key, names in listed.items()}, native
 
 
 def register(server) -> None:

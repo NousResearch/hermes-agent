@@ -556,6 +556,77 @@ describe('PluginsTab', () => {
     }
   )
 
+  describe('the idle review’s Turn off', () => {
+    const idleMeter = () => {
+      publishPlugin(
+        { id: 'meter-ui', name: 'Meter', kind: 'disk', status: 'loaded', packageName: 'meter' },
+        { activate: () => undefined, deactivate: () => patchPlugin('meter-ui', { status: 'disabled' }) }
+      )
+      $agentPlugins.set([
+        {
+          activity: { components: [], last_used: null, observed_since: 0, state: 'idle', window_days: 30 },
+          description: '',
+          key: 'meter',
+          name: 'meter',
+          source: 'git',
+          status: 'enabled',
+          tools: ['meter_read'],
+          version: '1'
+        }
+      ])
+    }
+
+    afterEach(() => {
+      requestGateway.mockImplementation(async () => ({ plugins: [] }))
+      $pluginDecisions.set({})
+    })
+
+    async function confirmTurnOff() {
+      fireEvent.click(await screen.findByTestId('plugin-unused-marker'))
+      expect((await screen.findByTestId('plugin-disable-desktop-wide')).textContent).toContain('every agent')
+      fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+      await waitFor(() =>
+        expect(requestGateway).toHaveBeenCalledWith(
+          'plugins.manage',
+          expect.objectContaining({ action: 'toggle', key: 'meter', enable: false })
+        )
+      )
+    }
+
+    it.each(['success', 'failure', 'switched agent', 'switched gateway'])(
+      'turns off the desktop half only on success for the original owner (%s)',
+      async outcome => {
+        $shellChoice.set(true)
+        idleMeter()
+        const reply = Promise.withResolvers<unknown>()
+        requestGateway.mockImplementation((async (_method: string, params?: { action?: string }) =>
+          params?.action === 'toggle' ? reply.promise : { plugins: $agentPlugins.get() }) as never)
+        const view = renderPlugins({ agentControls: false, profile: 'workbot' })
+
+        await confirmTurnOff()
+        expect(screen.getByRole('button', { name: 'Cancel' }).hasAttribute('disabled')).toBe(true)
+        expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+        if (outcome === 'switched agent') {
+          view.unmount()
+        } else if (outcome === 'switched gateway') {
+          $agentPluginsOwnerKey.set('other-gateway')
+        }
+        await act(async () => {
+          reply.resolve(outcome === 'failure' ? { ok: false } : {
+            ok: true, plugin: { key: 'meter', name: 'meter', status: 'not enabled' }
+          })
+          await reply.promise
+        })
+        if (outcome === 'success') {
+          await waitFor(() => expect($pluginDecisions.get()['meter-ui']).toBe(false))
+        } else {
+          expect($pluginDecisions.get()['meter-ui']).toBeUndefined()
+          expect($pluginRecords.get()['meter-ui']?.status).toBe('loaded')
+        }
+      }
+    )
+  })
+
   it('an agent’s own Plugins column switches only that agent’s half, over the inventory', async () => {
     $shellChoice.set(true)
     publishPlugin(

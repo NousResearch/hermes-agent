@@ -36,6 +36,7 @@ import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
 import { DesktopHalfMismatchNotice } from '../capabilities/plugins/desktop-half-mismatch'
 import { useDesktopPluginToggle } from '../capabilities/plugins/desktop-toggle'
+import { pluginMayBeUnused, PluginUnusedControl } from '../capabilities/plugins/plugin-activity'
 import { agentPackageName, desktopPackageName } from '../capabilities/plugins/plugin-packages'
 import {
   removableAgentPlugin,
@@ -115,6 +116,13 @@ export interface CollectionAppWideSection {
   title: string
 }
 
+/** What a row's status slot may do: it is disabled while the row's write is in flight, and its
+ *  Turn off is the row's own switch-off (same owner, same failure banner). */
+export interface CollectionRowStatusActions {
+  disabled: boolean
+  turnOff: () => Promise<void>
+}
+
 export interface SwitchCollectionProps {
   appWide?: CollectionAppWideSection
   bulkNoun: string
@@ -131,6 +139,9 @@ export interface SwitchCollectionProps {
   onToggleAll: (enabled: boolean) => Promise<void>
   /** Apply the update a row's `update` label offers; the row is disabled until it settles. */
   onUpdate?: (item: CollectionItem) => Promise<void>
+  /** A status control before a per-agent row's switch (Plugins: "Unused for N days"). Never drawn on
+   *  app-wide rows: they are not this agent's to switch. */
+  renderStatus?: (item: CollectionItem, actions: CollectionRowStatusActions) => ReactNode
   searchPlaceholder: string
   /** Extra toolbar controls beside the bulk switch (Plugins: update check, Update all). */
   toolbarActions?: ReactNode
@@ -152,6 +163,7 @@ export function SwitchCollection({
   onToggle,
   onToggleAll,
   onUpdate,
+  renderStatus,
   searchPlaceholder,
   toolbarActions
 }: SwitchCollectionProps) {
@@ -224,7 +236,8 @@ export function SwitchCollection({
   const row = (
     item: CollectionItem,
     toggle: (item: CollectionItem, enabled: boolean) => Promise<void> = onToggle,
-    remove?: (item: CollectionItem) => void
+    remove?: (item: CollectionItem) => void,
+    status?: SwitchCollectionProps['renderStatus']
   ) => (
     <div className="agent-collection-row" data-disabled={pending.has(item.id) ? '' : undefined} key={item.id}>
       <span className="agent-collection-row-text">
@@ -252,6 +265,11 @@ export function SwitchCollection({
         </Button>
       ) : (
         <>
+          {status?.(item, {
+            disabled: pending.has(item.id) || bulkBusy,
+            // The review handles its own retry. Let the dialog see a failed save.
+            turnOff: () => withPending(item, () => toggle(item, false))
+          })}
           {onConfigure && item.settings !== false && (
             <Button
               aria-label={`${copy.settings}: ${item.name}`}
@@ -386,7 +404,9 @@ export function SwitchCollection({
       </div>
       {on.length > 0 && (
         <PageSection heading="h3" title={copy.on}>
-          <PageCard className="agent-overview-card">{on.map(item => row(item, onToggle, onRemove))}</PageCard>
+          <PageCard className="agent-overview-card">
+            {on.map(item => row(item, onToggle, onRemove, renderStatus))}
+          </PageCard>
         </PageSection>
       )}
       {appWide && appVisible.length > 0 && (
@@ -398,7 +418,9 @@ export function SwitchCollection({
       )}
       {off.length > 0 && (
         <PageSection heading="h3" title={copy.off}>
-          <PageCard className="agent-overview-card">{off.map(item => row(item, onToggle, onRemove))}</PageCard>
+          <PageCard className="agent-overview-card">
+            {off.map(item => row(item, onToggle, onRemove, renderStatus))}
+          </PageCard>
         </PageSection>
       )}
       {!visible.length && !appVisible.length && <p className="agent-collection-empty">{copy.noItems}</p>}
@@ -711,6 +733,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   }
 
   async function setMany(targets: CollectionItem[], enabled: boolean) {
+    let saved = true
+
     try {
       for (const item of targets) {
         const row = rows.find(candidate => (candidate.key ?? candidate.name) === item.id)
@@ -719,8 +743,14 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           continue
         }
 
-        await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
+        const result = await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
+
+        if (!result.ok) {
+          saved = false
+        }
       }
+
+      return saved
     } finally {
       // The store patches each successful toggle itself; the reload settles the ones that failed.
       void loadAgentPlugins(request, owner.profile)
@@ -785,7 +815,11 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
       onConfigure={openSettings}
       onRemove={remove}
       onRetry={() => void loadAgentPlugins(request, owner.profile)}
-      onToggle={(item, enabled) => setMany([item], enabled)}
+      onToggle={async (item, enabled) => {
+        if (!(await setMany([item], enabled))) {
+          throw new Error(copy.saveFailed)
+        }
+      }}
       onToggleAll={async enabled => {
         if (busy) {
           return
@@ -800,7 +834,9 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
         setBusy(true)
 
         try {
-          await setMany(changed, enabled)
+          if (!(await setMany(changed, enabled))) {
+            throw new Error(copy.saveFailed)
+          }
           notify({
             action: {
               label: copy.undo,
@@ -815,6 +851,20 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
         }
       }}
       onUpdate={update}
+      renderStatus={(item, { disabled, turnOff }) => {
+        const row = rowFor(item)
+
+        // This page switches the agent half only, so the review never claims an app-wide effect.
+        // Keyed by owner: a review opened for one agent never survives onto another's list.
+        return row && pluginMayBeUnused(row) ? (
+          <PluginUnusedControl
+            agent={row}
+            disabled={disabled}
+            key={JSON.stringify([request.ownerKey, owner.profile, item.id])}
+            onDisable={turnOff}
+          />
+        ) : null
+      }}
       searchPlaceholder={copy.searchPlaceholder(items.length + appWideItems.length, copy.plugins.toLocaleLowerCase())}
       toolbarActions={<PluginUpdateAllActions checkForUpdates scope={owner.profile} />}
     />

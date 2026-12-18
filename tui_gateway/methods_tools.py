@@ -1656,14 +1656,25 @@ def _plugin_rows() -> list[dict]:
     git_updates = _tools_mod("hermes_cli.plugins_cadence").cached_git_updates(ref_pins)
     out = []
     active = pc._category_active_names()
-    owned_tools = _plugin_tool_ownership()
+    # The selected context engine runs every turn without plugins.enabled: never "may no longer be useful".
+    selected = active | ({engine} if (engine := pc._get_current_context_engine()) != "compressor" else set())
+    owned_tools, native = _plugin_tool_ownership()  # ty: ignore[unresolved-reference]  # bound by method_ctx
     entries = pc._discover_all_plugins()
     keys = {entry[5] for entry in entries}
+    # Bundled backends/platforms/providers and the live memory provider run without an explicit
+    # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
+    statuses = {key: pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir,
+                                       active=active, keys=keys)
+                for name, _v, _d, source, _dir, key in entries}
+    activity = _tools_mod("hermes_cli.plugin_activity")
+    # Records follow the enabled set: a fresh install opens its window (unknown, never idle), and a
+    # disabled or removed plugin's observations are dropped so re-enabling it starts clean.
+    activity.reconcile(k for k, s in statuses.items() if s == "enabled")
+    activity_data = activity.load()
+    manager = _tools_mod("hermes_cli.plugins").get_plugin_manager()  # loaded by _plugin_tool_ownership
+    registered = manager.get_portable_mcp_server_plugins(), manager.get_portable_mcp_servers()
     for name, version, desc, source, _dir, key in sorted(entries):
-        # Bundled backends/platforms/providers and the live memory provider run without an explicit
-        # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
-        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                   keys=keys)
+        status = statuses[key]
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
@@ -1676,9 +1687,15 @@ def _plugin_rows() -> list[dict]:
             "has_desktop_half": bool(_dir_path and _tools_mod("hermes_cli.desktop_plugin_halves").desktop_source(_dir_path)),
             # Manifest ``config_schema`` + current values: the Plugins hub renders these as a form.
             "settings_schema": _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields(key, _dir_path),
-            "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
+            "servers": _plugin_server_rows(_dir_path, key, portable=portable, native=native, registered=registered, catalog_titles=titles),  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            # Last observed use by component (hooks, tools, middleware, commands; no content). Default-on
+            # bundled plugins and selected category providers are required; a plugin doing work Hermes
+            # does not count (providers, skills, ...: ``observable``) stays unknown, never idle.
+            "activity": activity.classify(
+                key, data=activity_data, measured=activity.observable(manager, key),
+                required=bool((_dir_path and pc._default_on(_dir_path, source)) or {name, key} & selected)),
             **cat.catalog_row_fields(_dir, pins, versions),
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),

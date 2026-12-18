@@ -22,6 +22,7 @@ import { deNotices } from './de_notices'
 import { deNotifications } from './de_notifications'
 import { deOnboarding } from './de_onboarding'
 import { dePersonalities } from './de_personalities'
+import { dePluginActivity } from './de_plugin_activity'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
@@ -2773,6 +2774,7 @@ export const deOverrides = {
       ...dePluginUpdateAll,
       ...deDesktopHalf,
       ...dePluginPreviewAccess,
+      ...dePluginActivity,
       uninstall: 'Deinstallieren',
       uninstallTip: (name: string, profile: string) => `${name} aus ${profile} deinstallieren`,
       uninstallConfirmTitle: (name: string) => `${name} deinstallieren?`,

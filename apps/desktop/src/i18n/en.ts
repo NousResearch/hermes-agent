@@ -32,6 +32,7 @@ import { enNotices } from './en_notices'
 import { enNotifications } from './en_notifications'
 import { enOnboarding } from './en_onboarding'
 import { enPersonalities } from './en_personalities'
+import { enPluginActivity } from './en_plugin_activity'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
@@ -2327,6 +2328,7 @@ export const en: Translations = {
       ...enPluginUpdateAll,
       ...enDesktopHalf,
       ...enPluginPreviewAccess,
+      ...enPluginActivity,
       uninstall: 'Uninstall',
       uninstallTip: (name: string, profile: string) => `Uninstall ${name} from ${profile}`,
       uninstallConfirmTitle: (name: string) => `Uninstall ${name}?`,

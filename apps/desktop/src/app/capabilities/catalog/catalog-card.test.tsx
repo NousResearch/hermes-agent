@@ -70,3 +70,30 @@ it('a card whose author is a real publisher keeps the author line beside the sou
   expect(screen.getAllByText('Jane Doe')).toHaveLength(1)
   expect(screen.getAllByText('Community')).toHaveLength(1)
 })
+
+// UX-048: an installed-state pill never shares the header row with the title and the switch, where
+// it squeezed the plugin's name to an ellipsis; it gets its own line under the title.
+it('draws the status pill under the title, outside the title/switch row', () => {
+  render(
+    <CatalogCard
+      accentIndex={0}
+      action={<button type="button">switch</button>}
+      entry={entry}
+      onCategory={() => {}}
+      onOpen={() => {}}
+      onSearch={() => {}}
+      onTag={() => {}}
+      status={<button type="button">Unused for 30 days</button>}
+    />
+  )
+
+  const title = screen.getByRole('button', { name: 'demo' })
+  const pill = screen.getByRole('button', { name: 'Unused for 30 days' })
+  const headerRow = title.parentElement!
+
+  expect(headerRow.contains(screen.getByRole('button', { name: 'switch' }))).toBe(true)
+  expect(headerRow.contains(pill)).toBe(false)
+  expect(pill.closest('[data-slot=catalog-card-status]')).not.toBeNull()
+  // Reading order: title, then the pill below it.
+  expect(title.compareDocumentPosition(pill) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})

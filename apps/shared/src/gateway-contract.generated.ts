@@ -4924,6 +4924,7 @@ export interface AgentPluginRow {
   pinned_sha?: string | null
   settings_schema?: PluginSettingField[] | null
   tools?: string[]
+  activity?: PluginActivity | null
 }
 export interface PluginServerRow {
   name: string
@@ -4945,6 +4946,20 @@ export interface PluginSettingField {
   has_value?: boolean | null
 }
 export type PluginSettingFieldType = 'string' | 'number' | 'boolean' | 'enum' | 'secret' | 'json'
+/** ``hermes_cli.plugin_activity.classify``: local, content-free last observed use. ``unknown`` until the plugin has been watched for ``window_days`` (fresh installs, just re-enabled); ``required`` plugins are never offered for disable. */
+export interface PluginActivity {
+  state: PluginActivityState
+  last_used?: number | null
+  observed_since?: number | null
+  window_days: number
+  components?: PluginActivityComponent[]
+}
+export type PluginActivityState = 'required' | 'active' | 'idle' | 'unknown'
+/** One plugin component (``hook:<name>``, ``tool:<name>``, ``command:<name>``) and when it last ran. */
+export interface PluginActivityComponent {
+  component: string
+  last_used: number
+}
 /** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving). */
 export interface PluginActivation {
   name: string

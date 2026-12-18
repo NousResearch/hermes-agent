@@ -5389,6 +5389,17 @@
             },
             "title": "Tools",
             "type": "array"
+          },
+          "activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginActivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -30818,6 +30829,86 @@
         ],
         "title": "PluginActivation",
         "type": "object"
+      },
+      "PluginActivity": {
+        "additionalProperties": false,
+        "description": "``hermes_cli.plugin_activity.classify``: local, content-free last observed use. ``unknown`` until\nthe plugin has been watched for ``window_days`` (fresh installs, just re-enabled); ``required``\nplugins are never offered for disable.",
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/PluginActivityState"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Used"
+          },
+          "observed_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observed Since"
+          },
+          "window_days": {
+            "title": "Window Days",
+            "type": "integer"
+          },
+          "components": {
+            "items": {
+              "$ref": "#/components/schemas/PluginActivityComponent"
+            },
+            "title": "Components",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "window_days"
+        ],
+        "title": "PluginActivity",
+        "type": "object"
+      },
+      "PluginActivityComponent": {
+        "additionalProperties": false,
+        "description": "One plugin component (``hook:<name>``, ``tool:<name>``, ``command:<name>``) and when it last ran.",
+        "properties": {
+          "component": {
+            "title": "Component",
+            "type": "string"
+          },
+          "last_used": {
+            "title": "Last Used",
+            "type": "number"
+          }
+        },
+        "required": [
+          "component",
+          "last_used"
+        ],
+        "title": "PluginActivityComponent",
+        "type": "object"
+      },
+      "PluginActivityState": {
+        "enum": [
+          "required",
+          "active",
+          "idle",
+          "unknown"
+        ],
+        "title": "PluginActivityState",
+        "type": "string"
       },
       "PluginCapabilityConsent": {
         "additionalProperties": false,

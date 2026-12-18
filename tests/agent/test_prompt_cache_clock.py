@@ -199,16 +199,20 @@ def test_implicit_ttl_supports_per_model_maps_and_independent_sessions(tmp_path,
     (tmp_path / "config.yaml").write_text(
         "prompt_caching:\n"
         "  implicit_ttl:\n"
-        "    deepseek: 72h\n"
+        "    DeepSeek: 72h\n"
         "    openrouter:\n"
         "      \"anthropic/claude-sonnet-4.6\": 1h\n"
         "      \"deepseek/deepseek-chat\": 24h\n"
+        "      \"  MiXeD/Case-Model \": 7h\n"
+        "      \"bad/model\": nonsense\n"
         "      \"*\": 30m\n", encoding="utf-8")
     assert route_implicit_ttl("deepseek", "https://api.deepseek.com/v1", "deepseek-chat") == "72h"
     assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.6") == "1h"
     assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat") == "24h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "mixed/case-model") == "7h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "bad/model") == "30m"
     assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "other/model") == "30m"
-    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1") == "30m"
+    assert route_implicit_ttl("deepseek", "https://deepseek.com/v1") == "72h"
 
     usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
     request = {"messages": [{"role": "user", "content": "hi"}]}
@@ -221,6 +225,36 @@ def test_implicit_ttl_supports_per_model_maps_and_independent_sessions(tmp_path,
     assert (w_claude.tier, w_claude.guaranteed_until) == ("1h", 1_000.0 + 3_600)
     assert (w_deepseek.tier, w_deepseek.guaranteed_until) == ("24h", 1_000.0 + 86_400)
     assert cache_certainly_cold(w_claude, now=5_000.0) and not cache_certainly_cold(w_deepseek, now=5_000.0)
+    from agent.prompt_cache_lifecycle import cache_warming_delay_s, guaranteed_window
+    assert guaranteed_window(deepseek) == (1_000.0 + 86_400, 86_400.0)
+    assert cache_warming_delay_s(86_400) == 72_000  # warm edge stays 5/6 of this session's TTL
+
+    claude.model = "deepseek/deepseek-chat"  # same provider, model switch: old 1h window must not carry over
+    _turn(claude, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)
+    w_switched = cache_window(claude)
+    assert (w_switched.tier, w_switched.guaranteed_until) == ("24h", 2_000.0 + 86_400)
+
+
+def test_an_openai_spec_implicit_1h_is_not_priced_as_an_anthropic_1h_write(tmp_path, monkeypatch):
+    from agent.prompt_cache_clock import declared_write_tier, request_write_tier
+    from agent.turn_usage import _with_declared_write_tier
+    from agent.usage_pricing import CanonicalUsage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 1h\n", encoding="utf-8")
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    agent._prompt_cache_clock_restored = True
+    usage = CanonicalUsage(cache_write_tokens=3_000)
+    agent._prompt_cache_attempt = {"sent_at": 1_000.0, "marker_ttl": None}
+    event = record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                  base_url=agent.base_url, api_mode=agent.api_mode)
+    assert (event.route_class, event.tier) == ("openai_spec", "1h")
+    assert declared_write_tier(event) is None
+    assert request_write_tier({"messages": [{"role": "user", "content": "hi"}]}, usage,
+                              provider="deepseek", base_url=agent.base_url, api_mode="chat_completions",
+                              model=agent.model) is None
+    assert _with_declared_write_tier(usage, event).cache_write_by_ttl == ()
 
 
 def test_a_mixed_declared_tier_and_proven_12h_write_keeps_the_proven_tier(monkeypatch):

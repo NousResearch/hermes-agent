@@ -403,8 +403,9 @@ def route_implicit_ttl(provider: str, base_url: str = "", model: str = "") -> st
     overrides = section.get("implicit_ttl") if isinstance(section, dict) else None
     if not isinstance(overrides, dict):
         return None
+    normalized = {str(k).strip().lower(): v for k, v in overrides.items() if isinstance(k, str)}
     for name in _route_names(provider, base_url):
-        label = _implicit_ttl_entry(overrides.get(name), model)
+        label = _implicit_ttl_entry(normalized.get(name.strip().lower()), model)
         if label is not None:
             return label
     return None

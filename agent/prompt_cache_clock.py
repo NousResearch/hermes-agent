@@ -627,7 +627,14 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
 def declared_write_tier(event: CacheEvent) -> Optional[str]:
     """The tier THIS request's writes went to when the route declares it (no usage split): the
     request's TTL under the route rule. ``event.tier`` is the earliest deadline over the whole
-    prefix, so a 1h write on top of an older 5m prefix would read as 5m."""
+    prefix, so a 1h write on top of an older 5m prefix would read as 5m.
+
+    Only marked Anthropic-spec routes have a priced write tier this way; an automatic OpenAI-spec
+    cache with a configured ``implicit_ttl: 1h`` is still billed as a normal automatic cache, not
+    as a 1-hour Anthropic write.
+    """
+    if event.route_class != "anthropic_spec":
+        return None
     provider, base_url, model = event.destination
     return _declared_tier(event.route_class, event.requested_ttl, event.write_tokens, provider, base_url, model)
 
@@ -636,9 +643,10 @@ def request_write_tier(api_kwargs: Any, usage: Any, *, provider: str, base_url: 
                        model: str) -> Optional[str]:
     """:func:`declared_write_tier` for a request sent outside the loop (a keep-alive or priming write),
     read from its own payload: its reply may not be folded into the clock (the context moved on), but
-    its writes still went to the tier it asked for."""
+    its writes still went to the tier it asked for. Only marked Anthropic-spec writes have a priced
+    tier; an automatic cache lifetime is not a billed write tier."""
     return _payload_tier(api_kwargs, int(getattr(usage, "cache_write_tokens", 0) or 0), provider=provider,
-                         base_url=base_url, api_mode=api_mode, model=model)
+                         base_url=base_url, api_mode=api_mode, model=model, anthropic_only=True)
 
 
 def requested_cache_tier(api_kwargs: Any, *, provider: str, base_url: str, api_mode: str,
@@ -649,10 +657,12 @@ def requested_cache_tier(api_kwargs: Any, *, provider: str, base_url: str, api_m
 
 
 def _payload_tier(api_kwargs: Any, write_tokens: int, *, provider: str, base_url: str, api_mode: str,
-                  model: str) -> Optional[str]:
+                  model: str, anthropic_only: bool = False) -> Optional[str]:
     attempt = attempt_facts(api_kwargs) or {}
     route_class = classify_route(provider=provider, base_url=base_url, api_mode=api_mode, model=model,
                                  has_markers=attempt.get("marker_ttl") is not None, retention=attempt.get("retention"))
+    if anthropic_only and route_class != "anthropic_spec":
+        return None
     requested = attempt.get("marker_ttl") or _openai_options(attempt, route_class)[0]
     return _declared_tier(route_class, requested, write_tokens, provider, base_url, model)
 

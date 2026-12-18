@@ -12,6 +12,7 @@ ENTRY += 'requires_hermes: ">=0.23.6"\nprovides_locales:\n  - de\n  - ja\n'
 MANIFEST = ENTRY.replace("0.1.0", "0.1.1")
 
 
+CORE_HEAD = "e" * 40
 STALE = "c" * 40
 STALE_PATCH = f"@@ -1,4 +1,4 @@\n-sha: {STALE}\n+sha: {OLD}\n-version: \"0.0.9\"\n+version: \"0.1.0\"\n"
 BOT = {"login": "hermes-automation[bot]", "type": "Bot"}
@@ -39,7 +40,7 @@ class FakeGh:
         if method == "GET" and path.endswith(pin.ENTRY):
             return {"content": base64.b64encode(self.entry.encode()).decode(), "sha": "blobsha"}
         if method == "GET" and "git/ref/heads/main" in path:
-            return {"object": {"sha": "m" * 40}}
+            return {"object": {"sha": CORE_HEAD}}
         if method == "GET" and path.endswith(f"/git/matching-refs/heads/{pin.BRANCH}-"):
             refs = [{"ref": f"refs/heads/{pin.BRANCH}-{OLD}"}] if self.branch_exists else []
             return refs + ([{"ref": f"refs/heads/{pin.BRANCH}-{STALE}"}] if self.stale else [])
@@ -163,7 +164,7 @@ def test_version_is_read_at_the_exact_proposed_commit():
 
     assert "opened PR" in pin.propose(gh, False, stage=no_stage)
     body = next(fields for method, path, fields in core.calls if method == "POST" and path.endswith("/pulls"))["body"]
-    assert f"compare/{'d' * 40}...{'m' * 40}" in body
+    assert f"compare/{'d' * 40}...{CORE_HEAD}" in body
     update = next(fields for method, _, fields in core.calls if method == "PUT")
     assert NEW in base64.b64decode(update["content"]).decode()
 

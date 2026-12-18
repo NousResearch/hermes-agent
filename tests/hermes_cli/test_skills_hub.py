@@ -1301,6 +1301,38 @@ def _browse_notes(monkeypatch, name):
     return Namespace(skills_action="install", identifier="browse-sh/notes", category="notes", force=False, yes=True)
 
 
+def _unmanaged_notes(hub_env, monkeypatch, name):
+    args = _browse_notes(monkeypatch, name)
+    mine = hub_env.parent / name
+    mine.mkdir(parents=True)
+    (mine / "SKILL.md").write_text("My notes")
+    return args.identifier
+
+
+def _install_error(query, surface):
+    if surface == "connector":
+        from tools.connectors.catalog import HostInstaller
+
+        with pytest.raises(RuntimeError) as exc:
+            HostInstaller().install_skill(query, force=False)
+        return str(exc.value)
+
+    from tui_gateway import server
+
+    reply = server._methods["skills.manage"](1, {"action": "install", "query": query})
+    return reply["error"]["message"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("surface", ["connector", "tui"])
+def test_install_refusal_quotes_control_characters(hub_env, monkeypatch, surface):
+    query = _unmanaged_notes(hub_env, monkeypatch, "[draft]daily\nnotes\there")
+    message = _install_error(query, surface)
+    assert "Hub does not manage" in message
+    assert r"[draft]daily\nnotes\there" in message
+    assert "--force" in message
+
+
 def test_install_resolves_catalog_name_once(hub_env, monkeypatch):
     from hermes_cli import skills_hub as hub
     from tools.skills_hub import HubLockFile

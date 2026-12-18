@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping, Sequence
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import unquote
 
 from hermes_cli.plugin_host_wire import PluginHostUnsupported
@@ -15,7 +15,7 @@ from hermes_cli.plugin_host_wire import PluginHostUnsupported
 if TYPE_CHECKING:
     from hermes_cli.plugin_host_child import RemotePluginContext
     from hermes_cli.plugins_context import PluginContext
-    from hermes_sdk import NavigationDecision, Plugin, SessionService
+    from hermes_sdk import NavigationDecision, OAuthResponse, OAuthStatus, Plugin, SessionService
     from hermes_sdk.commands import CliCommand, Rpc, SlashCommand
     from hermes_sdk.providers import ContextEngine, Provider, ProviderProfile
     from hermes_sdk.plugin import Subscription, Tool
@@ -151,6 +151,65 @@ class _Llm:
         ).text
 
 
+_Value = TypeVar("_Value")
+
+
+class _OAuth:
+    def __init__(self, ctx: "_Registrar"):
+        self._ctx = ctx
+
+    def status(self, client: str) -> "OAuthStatus":
+        from hermes_sdk import OAuthStatus
+
+        return _rebuilt(OAuthStatus, self._ctx.oauth.status(client))
+
+    def request(
+        self,
+        client: str,
+        method: str,
+        url: str,
+        *,
+        json: object = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 30.0,
+    ) -> "OAuthResponse":
+        from hermes_sdk import OAuthResponse
+
+        answer = self._ctx.oauth.request(
+            client,
+            method,
+            url,
+            json=json,
+            content=content,
+            headers=None if headers is None else dict(headers),
+            timeout=timeout,
+        )
+        return _rebuilt(OAuthResponse, answer)
+
+    def sign_in(
+        self, client: str, *, open_browser: bool = True, timeout: float | None = None
+    ) -> "OAuthStatus":
+        from hermes_sdk import OAuthStatus
+
+        status = self._ctx.oauth.sign_in(
+            client, open_browser=open_browser, timeout=timeout
+        )
+        return _rebuilt(OAuthStatus, status)
+
+    def sign_out(self, client: str) -> bool:
+        return bool(self._ctx.oauth.sign_out(client))
+
+
+def _rebuilt(cls: type[_Value], value: object) -> _Value:
+    """*value* as *cls*: a host-mode answer arrives as a field mapping."""
+    if isinstance(value, cls):
+        return value
+    if isinstance(value, Mapping):
+        return cls(**{str(key): field for key, field in value.items()})
+    raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
+
+
 def _media_dir(kind: str) -> Path:
     from agent.provider_media import GENERATED_SUBDIR, cache_dir
 
@@ -168,6 +227,7 @@ class _Activation:
             _Llm(ctx),
             _Redaction(ctx),
             ctx.policy,
+            _OAuth(ctx),
             lambda: Path(ctx.state.data_dir),
             _media_dir,
             ctx.has_provider,

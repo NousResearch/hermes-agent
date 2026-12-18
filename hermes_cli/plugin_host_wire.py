@@ -76,7 +76,8 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 # Hermes exceptions a plugin catches by class across the host boundary, carrying their ``reason``:
 # imported when one arrives (this module imports nothing from hermes_cli). Each takes
 # ``(message, reason=...)``.
-_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError")}
+_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
+                        "OAuthError": ("hermes_sdk.services", "OAuthError")}
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:

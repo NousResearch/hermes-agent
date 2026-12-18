@@ -116,6 +116,14 @@ def watch(ctx: CliContext, args):
 
 Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
 
+## Use a declared OAuth client
+
+Declare `oauth:` in `plugin.yaml` and list its client ID setting under `optional_env`. Keep the login command available when signed out. Use `ctx.services.oauth.sign_in("reader")` from an interactive CLI and `ctx.services.oauth.status("reader").signed_in` to check readiness. `sign_out("reader")` clears this profile's grant.
+
+Call `ctx.services.oauth.request("reader", "GET", "https://api.example.com/me")` for a declared HTTPS host. The host adds authorization, never follows redirects, refreshes under a lock and retries a rejected grant once. A revoked grant requires a new sign-in. Catch `OAuthError` and check `reason`; do not log response bodies.
+
+The default store belongs to the plugin. For a migration from a profile's flat OAuth record, `store: provider` requires the client ID in the manifest to be the plugin's own name, not a built-in provider. A record without a fingerprint requires matching client ID, issuer and API origins. If they cannot be verified, ask the user to sign in again.
+
 ## Check host policy
 
 `ctx.services.policy` asks the host that owns this profile. `version()` returns the base release. `is_managed("tts.provider")` checks whether writing that key would affect an operator pin, even if the effective value equals the default.

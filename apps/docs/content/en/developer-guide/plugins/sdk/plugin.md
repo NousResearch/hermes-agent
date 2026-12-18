@@ -71,6 +71,107 @@ class NavigationDecision(TypedDict):
     source: str | None
 ```
 
+## OAuthError [#oauth-error]
+
+A sign-in operation Hermes could not complete. The message is safe to show the user.
+
+`from hermes_sdk import OAuthError`
+
+```python
+OAuthError(message: str, reason: OAuthFailure = 'failed')
+```
+
+## OAuthResponse [#oauth-response]
+
+The API's answer. Hermes replaces the token it attached with `[REDACTED]`.
+
+`from hermes_sdk import OAuthResponse`
+
+```python
+OAuthResponse(status: int, headers: Mapping[str, str], body: bytes)
+```
+
+### OAuthResponse.text [#oauth-response-text]
+
+```python
+OAuthResponse.text: str
+```
+
+### OAuthResponse.json [#oauth-response-json]
+
+```python
+OAuthResponse.json() -> object
+```
+
+## OAuthService [#oauth-service]
+
+Sign-ins for the OAuth clients this plugin declares under `oauth:` in `plugin.yaml`.
+
+Hermes runs the browser sign-in, stores the grant in the active profile, refreshes it under a
+lock and attaches the token to requests for the declared hosts. The plugin never receives a
+token. Each call raises `OAuthError` when it cannot complete.
+
+`from hermes_sdk import OAuthService`
+
+```python
+class OAuthService(Protocol): ...
+```
+
+### OAuthService.status [#oauth-service-status]
+
+```python
+OAuthService.status(client: str) -> OAuthStatus
+```
+
+See [`OAuthStatus`](./plugin.md#oauth-status).
+
+### OAuthService.request [#oauth-service-request]
+
+Send to a declared host with the token attached; redirects are returned, not followed.
+
+A `401` answer makes Hermes refresh the grant once and send the same request again, unless
+another request already replaced the rejected token.
+
+```python
+OAuthService.request(client: str, method: str, url: str, *, json: object = None, content: bytes | None = None, headers: Mapping[str, str] | None = None, timeout: float = 30.0) -> OAuthResponse
+```
+
+See [`OAuthResponse`](./plugin.md#oauth-response).
+
+### OAuthService.sign_in [#oauth-service-sign-in]
+
+Run the browser sign-in in the user's terminal. Refused where nobody can answer it.
+
+```python
+OAuthService.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus
+```
+
+See [`OAuthStatus`](./plugin.md#oauth-status).
+
+### OAuthService.sign_out [#oauth-service-sign-out]
+
+Remove the stored grant from this profile. `False` when there was none.
+
+```python
+OAuthService.sign_out(client: str) -> bool
+```
+
+## OAuthStatus [#oauth-status]
+
+The stored sign-in for one declared client, without any token.
+
+`from hermes_sdk import OAuthStatus`
+
+```python
+OAuthStatus(client: str, state: OAuthState, expires_at: float | None = None)
+```
+
+### OAuthStatus.signed_in [#oauth-status-signed-in]
+
+```python
+OAuthStatus.signed_in: bool
+```
+
 ## Plugin [#plugin]
 
 Export a module-level `plugin` to declare tools and event handlers.
@@ -444,9 +545,10 @@ class Services:
     llm: LlmService
     redaction: RedactionService
     policy: PolicyService
+    oauth: OAuthService
 ```
 
-See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service).
+See [`SettingsService`](./plugin.md#settings-service), [`SecretsService`](./plugin.md#secrets-service), [`LlmService`](./plugin.md#llm-service), [`RedactionService`](./plugin.md#redaction-service), [`PolicyService`](./plugin.md#policy-service), [`OAuthService`](./plugin.md#oauth-service).
 
 ### Services.has_provider [#services-has-provider]
 

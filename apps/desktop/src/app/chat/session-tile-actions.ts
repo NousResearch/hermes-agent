@@ -376,56 +376,62 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
     [copy, listTileSession, scope.attachments.$attachments, submitPromptText, syncAttachmentsForSubmit]
   )
 
-  const cancelRun = useCallback(async (intent?: 'advance') => {
-    const sessionId = runtimeIdRef.current
+  const cancelRun = useCallback(
+    async (intent?: 'advance') => {
+      const sessionId = runtimeIdRef.current
 
-    // Frontend busy clears immediately; gateway wind-down can lag (#83855).
-    markSessionRecentlyInterrupted(sessionId)
-    flushStreamDeltas(sessionId)
+      // Frontend busy clears immediately; gateway wind-down can lag (#83855).
+      markSessionRecentlyInterrupted(sessionId)
+      flushStreamDeltas(sessionId)
 
-    // The main chat's Stop, exactly (stop-turn.ts): the turn ends, its background processes and
-    // subagents do not.
-    const attempt = beginStop(sessionId, update)
-    const storedSessionId = storedIdRef.current
+      // The main chat's Stop, exactly (stop-turn.ts): the turn ends, its background processes and
+      // subagents do not.
+      const attempt = beginStop(sessionId, update)
+      const storedSessionId = storedIdRef.current
 
-    try {
-      await withSessionNotFoundResume(
-        sessionId,
-        storedSessionId,
-        liveId =>
-          requestSessionGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
-        {
-          requestGateway: requestSessionGateway,
-          onRecovered: bindRecoveredRuntime
+      try {
+        await withSessionNotFoundResume(
+          sessionId,
+          storedSessionId,
+          liveId =>
+            requestSessionGateway(
+              'session.interrupt',
+              stopInterruptParams(liveId, [storedSessionId, sessionId], intent)
+            ),
+          {
+            requestGateway: requestSessionGateway,
+            onRecovered: bindRecoveredRuntime
+          }
+        )
+        // A new send while the Stop was pending owns the tile now: leave its panels.
+        if (finishStop(attempt, readState())) {
+          clearStoppedTurnPanels(sessionId)
         }
-      )
-      // A new send while the Stop was pending owns the tile now: leave its panels.
-      if (finishStop(attempt, readState())) {
-        clearStoppedTurnPanels(sessionId)
-      }
-    } catch (err) {
-      const { before, stopped } = attempt
-      let retry = false
+      } catch (err) {
+        const { before, stopped } = attempt
+        let retry = false
 
-      // The agent is still working: the tile reads running again, with a Retry for that same turn
-      // only. Not when the turn settled (or another Stop began) meanwhile: that state is newer.
-      if (finishStop(attempt, readState()) && before && stopped) {
-        const reverted = update(current => revertStoppedTurn(current, before, stopped))
-        retry = offerStopRetry(attempt, reverted)
-      }
-
-      const onRetry = () => {
-        // A tile rebound to another runtime since the refusal shows another chat's turn.
-        const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
-
-        if (claimStopRetry(attempt, current)) {
-          void cancelRunRef.current(intent)
+        // The agent is still working: the tile reads running again, with a Retry for that same turn
+        // only. Not when the turn settled (or another Stop began) meanwhile: that state is newer.
+        if (finishStop(attempt, readState()) && before && stopped) {
+          const reverted = update(current => revertStoppedTurn(current, before, stopped))
+          retry = offerStopRetry(attempt, reverted)
         }
-      }
 
-      notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
-    }
-  }, [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update])
+        const onRetry = () => {
+          // A tile rebound to another runtime since the refusal shows another chat's turn.
+          const current = runtimeIdRef.current === sessionId ? update(state => state) : undefined
+
+          if (claimStopRetry(attempt, current)) {
+            void cancelRunRef.current(intent)
+          }
+        }
+
+        notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
+      }
+    },
+    [bindRecoveredRuntime, copy.stopFailed, copy.stopRetry, readState, requestSessionGateway, update]
+  )
 
   const cancelRunRef = useRef(cancelRun)
   cancelRunRef.current = cancelRun

@@ -30,7 +30,7 @@ describe('full-height right sheets under the window-controls bar', () => {
     )
   })
 
-  it('drops the sheet\'s own direct-child × 14px below the bar', () => {
+  it("drops the sheet's own direct-child × 14px below the bar", () => {
     // Flow headers keep their own close button; only the sheet-level × is offset.
     expect(floating).toMatch(
       /\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*>\s*:is\(\.sheet-close-button,\s*\[data-slot='sheet-close'\]\)\s*\{\s*top:\s*calc\(2\.125rem \+ 0\.875rem\);/

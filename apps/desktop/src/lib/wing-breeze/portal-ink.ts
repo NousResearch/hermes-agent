@@ -17,7 +17,9 @@ const INK_ATTRIBUTES = ['class', 'style', 'data-shell', 'data-portal-accent', 'd
  *  `hsl()`, or `oklch()` skins resolve to an `rgb(...)` / `color(srgb ...)` value the engine parses;
  *  fall back to root custom properties (jsdom / pre-mount) and then the mode's default brand blue. */
 function resolveWingInk(element?: HTMLElement | null): string {
-  if (typeof document === 'undefined') {return FALLBACK_LIGHT}
+  if (typeof document === 'undefined') {
+    return FALLBACK_LIGHT
+  }
 
   if (element) {
     const computed = getComputedStyle(element).color.trim()
@@ -29,9 +31,13 @@ function resolveWingInk(element?: HTMLElement | null): string {
   const root = document.documentElement
   const style = getComputedStyle(root)
   const brand = style.getPropertyValue('--portal-text-brand').trim()
-  if (brand) {return brand}
+  if (brand) {
+    return brand
+  }
   const primary = style.getPropertyValue('--theme-primary').trim()
-  if (primary) {return primary}
+  if (primary) {
+    return primary
+  }
   return root.classList.contains('dark') ? FALLBACK_DARK : FALLBACK_LIGHT
 }
 
@@ -43,7 +49,9 @@ export function useWingInk(elementRef?: { current: HTMLElement | null }): string
     const read = () => setInk(resolveWingInk(elementRef?.current))
     // Read once on mount: the marker and styled headline exist after commit.
     read()
-    if (typeof MutationObserver === 'undefined') {return}
+    if (typeof MutationObserver === 'undefined') {
+      return
+    }
     const observer = new MutationObserver(read)
     observer.observe(document.documentElement, { attributeFilter: INK_ATTRIBUTES, attributes: true })
     return () => observer.disconnect()

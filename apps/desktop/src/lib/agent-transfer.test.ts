@@ -150,8 +150,12 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     }
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
-    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
-    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
+    const paused =
+      !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
+    const lines =
+      !running && side === 'local' && options.backupPaused
+        ? ['working', `Routines paused: ${options.backupPaused}`]
+        : ['working']
 
     return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
   }
@@ -203,7 +207,8 @@ function savedGateway() {
 }
 
 it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/import'])(
-  'pins %s when the saved address changes after the registry snapshot', async path => {
+  'pins %s when the saved address changes after the registry snapshot',
+  async path => {
     const row = savedGateway()
     const backend = fakeBackends(new Uint8Array(2))
     const current = () => $agentTransfers.get()[transferKey(SOURCE)]
@@ -273,11 +278,14 @@ it.each([
 })
 
 it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
-  'pins the confirmed source through Retry: %s', async mode => {
+  'pins the confirmed source through Retry: %s',
+  async mode => {
     const source = { connectionId: 'remote', profile: 'work' }
     const row = { id: 'remote', kind: 'remote', label: 'Original', url: 'https://SOURCE.example:443/' }
     const destination = savedGateway()
-    vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [row, destination] }) } } })
+    vi.stubGlobal('window', {
+      hermesDesktop: { connections: { list: async () => ({ connections: [row, destination] }) } }
+    })
     const current = () => $agentTransfers.get()[transferKey(source)]
     const backend = fakeBackends(new Uint8Array(2), { importFails: mode === 'recovery' })
     const sent: string[] = []
@@ -287,8 +295,10 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
         throw new Error('offline')
       }
       if (owner.connectionId === row.id) {
-        if ((mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
-            (mode === 'backup dispatch' && req.path === '/api/ops/backup')) {
+        if (
+          (mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
+          (mode === 'backup dispatch' && req.path === '/api/ops/backup')
+        ) {
           row.url = 'https://second.example'
         }
         checkTransferDestination(req.expectedTransferUrl, row.url)
@@ -330,7 +340,9 @@ it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH so
   const source = { connectionId: 'box', profile: 'work' }
   const row = { host: 'one.example', id: 'box', kind: 'ssh', label: 'Box', user: 'me' }
   const destination = savedGateway()
-  vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [{ ...row }, destination] }) } } })
+  vi.stubGlobal('window', {
+    hermesDesktop: { connections: { list: async () => ({ connections: [{ ...row }, destination] }) } }
+  })
   const current = () => $agentTransfers.get()[transferKey(source)]
   const backend = fakeBackends(new Uint8Array(2))
   const read: string[] = []
@@ -447,7 +459,8 @@ it.each(['offline', 'changed', 'unmount'])('pauses unresolved restore: %s', asyn
 })
 
 it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
-  'retires earlier recovery at restore acceptance: %s', async scenario => {
+  'retires earlier recovery at restore acceptance: %s',
+  async scenario => {
     savedGateway()
     const work = { ...SOURCE, profile: 'work' }
     const third = { ...SOURCE, profile: 'third' }
@@ -508,51 +521,54 @@ it.each(['no archive', 'lost polls', 'failed backup', 'rejected restore'])(
   }
 )
 
-it.each(['reconnects', 'still offline'])('keeps an accepted Undo reserved when its status is lost: %s', async outcome => {
-  savedGateway()
-  const backend = fakeBackends(new Uint8Array(2))
-  const current = () => $agentTransfers.get()[transferKey(SOURCE)]
-  const imports = () => backend.calls.filter(({ req }) => req.path === '/api/ops/import')
-  let offline = false
-  vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
-    if (offline && req.path.startsWith('/api/actions/import/status')) {
-      throw new Error('502: gateway restarting')
+it.each(['reconnects', 'still offline'])(
+  'keeps an accepted Undo reserved when its status is lost: %s',
+  async outcome => {
+    savedGateway()
+    const backend = fakeBackends(new Uint8Array(2))
+    const current = () => $agentTransfers.get()[transferKey(SOURCE)]
+    const imports = () => backend.calls.filter(({ req }) => req.path === '/api/ops/import')
+    let offline = false
+    vi.mocked(transferRequest).mockImplementation(async (owner, req) => {
+      if (offline && req.path.startsWith('/api/actions/import/status')) {
+        throw new Error('502: gateway restarting')
+      }
+      return backend.request(owner, req)
+    })
+    vi.useFakeTimers()
+    try {
+      startTransfer(SOURCE, agent)
+      await vi.runAllTimersAsync()
+      expect(current().status.kind).toBe('done')
+      offline = true
+      void undoAgentTransfer(current())
+      await vi.runAllTimersAsync()
+      const lost = current()
+      expect(lost.status.kind).toBe('unknown')
+      expect($busyTransferTargets.get().activity(agent, lost.target)).toBeTruthy()
+      // Neither Retry nor Undo may start the import again while the first one may still run.
+      retryTransfer(lost)
+      void undoAgentTransfer(lost)
+      await vi.runAllTimersAsync()
+      expect(imports()).toHaveLength(1)
+      offline = outcome === 'still offline'
+      void checkRestore(current())
+      await vi.runAllTimersAsync()
+      expect(imports()).toHaveLength(1)
+      if (outcome === 'reconnects') {
+        expect(current()).toBeUndefined()
+      } else {
+        expect(current().status.kind).toBe('unknown')
+        expect($busyTransferTargets.get().activity(agent, current().target)).toBeTruthy()
+      }
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+      $agentTransfers.set({})
+      vi.mocked(transferRequest).mockReset()
     }
-    return backend.request(owner, req)
-  })
-  vi.useFakeTimers()
-  try {
-    startTransfer(SOURCE, agent)
-    await vi.runAllTimersAsync()
-    expect(current().status.kind).toBe('done')
-    offline = true
-    void undoAgentTransfer(current())
-    await vi.runAllTimersAsync()
-    const lost = current()
-    expect(lost.status.kind).toBe('unknown')
-    expect($busyTransferTargets.get().activity(agent, lost.target)).toBeTruthy()
-    // Neither Retry nor Undo may start the import again while the first one may still run.
-    retryTransfer(lost)
-    void undoAgentTransfer(lost)
-    await vi.runAllTimersAsync()
-    expect(imports()).toHaveLength(1)
-    offline = outcome === 'still offline'
-    void checkRestore(current())
-    await vi.runAllTimersAsync()
-    expect(imports()).toHaveLength(1)
-    if (outcome === 'reconnects') {
-      expect(current()).toBeUndefined()
-    } else {
-      expect(current().status.kind).toBe('unknown')
-      expect($busyTransferTargets.get().activity(agent, current().target)).toBeTruthy()
-    }
-  } finally {
-    vi.useRealTimers()
-    vi.unstubAllGlobals()
-    $agentTransfers.set({})
-    vi.mocked(transferRequest).mockReset()
   }
-})
+)
 
 it.each(['Retry', 'Undo', 'mid-upload', 'label'])('checks the saved destination on %s', async action => {
   const row = savedGateway()
@@ -765,7 +781,12 @@ describe('transferAgent', () => {
       transferAgent(fakeBackends(new Uint8Array([1]), { flaky: 10 }).request, SOURCE, TARGET, () => undefined, {
         timing: instant
       })
-    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/cloud/pre-transfer.zip' })
+    ).resolves.toEqual({
+      gatewayDown: false,
+      messagingOff: [],
+      routinesPaused: 0,
+      undoArchive: '/cloud/pre-transfer.zip'
+    })
 
     const { calls, request } = fakeBackends(new Uint8Array([1]), { flaky: 11 })
 
@@ -783,8 +804,9 @@ describe('transferAgent', () => {
         ? ({ exit_code: null, lines: [], running: false } as T)
         : backend.request<T>(owner, req)
     const polling = new AbortController().signal
-    await expect(transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant }))
-      .rejects.toBeInstanceOf(RestoreUnknown)
+    await expect(
+      transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant })
+    ).rejects.toBeInstanceOf(RestoreUnknown)
   })
 
   it.each(['restore', 'undo'])('follows an accepted %s whose reply body was lost', async action => {
@@ -798,9 +820,10 @@ describe('transferAgent', () => {
       return reply
     }
     const polling = new AbortController().signal
-    const run = action === 'restore'
-      ? transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant })
-      : undoTransfer(request, TARGET, '/cloud/pre-transfer.zip', undefined, instant, polling)
+    const run =
+      action === 'restore'
+        ? transferAgent(request, SOURCE, TARGET, () => undefined, { polling, timing: instant })
+        : undoTransfer(request, TARGET, '/cloud/pre-transfer.zip', undefined, instant, polling)
     await run
     expect(backend.calls.filter(({ req }) => req.path === accepted)).toHaveLength(1)
     expect(targetCalls(backend.calls).some(({ req }) => req.path.includes('/status?'))).toBe(true)
@@ -851,7 +874,7 @@ describe('failureText', () => {
   it('stops at the end of the warning list and says a retry may finish an import that installed memory providers', () => {
     const lines = [
       '  Warnings (1 files skipped):',
-      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path',
       '',
       'Note: The hermes-agent codebase was not included in the backup.',
       '  If this is a fresh install, run: hermes update',
@@ -862,7 +885,7 @@ describe('failureText', () => {
 
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (1 files skipped):',
-      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path',
       'Try again: this run installed memory provider plugins, and the next run may restore these files.'
     ])
   })
@@ -877,16 +900,22 @@ describe('failureText', () => {
     ]
 
     expect(failureText(lines)).toBe('Warnings (1 files skipped):\nmemories/MEMORY.md: [Errno 13] Permission denied')
-    expect(failureText(['  hermes -p default import --force -- /b.zip', 'Run the same import again; it may restore them.', '']).split('\n').at(-1)).toBe(
-      'Try again: this run installed memory provider plugins, and the next run may restore these files.'
-    )
+    expect(
+      failureText([
+        '  hermes -p default import --force -- /b.zip',
+        'Run the same import again; it may restore them.',
+        ''
+      ])
+        .split('\n')
+        .at(-1)
+    ).toBe('Try again: this run installed memory provider plugins, and the next run may restore these files.')
   })
 
   it('promises nothing when other files failed too', () => {
     const lines = [
       '  Warnings (2 files skipped):',
       '  memories/MEMORY.md: [Errno 13] Permission denied',
-      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path',
       '',
       "Import incomplete: 2 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
       '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
@@ -896,7 +925,7 @@ describe('failureText', () => {
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (2 files skipped):',
       'memories/MEMORY.md: [Errno 13] Permission denied',
-      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path"
+      '_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path'
     ])
   })
 })

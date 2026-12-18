@@ -151,7 +151,7 @@ export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode ==
 
 // Shared by the primary and pool. Keep ended generations fenced even after a fresh login.
 const endedLogins = new Set<string>()
-const remoteChats = new Map<HermesGateway, string>()
+const remoteChats = new Set<HermesGateway>()
 let stopWatchingLogouts: (() => void) | undefined
 
 export class HermesGateway extends JsonRpcGatewayClient {
@@ -576,16 +576,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
     if (this.loginId) {
       stopWatchingLogouts ??= window.hermesDesktop?.onRemoteLogout?.(id => {
         endedLogins.add(id)
-        for (const [chat, login] of remoteChats) {
-          if (login === id) {
-            chat.close()
-          }
+        for (const chat of Array.from(remoteChats).filter(chat => chat.loginId === id)) {
+          chat.close()
         }
       })
-      if (endedLogins.has(this.loginId)) {
+      if (this.signedOut) {
         throw new GatewayReauthRequiredError('Remote sign-in required')
       }
-      remoteChats.set(this, this.loginId)
+      remoteChats.add(this)
     }
     const dial = params.get('native_dial')
     this.nativeDial = dial !== null

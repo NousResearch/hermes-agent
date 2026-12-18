@@ -1,0 +1,81 @@
+"""Capabilities bound to one plugin activation. A service never selects a profile by name."""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+
+class SettingsService(Protocol):
+    """Read and write keys relative to this plugin's settings."""
+
+    def get(self, key: str, default: object = None) -> object: ...
+    def set(self, key: str, value: object) -> None: ...
+
+
+class SecretsService(Protocol):
+    """Only names in requires_env or optional_env are available."""
+
+    def get(self, name: str) -> str | None: ...
+
+
+class LlmService(Protocol):
+    """Complete a chat using the active profile's host-managed model."""
+
+    def complete(
+        self, messages: Sequence[Mapping[str, object]], *, max_tokens: int | None = None
+    ) -> str: ...
+
+
+class RedactionService(Protocol):
+    """Mask sensitive values before displaying or exporting text."""
+
+    def redact(self, text: str) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SessionService:
+    """Session identity and access to the current turn's working directory and client."""
+
+    session_id: str
+    _cwd: Callable[[], str] = field(repr=False)
+    _surface: Callable[[], str] = field(repr=False)
+
+    @property
+    def cwd(self) -> str:
+        """The turn's workspace, or the profile terminal directory outside a local turn."""
+        return self._cwd()
+
+    @property
+    def surface(self) -> str:
+        """The calling client or messaging platform, empty outside a session."""
+        return self._surface()
+
+
+@dataclass(frozen=True, slots=True)
+class Services:
+    """Plugin-owned storage and host operations, independent of any one conversation."""
+
+    settings: SettingsService
+    secrets: SecretsService
+    llm: LlmService
+    redaction: RedactionService
+    _directory: Callable[[], Path] = field(repr=False)
+
+    @property
+    def data_dir(self) -> Path:
+        """The plugin's existing profile-local data path. Create it before writing."""
+        return self._directory()
+
+
+@dataclass(frozen=True, slots=True)
+class SetupContext:
+    """Profile services available before this plugin receives calls."""
+
+    plugin_id: str
+    services: Services
+    _on_unload: Callable[[Callable[[], None]], object] = field(repr=False)
+
+    def on_cleanup(self, callback: Callable[[], None]) -> None:
+        """Release an acquired resource even if a later setup step fails."""
+        self._on_unload(callback)

@@ -107,8 +107,8 @@ def test_driver_outside_an_app_bundle_keeps_the_drivers_own_behaviour(mac, tmp_p
     assert fake.calls == []
 
 
+@pytest.mark.platforms("not macos")
 def test_noop_off_macos(monkeypatch, tmp_path):
-    monkeypatch.setattr(cua_backend_daemon.sys, "platform", "linux")
     fake = _FakeDriver(running=False)
     monkeypatch.setattr(cua_backend.subprocess, "run", fake)
 

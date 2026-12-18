@@ -23,7 +23,7 @@ from utils import base_url_host_matches, base_url_hostname, is_truthy_value
 logger = logging.getLogger("cli")
 
 # The launch flags that pick the model route: ``/new`` starts on the profile's default route.
-_ROUTE_FLAGS = ("model", "provider", "api_key", "base_url")
+_ROUTE_FLAGS = ("model", "provider", "api_key", "base_url", "worker")
 
 
 def _adopt_gateway_toolsets(cli, store):
@@ -65,6 +65,7 @@ def _gateway_launch(cli):
             "pass_session_id": getattr(cli, "pass_session_id", False) or None,
             "ignore_rules": getattr(cli, "ignore_rules", False) or None,
             "run_budget": getattr(cli, "_explicit_run_budget", None),
+            "worker": getattr(cli, "_explicit_worker", None),  # `--worker`: this new chat's paired subagent route
             "verbose": getattr(cli, "verbose", False) or None,
             "skills": _explicit_launch_skills(cli)}
 

@@ -3477,7 +3477,6 @@ export interface SessionCreateParams {
   reasoning_effort?: string | null
   fast?: boolean | null
   service_tier?: string | null
-  worker?: string | null
   close_on_disconnect?: boolean
   hidden?: boolean
   room_plumbing?: boolean
@@ -5606,6 +5605,7 @@ export interface CanonicalCreateParams {
   cwd_explicit?: boolean | null
   run_budget?: number | null
   verbose?: boolean
+  worker?: string | null
   client_env?: Record<string, string> | null
   client?: CanonicalClientIdentity | null
 }

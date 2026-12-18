@@ -53,6 +53,9 @@ class CanonicalCreateParams(ProfileParams):
     run_budget: float | None = None
     # The classic CLI's `-v`: the session agent's status lines are not quieted.
     verbose: bool = False
+    # The classic CLI's `--worker`: a configured route (``model_aliases`` name) every subagent of this new
+    # chat runs on, with no fallback; a name the profile does not configure refuses the create.
+    worker: str | None = None
     # A shell-launched client's allowlisted environment (HERMES_* behaviour values, toolchain PATH/venv),
     # applied to this session only; never echoed in ``launch_request``.
     client_env: dict[str, str] | None = None

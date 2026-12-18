@@ -106,12 +106,21 @@ export async function mutateAndRefreshCronJobs<T>(
  * A completed one-shot may have been deleted, so the trigger response alone is
  * not an authoritative list update. Refresh failure is reported separately:
  * the trigger already succeeded and must not be shown as failed.
+ *
+ * `ownerProfile` is the job's owning profile: the gateway requires it as
+ * `?profile=` on `/api/cron/jobs/...` calls and refuses to guess, so a trigger
+ * in the cross-profile ('all') view must still name the owner. When unset, the
+ * view's profile names it, unless that is the 'all' aggregate.
  */
 export async function triggerAndRefreshCronJobs(
   jobId: string,
-  profile: 'all' | string
+  profile: 'all' | string,
+  ownerProfile?: string
 ): Promise<CronTriggerRefreshResult> {
-  const { value: _value, ...result } = await mutateAndRefreshCronJobs(profile, () => triggerCronJob(jobId))
+  const named = ownerProfile?.trim() || (profile !== 'all' ? profile : undefined)
+  const { value: _value, ...result } = await mutateAndRefreshCronJobs(profile, () =>
+    triggerCronJob(jobId, named ? { profile: named } : undefined)
+  )
 
   return result
 }

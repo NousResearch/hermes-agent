@@ -1954,6 +1954,12 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
         _finalize_tool_batch(agent, messages, effective_task_id, len(tool_calls), _tool_budget)
 
 
+def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
+    active_env = get_active_env(effective_task_id)
+    cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+
+
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
     """Execute a mixed batch as ordered parallel/sequential segments (the ``(kind, calls)``
     plan from ``_plan_tool_batch_segments``), preserving per-call result order and barrier
@@ -1963,9 +1969,7 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
     from types import SimpleNamespace
 
     if segments is None:
-        _active_env = get_active_env(effective_task_id)
-        _exec_cwd = Path(_active_env.cwd) if _active_env is not None and _active_env.cwd else None
-        segments = _plan_tool_batch_segments(assistant_message.tool_calls, execution_cwd=_exec_cwd)
+        segments = plan_tool_execution(agent, assistant_message.tool_calls, effective_task_id)
 
     for kind, calls in segments:
         if getattr(agent, "_incremental_persistence_failed", False):

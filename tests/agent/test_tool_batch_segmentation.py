@@ -399,6 +399,26 @@ def agent():
 
 
 class TestSegmentedDispatchIntegration:
+    @pytest.mark.parametrize("replan", [False, True])
+    def test_context_engine_keeps_ownership_in_parallel_candidate_batch(self, agent, replan):
+        from agent.tool_executor import execute_tool_calls_segmented
+
+        agent._context_engine_tool_names = {"web_search"}
+        calls = [_tc("web_search", '{"query":"a"}'), _tc("web_search", '{"query":"b"}')]
+        msg = SimpleNamespace(content="", tool_calls=calls)
+        messages = []
+        with (
+            patch.object(agent.context_compressor, "handle_tool_call", return_value="engine") as engine,
+            patch("tools.calls.handle_function_call", return_value="registry") as registry,
+        ):
+            if replan:
+                execute_tool_calls_segmented(agent, msg, messages, "task-1")
+            else:
+                agent._execute_tool_calls(msg, messages, "task-1")
+        registry.assert_not_called()
+        assert [call.args[1] for call in engine.call_args_list] == [{"query": "a"}, {"query": "b"}]
+        assert [m["tool_call_id"] for m in messages] == [tc.id for tc in calls]
+
     def test_mixed_batch_runs_safe_prefix_concurrently_and_barrier_after(self, agent):
         """Two web_search calls must overlap in time; terminal must start only
         after both finish; results land in the model's emission order."""

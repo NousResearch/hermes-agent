@@ -19,7 +19,7 @@ export function catalogRequest<T>(profile: ProfileScope, path: string, body?: un
   })
 }
 
-// Core admits one catalog search per profile, including searches from different query keys.
+// This renderer serializes searches across query keys for each connection and profile.
 const searchQueues = new Map<string, Promise<unknown>>()
 
 export function searchProvider(profile: ProfileScope, source: string, query: string, cursor: string | null, signal?: AbortSignal) {

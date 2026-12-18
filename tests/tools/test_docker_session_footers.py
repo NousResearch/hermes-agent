@@ -1,6 +1,7 @@
 """Paging links must name a copy the bound Docker session can read."""
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -9,6 +10,7 @@ from agent.subagents.results import _trim_summary_with_footer
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from terminal_backends.terminal_scope import bind_terminal_task, reset_terminal_scope, set_terminal_scope
 from tools import terminal_tool, web_tools_truncate
+from tools.results import BudgetConfig
 from tools.web_tools_truncate import _truncate_with_footer
 
 
@@ -104,3 +106,43 @@ def test_session_copy_limits_pages_and_uses_forced_summary(monkeypatch, docker_s
     summary = parent_copy("original\n" * 500, "forced\n" * 500)
     _, path = _trim_summary_with_footer(summary, 300, 1)
     assert copies[path] == summary.forced
+
+
+@pytest.mark.parametrize("mode", ["untagged", "other_backend"])
+def test_session_copy_requires_planned_docker(monkeypatch, docker_scope, mode):
+    from tools.results import spill_session_text
+
+    copies = {}
+    env = _container(copies)
+    monkeypatch.setattr(terminal_tool, "_active_environments", {"parent": env, "child": env})
+    if mode == "untagged":
+        env.env_type = None
+    else:
+        override = {"child": {"env_type": "ssh", "ssh_host": "example.invalid"}}
+        monkeypatch.setattr(terminal_tool, "_task_env_overrides", override)
+        assert "docker" not in terminal_tool._planned_backends("child")
+    assert spill_session_text("sample") is None and not copies
+
+
+@pytest.mark.parametrize("raw", [True, False])
+def test_turn_budget_without_routed_container(monkeypatch, tmp_path, docker_scope, raw):
+    from agent.tool_executor import _finalize_tool_batch
+
+    copies = {}
+    active = {"parent": _container(copies)} if raw else {}
+    monkeypatch.setattr(terminal_tool, "_active_environments", active)
+    home = tmp_path / "profile/profiles/second"
+    home.mkdir(parents=True)
+    token = set_hermes_home_override(home)
+    try:
+        with bind_terminal_task("parent"):
+            assert terminal_tool._resolve_container_task_id("parent") not in active
+            page, _ = _truncate_with_footer("second profile\n" * 5000, "https://example.org", 30000)
+            messages = [dict(role="tool", name="web_extract", tool_call_id=f"page{i}", content=page)
+                        for i in range(7)]
+            _finalize_tool_batch(MagicMock(), messages, "parent", len(messages), BudgetConfig())
+            assert not copies
+            assert any("Full output could not be saved" in msg["content"] for msg in messages)
+            assert all(str(home) not in msg["content"] for msg in messages)
+    finally:
+        reset_hermes_home_override(token)

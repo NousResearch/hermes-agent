@@ -923,12 +923,19 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     return f"{lead}{head}{marker}{tail}", False
 
 
-def spill_session_text(content: str) -> str | None:
-    """Best effort, only to this turn's existing per-session container."""
-    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+def result_environment(task: str | None):
+    """Select the same environment as read_file without creating a terminal."""
+    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
     from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
 
-    task = bound_terminal_task()
+    if terminal_tool._docker_session_isolation_enabled():
+        return _session_container(task)
+    return get_active_env(task) if task is not None else None
+
+
+def _session_container(task: str | None):
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
     if not task:
         return None
     # The raw task id may belong to a different profile. Never fall back to it on a miss.
@@ -937,6 +944,16 @@ def spill_session_text(content: str) -> str | None:
     with terminal_tool._env_lock:
         env = terminal_tool._cached_env_on_backend(key, backends)
     if getattr(env, "env_type", None) != "docker" or not getattr(env, "_session_scoped", False):
+        return None
+    return env
+
+
+def spill_session_text(content: str) -> str | None:
+    """Best effort, only to this turn's existing per-session container."""
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+
+    env = _session_container(bound_terminal_task())
+    if env is None:
         return None
     path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
     return path if _write_to_sandbox(content, path, env) else None
@@ -1039,6 +1056,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
+
+    if env is None and _docker_session_isolation_enabled():
+        return _inline_truncated(preview, tool_name, content)
     # Always persist host-side first: cache/spillover is the single canonical home.
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)

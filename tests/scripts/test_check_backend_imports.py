@@ -180,6 +180,10 @@ _SESSIONS_ON_A_PASSED_CONNECTION = "def titles(conn):\n    return conn.execute('
                  "    conn = sqlite3.connect(str(os.environ.get('DB') or 'copy.db'))\n"
                  "    return conn.execute('SELECT id FROM sessions').fetchall()\n",
                  "hermes_cli/probe.py:6 state-db-sql (sessions)", id="a-run-time-choice-inside-a-call-counts-as-state-db"),
+    pytest.param("import os\nimport sqlite3\n\ndef read():\n"
+                 "    conn = sqlite3.connect(os.getenv('DB', 'copy.db'))\n"
+                 "    return conn.execute('SELECT id FROM sessions').fetchall()\n",
+                 "hermes_cli/probe.py:6 state-db-sql (sessions)", id="an-env-lookup-with-a-default-counts-as-state-db"),
     pytest.param("HOME_DB = 'state.db'\n\ndef tables(conn):\n"
                  "    return conn.execute(\"SELECT name FROM sqlite_master WHERE type = 'table'\").fetchall()\n",
                  "hermes_cli/probe.py:4 state-db-schema-read", id="sqlite-master-in-a-file-naming-state-db"),

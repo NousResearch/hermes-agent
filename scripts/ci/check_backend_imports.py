@@ -358,11 +358,18 @@ def _is_connect(call: ast.Call, modules: set[str], connectors: set[str]) -> bool
     return False
 
 
+def _is_lookup(node: ast.AST) -> bool:
+    """A ``get``/``getenv`` call with a default: its literal is only a fallback, never the target."""
+    return (isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) in ("get", "getenv")
+            and len(node.args) + len(node.keywords) >= 2)
+
+
 def _targets_another_database(call: ast.Call) -> bool:
     """True when the connect's path names a database that is not state.db (a ``kanban.db`` literal, ``:memory:``,
-    a ``kanban_db_path()`` maker). A path chosen at run time (``or``, ``if``) or not named at all is not."""
+    a ``kanban_db_path()`` maker). A path chosen at run time (``or``, ``if``, a lookup with a default such as
+    ``os.getenv(key, default)``) or not named at all is not."""
     target = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "database"), None)
-    if target is None or any(isinstance(node, (ast.BoolOp, ast.IfExp)) for node in ast.walk(target)):
+    if target is None or any(isinstance(node, (ast.BoolOp, ast.IfExp)) or _is_lookup(node) for node in ast.walk(target)):
         return False
     texts = [node.value for node in ast.walk(target) if isinstance(node, ast.Constant) and isinstance(node.value, str)]
     if any(_STATE_DB.search(text) for text in texts):

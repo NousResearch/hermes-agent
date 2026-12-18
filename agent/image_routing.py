@@ -271,8 +271,25 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
         from agent.model_metadata_auth import ProbeAuth
         from hermes_cli.config_providers import normalize_extra_headers
 
-        return ProbeAuth(_clean_str(owner.get("api_key")), normalize_extra_headers(owner.get("extra_headers")))
+        return ProbeAuth(_entry_probe_key(cfg, owner, base_url), normalize_extra_headers(owner.get("extra_headers")))
     return _config_inference_value(cfg, provider, "api_key")
+
+
+def _entry_probe_key(cfg: dict[str, Any], owner: dict[str, Any], base_url: str) -> str:
+    """Keep the named route's pool and host-paired defaults without borrowing a sibling's key."""
+    from hermes_cli.runtime_provider_custom import _entry_credential, _named_entry_probe_key, _owning_entry, _rp
+
+    rp = _rp()
+    slug = next((k for k, row in _dict_or_empty(cfg.get("providers")).items() if row is owner), None)
+    name = _clean_str(slug or owner.get("name"))
+    # The pool resolver can match a same-named legacy row first. If it doesn't
+    # identify the selected entry, use only that entry's own declaration.
+    with rp.frozen_runtime_config(cfg):
+        route = _owning_entry(rp, base_url, name)
+        if route and route.get("provider_key") == slug and (slug or route.get("name") == name):
+            return _named_entry_probe_key(rp, route, base_url) or ""
+    key = _entry_credential(rp, owner, name)
+    return key if isinstance(key, str) else ""
 
 
 def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str | ProbeAuth = "") -> bool:

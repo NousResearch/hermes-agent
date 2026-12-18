@@ -156,6 +156,36 @@ def may_declare_name(content: str, name: str) -> bool:
     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
 
 
+# A top-level ``key: value`` line whose plain (unquoted, inline) value holds ": ",
+# e.g. ``description: Use when: ...``. Strict YAML rejects it; quoting it is the
+# reading the author meant. Values that open a quote/flow/block/anchor/tag, or carry
+# a `` #`` comment, are left alone so a genuinely broken file stays broken.
+_COLON_SCALAR_RE = re.compile(r"^([A-Za-z_][\w-]*):[ \t]+([^'\"\[{|>&*!#\s][^\r\n]*?: [^\r\n]*?)[ \t]*(\r?)$", re.MULTILINE)
+
+
+def _quote_colon_scalar(m: re.Match) -> str:
+    if " #" in m.group(2):
+        return m.group(0)
+    escaped = m.group(2).replace("\\", "\\\\").replace('"', '\\"')
+    return f'{m.group(1)}: "{escaped}"{m.group(3)}'
+
+
+def load_frontmatter_yaml(yaml_content: str):
+    """Strict YAML load of frontmatter text; on failure, retry once with every top-level
+    plain scalar holding ": " quoted. Raises the original YAMLError when that also fails."""
+    from hermes_yaml import YAMLError
+    try:
+        return yaml_load(yaml_content)
+    except YAMLError as strict_error:
+        repaired = _COLON_SCALAR_RE.sub(_quote_colon_scalar, yaml_content)
+        if repaired == yaml_content:
+            raise
+        try:
+            return yaml_load(repaired)
+        except YAMLError:
+            raise strict_error from None
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
@@ -168,7 +198,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     body = content[end_match.end() + 3 :]
     frontmatter: dict[str, Any] = {}
     try:
-        parsed = yaml_load(yaml_content)
+        parsed = load_frontmatter_yaml(yaml_content)
         if isinstance(parsed, dict):
             frontmatter = parsed
     except Exception:

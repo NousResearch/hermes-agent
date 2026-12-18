@@ -162,6 +162,17 @@ def run(leg):
         leg.switch_machine("other")
         leg.goto("/cron")
         time.sleep(2)
+        # `other` may run on a clock that names no zone (DESKTOP_RIG_MACHINE_TZ, e.g. NPT-5:45).
+        leg.record("other_clock", _js(leg, "const api = await import('/src/hermes.ts');"
+                                         " return api.getOwnerCronClock ? await api.getOwnerCronClock({}) : 'no route'"))
+        _open_blank_sheet(leg, f"Offset standup {token}")
+        leg.record("other_first_run_line", leg.eval("document.querySelector('.routines-first-run')?.innerText ?? null"))
+        leg.record("other_zone_preview", leg.eval("document.querySelector('[data-slot=\"routine-zone-preview\"]')?.innerText ?? null"))
+        leg.eval("document.querySelector('[data-sheet-scroll]')?.scrollTo({ top: 1e6 })")
+        time.sleep(0.8)
+        leg.shot("offset-zone-preview")
+        time.sleep(1.5)
+        _close_sheet(leg)
         name = f"Brief {token}"
         created = _js(
             leg,

@@ -2,6 +2,8 @@
   "title": "Plugins",
   "pagesIndex": "index",
   "pages": [
+    "sdk-guide",
+    "sdk",
     "../plugin-llm-access",
     "../skill-catalog-provider",
     "../observer-hooks",

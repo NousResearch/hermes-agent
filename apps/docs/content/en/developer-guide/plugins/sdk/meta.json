@@ -1,0 +1,15 @@
+{
+  "title": "Python plugin SDK reference",
+  "pagesIndex": "index",
+  "pages": [
+    "plugin",
+    "commands",
+    "hooks",
+    "hook-types",
+    "middleware",
+    "platform",
+    "providers",
+    "provider-profile",
+    "surface"
+  ]
+}

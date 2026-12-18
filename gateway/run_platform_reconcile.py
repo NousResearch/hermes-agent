@@ -660,7 +660,8 @@ class GatewayPlatformReconcileMixin:
             task.add_done_callback(tasks.discard)
             return None
         if deps_verdicts and platform in deps_verdicts:  # a deferred install's verdict, for this build only
-            adapter = await self._create_adapter_off_loop_deps(platform, platform_config, deps_verdicts)
+            adapter = await self._create_adapter_off_loop_deps(  # ty: ignore[missing-attribute]
+                platform, platform_config, deps_verdicts)
         else:
             adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:

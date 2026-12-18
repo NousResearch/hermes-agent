@@ -31,6 +31,8 @@ _MINT_TIMEOUT_SECONDS = 15
 # No advertised expiry: nothing in the request path re-mints on 401 (the SDK retries 429/5xx only), so
 # a process-lifetime cache would 401 forever once the token died. Re-mint on a bounded window instead.
 _NO_TTL_REFRESH_SECONDS = 900.0
+# A failed helper's stderr is shown to the user: room for a real error, not a log dump.
+_STDERR_REASON_MAX_CHARS = 400
 
 
 class CommandTokenError(RuntimeError):
@@ -44,6 +46,22 @@ def materialize_probe_api_key(api_key: object) -> str:
     except Exception:
         return ""
     return token.strip() if isinstance(token, str) else ""
+
+
+def _stderr_reason(stderr: Optional[str]) -> str:
+    """A failed helper's own explanation, safe to show: ANSI-free, credential shapes force-redacted,
+    and only the last lines (a CLI's verdict comes last; earlier lines are progress noise)."""
+    from agent.redact import redact_sensitive_text
+    from utils.text import strip_ansi
+
+    lines = [line.strip() for line in strip_ansi(stderr or "").replace("\r", "\n").splitlines() if line.strip()]
+    kept: list[str] = []
+    for line in reversed(lines):
+        if kept and sum(len(k) + 1 for k in kept) + len(line) > _STDERR_REASON_MAX_CHARS:
+            break
+        kept.insert(0, line)
+    reason = redact_sensitive_text("\n".join(kept), force=True).strip()
+    return reason if len(reason) <= _STDERR_REASON_MAX_CHARS else "..." + reason[-_STDERR_REASON_MAX_CHARS:]
 
 
 def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
@@ -70,8 +88,12 @@ def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
         raise CommandTokenError(f"key_cmd for provider {label!r} could not be executed: {exc}") from exc
 
     if completed.returncode != 0:
-        # NEVER include stdout/stderr (may hold a token) or the command string (may embed
-        # `--client-secret=…`); name the provider instead.
+        # NEVER include stdout (the token goes there) or the command string (may embed
+        # `--client-secret=…`); name the provider instead. stderr is where a helper says
+        # why it failed, so its last lines are shown, force-redacted and bounded, as the
+        # 1Password and Bitwarden secret sources already do with their CLIs' stderr.
+        if reason := _stderr_reason(completed.stderr):
+            raise CommandTokenError(f"key_cmd for provider {label!r} exited {completed.returncode}: {reason}")
         raise CommandTokenError(
             f"key_cmd for provider {label!r} exited {completed.returncode}. "
             f"Run that provider's key_cmd manually to see why "

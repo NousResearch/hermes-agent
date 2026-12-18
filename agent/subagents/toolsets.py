@@ -135,12 +135,15 @@ def route_cap_error(parent_agent, cap: list[str]) -> Optional[str]:
     """Why a route's toolset cap leaves a child of ``parent_agent`` no tool (None when it keeps one): the same
     narrowing and deny subtraction the child gets, so a cap naming only toolsets the parent lacks or disables
     is refused before any child is built."""
+    from tools.registry import registry
     from tools.toolsets import _select_tool_names
     enabled, disabled = _resolve_child_toolsets(parent_agent, cap, "leaf")
     # Judge the cap's own toolsets: parent MCP toolsets appended by inherit_mcp_toolsets would otherwise let a cap
-    # naming only absent or disabled toolsets pass while the child gets none of what it asked for.
+    # naming only absent or disabled toolsets pass while the child gets none of what it asked for. Same selection
+    # and availability filter the child's tool list is built with (tools/schemas.py).
     capped = [name for name in enabled if name in set(cap)]
-    if _select_tool_names(capped, disabled, quiet_mode=True):  # the selector the child's tool list is built by
+    if registry.get_definitions(_select_tool_names(capped, disabled, quiet_mode=True), quiet=True):
         return None
     return (f"none of this route's toolsets ({', '.join(cap)}) gives the subagent a tool in this session "
-            "(the parent lacks or disables them). Fix the route's toolsets or pick another route.")
+            "(the parent lacks or disables them, or they are unavailable here). Fix the route's toolsets or pick "
+            "another route.")

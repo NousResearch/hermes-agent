@@ -250,8 +250,10 @@ def _build_child_agent(
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
     max_spawn = _get_max_spawn_depth()
     # A route's toolset cap is the whole tool list its author wrote: it promotes to orchestrator only when it names
-    # the delegation toolset itself.
-    capped_out = toolsets is None and bool(route_toolsets) and "delegation" not in route_toolsets
+    # the delegation toolset itself. A continued child's saved toolsets (the only other explicit list) carry
+    # delegation exactly when it was an orchestrator, so the same rule keeps a capped leaf a leaf on continue.
+    tool_list = toolsets or route_toolsets
+    capped_out = bool(tool_list) and "delegation" not in tool_list
     effective_role = ("orchestrator" if _get_orchestrator_enabled() and child_depth < max_spawn and not capped_out
                       else "leaf")
 

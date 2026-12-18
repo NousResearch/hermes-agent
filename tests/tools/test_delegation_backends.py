@@ -537,36 +537,46 @@ def test_route_instructions_and_toolset_cap_reach_the_child_and_never_widen(tmp_
 
 
 def test_a_route_cap_that_leaves_no_tool_refuses_that_task_only(tmp_path, monkeypatch, recorded):
-    """A malformed cap, a cap naming only toolsets the parent lacks, and a cap naming only toolsets the parent
-    disables would each run a child uncapped or tool-less: each refuses its own task, and siblings still run."""
+    """A malformed cap (one that cannot even be compared too), a cap naming only toolsets the parent lacks or
+    disables, and one whose only tool is unavailable here would each run a child uncapped or tool-less: each
+    refuses its own task, and siblings still run."""
     base = {"base_url": "http://127.0.0.1:9/v1", "model": "m"}
-    caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"]}
+    caps = {"bad": "file", "absent": ["browser"], "disabled": ["file"], "mixed": {"file": True, 1: True},
+            "unavailable": ["probe-unavailable"]}
     options = [{"name": n, "description": n, **base, "toolsets": cap} for n, cap in caps.items()] + [OPTIONS[0]]
     _, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options",
                                                "backends": {"probe-options": {"options": options}}})
     try:
         from agent.subagents.spawn import delegate_task
+        from tools.registry import registry
         parent = _parent()
-        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal"], ["file"]
+        # "unavailable": the parent has the toolset, but its only tool's check fails here (no provider configured).
+        registry.register(name="unavailable_probe_tool", toolset="probe-unavailable", handler=lambda a, **k: "ok",
+                          check_fn=lambda: False, schema={"name": "unavailable_probe_tool", "description": "d",
+                                                          "parameters": {"type": "object", "properties": {}}})
+        parent.enabled_toolsets, parent.disabled_toolsets = ["file", "terminal", "probe-unavailable"], ["file"]
         tasks = [{"goal": f"map the upload retry path {n}", "option": n} for n in (*caps, "fast")]
-        out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+        try:
+            out = json.loads(delegate_task(tasks=tasks, parent_agent=parent))
+        finally:
+            registry.deregister("unavailable_probe_tool")
         *refused, fast = out["results"]
-        assert [r["status"] for r in refused] == ["error"] * 3
+        assert [r["status"] for r in refused] == ["error"] * 5
         assert all("toolsets" in r["error"] for r in refused)
         assert fast["status"] == "completed" and len(recorded) == 1
 
         # Disabling a bundle (hermes-cli) keeps core tools in the real selector, so a file cap still runs.
         parent.disabled_toolsets = ["hermes-cli"]
+        parent.enabled_toolsets = ["file", "terminal"]
         out = json.loads(delegate_task(tasks=[tasks[2]], parent_agent=parent))
         assert out["results"][0]["status"] == "completed" and len(recorded) == 2
 
         # A connected MCP server (inherited by every narrowed child) never lets an empty cap through.
-        from tools.registry import registry
         registry.register(name="mcp_probe_tool", toolset="mcp-probe", handler=lambda a, **k: "ok", schema={
             "name": "mcp_probe_tool", "description": "d", "parameters": {"type": "object", "properties": {}}})
         try:
             parent.enabled_toolsets, parent.disabled_toolsets = ["file", "mcp-probe"], []
-            out = json.loads(delegate_task(tasks=[tasks[1], tasks[3]], parent_agent=parent))
+            out = json.loads(delegate_task(tasks=[tasks[1], tasks[-1]], parent_agent=parent))
             assert out["results"][0]["status"] == "error" and "toolsets" in out["results"][0]["error"]
             assert out["results"][1]["status"] == "completed" and len(recorded) == 3
         finally:
@@ -595,8 +605,12 @@ def test_a_capped_route_builds_a_briefed_leaf_and_the_default_backend_never_caps
     spawn._build_child_agent(toolsets=None, route_toolsets=["file", "browser"], **common)
     assert "STANDING INSTRUCTIONS FOR THIS SUBAGENT:\nNever edit files." in seen["ephemeral_system_prompt"]
     assert seen["enabled_toolsets"] == ["file"]
+    # action='continue' rebuilds with the child's own saved toolsets: they win over the route cap, and a child
+    # saved without delegation (a capped leaf) stays a leaf.
     spawn._build_child_agent(toolsets=["terminal"], route_toolsets=["file"], **common)
-    assert "terminal" in seen["enabled_toolsets"] and "file" not in seen["enabled_toolsets"]
+    assert seen["enabled_toolsets"] == ["terminal"]
+    spawn._build_child_agent(toolsets=["terminal", "delegation"], route_toolsets=None, **common)
+    assert "delegation" in seen["enabled_toolsets"]
 
     routed = DefaultDelegationProvider().route_task(
         {"goal": "g"}, {"model": "m", "instructions": "x", "toolsets": ["file"], "service_tier": "fast"})

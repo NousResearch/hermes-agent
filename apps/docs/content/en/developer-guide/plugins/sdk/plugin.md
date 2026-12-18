@@ -266,11 +266,13 @@ Plugin.subscriptions: tuple[Subscription, ...]
 
 ### Plugin.tool [#plugin-tool]
 
-Declare a tool. Hermes supplies the first ToolCall and checks availability when listing tools.
+Declare a tool. The toolset defaults to the plugin ID. Keep an existing toolset
+name to preserve user selections. The display icon and environment names describe
+the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
 
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[], bool] | None = None) -> _F
-Plugin.tool(*, available: Callable[[], bool] | None = None) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, available: Callable[[], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
+Plugin.tool(*, available: Callable[[], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
 ```
 
 ### Plugin.on [#plugin-on]

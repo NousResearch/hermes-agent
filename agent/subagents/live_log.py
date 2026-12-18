@@ -2,8 +2,8 @@
 
 One append-only log per child under ``<hermes_home>/cache/delegation/live/
 <delegation_id>/task-<n>.log``, pre-created with a header at dispatch (so
-``tail -f`` attaches immediately); paths are returned from ``delegate_task``.
-``cache/delegation`` is mounted read-only into remote terminal backends, so
+``tail -f`` attaches immediately). Per-session Docker keeps these paths on the host;
+other remote terminal backends may mount ``cache/delegation`` read-only, so
 every line written here must be credential-redacted. Never raises into the
 agent loop; append mode per write (close() is the flush); 7-day retention.
 """
@@ -35,6 +35,17 @@ _KICKOFF_MAX = 500
 # event type arrives (or on completion); capped so a huge reply can't hold memory.
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def show_transcript_paths() -> bool:
+    """Keep host logs for recovery even when the parent's terminal cannot read them."""
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- defer terminal tool registration until use
+
+    try:
+        return not _docker_session_isolation_enabled()
+    except TerminalPolicyUnavailable:
+        return False
 
 
 def live_transcript_root(home: Optional[Path] = None) -> Path:

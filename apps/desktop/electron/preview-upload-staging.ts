@@ -150,7 +150,10 @@ export function createUploadStaging(deps: StagingDeps) {
         const token = randomUUID()
         asked.set(token, { at: now(), key })
 
-        return { request: { name: entry.name, origin, sha256: entry.sha256, size: entry.size, token }, status: 'consent' }
+        return {
+          request: { name: entry.name, origin, sha256: entry.sha256, size: entry.size, token },
+          status: 'consent'
+        }
       }
 
       // One yes, one transfer: the next upload of this file asks again.
@@ -172,3 +175,29 @@ export function createUploadStaging(deps: StagingDeps) {
 }
 
 export type UploadStaging = ReturnType<typeof createUploadStaging>
+
+interface UploadIpcDeps {
+  dialog: { showOpenDialog: (window: any, options: any) => Promise<{ canceled: boolean; filePaths: string[] }> }
+  ipcMain: { handle: (channel: string, listener: (event: unknown, ...args: any[]) => unknown) => void }
+  window: () => unknown
+}
+
+/** The renderer can ask the person to pick files, but can never hand the staging list a path. */
+export function registerPreviewUploadIpc(staging: UploadStaging, { dialog, ipcMain, window }: UploadIpcDeps) {
+  ipcMain.handle('hermes:previewUploads:pick', async (_event, title?: unknown) => {
+    const picked = await dialog.showOpenDialog(window() ?? undefined, {
+      properties: ['openFile', 'multiSelections'],
+      title: typeof title === 'string' ? title : undefined
+    })
+
+    return picked.canceled ? { refused: [], staged: staging.list() } : staging.stage(picked.filePaths)
+  })
+  ipcMain.handle('hermes:previewUploads:list', () => staging.list())
+  ipcMain.handle('hermes:previewUploads:remove', (_event, id: unknown) => staging.remove(String(id)))
+  ipcMain.handle('hermes:previewUploads:prepare', (_event, id: unknown, url: unknown) =>
+    staging.prepare(String(id), String(url))
+  )
+  ipcMain.handle('hermes:previewUploads:answer', (_event, token: unknown, approve: unknown) =>
+    staging.answer(String(token), approve === true)
+  )
+}

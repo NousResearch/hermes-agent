@@ -62,6 +62,8 @@ export interface PreviewActDelta {
 export interface PreviewActAction {
   /** scroll distance in px. Defaults to ~90% of the viewport height. */
   amount?: number
+  /** upload: id of a file the person staged (never a path). */
+  file?: string
   key?: string
   /** `pin`/`unpin`/`hold` never reach the engine — they resolve their targets
    *  through `locate`/`elements` and then talk to the overlay — but they arrive

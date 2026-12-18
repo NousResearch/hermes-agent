@@ -32,12 +32,14 @@ import { Input } from '@/components/ui/input'
 import { PaneStripGlyph } from '@/components/ui/pane-tab'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import type { PreviewUploadTranslations } from '@/i18n/types_preview_uploads'
 import { openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
 import { isSubmitEnter } from '@/lib/ime'
 import { ANNOTATE_BLUE } from '@/lib/preview-annotate'
 import { cn } from '@/lib/utils'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { notify } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
@@ -578,6 +580,12 @@ function BrowserMoreMenu({
           <Codicon name="link-external" size="0.8125rem" />
           <span>{t.preview.openInBrowser}</span>
         </DropdownMenuItem>
+        {window.hermesDesktop?.previewUploads ? (
+          <DropdownMenuItem data-slot="preview-stage-upload" onSelect={() => void stageUploads(t.preview.uploads)}>
+            <Codicon name="cloud-upload" size="0.8125rem" />
+            <span>{t.preview.uploads.stageMenu}</span>
+          </DropdownMenuItem>
+        ) : null}
         {advanced ? (
           <>
             <DropdownMenuSeparator />
@@ -595,6 +603,19 @@ function BrowserMoreMenu({
       </DropdownMenuContent>
     </DropdownMenu>
   )
+}
+
+/** The person picks files in a native dialog; only those become available to the agent's uploads. */
+async function stageUploads(copy: PreviewUploadTranslations) {
+  const result = await window.hermesDesktop?.previewUploads?.pick(copy.stagePickerTitle)
+
+  if (result?.staged.length) {
+    notify({ kind: 'info', message: copy.stagedMessage(result.staged.map(f => f.name).join(', ')), title: copy.stagedTitle })
+  }
+
+  if (result?.refused.length) {
+    notify({ kind: 'warning', message: copy.stageRefused(result.refused.join(', ')), title: copy.stagedTitle })
+  }
 }
 
 function BrowserWindowAction({

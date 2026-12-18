@@ -26,6 +26,7 @@ import { frPersonalities } from './fr_personalities'
 import { frPluginPreviewAccess } from './fr_plugin_preview_access'
 import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
+import { frPreviewUploads } from './fr_preview_uploads'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frSharedMetrics } from './fr_shared_metrics'
@@ -5202,6 +5203,7 @@ export const frOverrides = {
       sentTitle: 'Envoyé à la conversation',
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
+    uploads: frPreviewUploads,
     web: frPreviewWeb
   },
   interfaceMode: {

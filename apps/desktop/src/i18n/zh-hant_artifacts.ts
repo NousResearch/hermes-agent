@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPreviewUploads } from './zh-hant_preview_uploads'
 
 export const zhHantArtifacts = {
   artifacts: {
@@ -115,6 +116,7 @@ export const zhHantArtifacts = {
       sentTitle: '已傳送至聊天',
       sentMessage: count => `已將 ${count} 條記錄新增至輸入框`
     },
+    uploads: zhHantPreviewUploads,
     web: {
       embeddedPreviewHint: '部分網站不允許嵌入式預覽。請在瀏覽器分頁中開啟原始頁面。',
       appFailedToBoot: '預覽應用程式啟動失敗',

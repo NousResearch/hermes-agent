@@ -390,6 +390,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   readFileText: filePath => ipcRenderer.invoke('hermes:readFileText', filePath),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
+  previewUploads: {
+    pick: title => ipcRenderer.invoke('hermes:previewUploads:pick', title),
+    list: () => ipcRenderer.invoke('hermes:previewUploads:list'),
+    remove: id => ipcRenderer.invoke('hermes:previewUploads:remove', id),
+    prepare: (id, url) => ipcRenderer.invoke('hermes:previewUploads:prepare', id, url),
+    answer: (token, approve) => ipcRenderer.invoke('hermes:previewUploads:answer', token, approve)
+  },
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),
   saveTextFileAs: request => ipcRenderer.invoke('hermes:saveTextFileAs', request),
   writeClipboard: text => ipcRenderer.invoke('hermes:writeClipboard', text),

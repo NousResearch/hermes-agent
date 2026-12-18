@@ -43,6 +43,7 @@ import type {
   PluginUpdateAllTranslations,
   PluginUpdateTranslations
 } from './types_plugin_update'
+import type { PreviewUploadTranslations } from './types_preview_uploads'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
@@ -4089,6 +4090,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sentTitle: string
       sentMessage: (count: number) => string
     }
+    uploads: PreviewUploadTranslations
     web: {
       embeddedPreviewHint: string
       appFailedToBoot: string

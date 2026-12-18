@@ -1094,7 +1094,7 @@ SUPPORTED_DOCUMENT_TYPES = {
 
 # Files safe to inline into the prompt when small. An extension gate, NOT a blind UTF-8 decode
 # (PDF/zip/docx can start with decodable ASCII). Non-members are still cached by path.
-_TEXT_INJECT_EXTENSIONS = {
+TEXT_INJECT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".jsonl", ".ndjson", ".xml",
     ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env", ".properties", ".html", ".htm",
     ".css", ".scss", ".sass", ".less", ".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",

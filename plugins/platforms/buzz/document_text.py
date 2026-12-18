@@ -13,7 +13,7 @@ import re
 import zipfile
 import zlib
 
-from gateway.platforms.base import _TEXT_INJECT_EXTENSIONS
+from gateway.platforms.base import TEXT_INJECT_EXTENSIONS
 
 MAX_TEXT_BYTES = 100 * 1024  # per message: one document, or all archive members together
 MAX_ZIP_MEMBERS = 50
@@ -67,7 +67,7 @@ def _zip_text(path: str, archive: str) -> str:
                 if info.is_dir():
                     continue
                 name = _safe_name(info.filename)
-                is_text = os.path.splitext(info.filename)[1].lower() in _TEXT_INJECT_EXTENSIONS
+                is_text = os.path.splitext(info.filename)[1].lower() in TEXT_INJECT_EXTENSIONS
                 if info.flag_bits & 0x1 or not is_text or budget <= 0:
                     skipped.append(name)
                     continue
@@ -99,7 +99,7 @@ def document_text(path: str, filename: str) -> str:
     extension = os.path.splitext(filename)[1].lower()
     if extension == ".zip":
         return _zip_text(path, name)
-    if extension not in _TEXT_INJECT_EXTENSIONS:
+    if extension not in TEXT_INJECT_EXTENSIONS:
         return ""
     try:
         with open(path, "rb") as handle:

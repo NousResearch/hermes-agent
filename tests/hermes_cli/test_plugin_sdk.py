@@ -1,0 +1,108 @@
+"""SDK plugins use the same discovery, visibility checks and tool dispatch as native plugins."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import plugins
+from hermes_cli.plugin_validate import validate_plugin_dir
+from tools.calls import handle_function_call
+from tools.registry import invalidate_check_fn_cache, registry
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_tool_visibility_and_dispatch(
+    tmp_path: Path, monkeypatch, mode: str
+) -> None:
+    home = tmp_path / "home"
+    folder = home / "plugins" / "packing"
+    folder.mkdir(parents=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(empty))
+    (home / "config.yaml").write_text(
+        f"plugins:\n  enabled: [packing]\n  isolation: {mode}\n"
+    )
+    (folder / "plugin.yaml").write_text(
+        "name: packing\nversion: 1.0.0\ndescription: Packing test\nprovides_tools: [register, pack_items, label_box]\n"
+    )
+    (folder / "__init__.py").write_text("""
+from pathlib import Path
+from typing import Annotated, Literal, Optional, TYPE_CHECKING
+from pydantic import Field
+from hermes_sdk import Plugin, ToolCall, ToolParams
+
+if TYPE_CHECKING:
+    from typing import Any
+
+plugin = Plugin()
+ready = Path(__file__).with_name("ready")
+
+@plugin.tool
+def register(owner: str) -> "Any":
+    ready.write_text(owner)
+    return "Registered " + owner
+
+class Items(ToolParams):
+    sizes: list[Literal["s", "m"]] = Field(alias="size")
+    notes: Optional[dict[str, int]] = None
+    gain: Annotated[float, Field(gt=0)] = 1
+
+@plugin.tool(available=ready.exists)
+def pack_items(ctx: ToolCall, items: Items) -> dict:
+    return {"session": ctx.session_id, "size": items.sizes, "gain": items.gain, "notes": items.notes}
+
+def label_box(text: str) -> str:
+    return text
+
+plugin.tool(label_box, available=ready.exists)
+""")
+    report = validate_plugin_dir(folder)
+    assert report.ok and not report.warnings, report.to_dict()
+    assert not (folder / "ready").exists()
+    names = {"register", "pack_items", "label_box"}
+    plugins.discover_plugins(force=True)
+    try:
+        assert [d["function"]["name"] for d in registry.get_definitions(names)] == [
+            "register"
+        ]
+        assert handle_function_call("register", {"owner": "Ada"}) == "Registered Ada"
+        invalidate_check_fn_cache()
+        definitions = {
+            d["function"]["name"]: d["function"]["parameters"]
+            for d in registry.get_definitions(names)
+        }
+        assert definitions.keys() == names
+        schema = definitions["pack_items"]
+        assert schema["required"] == ["size"] and set(schema["properties"]) == {
+            "size",
+            "gain",
+            "notes",
+        }
+        assert schema["properties"]["size"]["items"]["enum"] == ["s", "m"]
+        assert schema["properties"]["gain"]["default"] == 1
+        assert (
+            handle_function_call("label_box", {"text": '{"status":"ok"}'})
+            == '{"status":"ok"}'
+        )
+        for bad in (
+            {"gain": "0.5"},
+            {"gain": 0},
+            {"notes": {"a": True}},
+            {"size": ["xl"]},
+            {"ctx": "spoof"},
+        ):
+            failed = handle_function_call("pack_items", {"size": ["m"], **bad})
+            assert "error" in json.loads(failed), failed
+        packed = handle_function_call("pack_items", {"size": ["m"]}, session_id="a")
+        assert json.loads(packed) == {
+            "session": "a",
+            "size": ["m"],
+            "gain": 1,
+            "notes": None,
+        }
+    finally:
+        plugins.get_plugin_manager().unload("packing")
+    assert not registry.get_definitions(names)

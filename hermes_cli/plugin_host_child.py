@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
+from hermes_cli.plugin_sdk import registration
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -97,6 +98,11 @@ class RemoteFacade:
 class RemotePluginContext:
     """What ``register(ctx)`` receives inside the host. Mirrors ``PluginContext``'s public surface as
     announced by Hermes at load, so ``hasattr(ctx, "register_x")`` answers the same as in-process."""
+
+    if TYPE_CHECKING:
+        from hermes_cli.plugins_context import PluginContext
+        register_tool = PluginContext.register_tool
+        register_hook = PluginContext.register_hook
 
     def __init__(self, runtime: HostRuntime, plugin_key: str, info: dict[str, Any]):
         self._runtime, self._plugin_key = runtime, plugin_key
@@ -386,7 +392,7 @@ class HostRuntime:
             self.loads[plugin_key] = load
         target = _import_plugin(params)
         register = target if callable(target) and not isinstance(target, types.ModuleType) \
-            else getattr(target, "register", None)
+            else registration(target)
         if not callable(register):
             raise AttributeError(f"Plugin '{params.get('name')}' has no register() function")
         module_name = getattr(target, "__name__", None) or getattr(register, "__module__", None)
@@ -412,7 +418,7 @@ class HostRuntime:
         base = _import_base(str(params["base"]))
         capture = str(params["capture"])
         captured: list[Any] = []
-        register = getattr(module, "register", None)
+        register = registration(module)
         if callable(register):
             ctx = _CapturingContext(self, plugin_key, params, capture, base, captured,
                                     forward=bool(params.get("forward")))

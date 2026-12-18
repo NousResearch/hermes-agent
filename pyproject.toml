@@ -732,6 +732,8 @@ include = [
   "tools.*",
   "hermes_cli",
   "hermes_cli.*",
+  "hermes_sdk",
+  "hermes_sdk.*",
   "gateway",
   "gateway.*",
   "tui_gateway",

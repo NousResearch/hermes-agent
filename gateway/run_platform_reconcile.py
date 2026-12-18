@@ -854,25 +854,33 @@ class GatewayPlatformReconcileMixin:
         authority (*takeover*), for that connect only; the install's verdict is reused, never re-run."""
         from gateway.platform_registry import platform_registry
         try:
-            deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
-                platform_registry.ensure_deps, platform.value)
+            if getattr(self, "_deferred_install_lock", None) is None:
+                self._deferred_install_lock = asyncio.Lock()
+            # One install at a time, as boot ran them: a lazy install refuses after 10 s on the shared
+            # dependency lock, and a refusal would park a platform whose install just had to wait.
+            async with self._deferred_install_lock:
+                deps_ok = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                    platform_registry.ensure_deps, platform.value)
             while not getattr(self, "_running", False):
                 if self._startup_should_abort():  # ty: ignore[missing-attribute]
                     return
                 await asyncio.sleep(0.2)
-            if self._failed_platforms.get(platform) is not slot:  # ty: ignore[missing-attribute]
-                return
-            del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
-            takeovers = getattr(self, "_deferred_takeover_platforms", None)
-            if takeovers is None:
-                takeovers = self._deferred_takeover_platforms = set()
-            if takeover:
-                takeovers.add(platform)
-            try:
-                with platform_registry.deps_resolved_off_loop(deps_ok):
-                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
-            finally:
-                takeovers.discard(platform)
+            # Under the reconcile's lock, as every other platform change: a reconcile never sees this
+            # platform neither queued nor connected, and a slot it retired or replaced stays retired.
+            async with self._reconcile_lock():  # ty: ignore[missing-attribute]
+                if self._failed_platforms.get(platform) is not slot:  # ty: ignore[missing-attribute]
+                    return
+                del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
+                takeovers = getattr(self, "_deferred_takeover_platforms", None)
+                if takeovers is None:
+                    takeovers = self._deferred_takeover_platforms = set()
+                if takeover:
+                    takeovers.add(platform)
+                try:
+                    with platform_registry.deps_resolved_off_loop(deps_ok):
+                        await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
+                finally:
+                    takeovers.discard(platform)
         except Exception:
             logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
 

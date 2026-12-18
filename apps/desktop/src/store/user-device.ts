@@ -28,7 +28,7 @@ import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 
-import { forgetServerRequest, respondToServerRequest } from './server-requests'
+import { respondToServerRequest } from './server-requests'
 
 export const $userDevice = atom<UserDeviceState | null>(null)
 
@@ -174,7 +174,9 @@ export function clearDeviceConsent(requestId: string): boolean {
 
 /**
  * Answer the request: a grant from main when *allowed*, else the Off refusal the agent reads. A chat stopped
- * (or a request withdrawn) while main was minting never receives the grant, which is given back.
+ * (or a request withdrawn) while main was minting never receives the grant, which is given back. A reply
+ * that could not be sent (socket dropped) leaves the request open: the reconnect replays it, and main then
+ * answers it from the setting just saved (a backend that names no agent asks again).
  */
 async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
   const bridge = userDeviceBridge()
@@ -185,7 +187,9 @@ async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<voi
   }
 
   if (allowed && bridge) {
-    const granted = await bridge.authorize(card.params, card.agent, true)
+    const granted = await bridge
+      .authorize(card.params, card.agent, true)
+      .catch((error: unknown) => ({ code: 0, message: String(error), ok: false }) as const)
 
     if (card.gone()) {
       if (granted.ok && granted.result.grant) {
@@ -200,8 +204,7 @@ async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<voi
     result = granted.ok ? granted.result : { denied: true, reason: granted.message }
   }
 
-  respondToServerRequest(card.requestId, { ...result })
-  forgetServerRequest(card.requestId)
+  respondToServerRequest(card.requestId, { ...result }) // forgets the request once sent
 }
 
 /**
@@ -225,7 +228,7 @@ function settleAnswered() {
 
   for (const card of settled) {
     card.settled()
-    void answer(card, agentUserDeviceMode(state, card.agent) === 'on')
+    void answer(card, agentUserDeviceMode(state, card.agent) === 'on').catch(() => undefined)
   }
 }
 

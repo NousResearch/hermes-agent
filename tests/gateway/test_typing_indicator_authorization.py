@@ -311,3 +311,32 @@ async def test_authorized_sender_still_gets_turn_failure_notice():
     await _drive_turn(adapter, _event(user_id=_OWNER))
 
     assert [chat for chat, _ in adapter.sent] == [_OWNER]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed_by", ["receiving", "routed"])
+async def test_queued_failure_notice_uses_receiving_allowlist(tmp_path, allowed_by):
+    from gateway.session_identity import RoutingIdentity, receiving_bridge_home
+    from gateway.session_ingress import busy_acceptance, dispatch_shared_busy
+
+    class RoutedRunner(_StubRunner):
+        def _is_user_authorized_for_source(self, source):
+            home = receiving_bridge_home(source) or tmp_path / source.profile
+            return home == tmp_path / allowed_by
+
+    async def accept(event):
+        busy_acceptance.get().set_result(None)
+        return "queued reply"
+
+    adapter = _failing_adapter(RoutedRunner())
+    adapter._message_handler = accept
+    adapter._send_final_text = AsyncMock(side_effect=OSError("delivery failed"))
+    event = _event(user_id=_OWNER)
+    event.source.profile = "routed"
+    event.source._identity = RoutingIdentity(
+        "receiving", "routed", tmp_path / "receiving", tmp_path / "routed",
+    )
+    await dispatch_shared_busy(adapter, event, build_session_key(event.source))
+    await asyncio.gather(*adapter._background_tasks)
+
+    adapter._send_final_text.assert_awaited_once()
+    assert [chat for chat, _ in adapter.sent] == ([_OWNER] if allowed_by == "receiving" else [])

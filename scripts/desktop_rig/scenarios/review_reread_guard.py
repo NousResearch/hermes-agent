@@ -86,7 +86,7 @@ class Gate:
 
     def calls(self) -> list[dict]:
         log = self.dir / "calls.jsonl"
-        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()] if log.exists() else []
 
 
 def stored(leg) -> list[tuple[str, str]]:

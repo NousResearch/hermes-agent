@@ -31,36 +31,47 @@ def _make_event(text: str, chat_id: str = "555000111") -> MessageEvent:
     return MessageEvent(text=text, source=source)
 
 
-class _FakeDB:
-    """Records request_prompt_refresh calls; resolves a canned prefix."""
+class _FakeSessions:
+    """The handle's ``sessions`` repository: the CLI verb's own surface (``_cmd_refresh_prompts``)."""
 
-    def __init__(self, stored_prompt: bool = True) -> None:
-        self.requests: list[str | None] = []
-        self.stored_prompt = stored_prompt
+    def __init__(self, db: "_FakeDB") -> None:
+        self._db = db
 
-    async def resolve_session_id(self, prefix: str):
+    def resolve_id(self, prefix: str):
         if prefix.startswith("a"):
             return "sess-a1"  # a session already at its tip (no compression child)
         if prefix.startswith("r"):
             return "sess-root"  # an ended root with a compression child
         return None
 
-    async def get_compression_tip(self, session_id: str):
+    def get(self, session_id: str):
+        return SimpleNamespace(system_prompt="p") if self._db.stored_prompt else None
+
+    def request_prompt_refresh(self, session_id):
+        self._db.requests.append(session_id)
+        return len(self._db.requests)
+
+    def count_with_stored_prompt(self) -> int:
+        return 7 if self._db.stored_prompt else 0
+
+
+class _FakeLineage:
+    def tip(self, session_id: str):
         if session_id == "sess-a1":
             return None
         if session_id == "sess-root":
             return "sess-tip"
         return None
 
-    async def get_session(self, session_id: str):
-        return {"system_prompt": "p"} if self.stored_prompt else {}
 
-    async def request_prompt_refresh(self, session_id):
-        self.requests.append(session_id)
-        return len(self.requests)
+class _FakeDB:
+    """A serving profile's handle: records request_prompt_refresh calls; resolves a canned prefix."""
 
-    async def count_sessions_with_stored_prompt(self):
-        return 7 if self.stored_prompt else 0
+    def __init__(self, stored_prompt: bool = True) -> None:
+        self.requests: list[str | None] = []
+        self.stored_prompt = stored_prompt
+        self.sessions = _FakeSessions(self)
+        self.lineage = _FakeLineage()
 
 
 class TestRegistry:

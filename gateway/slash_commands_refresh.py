@@ -41,25 +41,34 @@ class GatewayRefreshCommandsMixin:
     _maybe_confirm_destructive_slash: Any
 
     async def _refresh_reply(self, db: Any, session_id: str | None, source_scope: str) -> str:
-        """Record the request and build the reply shared by the targeted scopes."""
-        count = 1 if ((await db.get_session(session_id)) or {}).get("system_prompt") else 0
-        epoch = await db.request_prompt_refresh(session_id)
+        """Record the request and build the reply shared by the targeted scopes.
+
+        The store call is the CLI verb's own (``hermes_cli/sessions_cmd.py:_cmd_refresh_prompts``) on
+        the serving profile's handle, whose repositories are ``sessions`` and ``lineage`` — a flat
+        ``request_prompt_refresh`` lives only inside the store, not on the handle.
+        """
+        record = db.sessions.get(session_id) if session_id else None
+        count = 1 if record is not None and record.system_prompt else 0
+        epoch = db.sessions.request_prompt_refresh(session_id)
         logger.info("Slash /refresh queued epoch %s for scope=%s", epoch, source_scope)
         return "\n".join([
             t("gateway.refresh.queued", scope=source_scope, count=count),
             t("gateway.refresh.how"),
         ])
 
-    async def _handle_refresh_command(self, event: MessageEvent) -> str:
+    async def _handle_refresh_command(self, event: MessageEvent, *, session_id: str | None = None) -> str:
+        """``session_id``: the bare form's target when the caller already knows it (the desktop route
+        passes ``ref.session_id`` through ``gateway/session_commands.py``) — otherwise it is read off
+        the event's own source, as a messaging chat's handler always did."""
         raw = (event.get_command_args() or "").strip()
         db = await asyncio.to_thread(self._open_session_db_for_active_scope)
         lowered = raw.lower()
 
         if lowered in ("all", "--all"):
-            count_all = await db.count_sessions_with_stored_prompt()
+            count_all = db.sessions.count_with_stored_prompt()
 
             async def _execute() -> str:
-                epoch = await db.request_prompt_refresh(None)
+                epoch = db.sessions.request_prompt_refresh(None)
                 logger.info("Slash /refresh all queued epoch %s (profile-wide)", epoch)
                 return "\n".join([
                     t("gateway.refresh.queued", scope=t("gateway.refresh.scope_profile"), count=count_all),
@@ -73,14 +82,14 @@ class GatewayRefreshCommandsMixin:
             )
 
         if raw:
-            session_id = await db.resolve_session_id(raw)
-            if not session_id:
+            resolved = db.sessions.resolve_id(raw)
+            if not resolved:
                 return t("gateway.refresh.no_match", arg=raw)
             # A compressed conversation continues on its tip; a request keyed on the ended
             # root never fires (same redirect the CLI verb does).
-            session_id = await db.get_compression_tip(session_id) or session_id
-            return await self._refresh_reply(db, session_id, session_id)
+            resolved = db.lineage.tip(resolved) or resolved
+            return await self._refresh_reply(db, resolved, resolved)
 
-        session_entry = await self.async_session_store.get_or_create_session(event.source)
-        session_id = session_entry.session_id
+        if session_id is None:
+            session_id = (await self.async_session_store.get_or_create_session(event.source)).session_id
         return await self._refresh_reply(db, session_id, session_id)

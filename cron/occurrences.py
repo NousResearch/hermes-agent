@@ -28,7 +28,7 @@ def _spread_salt():
     except OSError:
         return ""
     try:
-        return path.read_text(encoding="utf-8").strip()
+        return path.read_text(encoding="utf-8-sig").strip()
     except OSError:
         return ""
 

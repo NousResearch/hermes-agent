@@ -146,7 +146,8 @@ async def test_read_paths_by_the_segment_of_a_room_or_cron_chat_read_the_owner(t
     connection = AuthorityConnection(authority, object(), {
         'provider': 'local', 'user_id': 'owner', 'profile_id': 'fixture', 'instance_id': authority.instance_id,
         'capabilities': ['session:create', 'session:read', 'session:control']})
-    for method in ('session.transcript', 'session.history', 'session.info'):
+    for method in ('session.transcript', 'session.history', 'session.info', 'session.save',
+                   'session.export', 'session.context_breakdown'):
         reply = await connection.dispatch({'id': 1, 'method': method, 'params': {'session_id': reset.segment}})
         assert 'result' in reply, (method, reply)
 

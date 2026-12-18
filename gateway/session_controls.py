@@ -945,6 +945,9 @@ class AuthorityConnection:
         return result
 
     async def events_since(self, ref, params):
+        # A live viewer holds the session's live id; a physical segment id is a stored-read
+        # selector (transcript/history/info/export/save/context_breakdown), never a connection.
+        # No local owner mapping here: the subscription/replay state is keyed by the live id.
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')

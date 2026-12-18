@@ -95,6 +95,11 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             _facade().logger.warning("Rejected config path %r from plugin %s", key, self.plugin_id)
             raise
 
+    def secret_location(self) -> str:
+        """Display the calling profile's settings location for missing-key guidance."""
+        from hermes_constants import display_hermes_home
+        return f"{display_hermes_home()}/.env"
+
     def declared_secret(self, name: str) -> str | None:
         """Resolve only an environment name declared by the loaded package."""
         from agent.secret_scope import get_secret

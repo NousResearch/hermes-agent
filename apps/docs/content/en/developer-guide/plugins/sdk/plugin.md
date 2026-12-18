@@ -531,6 +531,14 @@ class SecretsService(Protocol): ...
 SecretsService.get(name: str) -> str | None
 ```
 
+### SecretsService.location [#secrets-service-location]
+
+Display label for the active profile's environment file, for setup messages only.
+
+```python
+SecretsService.location() -> str
+```
+
 ## Services [#services]
 
 Plugin-owned storage and host operations, independent of any one conversation.

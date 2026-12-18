@@ -387,10 +387,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if store.sessions.get(sid) is not None:
         saved = store.bindings.receipt(sid)
         original = restore_policy(saved.policy)
-        from session_rules.local_create import same_create_retry
+        from session_rules.local_create import refused_retry_detail, same_create_retry
         if not same_create_retry(saved.policy, policy.request_json, params):
+            # The client's only clue, and what the gateway's refusal log carries (#167404).
             raise AuthorityRefusal('invalid_params', field='request_id',
-                                   detail='a resumed request_id must carry the same frozen request')
+                                   detail=refused_retry_detail(saved.policy, policy.request_json, params))
         import hmac
         import json
         if 'model_requested' in json.loads(original.request_json):

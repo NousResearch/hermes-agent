@@ -82,9 +82,10 @@ class ReservationVerbs:
                 raise stale_generation("session", physical)
             session_runtime(authority, physical)["generation"] = generation
             if physical != owner:
-                live = authority["admissions"].get(admission_id)
-                if live is not None:
-                    live["lineage"] = [*(live.get("lineage") or [owner]), physical]
+                # Every member of a grouped execution follows the worker onto the physical transcript.
+                for live in rows.execution_rows(authority, admission):
+                    if live["admission_id"] in authority["admissions"]:
+                        live["lineage"] = [*(live.get("lineage") or [owner]), physical]
             scope = dict(profile_id=profile_id, session_id=physical, execution_id=execution_id, generation=generation, pid=pid, birth=birth, secret=secret)
             claim = admission_fingerprint(canonical_target=physical, payload=scope | {"principal": worker_subject or principal_id})
             authority["workers"][execution_id] = {
@@ -106,7 +107,10 @@ class ReservationVerbs:
                 raise stale_generation("worker_execution", execution_id)
             worker["status"] = "terminal"
             receipt.compact_terminal_receipts(authority, staged.scope, worker["execution_id"])
-            current["status"] = "unknown"
+            # The worker ran every member of its execution: none may stay started behind the loss.
+            for member in rows.execution_rows(authority, current):
+                if member["status"] == "started":
+                    member["status"] = "unknown"
             rows.bump_revision(authority, current["target_session_id"])
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:

@@ -19,6 +19,12 @@ export interface BusySubmitState {
   canSubmit: boolean
 }
 
+// A redirect can only carry text. In interrupt mode an attachment instead
+// ends the turn and goes through the normal upload path on settlement.
+export function interruptAttachment(mode: BusyInputMode | null, count: number, blocked: boolean, compacting: boolean) {
+  return mode === 'interrupt' && count > 0 && !blocked && !compacting
+}
+
 /** The Send button's gate plus the busy-turn routing (steer / queue / stop). */
 export function deriveBusySubmitState({
   attachmentCount,
@@ -41,7 +47,10 @@ export function deriveBusySubmitState({
   // Compaction does not: the gateway holds the correction until it finishes.
   const canSteer = busy && !blockingPrompt && hasSteerHandler && attachmentCount === 0 && isSteerableText
 
-  // Ordinary busy Send follows backend policy; attachments queue and empty stops.
+  if (busy && interruptAttachment(busyInputMode, attachmentCount, blockingPrompt, compacting)) {
+    return { busyAction: 'interrupt', canSteer, canSubmit }
+  }
+
   const busyAction: ComposerBusyAction = canSteer
     ? (busyInputMode ?? 'interrupt')
     : compacting || hasComposerPayload

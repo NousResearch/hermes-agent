@@ -460,7 +460,8 @@ async def prepare_branch_editor(authority, ref, servers, gate):
     shares the parent's scope or connections. ``(None, None)`` when no editor servers are involved.
 
     Discovery starts every server, so *gate* (the branch's prepare-only fences: receipt, revision,
-    generation, idle) runs first; an exact retry's durable receipt comes back as ``prepared``."""
+    generation, no unknown turn, no compression) runs first; an exact retry's durable receipt comes
+    back as ``prepared``."""
     from gateway.session_policy import restore_policy
     from persistence.authority.bindings import local_session_id
     try:

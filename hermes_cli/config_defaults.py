@@ -1738,8 +1738,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by default:
         # policy-denied in cron to prevent unattended scheduling loops (messaging/clarify stay denied).
         "allow_agent_scheduling": False,
-        # Whether chat sessions tell the model to propose helpful jobs on its own (off: only jobs you ask for);
-        # also gates suggestions nobody asked for. A value that is neither on nor off counts as off.
+        # Hermes proposes jobs and adds suggestions on its own (off, or an unreadable value: only what you ask for).
         "proactive": True,
         # Pre-dispatch validation: before building any agent machinery, verify the provider API key
         # resolves (unless a fallback chain exists), attached skills are ready, and delivery

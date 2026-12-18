@@ -12,6 +12,9 @@ export const slashCmdSessionEn = {
     branch: {
       branched: (title: string) => `branched → ${title}`
     },
+    saveReply: {
+      saved: (project: string, label: string) => `saved to ${project} as @source:${label}`
+    },
     btw: {
       answering: (taskId: string) => `btw ${taskId} — answering from a conversation snapshot`,
       usage: '/btw <question>'

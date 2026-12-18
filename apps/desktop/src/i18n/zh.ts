@@ -4830,6 +4830,9 @@ export const zhOverrides = {
       stopReading: '停止朗读',
       readAloud: '朗读',
       copyFullResponse: '复制完整回复',
+      saveToProject: '保存到项目',
+      savedToProject: (project, label) => `已保存到 ${project}，引用为 @source:${label}`,
+      saveToProjectFailed: '无法保存到项目',
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
       failedTurnRetry: {

@@ -5526,6 +5526,9 @@ export const esOverrides = {
       stopReading: 'Detener lectura',
       readAloud: 'Leer en voz alta',
       copyFullResponse: 'Copiar la respuesta completa',
+      saveToProject: 'Guardar en el proyecto',
+      savedToProject: (project, label) => `Guardado en ${project} como @source:${label}`,
+      saveToProjectFailed: 'No se pudo guardar en el proyecto',
       readAloudFullResponseHint: 'Mayús+clic: leer la respuesta completa',
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
       failedTurnRetry: {

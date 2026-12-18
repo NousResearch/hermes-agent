@@ -5543,6 +5543,9 @@ export const deOverrides = {
       stopReading: 'Vorlesen stoppen',
       readAloud: 'Vorlesen',
       copyFullResponse: 'Vollständige Antwort kopieren',
+      saveToProject: 'In Projekt speichern',
+      savedToProject: (project, label) => `In ${project} gespeichert als @source:${label}`,
+      saveToProjectFailed: 'Speichern im Projekt fehlgeschlagen',
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
       contentRefusedNotice:
         'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',

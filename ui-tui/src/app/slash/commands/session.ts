@@ -23,6 +23,12 @@ import { getUiState, patchUiState } from '../../uiStore.js'
 import { canonicalReasoning, canonicalUsage } from '../canonicalSessionCommands.js'
 import { runCanonicalSessionControl } from '../canonicalSessionControls.js'
 import type { SlashCommand, SlashRunCtx } from '../types.js'
+
+/** ``projects.save_reply``: the source the reply landed as and its project. */
+interface SaveReplyResponse {
+  project?: { name?: string }
+  source?: { label?: string }
+}
 import { usageTotalsSections } from '../usagePanel.js'
 import { renderVoiceReply, runCanonicalVoice } from '../voiceCommand.js'
 
@@ -397,6 +403,21 @@ export const sessionCommands: SlashCommand[] = [
           ctx.transcript.sys(t('slashCmd.session.branch.branched', r.title ?? ''))
         })
       )
+    }
+  },
+
+  {
+    help: 'save the latest reply to this folder\'s project: [label]',
+    name: 'save-reply',
+    run: (arg, ctx) => {
+      ctx.gateway
+        .rpc<SaveReplyResponse>('projects.save_reply', { label: arg.trim() || undefined, session_id: ctx.sid })
+        .then(
+          ctx.guarded<SaveReplyResponse>(r =>
+            ctx.transcript.sys(t('slashCmd.session.saveReply.saved', r.project?.name ?? '', r.source?.label ?? ''))
+          )
+        )
+        .catch(ctx.guardedErr)
     }
   },
 

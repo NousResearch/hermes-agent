@@ -1136,6 +1136,7 @@
   "slashCmd.session.pet.warning",
   "slashCmd.session.reasoning.current",
   "slashCmd.session.reasoning.currentWithDisplay",
+  "slashCmd.session.saveReply.saved",
   "slashCmd.session.sessions.busyGuardAction",
   "slashCmd.session.skin.current",
   "slashCmd.session.skin.defaultValue",

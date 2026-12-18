@@ -47,13 +47,13 @@ def producer_identity(runner, event):
     return json.dumps(identity, separators=(',', ':'))
 
 
-def completion_admission(runner, event):
+def completion_admission(runner, event, *, route=None):
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     if authority is None:
         return None
     from gateway.session_detached import route_entry
-    entry = route_entry(authority, str(event.get('session_key') or ''))
+    entry = route_entry(authority, str(route or event.get('session_key') or ''))
     if entry is None:
         return None
     identity = producer_identity(runner, event)

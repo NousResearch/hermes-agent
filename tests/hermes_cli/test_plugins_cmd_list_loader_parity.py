@@ -1,0 +1,364 @@
+"""Plugin manifest diagnostics, CLI output and inventory precedence."""
+
+import argparse
+import importlib.metadata
+import json
+import sys
+import types
+
+import pytest
+
+from hermes_cli import plugins as plugin_loader
+from hermes_cli import plugins_cmd, plugins_cmd_catalog, plugins_discovery
+from hermes_constants import get_hermes_home
+
+
+def _args(**kwargs):
+    defaults = {"enabled": False, "user": False, "no_bundled": False, "plain": False, "json": False}
+    defaults.update(kwargs)
+    return argparse.Namespace(**defaults)
+
+
+def _write_plugin(root, name, manifest):
+    plugin_dir = root / name
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(manifest, encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    return plugin_dir
+
+
+@pytest.fixture
+def plugin_home(monkeypatch, tmp_path):
+    """A home whose config enables *names*; an empty bundled dir (``tmp_path/bundled``), no entry-point
+    plugins; cwd is a project dir."""
+    home = get_hermes_home()
+    project = tmp_path / "project"
+    project.mkdir()
+    (tmp_path / "bundled").mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(plugin_loader, "get_bundled_plugins_dir", lambda: tmp_path / "bundled")
+    monkeypatch.setattr(plugin_loader, "discover_entrypoint_manifests", list)
+    monkeypatch.setattr(plugins_cmd_catalog, "resolved_removed_entries", dict)
+
+    def enable(*names):
+        (home / "config.yaml").write_text(
+            "plugins:\n  enabled: [" + ", ".join(names) + "]\n", encoding="utf-8")
+
+    return home, project, enable
+
+
+def _loaded_by_runtime():
+    manager = plugin_loader.PluginManager()
+    manager._discover_and_load_inner()
+    return {p["key"]: p for p in manager.list_plugins()}
+
+
+def _listed(capsys):
+    capsys.readouterr()
+    plugins_cmd.cmd_list(_args(json=True))
+    return {row["name"]: row for row in json.loads(capsys.readouterr().out)}
+
+
+def _listed_source(name, capsys):
+    """Source of *name* in ``hermes plugins list --json`` and in the resolver enable/disable/show use."""
+    entry = plugins_cmd._find_plugin_entry(name)
+    return _listed(capsys)[name]["source"], entry[3] if entry else None
+
+
+def test_bundled_fallback_is_not_labelled_with_the_unparsable_user_copy_pin(
+        plugin_home, monkeypatch, tmp_path, capsys):
+    home, _project, enable = plugin_home
+    _write_plugin(tmp_path / "bundled", "real", "name: real\n")
+    _write_plugin(home / "plugins", "real", "name: [\n")
+    monkeypatch.setattr(plugins_cmd, "_read_install_metadata",
+                        lambda: {"real": {"pinned": True, "revision": "a" * 40}})
+    enable("real")
+
+    assert _loaded_by_runtime()["real"]["source"] == "bundled"
+    assert _listed(capsys)["real"]["source"] == "bundled"
+
+
+def test_project_plugins_stay_unlisted_without_the_opt_in(plugin_home, monkeypatch, capsys):
+    home, project, enable = plugin_home
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    _write_plugin(project / ".hermes" / "plugins", "repo-tools", "name: repo-tools\n")
+    _write_plugin(home / "plugins", "healthy", "name: healthy\n")
+    enable("repo-tools", "healthy")
+
+    assert "repo-tools" not in _loaded_by_runtime()
+    assert "repo-tools" not in _listed(capsys)
+    assert plugins_cmd._resolve_plugin_key("repo-tools") is None
+
+
+@pytest.mark.parametrize("manifest", ["name: [\n", "- just\n- a list\n"])
+def test_enabled_plugin_with_unparsable_manifest_is_not_reported_enabled(plugin_home, capsys, manifest):
+    home, _project, enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", manifest)
+    _write_plugin(home / "plugins", "healthy", "name: healthy\nversion: 1.0.0\n")
+    enable("broken-manifest", "healthy")
+
+    loaded = _loaded_by_runtime()
+    assert "broken-manifest" not in loaded and loaded["healthy"]["enabled"]
+
+    listed = _listed(capsys)
+    assert listed["broken-manifest"]["status"] == "invalid manifest"
+    assert listed["healthy"]["status"] == "enabled"
+
+    plugins_cmd.cmd_list(_args())
+    table = capsys.readouterr().out
+    assert "broken-manifest is enabled but does not load" in table
+    assert "plugin.yaml" in table
+
+    plugins_cmd.cmd_show("broken-manifest")
+    shown = capsys.readouterr().out
+    assert "Status: invalid manifest" in shown
+    assert "Manifest error:" in shown
+
+
+@pytest.mark.parametrize("manifest", ["[]\n", "\n", "false\n"])
+def test_empty_manifest_the_loader_accepts_stays_enabled(plugin_home, capsys, manifest):
+    home, _project, enable = plugin_home
+    _write_plugin(home / "plugins", "empty-manifest", manifest)
+    enable("empty-manifest")
+
+    assert _loaded_by_runtime()["empty-manifest"]["enabled"]
+    assert _listed(capsys)["empty-manifest"]["status"] == "enabled"
+
+
+def test_unparsable_user_copy_does_not_hide_the_bundled_plugin_the_loader_loads(plugin_home, tmp_path, capsys):
+    home, _project, enable = plugin_home
+    _write_plugin(tmp_path / "bundled", "both", "name: both\n")
+    _write_plugin(home / "plugins", "both", "name: [\n")
+    enable("both")
+
+    assert _loaded_by_runtime()["both"]["source"] == "bundled"
+    row = _listed(capsys)["both"]
+    assert (row["source"], row["status"]) == ("bundled", "enabled")
+
+
+@pytest.mark.parametrize("fmt", [{"json": True}, {"plain": True}])
+def test_machine_readable_list_reports_the_parse_error_on_stderr(plugin_home, capsys, fmt):
+    home, _project, enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", "- just\n- a list\n")
+    enable("broken-manifest")
+
+    capsys.readouterr()
+    plugins_cmd.cmd_list(_args(**fmt))
+    captured = capsys.readouterr()
+    assert "invalid manifest" in captured.out
+    assert "broken-manifest" in captured.err and "mapping" in captured.err
+    if fmt.get("json"):
+        json.loads(captured.out)
+
+
+def test_disabled_plugin_with_unparsable_manifest_keeps_its_status(plugin_home, capsys):
+    home, _project, _enable = plugin_home
+    _write_plugin(home / "plugins", "broken-manifest", "name: [\n")
+    (home / "config.yaml").write_text("plugins:\n  disabled: [broken-manifest]\n", encoding="utf-8")
+
+    assert _listed(capsys)["broken-manifest"]["status"] == "disabled"
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_directory_beats_entrypoint_only_if_valid(plugin_home, monkeypatch, capsys, valid):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "demo", "name: demo\n" if valid else "name: [\n")
+    enable("demo")
+    module = types.ModuleType("demo_entry")
+    registered = []
+    monkeypatch.setattr(module, "register", lambda ctx: registered.append(True), raising=False)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    pip = importlib.metadata.EntryPoint(name="demo", value="demo_entry:register",
+                                        group=plugins_discovery.ENTRY_POINTS_GROUP)
+    monkeypatch.setattr(importlib.metadata, "entry_points",
+                        lambda **kw: importlib.metadata.EntryPoints([pip]).select(**kw))
+    monkeypatch.setattr(plugin_loader, "discover_entrypoint_manifests", plugins_discovery.discover_entrypoint_manifests)
+    expected = "user" if valid else "entrypoint"
+    loaded = _loaded_by_runtime()["demo"]
+    assert loaded["source"] == expected and loaded["enabled"] and bool(registered) != valid
+    assert _listed_source("demo", capsys) == (expected, expected)
+    plugins_cmd.cmd_show("demo")
+    out = capsys.readouterr().out
+    assert f"Source: {expected}" in out and "Status: enabled" in out
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_nested_alias_only_yields_to_valid_flat_key(plugin_home, capsys, valid):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "foo", "name: foo\n" if valid else "name: [\n")
+    _write_plugin(home / "plugins", "tools/bar", "name: foo\n")
+    enable("foo")
+    assert _loaded_by_runtime()["tools/bar"]["enabled"] is not valid
+    plugins_cmd.cmd_show("tools/bar")
+    assert ("Status: not enabled" if valid else "Status: enabled") in capsys.readouterr().out
+    assert plugins_cmd._resolve_plugin_key("foo") == ("foo" if valid else "tools/bar")
+    plugins_cmd.cmd_list(_args(json=True, enabled=True))
+    assert [row["name"] for row in json.loads(capsys.readouterr().out)] == ["foo"]
+
+
+def test_project_override_keeps_install_by_name(plugin_home, monkeypatch, capsys):
+    home, project, _ = plugin_home
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    installed = _write_plugin(home / "plugins", "repo-dir", "name: download\n")
+    for name in ("download", "extra"):
+        _write_plugin(project / ".hermes" / "plugins", name, f"name: {name}\n")
+    assert plugins_cmd._require_installed_plugin("download", home / "plugins", plugins_cmd._console()) == installed
+    assert plugins_cmd._user_installed_plugin_dir("download") == installed
+    plugins_cmd.cmd_list(_args(json=True, user=True))
+    assert [row["source"] for row in json.loads(capsys.readouterr().out)] == ["user"]
+    plugins_cmd.cmd_list(_args(json=True, no_bundled=True))
+    assert [row["source"] for row in json.loads(capsys.readouterr().out)] == ["user"]
+
+
+@pytest.mark.parametrize("fmt", [{"json": True}, {"plain": True}])
+def test_enabled_filter_keeps_manifest_reason(plugin_home, capsys, fmt):
+    home, _, _ = plugin_home
+    _write_plugin(home / "plugins", "broken", "- a list\n")
+    _write_plugin(home / "plugins", "off", "- a list\n")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [broken, off]\n  disabled: [off]\n", encoding="utf-8")
+    plugins_cmd.cmd_list(_args(enabled=True, **fmt))
+    captured = capsys.readouterr()
+    assert "invalid manifest" in captured.out and "off" not in captured.out
+    assert "broken" in captured.err and "mapping" in captured.err and "off" not in captured.err
+
+
+def test_user_filter_preserves_runtime_exact_key(plugin_home, tmp_path, capsys):
+    home, _, enable = plugin_home
+    root = tmp_path / "bundled"
+    _write_plugin(root, "foo", "name: foo\n")
+    _write_plugin(home / "plugins", "tools/bar", "name: foo\n")
+    enable("foo")
+    assert not _loaded_by_runtime()["tools/bar"]["enabled"]
+    plugins_cmd.cmd_list(_args(json=True, user=True))
+    assert [row["status"] for row in json.loads(capsys.readouterr().out)] == ["not enabled"]
+    plugins_cmd.cmd_list(_args(json=True, user=True, enabled=True))
+    assert json.loads(capsys.readouterr().out) == []
+
+
+def test_empty_user_inventory_is_machine_readable(plugin_home, tmp_path, capsys):
+    _write_plugin(tmp_path / "bundled", "normal", "name: normal\n")
+    plugins_cmd.cmd_list(_args(json=True, user=True))
+    assert capsys.readouterr().out.strip() == "[]"
+    plugins_cmd.cmd_list(_args(plain=True, user=True))
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("alias", ["foo", "bar"])
+def test_broken_nested_copy_keeps_only_its_full_key(plugin_home, capsys, alias):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", f"extras/{alias}", "name: [\n")
+    _write_plugin(home / "plugins", "tools/bar", "name: foo\n")
+    enable("foo")
+    assert _loaded_by_runtime()["tools/bar"]["enabled"]
+    plugins_cmd.cmd_show(alias)
+    out = capsys.readouterr().out
+    assert "Key: tools/bar" in out and "Status: enabled" in out
+    plugins_cmd.cmd_list(_args(json=True, enabled=True))
+    assert [row["source"] for row in json.loads(capsys.readouterr().out)] == ["user"]
+    plugins_cmd.cmd_show(f"extras/{alias}")
+    out = capsys.readouterr().out
+    assert "Manifest error:" in out and "Status: not enabled" in out
+    plugins_cmd.cmd_list(_args(json=True, user=True, enabled=True))
+    assert [row["name"] for row in json.loads(capsys.readouterr().out)] == ["foo"]
+    enable(f"extras/{alias}")
+    plugins_cmd.cmd_show(f"extras/{alias}")
+    assert "Status: invalid manifest" in capsys.readouterr().out
+
+
+def test_numeric_name_does_not_hide_other_rows(plugin_home, capsys):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "one", "name: 123\n")
+    _write_plugin(home / "plugins", "broken", "name: [\n")
+    _write_plugin(home / "plugins", "good", "name: good\n")
+    enable("good")
+    assert _listed(capsys)["good"]["status"] == "enabled"
+    assert plugins_cmd._find_plugin_entry("missing") is None
+
+
+def test_remove_shadowed_install_forgets_its_name(plugin_home, monkeypatch):
+    from hermes_cli import plugins_cmd_update
+
+    home, project, enable = plugin_home
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    target = _write_plugin(home / "plugins", "repo-dir", "name: download\n")
+    other = _write_plugin(project / ".hermes" / "plugins", "download", "name: download\n")
+    enable("download")
+    seen = []
+    monkeypatch.setattr(plugins_cmd_update, "update_one", lambda name, path, *a, **kw: seen.append(path))
+    plugins_cmd.cmd_update("download")
+    assert seen == [target]
+    plugins_cmd.cmd_remove("download")
+    assert not target.exists() and other.exists()
+    assert "download" not in plugins_cmd._get_enabled_set()
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_remove("download")
+    assert other.exists()
+
+
+def test_install_ambiguity_ignores_project_names(plugin_home, monkeypatch):
+    home, project, _ = plugin_home
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    for key in ("one/a", "two/b"):
+        _write_plugin(home / "plugins", key, "name: shared\n")
+    _write_plugin(project / ".hermes" / "plugins", "extra/c", "name: shared\n")
+    message = plugins_cmd._unknown_plugin_message("shared", downloaded_only=True)
+    assert "one/a" in message and "two/b" in message and "extra/c" not in message
+
+
+def test_enabled_table_keeps_manifest_reason(plugin_home, capsys):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "broken", "- a list\n")
+    enable("broken")
+    plugins_cmd.cmd_list(_args(enabled=True))
+    assert "does not load" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("legacy, owner", [
+    ("observability/langfuse", "langfuse"),
+    ("yuanbao-platform", "yuanbao"),
+])
+def test_legacy_activation_name_belongs_to_working_plugin(plugin_home, capsys, legacy, owner):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", legacy, "name: [\n")
+    enable(legacy)
+    plugins_cmd.cmd_list(_args(json=True, enabled=True))
+    alone = capsys.readouterr()
+    assert [row["status"] for row in json.loads(alone.out)] == ["invalid manifest"]
+    assert "does not load" in alone.err
+
+    _write_plugin(home / "plugins", owner, f"name: {owner}\n")
+    assert _loaded_by_runtime()[owner]["enabled"]
+    plugins_cmd.cmd_show(legacy)
+    show = capsys.readouterr().out
+    assert "Source: user" in show and "Status: enabled" in show
+    for user in (False, True):
+        plugins_cmd.cmd_list(_args(json=True, enabled=True, user=user))
+        listed = capsys.readouterr()
+        assert "does not load" not in listed.err
+        assert [row["name"] for row in json.loads(listed.out)] == [owner]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_provider_status_across_views(plugin_home, monkeypatch, capsys, mixed):
+    """Existing list and show semantics differ for implicit activation."""
+    home, project, _ = plugin_home
+    _write_plugin(home / "plugins", "store", "name: model\nkind: model-provider\n")
+    _write_plugin(home / "plugins", "memory-one", "name: memory-one\nkind: exclusive\n")
+    _write_plugin(home / "plugins", "parked", "name: parked\nkind: model-provider\n")
+    (home / "config.yaml").write_text(
+        "memory:\n  provider: memory-one\nplugins:\n  enabled: [pip-model]\n  disabled: [parked]\n")
+    pip = types.SimpleNamespace(name="pip-model", version="1", description="", path="sample:register",
+                                kind="model-provider")
+    monkeypatch.setattr(plugin_loader, "discover_entrypoint_manifests", lambda: [pip])
+    if mixed:
+        monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+        _write_plugin(project / ".hermes" / "plugins", "store", "name: model\n")
+        _write_plugin(project / ".hermes" / "plugins", "memory-one", "name: memory-one\n")
+    expected = {"memory-one": "enabled", "model": "enabled", "parked": "disabled", "pip-model": "enabled"}
+    assert {name: row["status"] for name, row in _listed(capsys).items()} == expected
+    plugins_cmd.cmd_list(_args(json=True, enabled=True))
+    assert {row["name"] for row in json.loads(capsys.readouterr().out)} == set(expected) - {"parked"}
+    for name, listed in expected.items():
+        plugins_cmd.cmd_show(name)
+        status = "not enabled" if name in {"memory-one", "model"} else listed
+        assert f"Status: {status}" in capsys.readouterr().out

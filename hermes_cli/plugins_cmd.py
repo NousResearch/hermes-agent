@@ -512,7 +512,7 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
     target = legacy_plugin_alias(name) or name
     ambiguous = [entry for entry in entries if target == entry[0]]
     if len(ambiguous) <= 1:
-        ambiguous = [entry for entry in entries if name == entry[5].split("/")[-1]]
+        ambiguous = _leaf_matches(entries, name)
     if len(ambiguous) > 1:
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
         return (f"[red]Ambiguous plugin name '{name}'.[/red] Matches multiple plugins: {listing}. "
@@ -771,6 +771,13 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
     return hits[0] if len(hits) == 1 else None
 
 
+def _leaf_matches(entries: list, name: str) -> list:
+    matches = [row for row in entries if isinstance(row[5], str) and row[5].rsplit("/", 1)[-1] == name]
+    if len(matches) < 2:
+        return matches
+    return [row for row in matches if row[3] == "entrypoint" or not _manifest_parse_error(row[4])] or matches
+
+
 def _find_plugin_entry(name: str) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
@@ -797,7 +804,7 @@ def _find_plugin_entry(name: str) -> Optional[tuple]:
             )
             return None
         return name_matches[0]
-    leaf_matches = [entry for entry in entries if name == entry[5].split("/")[-1]]
+    leaf_matches = _leaf_matches(entries, name)
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None
     target = _catalog_installed_dir(name)
@@ -910,6 +917,24 @@ def _read_manifest_info(d: Path, prefix: str):
     return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
+def _manifest_parse_error(dir_path) -> str:
+    """Why *dir_path*'s ``plugin.yaml`` does not parse to a mapping, else "". The loader skips such a
+    plugin (``parse_manifest_file``), while :func:`_read_manifest_info` still lists it under its directory
+    name, so the listing says why it does not load."""
+    from hermes_cli.plugins_manifest import parse_manifest_file
+    if dir_path is None:
+        return ""
+    plugin_dir = Path(dir_path)
+    try:
+        manifest_file = _native_manifest_file(plugin_dir)
+        if manifest_file is None or parse_manifest_file(manifest_file, plugin_dir, "user", "") is not None:
+            return ""
+        _load_yaml_manifest(manifest_file)  # the loader's parse failed: this one names the reason
+    except (ValueError, PluginOperationError) as exc:
+        return str(exc)
+    return f"Could not parse plugin manifest {manifest_file}"
+
+
 def _is_portable_plugin_dir(dir_path) -> bool:
     """True for an Agent Plugins v1 package (``plugin.json`` only; native ``plugin.yaml`` wins)."""
     try:
@@ -955,7 +980,7 @@ def _default_on(dir_path, source: str) -> bool:
     return kind == "model-provider" or (source == "bundled" and kind in _BUNDLED_DEFAULT_ON_KINDS)
 
 
-def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict) -> None:
+def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: int, seen: dict, broken: dict) -> None:
     """Recursive directory scan matching PluginManager._scan_directory_level."""
     if not base.is_dir():
         return
@@ -976,13 +1001,31 @@ def _scan_level(base: Path, source: str, skip_names: set, prefix: str, depth: in
             continue
         if info is None:
             if depth == 0:
-                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen)
+                _scan_level(d, source, set(), f"{prefix}/{d.name}" if prefix else d.name, 1, seen, broken)
             continue
         name, version, description, key = info
-        if key in seen and source == "bundled":
-            continue
         src_label = "git" if source == "user" and (d / ".git").exists() else source
-        seen[key] = (name, version, description, src_label, d, key)
+        row = (name, version, description, src_label, d, key)
+        if _manifest_parse_error(d):
+            broken.setdefault(key, row)
+        elif key not in seen or source != "bundled":
+            seen[key] = row
+
+
+def _with_diagnostics(seen: dict, broken: dict) -> list:
+    """Keep a broken nested row addressable by key without borrowing a working plugin's name."""
+    if broken:
+        from hermes_cli.plugin_identity import plugin_identity
+
+        aliases = set()
+        for name, _, _, _, _, key in seen.values():
+            aliases.update(plugin_identity(key, name))
+            if isinstance(key, str):
+                aliases.add(key.rsplit("/", 1)[-1])
+        for key, row in broken.items():
+            if key not in aliases:
+                seen.setdefault(key, (key, *row[1:]) if row[0] in aliases else row)
+    return list(seen.values())
 
 
 def _discover_all_plugins() -> list:
@@ -990,6 +1033,7 @@ def _discover_all_plugins() -> list:
     in ``PluginManager.discover_and_load`` order: bundled, user, then entry points — which never
     displace a directory plugin of the same key (see ``PluginManager._discover_and_load_inner``)."""
     seen: dict = {}
+    broken: dict = {}
     # memory/, context_engine/, computer_use/, model-providers/ and config_backends/ load through dedicated
     # paths, not the PluginManager opt-in surface, so listing them as toggleable plugins would mislead.
     from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
@@ -997,11 +1041,11 @@ def _discover_all_plugins() -> list:
         (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
         (_plugins_dir(), "user", set()),
     ):
-        _scan_level(base, source, skip, "", 0, seen)
+        _scan_level(base, source, skip, "", 0, seen, broken)
     # Entry-point plugins are installed as Python packages, so they have no plugin directory.
     for m in discover_entrypoint_manifests():
         seen.setdefault(m.name, (m.name, m.version, m.description, "entrypoint", m.path, m.name))
-    return list(seen.values())
+    return _with_diagnostics(seen, broken)
 
 
 def _category_active_names() -> set:

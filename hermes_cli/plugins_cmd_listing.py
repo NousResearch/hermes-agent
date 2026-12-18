@@ -7,6 +7,7 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +37,8 @@ def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=N
                                 keys=keys)
 
 
-_STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]"}
+_STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
+                  "invalid manifest": "[red]invalid manifest[/red]"}
 
 
 def cmd_list(args: Any | None = None) -> None:
@@ -60,14 +62,22 @@ def cmd_list(args: Any | None = None) -> None:
     # fetch per installed plugin when the catalog host is slow or unreachable.
     removed_entries = catalog.resolved_removed_entries()
     active = _pc()._category_active_names()
-    rows = [
-        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                    keys=keys),
-         str(version), description,
-         catalog.catalog_annotation(_dir) or _pc()._pin_annotation(name, pins) or source,
-         catalog.removed_annotation(name, _dir, removed_entries))
-        for name, version, description, source, _dir, key in entries
-    ]
+    rows = []
+    manifest_errors = []
+    for entry in entries:
+        name, version, description, source, directory, _key = entry
+        status = _entry_status(entry, enabled, disabled, active, keys)
+        # Filter by configured activation before replacing the display label with a diagnostic.
+        if status == "enabled" and source != "entrypoint" and (error := _pc()._manifest_parse_error(directory)):
+            status = "invalid manifest"
+            manifest_errors.append((name, error))
+        pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
+        rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or source,
+                     catalog.removed_annotation(name, directory, removed_entries)))
+
+    if getattr(args, "json", False) or getattr(args, "plain", False):
+        for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
+            print(f"{name} is enabled but does not load: {error}", file=sys.stderr)
 
     if getattr(args, "json", False):
         keys = ("name", "status", "version", "description", "source", "removed")
@@ -109,6 +119,8 @@ def cmd_list(args: Any | None = None) -> None:
                 )
     console.print()
     console.print(table)
+    for name, error in manifest_errors:
+        console.print(f"✗ {name} is enabled but does not load: {error}", markup=False)
     for line in removed_lines:
         console.print(line)
     console.print()
@@ -130,6 +142,9 @@ def cmd_show(name: str) -> None:
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []
     status = _pc()._plugin_status(pname, _pc()._get_enabled_set(), _pc()._get_disabled_set(), key=key)
+    manifest_error = _pc()._manifest_parse_error(dir_path) if dir_path and source != "entrypoint" else ""
+    if status == "enabled" and manifest_error:
+        status = "invalid manifest"
     console.print()
     console.print(f"[bold]{pname}[/bold]" + (f" [dim]v{version}[/dim]" if version else ""))
     if description:
@@ -137,6 +152,8 @@ def cmd_show(name: str) -> None:
     console.print(f"[dim]Status:[/dim] {status}")
     console.print(f"[dim]Source:[/dim] {source}")
     console.print(f"[dim]Key:[/dim] {key}")
+    if manifest_error:
+        console.print(f"Manifest error: {manifest_error}", markup=False)
     if dir_path and source != "bundled":
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
         from hermes_cli.plugin_isolation_audit import audit_plugin_dir

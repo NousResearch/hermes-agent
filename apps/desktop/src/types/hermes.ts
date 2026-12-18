@@ -1482,7 +1482,7 @@ export interface ComputerUseStatus {
 }
 
 export interface ComputerUseAppAccess {
-  /** Lower-cased app names the agent may capture but never drive. */
+  /** App names (as configured) the agent may capture but never drive; matched case-insensitively. */
   read_only: string[]
   /** Apps whose config value is not an enforceable mode (treated as read only). */
   unsupported: string[]

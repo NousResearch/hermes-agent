@@ -45,26 +45,30 @@ APP_ACCESS_MODES = ("read", "interact")
 APP_ACCESS_BYPASS_TOOLSETS = ("terminal", "code_execution")
 
 
-def app_access_rules(cfg: Optional[dict[str, Any]] = None) -> tuple[frozenset[str], dict[str, str]]:
-    """``(read-only app names, lower-cased; {app: unsupported value})`` from ``computer_use.app_access``.
-    Unreadable config -> no rules (the setting is opt-in); a malformed block -> no rules."""
+def _read_only_entries(cfg: Optional[dict[str, Any]]) -> tuple[list[str], dict[str, str]]:
+    """Configured read-only app names as written, plus ``{app: unsupported value}``."""
     if cfg is None:
         cfg = {}
         with suppress(Exception):
             from hermes_cli.config import load_config
             cfg = load_config() or {}
     raw = ((cfg.get("computer_use") or {}) if isinstance(cfg, dict) else {}).get("app_access") or {}
-    if not isinstance(raw, dict):
-        return frozenset(), {}
-    read_only, unsupported = set(), {}
-    for app, mode in raw.items():
+    names, unsupported = [], {}
+    for app, mode in (raw.items() if isinstance(raw, dict) else ()):
         name, value = str(app or "").strip(), str(mode or "").strip().lower()
         if not name or value == "interact":
             continue
         if value != "read":
             unsupported[name] = str(mode)
-        read_only.add(name.lower())
-    return frozenset(read_only), unsupported
+        names.append(name)
+    return names, unsupported
+
+
+def app_access_rules(cfg: Optional[dict[str, Any]] = None) -> tuple[frozenset[str], dict[str, str]]:
+    """``(read-only app names, lower-cased; {app: unsupported value})`` from ``computer_use.app_access``.
+    Unreadable config -> no rules (the setting is opt-in); a malformed block -> no rules."""
+    names, unsupported = _read_only_entries(cfg)
+    return frozenset(n.lower() for n in names), unsupported
 
 
 def read_only_rule_for(target: Optional[str], rules: frozenset[str]) -> Optional[str]:
@@ -75,14 +79,14 @@ def read_only_rule_for(target: Optional[str], rules: frozenset[str]) -> Optional
 
 
 def app_access_status() -> dict[str, Any]:
-    read_only, unsupported = app_access_rules()
+    names, unsupported = _read_only_entries(None)
     bypass: list[str] = []
     with suppress(Exception):
         from hermes_cli.config import load_config
         from hermes_cli.tools_config import _get_platform_tools
         enabled = _get_platform_tools(load_config(), "cli", include_default_mcp_servers=False)
         bypass = [t for t in APP_ACCESS_BYPASS_TOOLSETS if t in enabled]
-    return {"read_only": sorted(read_only), "unsupported": sorted(unsupported), "bypass_toolsets": bypass}
+    return {"read_only": sorted(names, key=str.lower), "unsupported": sorted(unsupported), "bypass_toolsets": bypass}
 
 
 def _child_env() -> dict[str, str]:

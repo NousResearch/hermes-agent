@@ -38,7 +38,7 @@ def test_app_access_is_written_per_profile_and_only_enforceable_modes_are_accept
 
     resp = client.put("/api/tools/computer-use/app-access?profile=work", json={"app": "Notes", "access": "read"})
     assert resp.status_code == 200, resp.text
-    assert resp.json()["app_access"]["read_only"] == ["notes"]
+    assert resp.json()["app_access"]["read_only"] == ["Notes"]
     assert _rules(work) == {"Notes": "read"} and not _rules(root)  # the other profile keeps its settings
 
     for bad in ("write", "full", ""):

@@ -109,7 +109,7 @@ function AppAccessSection({
       ) : (
         <ul className="grid gap-1">
           {access.read_only.map(app => (
-            <li className="flex flex-wrap items-center justify-between gap-2" data-app={app} key={app}>
+            <li className="flex flex-wrap items-center justify-between gap-2" data-app={app.toLowerCase()} key={app}>
               <span className="flex min-w-0 items-center gap-2 text-sm">
                 <span className="truncate">{app}</span>
                 <Pill tone="primary">{copy.readOnly}</Pill>

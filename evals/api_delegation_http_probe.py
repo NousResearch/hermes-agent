@@ -50,7 +50,7 @@ async def probe():
             return {"final_response": "fixture reply", "session_id": sid, "messages": [], "api_calls": 1}
         agent.run_conversation.side_effect = run
         return agent
-    adapter._create_agent = create_agent
+    adapter._create_agent = create_agent  # type: ignore[assignment]
     app = web.Application()
     app.router.add_post("/v1/chat/completions", adapter._handle_chat_completions)
     app.router.add_post("/v1/runs", adapter._handle_runs)

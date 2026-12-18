@@ -216,8 +216,11 @@ Uploaded files (`file` / `input_file` / `file_id`) and non-image `data:` URLs re
 All SSE streams (Chat Completions, Responses, `/api/sessions/{id}/chat/stream`, `/v1/runs/{id}/events`) emit a `: keepalive` comment line whenever no event has been sent for 10 seconds, so long tool calls do not trip client idle timeouts. Standard SSE clients ignore comment lines; custom parsers must skip lines that start with `:`.
 
 **Tool progress in streams**:
-- **Chat Completions**: Hermes emits `event: hermes.tool.progress` for tool-start visibility without polluting persisted assistant text. Strict OpenAI clients that choke on named SSE events can turn these frames off with `gateway.platforms.api_server.tool_progress_events: false` (default `true`); content chunks are unaffected. The opt-out applies only to Chat Completions — `/v1/runs/{id}/events` always emits tool events, which is what the `tool_progress_events` feature in `/v1/capabilities` describes.
-- **Responses**: Hermes emits spec-native `function_call` and `function_call_output` output items during the SSE stream, so clients can render structured tool UI in real time.
+- **Chat Completions**: Hermes emits `event: hermes.tool.progress` for tool-start visibility without polluting persisted assistant text. Strict OpenAI clients that choke on named SSE events can turn these frames off with `gateway.platforms.api_server.tool_progress_events: false` (default `true`); content chunks are unaffected. The opt-out applies only to Chat Completions — `/v1/runs/{id}/events` always emits tool events, which is what the `tool_progress_events` feature in `/v1/capabilities` describes. The payload's `status` field is one of:
+  - `preparing` — the model has started generating tool-call arguments. Large argument payloads (e.g. a multi-KB `write_file`) can stream for tens of seconds; this event lets clients show activity instead of an apparently stalled connection. Fires before `running` and carries no `toolCallId` (the call id is not knowable until argument generation completes), so do not correlate it to the lifecycle pair.
+  - `running` — arguments are complete and the tool is executing; carries `toolCallId` for correlation.
+  - `completed` — the tool finished; carries the matching `toolCallId`.
+- **Responses**: Hermes emits spec-native `function_call` and `function_call_output` output items during the SSE stream, so clients can render structured tool UI in real time. Before a call's `function_call` item exists, argument generation is surfaced as the same custom `event: hermes.tool.progress` frame with `status: preparing` (carrying `tool` and `emoji`, but no call id); it is not part of the stored output.
 
 **Model reasoning** (emitted only when the model actually produces reasoning and the resolved `reasoning` config allows it; the input-side opt-out is `model_options.reasoning.enabled: false`):
 - **Chat Completions**: reasoning deltas arrive as `choices[0].delta.reasoning_content` chunks (the DeepSeek-style field Open WebUI, opencode and the Vercel AI SDK render as a thinking block); answer text stays in `delta.content`.
@@ -545,8 +548,10 @@ means the text also went out as `message.delta`, so clients that render deltas c
 The final answer still arrives only in `run.completed`; private reasoning never becomes
 `message.interim`. Gate: `display.interim_assistant_messages` (default `true`).
 
-Tool lifecycle events carry `tool.started` (`tool`, `preview` of the arguments) and
-`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). The
+Tool lifecycle events carry `tool.generating` (`tool`), `tool.started` (`tool`, `preview` of the arguments) and
+`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). `tool.generating`
+fires while the model is still streaming the call's arguments, before `tool.started`, and carries no call id
+because none exists yet. The
 `error` flag reflects the tool's own outcome — a non-zero terminal `exit_code`, a structured
 `{"error": ...}` result, a denied approval — whether the result arrives as a JSON string or an
 already-parsed object. The completion `preview` is the result text (structured results are

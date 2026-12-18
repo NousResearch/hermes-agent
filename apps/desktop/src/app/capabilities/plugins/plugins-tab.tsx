@@ -1057,6 +1057,7 @@ export const PluginsTab = memo(function PluginsTab({
   // detail says first when the agent could not use it yet.
   const starters = useCallback(
     (entry: CatalogEntry) => ({
+      prompts: entry.starterPrompts ?? [],
       readiness: pluginStarterReadiness(packageById.get(entry.id), ownsList && status === 'ready'),
       onChoose: (prompt: string) => void stagePluginStarter(owner, scope, prompt)
     }),

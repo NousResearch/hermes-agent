@@ -39,7 +39,9 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const frOverrides = {
   catalog: {
     starterTitle: 'Essayez de demander',
+    starterBlocked: (name: string) => `${name} est désactivé : l’agent ne peut pas l’utiliser. Une suggestion s’ouvre uniquement comme brouillon ; réactivez ${name} ici avant d’envoyer. Rien n’est activé ni connecté à votre place.`,
     starterChecking: (name: string) => `Vérification de l’installation de ${name}. Une suggestion s’ouvre uniquement comme brouillon.`,
+    starterNeedsConnect: (name: string) => `${name} n’est pas connecté. Une suggestion s’ouvre uniquement comme brouillon ; connectez-le ici avant d’envoyer. Rien ne se connecte à votre place.`,
     starterReady: 'Choisissez-en un pour ouvrir une nouvelle discussion avec ce brouillon. Modifiez-le avant d’envoyer ; rien ne s’exécute d’ici là.',
     starterUninstalled: (name: string) => `${name} n’est pas installé. Une suggestion s’ouvre seulement comme brouillon ; installez-le d’abord pour que l’agent puisse l’utiliser.`,
     starterOff: (name: string) => `${name} est désactivé pour cet agent. Activez-le avant d’envoyer, sinon l’agent ne peut pas l’utiliser.`,

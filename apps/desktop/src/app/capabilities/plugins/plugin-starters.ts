@@ -1,8 +1,8 @@
 import type { SettingsOwner } from '@/app/settings/profile-scope'
-import { seedFreshChatDraft } from '@/store/composer-seed'
 import { $activeProfile } from '@/store/profile'
 
 import type { StarterReadiness } from '../catalog/catalog-starters'
+import { stageStarterDraft } from '../catalog/stage-starter'
 
 import type { PluginPackage } from './plugin-packages'
 
@@ -24,20 +24,14 @@ export function pluginStarterReadiness(pkg: PluginPackage | undefined, installed
 }
 
 /** Opens a new chat with the agent this page manages and stages `prompt` there as an editable
- *  draft. Installing, enabling and sending stay the user's own steps. */
-export async function stagePluginStarter(
+ *  draft, through the route every starter shares. */
+export function stagePluginStarter(
   owner: SettingsOwner | undefined,
   profile: null | string | undefined,
   prompt: string
 ) {
-  const agent = {
-    connectionId: owner?.connectionId ?? null,
-    profile: owner?.profile ?? profile ?? $activeProfile.get()
-  }
-  // Loaded on use: the new-chat model reaches the session shell, which imports the plugin SDK this
-  // page is itself reachable from; a static import closes that cycle and breaks the SDK's exports.
-  const { startSimplifiedAgentSession } = await import('@/app/chat/sidebar/simplified-new-session-model')
-
-  seedFreshChatDraft(prompt)
-  startSimplifiedAgentSession(agent)
+  return stageStarterDraft(
+    { connectionId: owner?.connectionId ?? null, profile: owner?.profile ?? profile ?? $activeProfile.get() },
+    prompt
+  )
 }

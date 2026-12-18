@@ -142,8 +142,8 @@ export function CatalogDetail({
 
       {management}
 
-      {starters && Boolean(entry.starterPrompts?.length) && (
-        <CatalogStarterSection name={entry.name} prompts={entry.starterPrompts ?? []} starters={starters} />
+      {starters && (
+        <CatalogStarterSection name={entry.name} starters={starters} />
       )}
 
       {Boolean(entry.screenshots?.length) && (

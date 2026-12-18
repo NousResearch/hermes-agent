@@ -352,19 +352,6 @@
       ]
     },
     {
-      "source": "plugins/sdk-guide.md § Reuse host policy",
-      "entries": [
-        "agent.redact:contains_secret_prefix",
-        "agent.redact:redact_registered_vault_values",
-        "hermes_cli.managed_scope:managed_config_keys",
-        "hermes_cli.version_info:get_version_info",
-        "terminal_backends.credential_files:to_agent_visible_cache_path",
-        "tools.website_policy:check_website_access",
-        "utils.url_safety:is_always_blocked_url",
-        "utils.url_safety:normalize_url_for_request"
-      ]
-    },
-    {
       "source": "plugins/index.md § Read the root Hermes home's config",
       "entries": [
         "hermes_cli.config_effective:load_root_config",

@@ -95,12 +95,6 @@ Import provider base classes from `hermes_sdk.providers`. Pass an instance to `p
 
 `plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. Existing restrictions on in-process-only integrations, including browser vault fills, still apply. A dashboard backend or Desktop component keeps its own entry point.
 
-## Reuse host policy
-
-Read pinned setting names with `hermes_cli.managed_scope.managed_config_keys()`. Comparing a setting to its default misses a pin set to that same value. Use `hermes_cli.version_info.get_version_info().base_version` for release diagnostics.
-
-For browser navigation, use `utils.url_safety.normalize_url_for_request`, `is_always_blocked_url` and `tools.website_policy.check_website_access` alongside the browser's own restrictions. Passing these checks alone does not make a URL safe for server-side fetching. `agent.redact.contains_secret_prefix` checks the current token patterns. Check both raw and decoded text before sending a URL. `agent.redact.redact_registered_vault_values` masks registered values in text; use `ctx.services.redaction.redact` for general output redaction. For saved snapshots, `terminal_backends.credential_files.to_agent_visible_cache_path` converts the host cache path to the agent's view.
-
 ## Migrate a native plugin
 
 Move related callbacks together. A separate `register(ctx)` still takes precedence over the exported SDK object. Remove the legacy entry point when the SDK declarations cover the whole package.

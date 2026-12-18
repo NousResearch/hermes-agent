@@ -242,14 +242,6 @@ with a name allows that one name only.
 | `hermes_cli.auth` | `resolve_nous_access_token` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_providers` | `get_custom_provider_tls_settings` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
-| `agent.redact` | `contains_secret_prefix` | plugins/sdk-guide.md § Reuse host policy |
-| `agent.redact` | `redact_registered_vault_values` | plugins/sdk-guide.md § Reuse host policy |
-| `hermes_cli.managed_scope` | `managed_config_keys` | plugins/sdk-guide.md § Reuse host policy |
-| `hermes_cli.version_info` | `get_version_info` | plugins/sdk-guide.md § Reuse host policy |
-| `terminal_backends.credential_files` | `to_agent_visible_cache_path` | plugins/sdk-guide.md § Reuse host policy |
-| `tools.website_policy` | `check_website_access` | plugins/sdk-guide.md § Reuse host policy |
-| `utils.url_safety` | `is_always_blocked_url` | plugins/sdk-guide.md § Reuse host policy |
-| `utils.url_safety` | `normalize_url_for_request` | plugins/sdk-guide.md § Reuse host policy |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
 | `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |

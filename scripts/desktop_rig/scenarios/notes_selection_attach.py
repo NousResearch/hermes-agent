@@ -55,19 +55,33 @@ def _key(leg, key, code, vk):
     time.sleep(0.3)
 
 
+ATTACH = "button.portal-composer-attach:not([disabled])"
+
+
 def _open_menu(leg):
-    leg.click("Add files or links")
-    leg.wait_for("document.querySelector('[role=menu]')", 10, "the + menu")
+    leg.click(selector=ATTACH, timeout=60)
+    leg.wait_for("!!document.querySelector('[role=menu]')", 10, "the + menu")
     leg.hold(0.8)
 
 
 def run(leg):
     leg.assert_redesign_shell()
-    leg.dismiss_first_run()
+    leg.goto("/")
+    # Wait out the boot splash; a fresh home's welcome cards can land after the first dismissal.
+    ready = f"[...document.querySelectorAll({json.dumps(ATTACH)})].some(e => e.getBoundingClientRect().width > 0)"
+    deadline = time.monotonic() + 180
+    while not leg.eval(ready) and time.monotonic() < deadline:
+        time.sleep(2)
+        leg.dismiss_first_run()
+    if not leg.eval(ready):
+        leg.record("stuck_text", leg.eval("document.body.innerText.slice(0, 400)"))
+        leg.shot("stuck")
+        raise TimeoutError(f"[{leg.name}] the composer + button never became usable")
     video = os.environ.get("NOTES_VIDEO")
     if video:
         leg.start_video(Path(video) / leg.name)
     _write("tides")
+    leg.shot("start")
     leg.hold(1.0)
     _open_menu(leg)
     has_row = bool(leg.eval("[...document.querySelectorAll('[role=menuitem]')]"
@@ -83,7 +97,7 @@ def run(leg):
         return
 
     leg.click("Selection from Notes")
-    leg.wait_for("document.querySelector('[data-slot=note-selection-dialog]')", 15, "the preview dialog")
+    leg.wait_for("!!document.querySelector('[data-slot=note-selection-dialog]')", 15, "the preview dialog")
     leg.hold(1.5)
     leg.record("preview_source", leg.dom_text("[data-slot=note-selection-source]"))
     leg.shot("preview")

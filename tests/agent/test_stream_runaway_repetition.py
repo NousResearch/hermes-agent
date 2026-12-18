@@ -51,6 +51,9 @@ class _FakeEndpoint:
     def __init__(self, channel: str, text: str, *, endless: bool, prefix: str = "") -> None:
         self.channel, self.text, self.endless, self.prefix = channel, text, endless, prefix
         self.requests = 0
+        self.bodies = []
+        self.recover_after = None
+        self.call_tool_first = False
         self._stop = threading.Event()
         endpoint = self
 
@@ -67,7 +70,8 @@ class _FakeEndpoint:
                 self.wfile.write(body)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                endpoint.bodies.append(json.loads(body))
                 endpoint.requests += 1
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -112,6 +116,17 @@ class _FakeEndpoint:
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
             }) + "\n\n"
 
+        if self.call_tool_first and self.requests == 1:
+            yield chunk({"tool_calls": [{"index": 0, "id": "call_list", "type": "function",
+                                         "function": {"name": "todo", "arguments": "{}"}}]})
+            yield chunk({}, "tool_calls")
+            yield "data: [DONE]\n\n"
+            return
+        if self.recover_after is not None and self.requests > self.recover_after:
+            yield chunk({"content": "Recovered."})
+            yield chunk({}, "stop")
+            yield "data: [DONE]\n\n"
+            return
         for n, piece in enumerate(self._pieces()):
             if self.channel == _LOOP_BEHIND_DETAILS:
                 yield chunk({"reasoning_content": piece, "reasoning_details": [
@@ -162,12 +177,13 @@ def endpoint(monkeypatch):
         server.close()
 
 
-def _run_turn(server: _FakeEndpoint, api_mode: str) -> dict:
+def _run_turn(server: _FakeEndpoint, api_mode: str, **options) -> dict:
     from run_agent import AIAgent
 
     agent = AIAgent(
         model="fixture-local", provider="custom", base_url=server.url, api_key="fixture", api_mode=api_mode,
-        quiet_mode=True, skip_memory=True, skip_context_files=True, enabled_toolsets=[], max_iterations=3,
+        quiet_mode=True, skip_memory=True, skip_context_files=True, enabled_toolsets=["todo"] if server.call_tool_first else [],
+        max_iterations=options.pop("max_iterations", 5), **options,
     )
     outcome: dict = {}
 
@@ -208,7 +224,7 @@ def test_looping_stream_is_cut_without_a_stream_callback(endpoint, api_mode, cha
 
     assert (result["completed"], result["failure_reason"]) == (False, "truncated")
     assert "Repetition Detected" in result["final_response"]
-    assert server.requests == 1  # cut once; never continued or retried into the same loop
+    assert server.requests == (1 if channel == "content" else 2)
     unit = loop.strip()[:40]
     assert not any(unit in json.dumps(m, ensure_ascii=False) for m in result["messages"])
 
@@ -221,3 +237,67 @@ def test_repetitive_but_legitimate_stream_is_delivered(endpoint, text):
 
     assert result["completed"] is True
     assert result["final_response"] == text.strip()
+
+
+def test_reasoning_cut_retries_from_checkpoint_without_persisting_the_hint(endpoint):
+    server = endpoint("reasoning", _CYCLE_125650, endless=True)
+    server.recover_after = 1
+    result = _run_turn(server, "chat_completions")
+
+    assert result["completed"] and result["final_response"] == "Recovered."
+    first, retry = [body["messages"] for body in server.bodies]
+    assert first[:-1] == retry[:-1]
+    assert retry[-1]["content"].startswith(first[-1]["content"])
+    assert retry[-1]["content"] != first[-1]["content"]
+    assert _CYCLE_125650.strip()[:40] not in json.dumps(retry, ensure_ascii=False)
+    assert [m["content"] for m in result["messages"] if m["role"] == "user"] == ["Summarize the backlog."]
+
+
+def test_second_reasoning_cut_uses_configured_fallback_once(endpoint):
+    primary = endpoint("reasoning", _CYCLE_125650, endless=True)
+    backup = endpoint("content", "Backup answered.", endless=False)
+    result = _run_turn(primary, "chat_completions", fallback_model={
+        "provider": "custom", "base_url": backup.url, "api_key": "fixture", "model": "fixture-backup",
+    })
+
+    assert result["completed"] and result["final_response"] == "Backup answered."
+    assert (primary.requests, backup.requests) == (2, 1)
+    assert backup.bodies[0]["model"] == "fixture-backup"
+
+
+def test_completed_tool_round_survives_reasoning_retry_once(endpoint, tmp_path):
+    from hermes_state import SessionDB
+
+    server = endpoint("reasoning", _CYCLE_125650, endless=True)
+    server.call_tool_first = True
+    server.recover_after = 2
+    db = SessionDB(tmp_path / "state.db")
+    try:
+        result = _run_turn(server, "chat_completions", session_db=db, session_id="loop-recovery")
+        stored = db.get_messages("loop-recovery")
+    finally:
+        db.close()
+    assert result["final_response"] == "Recovered."
+    assert [m["role"] for m in stored if m["role"] != "system"] == ["user", "assistant", "tool", "assistant"]
+    before, after = [body["messages"] for body in server.bodies[1:]]
+    assert before[-1]["role"] == after[-1]["role"] == "tool"
+    assert before[-1]["tool_call_id"] == after[-1]["tool_call_id"] == "call_list"
+    assert after[-1]["content"].startswith(before[-1]["content"])
+    assert _CYCLE_125650.strip()[:40] not in json.dumps(stored, ensure_ascii=False)
+
+
+def test_reasoning_cut_cannot_extend_iteration_budget(endpoint):
+    server = endpoint("reasoning", _CYCLE_125650, endless=True)
+    result = _run_turn(server, "chat_completions", max_iterations=1)
+    assert not result["completed"]
+    assert server.requests == 1
+
+
+def test_looping_fallback_stops_without_retrying_again(endpoint):
+    primary = endpoint("reasoning", _CYCLE_125650, endless=True)
+    backup = endpoint("reasoning", _CYCLE_125650, endless=True)
+    result = _run_turn(primary, "chat_completions", fallback_model={
+        "provider": "custom", "base_url": backup.url, "api_key": "fixture", "model": "fixture-backup",
+    })
+    assert not result["completed"]
+    assert (primary.requests, backup.requests) == (2, 1)

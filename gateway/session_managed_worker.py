@@ -68,6 +68,17 @@ def policy_if_managed(policy):
     return policy
 
 
+def _automation_kind(row):
+    """The display kind a LOCAL automation turn's reply is settled under, or None for a person's turn.
+    Read from the committed admission row, so a resumed turn settles as the one its first owner launched."""
+    automation = row['payload'].get('local_automation_v1')
+    if not automation:
+        return None
+    from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
+    kind = automation.get('display_kind')
+    return kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
+
+
 def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.session_ingress import row_turn_author
     from gateway.session_policy import route_launch_key
@@ -84,12 +95,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
     # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
     card = policy.kanban_json is not None
-    automation = row['payload'].get('local_automation_v1')
-    from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
-    kind = (automation.get('display_kind') if automation else None)
-    automation_kind = kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
+    automation_kind = _automation_kind(row)
     request = dict(json.loads(policy.request_json), turn_v1={
-        **({'automation_kind': automation_kind} if automation else {}),
+        **({'automation_kind': automation_kind} if automation_kind else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
@@ -842,11 +850,10 @@ async def execute_managed(authority, ref, row, policy):
         if detach is not None:
             frame['detach_v1'] = {'socket': detach}
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
-        bootstrap = frame
         await asyncio.to_thread(worker.send, frame)
         worker.detachable = detach is not None
         worker.writer.start()
-        return await _pump(authority, ref, row, worker, process, scope, bootstrap=bootstrap)
+        return await _pump(authority, ref, row, worker, process, scope)
     except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- every loss settles unknown (or hands off)
         return await _turn_lost(authority, ref, row, policy, worker, scope, exc)
     finally:
@@ -908,7 +915,7 @@ async def resume_managed(authority, ref, row, record):
             await asyncio.to_thread(_closer(worker))
 
 
-async def _pump(authority, ref, row, worker, process, scope, *, bootstrap=None):
+async def _pump(authority, ref, row, worker, process, scope):
     """Consume frames; expose the pending result only after execution.finish returns."""
     from gateway.run_turn_progress import publish_worker_tool_event
     accepted = usage = None
@@ -946,7 +953,7 @@ async def _pump(authority, ref, row, worker, process, scope, *, bootstrap=None):
             accepted = _with_stop_cause(accepted, worker)
             await _finalize_managed_refusal(authority, scope['session_id'], accepted)
             from gateway.reply_delivery import settle_managed_reply
-            response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, bootstrap or {},
+            response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, _automation_kind(row),
                                                session_id=authority.physical_target(ref))
             # Like in-process execution, settlement belongs to the drain's stream lock.
             authority.pending_results[row['admission_id']] = {

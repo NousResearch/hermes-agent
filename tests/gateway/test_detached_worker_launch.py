@@ -6,6 +6,7 @@ worker launch must carry that same env into the wrapper, and preparing the launc
 that probe, up to its timeout) must not hold the event loop.
 """
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -366,26 +367,27 @@ def test_degraded_scope_warns_for_both_callers(monkeypatch, caplog, first):
     assert all(sum(value in message for message in messages) == 1 for value in consequences.values())
 
 
-@pytest.mark.platforms('linux')
-def test_result_finish_protocol_delivers_final_result(monkeypatch):
-    """Exercise the real result/finish exchange and the owner's final result publication."""
+def _pump_finished_turn(monkeypatch, final_response, payload):
+    """Run the real result/finish exchange through ``_pump`` for one admission row."""
     from gateway import run_turn_progress
 
-    child_code = '''import json, sys
+    result_line = json.dumps({'type': 'result', 'result': {'final_response': final_response}})
+    child_code = f'''import json, sys
 out = sys.stdout.buffer
-out.write((json.dumps({'type': 'result', 'result': {'final_response': 'delivered'}}) + '\\n').encode())
+out.write({result_line!r}.encode() + b'\\n')
 out.flush()
-assert json.loads(sys.stdin.buffer.readline()) == {'type': 'finish'}
-out.write(b'{"type":"finished"}\\n')
+assert json.loads(sys.stdin.buffer.readline()) == {{'type': 'finish'}}
+out.write(b'{{"type":"finished"}}\\n')
 out.flush()
 '''
     child = subprocess.Popen([sys.executable, '-c', child_code], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     worker = managed.ManagedWorker(child)
     controls = SimpleNamespace(snapshot=lambda *_: None)
     live = SimpleNamespace(controls=controls, event_stream=SimpleNamespace(lock=threading.Lock()))
-    authority = SimpleNamespace(executing={'s': 1}, sessions={'s': live}, pending_results={})
+    authority = SimpleNamespace(executing={'s': 1}, sessions={'s': live}, pending_results={},
+                                persistence=None, physical_target=lambda ref: ref.session_id)
     ref = SimpleNamespace(session_id='s')
-    row = {'generation': 1, 'admission_id': 'a'}
+    row = {'generation': 1, 'admission_id': 'a', 'payload': payload}
     scope = {'session_id': 's', 'execution_id': 'e'}
     monkeypatch.setattr(run_turn_progress, 'publish_worker_tool_event', lambda *_: False)
     monkeypatch.setattr(managed, '_settled_session_usage', lambda *_: {})
@@ -395,12 +397,32 @@ out.flush()
     monkeypatch.setattr(managed, '_finalize_managed_refusal', finalized)
     try:
         response = asyncio.run(managed._pump(authority, ref, row, worker, child, scope))
-        assert response == 'delivered'
-        assert authority.pending_results['a']['result']['final_response'] == 'delivered'
         assert child.returncode == 0
+        return response, authority.pending_results['a']['result']
     finally:
         if child.poll() is None:
             child.kill()
         child.wait(timeout=10)
         child.stdin.close()
         child.stdout.close()
+
+
+@pytest.mark.platforms('linux')
+def test_result_finish_protocol_delivers_final_result(monkeypatch):
+    """Exercise the real result/finish exchange and the owner's final result publication."""
+    response, result = _pump_finished_turn(monkeypatch, 'delivered', {})
+    assert response == 'delivered'
+    assert result['final_response'] == 'delivered'
+
+
+@pytest.mark.platforms('linux')
+def test_automation_turn_settles_its_silence_marker_from_the_admission_row(monkeypatch):
+    """Fresh and resumed turns share ``_pump``; a resumed one has no bootstrap frame, so the
+    automation provenance must come from the committed row or its NO_REPLY leaks as the answer."""
+    automation = {'local_automation_v1': {'display_kind': 'internal_notification'}}
+    response, result = _pump_finished_turn(monkeypatch, 'NO_REPLY', automation)
+    assert response == ''
+    assert result['silenced'] is True
+    response, result = _pump_finished_turn(monkeypatch, 'NO_REPLY', {})
+    assert response == 'NO_REPLY'
+    assert result['silenced'] is False

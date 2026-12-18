@@ -226,6 +226,15 @@ def person_input_joined(authority, ref, *, client=None):
                 setter(client)
 
 
+def deliver_latched_steers(authority, session_id, agent, steers):
+    """Deliver latched ``(text, voice, client)`` steers to *agent* under ``live.event_stream.lock``."""
+    from gateway.session_contract import SessionRef
+    ref = SessionRef(authority.profile_id, session_id)
+    for text, voice, client in steers:
+        agent.steer(text, **({'voice': voice} if voice else {}))
+        person_input_joined(authority, ref, client=client)
+
+
 def notify_person_joined(authority, ref, connection):
     """Call :func:`person_input_joined`, forwarding *connection*'s client label only when present."""
     client = getattr(connection, 'client', None)
@@ -301,7 +310,11 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, delivered_text if verb == 'steer' else None, voice)
+        client = getattr(connection, 'client', None) if verb == 'steer' else None
+        agent, latched = authority.steer_agent(
+            ref, generation, delivered_text if verb == 'steer' else None, voice,
+            **({'client': client} if client is not None else {}),
+        )
         if latched:
             notify_person_joined(authority, ref, connection)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,

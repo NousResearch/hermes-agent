@@ -818,12 +818,21 @@ def bridge_config_scalars(cfg: dict, target) -> None:
     """Copy top-level ``config.yaml`` scalars into ``target`` (env or scope mapping) where unset.
 
     Launch-only keys are refused like a ``.env`` entry: config.yaml is user-writable, so a
-    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685)."""
+    ``HERMES_MANAGED_DIR:`` line there must not repoint the managed scope (#135200, #144685).
+    The backend selector is refused too: the backend is what serves config, so a value it served
+    must not replace it (D11), and a file deployment switched to another backend mid-process
+    stops reading the managed config.yaml."""
+    from hermes_cli.config_backend import BACKEND_ENV
+
     for name, value in cfg.items():
         if not isinstance(value, (str, int, float, bool)) or name in target:
             continue
         if is_launch_only_env_key(name):
             _warn_launch_only_key("config.yaml", name)
+            continue
+        if name.upper() == BACKEND_ENV:
+            logger.warning("config.yaml: ignoring %s — only the environment or a .env may select the "
+                           "config backend", name)
             continue
         target[name] = str(value)
 

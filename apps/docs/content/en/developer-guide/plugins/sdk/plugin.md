@@ -441,8 +441,8 @@ name to preserve user selections. The display icon and environment names describ
 the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
 
 ```python
-Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
-Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
+Plugin.tool(fn: _F, *, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = ()) -> _F
+Plugin.tool(*, available: Callable[[], bool] | Callable[[Services], bool] | None = None, toolset: str | None = None, summary: str = '', emoji: str = '', requires_env: tuple[str, ...] = ()) -> Callable[[_F], _F]
 ```
 
 See [`Services`](./plugin.md#services).
@@ -646,6 +646,14 @@ The plugin's existing profile-local data path. Create it before writing.
 
 ```python
 Services.data_dir: Path
+```
+
+### Services.profile_home [#services-profile-home]
+
+Resolve the serving profile for existing plugin files outside data_dir.
+
+```python
+Services.profile_home: Path
 ```
 
 ### Services.media_dir [#services-media-dir]

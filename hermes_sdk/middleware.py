@@ -14,6 +14,7 @@ from .hooks import ApiRequestId, Event, InputJson, SessionId, TaskId, TracedCall
 from .services import SessionService
 
 __all__ = [
+    "BlockRequest",
     "DownstreamFailed",
     "Forward",
     "Middleware",
@@ -66,6 +67,7 @@ class ModelRequest(Event):
 
     request: Arguments
     original_request: Arguments
+    has_private_fields: bool = False
     base_url: str | None = None
     task_id: TaskId | None = None
     session_id: SessionId | None = None
@@ -99,12 +101,21 @@ class ReplaceArgs(_Trace):
 
 
 @dataclass(frozen=True, slots=True)
+class BlockRequest:
+    """Refuse this model request before any provider attempt, including fallback."""
+
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReplaceRequest(_Trace):
     """Replace the visible model fields while retaining private transport options.
 
     On a local model route, `extra_headers` may add `x-initiator` (`user` or `agent`),
     `x-hermes-request-id` (this API request ID), `x-<router>-client` (`hermes`) or
-    `x-<router>-session-id` (this session ID). Existing headers take precedence.
+    `x-<router>-session-id` (this session ID). The plugin's own `x-<namespace>-client`,
+    `-session`, `-turn` and `-request-id` tags may replace stale values when the new
+    values match Hermes's current attribution. Other existing headers take precedence.
     """
 
     request: Mapping[str, InputJson]
@@ -162,9 +173,9 @@ tool_request: Middleware[
 ] = Middleware("tool_request", ToolRequest, False)
 """Rewrite arguments before policy checks, or return None to abstain."""
 llm_request: Middleware[
-    Callable[[MiddlewareContext, ModelRequest], ReplaceRequest | None]
+    Callable[[MiddlewareContext, ModelRequest], BlockRequest | ReplaceRequest | None]
 ] = Middleware("llm_request", ModelRequest, False)
-"""Rewrite visible model inputs, or return None to abstain."""
+"""Rewrite visible model inputs, block the request, or return None to abstain."""
 tool_execution: Middleware[
     Callable[[MiddlewareContext, ToolExecution, Next], Forward | Return]
 ] = Middleware("tool_execution", ToolExecution, True)

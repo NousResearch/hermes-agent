@@ -142,9 +142,13 @@ class PluginState:
         self._previous = _portable_data_namespace(plugin_id) if self._data_namespace == plugin_id and not data_namespace else None
 
     @property
+    def profile_home(self) -> Path:
+        return get_hermes_home()
+
+    @property
     def data_dir(self) -> Path:
         """Follow an existing native installation before falling back to an SDK-only directory."""
-        root = get_hermes_home() / "plugin-data"
+        root = self.profile_home / "plugin-data"
         native = root / self._data_namespace
         if self._previous and not native.exists() and (root / self._previous).is_dir():
             return root / self._previous

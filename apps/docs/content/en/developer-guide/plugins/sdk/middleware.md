@@ -14,6 +14,16 @@ Synchronous request rewrites and execution wrappers, in registration order.
 Request handlers receive (ctx, event). Execution handlers also receive a single-use
 next_call. Return its exact Forward to preserve even a provider-owned stream.
 
+## BlockRequest [#block-request]
+
+Refuse this model request before any provider attempt, including fallback.
+
+`from hermes_sdk.middleware import BlockRequest`
+
+```python
+BlockRequest(message: str)
+```
+
 ## DownstreamFailed [#downstream-failed]
 
 Execution failed. Hermes retains the original exception, not its wire copy.
@@ -73,6 +83,7 @@ ModelExecution(
     empty_ids: frozenset[str] = frozenset(),
     request: Arguments,
     original_request: Arguments,
+    has_private_fields: bool = False,
     base_url: str | None = None,
     task_id: TaskId | None = None,
     session_id: SessionId | None = None,
@@ -105,6 +116,7 @@ ModelRequest(
     empty_ids: frozenset[str] = frozenset(),
     request: Arguments,
     original_request: Arguments,
+    has_private_fields: bool = False,
     base_url: str | None = None,
     task_id: TaskId | None = None,
     session_id: SessionId | None = None,
@@ -163,7 +175,9 @@ Replace the visible model fields while retaining private transport options.
 
 On a local model route, `extra_headers` may add `x-initiator` (`user` or `agent`),
 `x-hermes-request-id` (this API request ID), `x-<router>-client` (`hermes`) or
-`x-<router>-session-id` (this session ID). Existing headers take precedence.
+`x-<router>-session-id` (this session ID). The plugin's own `x-<namespace>-client`,
+`-session`, `-turn` and `-request-id` tags may replace stale values when the new
+values match Hermes's current attribution. Other existing headers take precedence.
 
 `from hermes_sdk.middleware import ReplaceRequest`
 
@@ -270,17 +284,17 @@ See [`Middleware`](./middleware.md#middleware), [`MiddlewareContext`](./middlewa
 
 ## llm_request [#llm_request]
 
-Rewrite visible model inputs, or return None to abstain.
+Rewrite visible model inputs, block the request, or return None to abstain.
 
 `from hermes_sdk.middleware import llm_request`
 
 Register with `@plugin.middleware(llm_request)`.
 
 ```python
-llm_request: Middleware[Callable[[MiddlewareContext, ModelRequest], ReplaceRequest | None]] = Middleware('llm_request', ModelRequest, False)
+llm_request: Middleware[Callable[[MiddlewareContext, ModelRequest], BlockRequest | ReplaceRequest | None]] = Middleware('llm_request', ModelRequest, False)
 ```
 
-See [`Middleware`](./middleware.md#middleware), [`MiddlewareContext`](./middleware.md#middleware-context), [`ModelRequest`](./middleware.md#model-request), [`ReplaceRequest`](./middleware.md#replace-request).
+See [`Middleware`](./middleware.md#middleware), [`MiddlewareContext`](./middleware.md#middleware-context), [`ModelRequest`](./middleware.md#model-request), [`BlockRequest`](./middleware.md#block-request), [`ReplaceRequest`](./middleware.md#replace-request).
 
 ## tool_execution [#tool_execution]
 

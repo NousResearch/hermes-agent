@@ -454,3 +454,36 @@ def test_query_profile_is_honored_for_repair(pairing, monkeypatch):
     assert response.json()["status"] == "starting"
     assert pairing.starts[0][1] == session
     assert (pairing.session / "creds.json").exists()
+
+@pytest.mark.parametrize("allowed_users", ["", " ", "*", "15550002222,*"])
+def test_start_hybrid_mode_rejects_invalid_allowlists(pairing, allowed_users):
+    with pytest.raises(HTTPException) as exc:
+        pairing.start(
+            mode="self-chat-allowlist",
+            allowed_users=allowed_users,
+        )
+
+    assert exc.value.status_code == 400
+    assert pairing.starts == []
+
+
+@pytest.mark.parametrize("allowed_users", ["", " ", "*", "15550002222,*"])
+def test_apply_hybrid_mode_rejects_invalid_allowlists(pairing, allowed_users):
+    result = pairing.start(
+        mode="self-chat-allowlist",
+        allowed_users="15550002222",
+    )
+    assert result["status"] == "connected"
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            messaging.apply_whatsapp_onboarding(
+                result["pairing_id"],
+                web_models.WhatsAppOnboardingApply(
+                    mode="self-chat-allowlist",
+                    allowed_users=allowed_users,
+                ),
+            )
+        )
+
+    assert exc.value.status_code == 400

@@ -114,6 +114,7 @@ gateway reports `No WhatsApp bridge token`. A bridge launched by hand without
 |------|-------------|----------|
 | **Separate bot number** (recommended) | Dedicate a phone number to the bot. People message that number directly. | Clean UX, multiple users, lower ban risk |
 | **Personal self-chat** | Use your own WhatsApp. You message yourself to talk to the agent. | Quick setup, single user, testing |
+| **Personal self-chat + allowlisted DMs** (`self-chat-allowlist`) | Message yourself and allow only individually listed contacts to DM your account. Groups and `*` are always blocked. | Personal account with a small trusted contact list |
 
 ---
 
@@ -135,7 +136,7 @@ hermes whatsapp
 
 The wizard will:
 
-1. Ask which mode you want (**bot** or **self-chat**)
+1. Ask which mode you want (**bot**, **self-chat**, or **self-chat-allowlist**)
 2. Install bridge dependencies if needed
 3. Display a **QR code** in your terminal
 4. Wait for you to scan it
@@ -207,7 +208,7 @@ Add the following to your `~/.hermes/.env` file:
 ```bash
 # Required
 WHATSAPP_ENABLED=true
-WHATSAPP_MODE=bot                          # "bot" or "self-chat"
+WHATSAPP_MODE=bot                          # bot, self-chat, or self-chat-allowlist
 
 # Access control — pick ONE of these options:
 WHATSAPP_ALLOWED_USERS=15551234567         # Comma-separated phone numbers (with country code, no +)
@@ -216,7 +217,7 @@ WHATSAPP_ALLOWED_USERS=15551234567         # Comma-separated phone numbers (with
 ```
 
 :::tip[Allow-all shorthand]
-Setting `WHATSAPP_ALLOWED_USERS=*` allows **all** senders (equivalent to `WHATSAPP_ALLOW_ALL_USERS=true`).
+Setting `WHATSAPP_ALLOWED_USERS=*` allows **all** senders (equivalent to `WHATSAPP_ALLOW_ALL_USERS=true`) in modes that support allow-all access. `self-chat-allowlist` requires individually listed contacts and ignores both allow-all settings.
 This is consistent with [Signal group allowlists](../../reference/environment-variables.md).
 To use the pairing flow instead, remove both variables and rely on the
 [DM pairing system](../security.md#dm-pairing-system).
@@ -268,9 +269,9 @@ Set these in the agent's `.env`. Most also have a `config.yaml` key under `whats
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `WHATSAPP_ENABLED` | — | Enable the WhatsApp platform |
-| `WHATSAPP_MODE` | `self-chat` | `bot` (separate number) or `self-chat` |
-| `WHATSAPP_ALLOWED_USERS` | — | Comma-separated phone numbers allowed to message the bot, or `*` |
-| `WHATSAPP_ALLOW_ALL_USERS` | `false` | Allow every sender |
+| `WHATSAPP_MODE` | `self-chat` | `bot`, `self-chat`, or `self-chat-allowlist` (self-chat plus explicit individual DM allowlist; groups and `*` are blocked) |
+| `WHATSAPP_ALLOWED_USERS` | — | Comma-separated phone numbers allowed to message the bot, or `*` (the `*` wildcard is rejected in `self-chat-allowlist` mode) |
+| `WHATSAPP_ALLOW_ALL_USERS` | `false` | Allow every sender (does not override `self-chat-allowlist` restrictions) |
 | `WHATSAPP_DM_POLICY` | `pairing` | DM admission policy |
 | `WHATSAPP_GROUP_POLICY` | `pairing` | Group admission policy: `pairing`, `allowlist` or `open` |
 | `WHATSAPP_GROUP_ALLOWED_USERS` | — | Comma-separated group JIDs admitted by `allowlist` (`WHATSAPP_GROUP_ALLOW_FROM` is accepted too) |
@@ -519,8 +520,9 @@ platforms:
 
 :::warning
 **Configure access control** before going live. Set `WHATSAPP_ALLOWED_USERS` with specific
-phone numbers (including country code, without the `+`), use `*` to allow everyone, or set
-`WHATSAPP_ALLOW_ALL_USERS=true`. Without any of these, the gateway **denies all incoming
+phone numbers (including country code, without the `+`). In modes that support allow-all access,
+use `*` or set `WHATSAPP_ALLOW_ALL_USERS=true`; neither overrides
+`self-chat-allowlist`, which requires individually listed contacts. Without any of these, the gateway **denies all incoming
 messages** as a safety measure.
 :::
 

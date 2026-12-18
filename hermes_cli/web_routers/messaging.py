@@ -81,7 +81,7 @@ _MESSAGING_ENV_FALLBACKS: dict[str, dict[str, Any]] = {
         ("SIGNAL_ACCOUNT", "Signal account phone number registered with the bridge", "Signal account", {}),
         ("SIGNAL_ALLOWED_USERS", "Comma-separated Signal users allowed to use the bot", "Allowed Signal users", {}),
         ("WHATSAPP_ENABLED", "Enable the WhatsApp gateway adapter", "Enable WhatsApp", {"advanced": True}),
-        ("WHATSAPP_MODE", "WhatsApp bridge mode", "WhatsApp mode", {"advanced": True}),
+        ("WHATSAPP_MODE", "WhatsApp bridge mode: bot, self-chat, or self-chat-allowlist (explicit allowed contacts)", "WhatsApp mode", {"advanced": True}),
         ("WHATSAPP_DM_POLICY", "How WhatsApp direct messages are authorized", "WhatsApp DM policy", {"advanced": True}),
         ("WHATSAPP_ALLOWED_USERS", "Comma-separated WhatsApp users allowed to use the bot", "Allowed WhatsApp users", {}),
         ("EMAIL_ADDRESS", "Email address to send and receive from", "Email address", {}),
@@ -303,7 +303,7 @@ def _messaging_platform_payload(
     if platform_id == "whatsapp":
         whatsapp_mode = env_value("WHATSAPP_MODE").strip()
         payload["whatsapp_setup"] = {
-            "mode": whatsapp_mode if whatsapp_mode in {"bot", "self-chat"} else "",
+            "mode": whatsapp_mode if whatsapp_mode in {"bot", "self-chat", "self-chat-allowlist"} else "",
             "allowed_users_set": bool(env_value("WHATSAPP_ALLOWED_USERS").strip()),
             "home_channel_set": bool(home_channel),
         }
@@ -370,8 +370,11 @@ _whatsapp_onboarding_lock = threading.RLock()
 
 def _normalize_whatsapp_onboarding_mode(value: Any) -> str:
     mode = str(value or "bot").strip().lower()
-    if mode not in {"bot", "self-chat"}:
-        raise HTTPException(status_code=400, detail="WhatsApp mode must be 'bot' or 'self-chat'.")
+    if mode not in {"bot", "self-chat", "self-chat-allowlist"}:
+        raise HTTPException(
+            status_code=400,
+            detail="WhatsApp mode must be 'bot', 'self-chat', or 'self-chat-allowlist'.",
+        )
     return mode
 
 
@@ -380,6 +383,23 @@ def _normalize_whatsapp_allowed_users(value: Any) -> str:
     if not raw:
         return ""
     return ",".join(part.replace(" ", "") for part in raw.split(",") if part.strip())
+
+
+def _validate_whatsapp_mode_allowlist(mode: str, allowed_users: str) -> None:
+    """Hybrid self-chat mode only admits an explicit, non-wildcard contact list."""
+    if mode != "self-chat-allowlist":
+        return
+    entries = [part.strip() for part in str(allowed_users or "").split(",") if part.strip()]
+    if not entries:
+        raise HTTPException(
+            status_code=400,
+            detail="self-chat-allowlist requires at least one explicitly allowed contact.",
+        )
+    if "*" in entries:
+        raise HTTPException(
+            status_code=400,
+            detail="'*' is not allowed in self-chat-allowlist; list individual contacts instead.",
+        )
 
 
 def _whatsapp_phone_from_identifier(value: Any) -> str | None:
@@ -703,6 +723,7 @@ def _validated_web_version() -> str:
 async def start_whatsapp_onboarding(body: WhatsAppOnboardingStart, profile: Optional[str] = None):
     mode = _normalize_whatsapp_onboarding_mode(body.mode)
     allowed_users = _normalize_whatsapp_allowed_users(body.allowed_users)
+    _validate_whatsapp_mode_allowlist(mode, allowed_users)
 
     target_profile = body.profile or profile
     with _config_profile_scope(target_profile), _whatsapp_onboarding_lock:
@@ -770,6 +791,7 @@ async def apply_whatsapp_onboarding(pairing_id: str, body: WhatsAppOnboardingApp
         allowed_users = _normalize_whatsapp_allowed_users(record.allowed_users if body.allowed_users is None else body.allowed_users)
         if mode == "self-chat" and not allowed_users:
             allowed_users = record.account_phone or record.account_id or ""
+        _validate_whatsapp_mode_allowlist(mode, allowed_users)
         record_profile = record.profile
 
     effective_profile = body.profile or profile or record_profile

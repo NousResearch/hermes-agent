@@ -287,9 +287,9 @@ description: "Hermes Agent 使用的所有环境变量完整参考"
 | `GOOGLE_CHAT_BOOTSTRAP_SPACES` | 启动时探测以解析 bot 自身 `users/{id}` 的逗号分隔额外空间 ID |
 | `GOOGLE_CHAT_DEBUG_RAW` | 设置任意值可在 DEBUG 级别记录脱敏的 Pub/Sub 信封（仅用于调试） |
 | `WHATSAPP_ENABLED` | 启用 WhatsApp 桥接（`true`/`false`） |
-| `WHATSAPP_MODE` | `bot`（独立号码）或 `self-chat`（给自己发消息） |
-| `WHATSAPP_ALLOWED_USERS` | 逗号分隔的手机号码（含国家代码，不含 `+`），或 `*` 允许所有发送者 |
-| `WHATSAPP_ALLOW_ALL_USERS` | 无需白名单允许所有 WhatsApp 发送者（`true`/`false`） |
+| `WHATSAPP_MODE` | `bot`（独立号码）、`self-chat`（给自己发消息），或 `self-chat-allowlist`（仅允许明确列出的私信联系人；禁止群组和 `*`） |
+| `WHATSAPP_ALLOWED_USERS` | 逗号分隔的手机号码（含国家代码，不含 `+`），或 `*` 允许所有发送者（`self-chat-allowlist` 模式下禁止使用 `*`） |
+| `WHATSAPP_ALLOW_ALL_USERS` | 无需白名单允许所有 WhatsApp 发送者（`true`/`false`）（不能覆盖 `self-chat-allowlist` 模式的访问限制） |
 | `WHATSAPP_DEBUG` | 在桥接中记录原始消息事件以供排查（`true`/`false`） |
 | `SIGNAL_HTTP_URL` | signal-cli 守护进程 HTTP 端点（例如 `http://127.0.0.1:8080`） |
 | `SIGNAL_ACCOUNT` | E.164 格式的 bot 手机号码 |

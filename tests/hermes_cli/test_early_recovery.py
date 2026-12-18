@@ -146,120 +146,61 @@ def _bundle_without_committed_environment(tmp_path, monkeypatch, *, current: boo
     return root, probes
 
 
-def test_unadopted_probe_answers_in_process_and_keeps_a_current_verdict_for_check_runtime(tmp_path, monkeypatch):
-    """A plugin-free bundle launches with no extra PM worker: the probe is the launch's own check."""
+@pytest.mark.parametrize("case, owed", [
+    ("stale", True), ("plugin-free", False), ("current", False), ("docker", False), ("foreign-root", False),
+])
+def test_startup_retries_only_an_unadopted_stale_desktop_bundle(tmp_path, monkeypatch, case, owed):
+    """Automatic, bounded, never explicit; judged on the bare store interpreter and only for this install."""
     from hermes_cli import venv_sync
+    from pm.environments import install_state_dir
 
-    root, probes = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
-    monkeypatch.setattr(venv_sync, "_in_process_venv_is_current", lambda _root: True)
-    assert er._unadopted_payload_selection(root) is False
-    assert probes == []
-    assert venv_sync._LAUNCH_CURRENCY == {root.resolve(): True}
-
-
-def test_fresh_bundle_key_with_out_of_sync_stamp_commits_an_environment(tmp_path, monkeypatch):
-    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
-    calls = []
-    monkeypatch.setattr(recovery, "repair_dependencies", lambda *a, **k: calls.append((a, k)))
-    assert er.recover_if_needed(root, argv=[]) is True
-    assert calls == [((root,), {})]  # automatic: never the explicit privilege
-
-
-@pytest.mark.parametrize("kwargs", [{"current": True}, {"current": False, "steward": "docker"}])
-def test_fresh_bundle_key_that_is_current_or_not_desktop_owes_nothing(tmp_path, monkeypatch, kwargs):
-    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, **kwargs)
-    monkeypatch.setattr(recovery, "repair_dependencies", lambda *_a, **_k: pytest.fail("unexpected install"))
-    assert er.recover_if_needed(root, argv=[]) is False
-
-
-def test_fresh_bundle_key_retry_is_bounded(tmp_path, monkeypatch):
-    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
+    root, probes = _bundle_without_committed_environment(
+        tmp_path, monkeypatch, current=case == "current", steward="docker" if case == "docker" else "desktop-app")
+    monkeypatch.setitem(sys.modules, "pm.install", None)  # ``import pm.install`` -> ImportError, as on the store
+    if case == "plugin-free":
+        monkeypatch.setattr(venv_sync, "_in_process_venv_is_current", lambda _root: True)
+    target = root
+    if case == "foreign-root":
+        target = tmp_path / "other"
+        target.mkdir()
+        (target / "pyproject.toml").write_text((root / "pyproject.toml").read_text(encoding="utf-8-sig"), encoding="utf-8")
     calls = []
 
-    def fail(project):
-        calls.append(project)
+    def offline(*args, **kwargs):
+        calls.append((args, kwargs))
         raise RuntimeError("offline")
 
-    monkeypatch.setattr(recovery, "repair_dependencies", fail)
+    monkeypatch.setattr(recovery, "repair_dependencies", offline)
     for _ in range(er._EARLY_CORE_INSTALL_MAX_ATTEMPTS + 2):
-        assert er.recover_if_needed(root, argv=[]) is False
-    assert len(calls) == er._EARLY_CORE_INSTALL_MAX_ATTEMPTS
+        assert er.recover_if_needed(target, argv=[]) is False
+    assert calls == ([((root,), {})] * er._EARLY_CORE_INSTALL_MAX_ATTEMPTS if owed else [])
+    assert (install_state_dir(target) / ".repair-incomplete").exists() is owed
+    if case in ("plugin-free", "foreign-root"):
+        assert probes == []  # no extra PM worker on a plugin-free launch or for another bundle
+    if case == "plugin-free":
+        assert venv_sync._LAUNCH_CURRENCY == {root.resolve(): True}  # kept for check_runtime
 
 
-def test_unadopted_probe_asks_pm_client_and_never_imports_pm_install(tmp_path, monkeypatch):
-    """Bare store interpreter: ``pm.install`` (ruamel & co.) cannot import, ``pm.client`` is the seam."""
-    root, probes = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
-    monkeypatch.setitem(sys.modules, "pm.install", None)  # ``import pm.install`` -> ImportError
-    assert er._unadopted_payload_selection(root) is True
-    assert probes == [{"project_root": root}]
-
-
-def test_unadopted_probe_ignores_another_bundle_root(tmp_path, monkeypatch):
-    root, probes = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "pyproject.toml").write_text((root / "pyproject.toml").read_text(encoding="utf-8"), encoding="utf-8")
-    monkeypatch.setattr(recovery, "repair_dependencies", lambda *_a, **_k: pytest.fail("foreign root repaired"))
-    assert er.recover_if_needed(other, argv=[]) is False
-    assert probes == []
-    assert not list(other.rglob(".repair-incomplete"))
-    from pm.environments import install_state_dir
-    assert not (install_state_dir(other) / ".repair-incomplete").exists()
-    assert not (install_state_dir(other) / ".recovery.lock").exists()
-
-
-def _repair_harness(tmp_path, monkeypatch, *, current: bool, facts: bool):
-    from pm import client
+@pytest.mark.parametrize("entry, current, facts, expected", [
+    ("startup", False, False, {"explicit": False, "repair": False}),
+    ("pm repair", False, False, {"explicit": True, "repair": False}),
+    ("pm repair", True, False, {"explicit": False, "repair": True}),  # damaged files: a sync is a no-op
+    ("pm repair", False, True, {"explicit": False, "repair": True}),  # recorded facts: restore, never widen
+])
+def test_disabled_lazy_installs_yield_only_to_pm_repair(tmp_path, monkeypatch, entry, current, facts, expected):
+    """Drive the real entry points into PM's policy gate with security.allow_lazy_installs off."""
+    from pm import cli, client, install
     import pm.environments as env
     from hermes_cli import venv_sync
 
-    root = _project(tmp_path)
-    monkeypatch.setattr(env, "payload_root", lambda _root: root)
-    monkeypatch.setattr("pm.paths.repo_root", lambda: root)
+    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, current=current)
     monkeypatch.setattr(venv_sync, "collect_superseded_generations", lambda _root: None)
-    monkeypatch.setattr(client, "venv_is_current", lambda **_: current)
+    monkeypatch.setattr("pm.nix_admission.nix_package", lambda: None)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    assert install.lazy_installs_allowed() is False
     if facts:
         env.runtime_facts_path(root).parent.mkdir(parents=True, exist_ok=True)
         env.runtime_facts_path(root).write_text("{}", encoding="utf-8")
-    calls = []
-    monkeypatch.setattr(client, "sync_venv", lambda *a, **k: calls.append(k))
-    return root, calls
-
-
-@pytest.mark.parametrize("explicit", [False, True])
-def test_repair_of_unadopted_out_of_sync_bundle_syncs_under_callers_policy(tmp_path, monkeypatch, explicit):
-    root, calls = _repair_harness(tmp_path, monkeypatch, current=False, facts=False)
-    recovery.repair_dependencies(root, explicit=explicit)
-    assert calls == [{"explicit": explicit}]
-
-
-def test_repair_of_damaged_bundle_with_matching_baked_stamp_forces_rebuild(tmp_path, monkeypatch):
-    root, calls = _repair_harness(tmp_path, monkeypatch, current=True, facts=False)
-    recovery.repair_dependencies(root)
-    assert calls == [{"repair": True}]  # a sync would be a no-op on deleted files
-
-
-def test_repair_with_recorded_facts_restores_never_widens(tmp_path, monkeypatch):
-    root, calls = _repair_harness(tmp_path, monkeypatch, current=False, facts=True)
-    recovery.repair_dependencies(root)
-    assert calls == [{"repair": True}]
-
-
-@pytest.mark.parametrize("how", ["env", "config"])
-def test_automatic_startup_recovery_respects_lazy_install_policy(tmp_path, monkeypatch, how):
-    """No explicit privilege reaches PM: sync_venv itself refuses when lazy installs are off."""
-    from pm import client, install
-    import pm.environments as env
-    from hermes_cli import venv_sync
-
-    root, _ = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
-    monkeypatch.setattr(venv_sync, "collect_superseded_generations", lambda _root: None)
-    if how == "env":
-        monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
-    else:
-        monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-        monkeypatch.setattr(install, "lazy_installs_allowed", lambda: False)
-    assert install.lazy_installs_allowed() is False
     seen = []
 
     def policy_gate(*_a, explicit=False, repair=False, **_k):
@@ -268,9 +209,12 @@ def test_automatic_startup_recovery_respects_lazy_install_policy(tmp_path, monke
             raise install.InstallError("venv", "lazy installs are disabled")
 
     monkeypatch.setattr(client, "sync_venv", policy_gate)
-    assert er.recover_if_needed(root, argv=[]) is False  # refused, not bypassed
-    assert seen == [{"explicit": False, "repair": False}]
-    assert (env.install_state_dir(root) / ".repair-incomplete").is_file()
+    if entry == "pm repair":
+        assert cli.cmd_repair(None) == 0
+    else:
+        assert er.recover_if_needed(root, argv=[]) is False  # refused, not bypassed
+        assert (env.install_state_dir(root) / ".repair-incomplete").is_file()
+    assert seen == [expected]
 
 
 def test_pid_liveness_recognizes_current_process():

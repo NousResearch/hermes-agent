@@ -38,13 +38,14 @@ from .platform import DirectHandler, GraphHandler, Platform, PlatformHandler
 from .services import Services, SetupContext
 
 if TYPE_CHECKING:
-    from .providers import MemoryProvider, Provider
+    from .providers import MemoryProvider, Provider, TranscriptionProvider, TTSProvider
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
 
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
+SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar("_Setup", bound=Setup)
 _Output = TypeVar("_Output", bound=OutputHandler)
@@ -303,6 +304,7 @@ class Plugin:
         self._surfaces: list[surface.Surface] = []
         self._extensions: dict[tuple[type, str], Extension] = {}
         self._providers: dict[tuple[type, str], Provider] = {}
+        self._speech: list[SpeechFactory] = []
         self._memory: Callable[[], MemoryProvider] | None = None
 
     def include(self, group: "Plugin") -> None:
@@ -330,6 +332,7 @@ class Plugin:
         self._platforms.update(group._platforms)
         self._wrappers.extend(group._wrappers)
         self._providers.update(group._providers)
+        self._speech.extend(group._speech)
         self._memory = self._memory or group._memory
         self._extensions.update(group._extensions)
         self._tools.update(group._tools)
@@ -348,6 +351,15 @@ class Plugin:
     @property
     def providers(self) -> tuple["Provider", ...]:
         return tuple(self._providers.values())
+
+    def speech(self, factory: SpeechFactory) -> None:
+        """Build a TTSProvider or TranscriptionProvider with this activation's Services."""
+        signature(factory).bind(None)
+        self._speech.append(factory)
+
+    @property
+    def speech_factories(self) -> tuple[SpeechFactory, ...]:
+        return tuple(self._speech)
 
     def memory(self, factory: Callable[[], "MemoryProvider"]) -> None:
         """Give each memory manager its own provider instead of sharing a session-bound instance."""
@@ -710,6 +722,7 @@ class Plugin:
         return (
             self._setup is callback
             or self._memory is callback
+            or any(factory is callback for factory in self._speech)
             or any(p._owns(callback) for p in self._platforms.values())
             or any(h.callback is callback for h in self._platform_handlers)
             or any(

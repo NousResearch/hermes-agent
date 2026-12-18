@@ -76,6 +76,14 @@ class PolicyService(Protocol):
         """Would replacing this dotted setting affect an operator pin?"""
         ...
 
+    def check_read(self, path: str | Path) -> str | None:
+        """Return the host's refusal or None. Pass an absolute path for a non-host workspace."""
+        ...
+
+    def check_write(self, path: str | Path) -> str | None:
+        """Return a write denial or None. This check does not grant approval."""
+        ...
+
     def check_navigation(self, url: str) -> NavigationDecision:
         """Check token patterns, metadata endpoints and site rules for local browsing.
 

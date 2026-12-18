@@ -18,6 +18,7 @@ from agent import (
     context_references,
     delegation_registry,
     memory_manager,
+    transcription_registry,
     tts_registry,
     web_search_registry,
 )
@@ -73,7 +74,7 @@ _SOUND = """
 import json, os
 from pathlib import Path
 from hermes_sdk import Plugin, CliArgument, CliResult, CommandContext
-from hermes_sdk.providers import BrowserPageBackend, TTSProvider
+from hermes_sdk.providers import BrowserPageBackend, TTSProvider, TranscriptionProvider
 
 plugin = Plugin()
 controls = Plugin()
@@ -99,9 +100,20 @@ controls.skill('listen', 'guide/SKILL.md', 'Check speaker settings')
 
 class Voice(TTSProvider):
     name = 'sdk-voice'
+    def __init__(self, services): self.services = services
     def synthesize(self, text, output_path, **options):
-        Path(output_path).write_text(f'{os.getpid()}:{text}')
+        if error := self.services.policy.check_write(output_path):
+            return error
+        speaker = self.services.settings.get('speaker')
+        Path(output_path).write_text(f'{os.getpid()}:{speaker}:{text}')
         return output_path
+
+class Listener(TranscriptionProvider):
+    name = 'sdk-listener'
+    def __init__(self, services): self.services = services
+    def transcribe(self, file_path, **options):
+        error = self.services.policy.check_read(Path(file_path))
+        return {'success': not error, 'speaker': self.services.settings.get('speaker')}
 
 class Page(BrowserPageBackend):
     name = 'sdk-page'
@@ -109,7 +121,8 @@ class Page(BrowserPageBackend):
     def evaluate(self, task_id, expression, *, secret): raise AssertionError('no live page')
 
 controls.provider(Page())
-controls.provider(Voice())
+controls.speech(Voice)
+controls.speech(Listener)
 plugin.include(controls)
 
 @plugin.tool(available=lambda: False)
@@ -172,7 +185,13 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
     assert voice is not None
     audio = folder / "result"
     voice.synthesize("hi", str(audio))
-    assert audio.read_text() == f"{pid}:hi"
+    assert audio.read_text() == f"{pid}:Ada:hi"
+    listener = transcription_registry._registry.get_provider("sdk-listener")
+    assert listener is not None
+    assert listener.transcribe(str(audio)) == {"success": True, "speaker": "Ada"}
+    protected = str(folder.parents[1] / ".env")
+    assert not listener.transcribe(protected)["success"]
+    assert "denied" in voice.synthesize("hi", protected)
     assert manager.unload("soundcheck")
     assert voices.get_provider("sdk-voice") is None
     assert manager.find_plugin_skill("soundcheck:listen") is None

@@ -15,6 +15,7 @@ import { nativeRefreshUrl, parseTokenResponse, tokenNeedsRefresh } from './nativ
 import { loadNativeTokenSet, type NativeTokenStoreIo, persistNativeTokenSet } from './native-token-store'
 import { mintGatewayWsTicket, mintGatewayWsTicketWithRetries, requestWithOauthFallback } from './oauth-rest-request'
 import { RemoteLogins } from './remote-logins'
+import { createRegistryGatewayWsUrlHandler } from './remote-ws-headers'
 
 // Real HTTP and encrypted temp-file persistence; no Electron, OS keychain,
 // application state, external gateways or real credentials are touched.
@@ -215,6 +216,48 @@ test.each([401, 503, 200, null])('window accepts consecutive tickets with refres
       await expect(late).rejects.toMatchObject({ needsOauthLogin: true })
       await expect(mint()).rejects.toMatchObject({ needsOauthLogin: true })
     }
+  } finally {
+    await f.close()
+  }
+})
+
+test.each(['primary', 'registry'])('%s retries failed cookie removal after a 503 fallback only until success', async path => {
+  const f = await fixture()
+  try {
+    f.seed()
+    f.state.refreshStatus = 503
+    f.state.cookie = true
+    const win = new RemoteLogins(() => {}, { load: url => loadNativeTokenSet(url, f.io) })
+    const mintTicket = (url: string) => win.mint(url, onCookie => f.mint(mintGatewayWsTicketWithRetries, onCookie))
+    const registry = createRegistryGatewayWsUrlHandler({
+      ensureBackend: async () => ({ authMode: 'oauth', baseUrl: f.baseUrl, wsUrl: '' }),
+      mintTicket,
+      buildTicketUrl: win.dial,
+      rememberHeaders: () => {}
+    })
+    const dial = path === 'primary' ? win.dial(f.baseUrl, await mintTicket(f.baseUrl)) : await registry({ connectionId: 'remote' })
+    expect(new URL(dial).searchParams.get('ticket')).toBe('one-use-1')
+    let attempts = 0
+    const logout = () => win.logout(f.baseUrl, {
+      cloud: () => false,
+      clear: url => f.coordinator.clearTokens(url),
+      post: async () => ({ revoked: true }),
+      clearCookies: async () => {
+        if (++attempts === 1) {
+          return false
+        }
+        f.state.cookie = false
+        return true
+      },
+      liveCookies: async () => f.state.cookie
+    })
+    await expect(logout()).resolves.toMatchObject({ connected: true, replaced: false })
+    expect(loadNativeTokenSet(f.baseUrl, f.io)).toBeNull()
+    await expect(logout()).resolves.toMatchObject({ connected: false })
+    expect(f.state.cookie).toBe(false)
+    expect(attempts).toBe(2)
+    await logout()
+    expect(attempts).toBe(2)
   } finally {
     await f.close()
   }

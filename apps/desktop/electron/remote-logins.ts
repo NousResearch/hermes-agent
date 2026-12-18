@@ -42,9 +42,7 @@ export class RemoteLogins {
     let usedCookie = false
     const ticket = await issue(() => { usedCookie = true })
     this.current(url, id)
-    if (usedCookie) {
-      this.capture(url).usedCookie = true
-    }
+    this.capture(url).usedCookie ||= usedCookie
     return ticket
   }
 
@@ -62,7 +60,7 @@ export class RemoteLogins {
     const cloud = deps.cloud(key)
     const slot = this.slots.get(key)
     const tokens = slot?.tokens
-    const fallback = slot?.usedCookie && tokens && nativeLoginKey(this.cache.load(key)) === nativeLoginKey(tokens)
+    const fallback = slot?.usedCookie && nativeLoginKey(this.cache.load(key) ?? tokens) === nativeLoginKey(tokens)
     if (!cloud && slot) {
       slot.ended = true
       this.closeChats(slot.id)
@@ -81,8 +79,10 @@ export class RemoteLogins {
     if (cloud || tokens) {
       deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
     }
-    if (cloud || (slot && !tokens) || fallback) {
+    if (cloud || (slot && !tokens)) {
       await deps.clearCookies(key)
+    } else if (fallback && await deps.clearCookies(key)) {
+      slot.usedCookie = false
     }
     const remoteConfirmed = await confirmed
     const cookies = await deps.liveCookies(key)

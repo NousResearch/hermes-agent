@@ -97,7 +97,8 @@ def test_repair_that_repaired_nothing_stays_owed(monkeypatch, tmp_path):
 
 
 
-@pytest.mark.parametrize("case", ["named first, one deferral per update", "a named path left keeps it owed",
+@pytest.mark.parametrize("case", ["named first, one deferral per update", "owed: budget cut a named path",
+                                  "owed: linked logs", "owed: hard link", "owed: unlistable named dir",
                                   "deadline: directory of links", "deadline: named listing",
                                   "deadline: link map", "deadline: subprocess waits"])
 def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeypatch, tmp_path, capsys, case):
@@ -145,37 +146,47 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
             hermes_dir_acl._whoami_sid.cache_clear()
         assert len(waits) == 2 and max(waits) <= 5  # whoami and icacls, clamped to what is left
         return
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "gateway.log").write_text("not Hermes's")
-    for name in ("sessions", "gateway-locks", "memories"):
-        (home / name).mkdir()
-    (home / "logs").symlink_to(outside, target_is_directory=True)  # a linked parent: never granted through
-    for name in ("config.yaml", "state.db", "sessions/sessions.json", "gateway-locks/old.lock", "memories/MEMORY.md",
-                 "memories/USER.md"):
+    for name in ("sessions", "gateway-locks", "memories", "profiles/work"):
+        (home / name).mkdir(parents=True)
+    for name in ("config.yaml", "state.db", "gateway.lock", "profiles/work/gateway.lock", "sessions/sessions.json",
+                 "gateway-locks/old.lock", "memories/MEMORY.md", "memories/USER.md"):
         (home / name).write_text("{}")
     for i in range(30):
         (home / "zzz-cache" / f"f{i}").write_bytes(b"x")
-    named = {str(home / p).rstrip(os.sep) for p in ("", "config.yaml", "state.db", "sessions", "sessions/sessions.json",
-                                                    "gateway-locks", "gateway-locks/old.lock", "memories",
-                                                    "memories/MEMORY.md", "memories/USER.md")}
-    budget = len(named) if case.startswith("named first") else 2
+    named = {str(home / p).rstrip(os.sep) for p in (
+        "", "config.yaml", "state.db", "gateway.lock", "profiles/work/gateway.lock", "sessions", "sessions/sessions.json",
+        "gateway-locks", "gateway-locks/old.lock", "memories", "memories/MEMORY.md", "memories/USER.md")}
+    if case.startswith("owed"):  # never certified: the step fails and stays owed, on either exit
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "gateway.log").write_text("not Hermes's")
+        if "linked" in case:
+            (home / "logs").symlink_to(outside, target_is_directory=True)  # never granted through
+        elif "hard link" in case:
+            os.link(home / "state.db", tmp_path / "state.db.other-name")
+        elif "unlistable" in case:
+            monkeypatch.setattr(hermes_dir_acl.os, "scandir", lambda d, real=os.scandir: (
+                (_ for _ in ()).throw(PermissionError(13, "denied", str(d))) if os.path.basename(d) == "memories" else real(d)))
+        elif "budget" in case:
+            monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
+                monotonic=lambda: 0.0 if len(granted) < 2 else float("inf")))
+        with pytest.raises(RuntimeError, match="may not be able to use"):
+            maint.repair_windows_home_acl(budget_s=60 if "budget" in case else 0)
+        assert "Hermes needs to start" in capsys.readouterr().err
+        assert not any("outside" in p for p in granted)
+        return
+    budget = len(named)
     monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
         monotonic=lambda: 0.0 if len(granted) < budget else float("inf")))
-    if case == "a named path left keeps it owed":
-        with pytest.raises(RuntimeError, match="may not be able to use"):
-            maint.repair_windows_home_acl(budget_s=60)
-        assert "Hermes needs to start" in capsys.readouterr().err
-        return
-    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: "update-1")
-    record = tmp_path / "state" / "windows-acl-repair-deferred"
-    record.parent.mkdir()
-    monkeypatch.setattr("hermes_cli.venv_sync.completion_pending_path",
-                        lambda _root: record.with_name("source-completion-pending"))
+    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: None)  # a receiptless source tail
+    pending = tmp_path / "state" / "source-completion-pending"
+    pending.parent.mkdir()
+    pending.write_text("source update tail not finished\n")
+    monkeypatch.setattr("hermes_cli.venv_sync.completion_pending_path", lambda _root: pending)
 
     maint.repair_windows_home_acl(budget_s=60)  # deferred after the named paths: returns
 
-    assert {p.rstrip(os.sep) for p in granted} == named  # and nothing through the `logs` link
+    assert {p.rstrip(os.sep) for p in granted} == named
     err = capsys.readouterr().err
     assert "stopped at its" in err and "/T" not in err  # never advise a junction-following icacls /T
 
@@ -187,8 +198,10 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
             raise BrokenPipeError(32, "Broken pipe")
 
     monkeypatch.setattr("sys.stderr", Closed())
-    maint.repair_windows_home_acl(budget_s=60)  # a tail retry of the same update: skipped
+    maint.repair_windows_home_acl(budget_s=60)  # a tail retry of the same obligation keeps its id: skipped
     assert len(granted) == len(named)
-    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: "update-2")
+    from hermes_cli import venv_sync
+    venv_sync.clear_completion(tmp_path)  # that tail finished; the next update arms its own
+    pending.write_text("source update tail not finished\n")
     maint.repair_windows_home_acl(budget_s=0)  # the next update resumes, despite the closed stderr
     assert len(granted) > len(named)

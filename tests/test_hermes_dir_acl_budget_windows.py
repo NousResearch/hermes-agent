@@ -17,9 +17,9 @@ from tests import test_hermes_dir_acl_windows as live
 
 pytestmark = pytest.mark.platforms("windows")
 
-#: The named startup paths this home has: the home, config.yaml, state.db, sessions + its index,
-#: gateway-locks + the old lock in it, logs + gateway.log.
-_ESSENTIAL_GRANTS = 9
+#: The named startup paths this home has: the home, config.yaml, state.db, gateway.lock, sessions + its
+#: index, gateway-locks + the old lock in it, logs + gateway.log.
+_ESSENTIAL_GRANTS = 10
 
 
 @pytest.fixture()
@@ -48,6 +48,7 @@ def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypa
         (home / f"a-note-{n}.txt").write_text("")
     (home / "config.yaml").write_text("{}")
     (home / "state.db").write_bytes(b"")
+    (home / "gateway.lock").write_text("")  # a previous gateway's: startup reopens it read/write
     (home / "sessions" / "2026").mkdir(parents=True)
     (home / "sessions" / "sessions.json").write_text("{}")
     (home / "gateway-locks").mkdir()
@@ -75,13 +76,19 @@ def test_budget_runs_out_after_the_essentials_are_usable(stranded_home, monkeypa
                 return True
             except PermissionError:
                 return False
+        def reopened(path):  # how gateway.runtime_ownership opens the profile lock
+            try:
+                os.close(os.open(path, os.O_RDWR))
+                return True
+            except PermissionError:
+                return False
         home, = sys.argv[1:]
         print(json.dumps({
             "home": usable(home), "sessions": usable(home + "/sessions"),
             "config": writable(home + "/config.yaml"), "state.db": writable(home + "/state.db"),
             "index": writable(home + "/sessions/sessions.json"),
             "old lock": writable(home + "/gateway-locks/telegram-bot-token-x.lock"),
-            "log": writable(home + "/logs/gateway.log"),
+            "log": writable(home + "/logs/gateway.log"), "gateway.lock": reopened(home + "/gateway.lock"),
         }))
     """, str(home))
     assert all(after.values()), after

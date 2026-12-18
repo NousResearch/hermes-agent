@@ -19,6 +19,7 @@ import logging
 import os
 import sys
 import time
+import uuid
 from pathlib import Path
 
 logger = logging.getLogger("hermes_cli.update_cmd")
@@ -31,13 +32,15 @@ REPAIR_BUDGET_SECONDS = 10 * 60
 _PROGRESS_EVERY = 10_000
 
 #: What a non-elevated Hermes opens to start, under the home, granted before the bulk walk: the home,
-#: config and credentials, the state DB with its WAL, the gateway's pid/state files, the session
+#: config and credentials, the state DB with its WAL, the gateway's pid/state files and the lock
+#: startup reserves (this home's and each served profile's, opened read/write), the session
 #: index, the token locks (each lock file in it), the logs it appends to, cron's jobs, memory (MEMORY.md,
 #: USER.md and their locks), and the
 #: service launchers. ``"dir/*"`` is every entry directly in ``dir``.
 STARTUP_PATHS = (
     "", "config.yaml", ".env", "auth.json", "state.db", "state.db-wal", "state.db-shm",
-    "gateway.pid", "gateway_state.json", "sessions", "sessions/sessions.json",
+    "gateway.pid", "gateway_state.json", "gateway.lock", "profiles/*/gateway.lock",
+    "sessions", "sessions/sessions.json",
     "gateway-locks", "gateway-locks/*", "logs", "logs/agent.log", "logs/errors.log", "logs/gateway.log",
     "cron", "cron/jobs.json", "memories", "memories/*", "gateway-service", "gateway-service/*",
 )
@@ -50,20 +53,29 @@ def _say(message: str) -> None:
 
 
 def _deferral_record() -> tuple[Path, str] | None:
-    """``(record path, update id)``: the id of the update this tail belongs to, written when that
-    update began (its receipt) and kept by tail retries and child recovery. None without one."""
+    """``(record path, update id)`` for the pending source-update tail: the id is bound to that
+    obligation the first time the step runs for it (the update's receipt id, or a fresh one for a
+    receiptless source change), kept by tail retries and child recovery, and cleared with it
+    (``venv_sync.clear_completion``). None without a pending tail."""
     try:
         from hermes_cli import update_receipt
         from hermes_cli._startup_fast import project_root_str
-        from hermes_cli.venv_sync import completion_pending_path
-        from pm import receipt as pm_receipt
+        from hermes_cli.venv_sync import acl_repair_paths, completion_pending_path
 
-        update_id = update_receipt.current_correlation_id() or (pm_receipt.read_receipt_file(
-            update_receipt._receipt_dir() / pm_receipt.LATEST_UPDATE_FILENAME) or {}).get("update_id")
-        record = completion_pending_path(Path(project_root_str())).with_name("windows-acl-repair-deferred")
-    except (ImportError, OSError):
+        root = Path(project_root_str())
+        if not completion_pending_path(root).exists():
+            return None
+        id_path, record = acl_repair_paths(root)
+        try:
+            update_id = id_path.read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            update_id = ""
+        if not update_id:
+            update_id = update_receipt.current_correlation_id() or uuid.uuid4().hex
+            id_path.write_text(update_id, encoding="ascii")
+    except (ImportError, OSError, UnicodeError):
         return None
-    return (record, str(update_id)) if update_id else None
+    return record, update_id
 
 
 def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | None = None,
@@ -90,7 +102,8 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     the next launch is not made to repeat the same half-hour. A named path left ungranted keeps the
     step owed.
     """
-    from hermes_dir_acl import (TOKEN_ELEVATION_TYPE_DEFAULT, AclGrantDeferred, grant_tree_user_access,
+    from hermes_dir_acl import (NAMED_PATH_NOT_GRANTED, TOKEN_ELEVATION_TYPE_DEFAULT, AclGrantDeferred,
+                                grant_tree_user_access,
                                 process_elevation_type, process_is_elevated)
     if not (process_is_elevated() if elevated is None else elevated):
         # Only an elevated update leaves Administrators-only entries, and only an elevated token
@@ -139,8 +152,7 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         # silent success that leaves stranded state stranded.
         why = f"{skipped[0]} is a junction, symlink or hard link" if skipped else "nothing was walkable"
         raise RuntimeError(f"could not restore user access to {home}: nothing was repaired ({why})")
-    named, listed = _named_paths(Path(os.path.realpath(home)))
-    _require_named([p for p, _ in failed if p in named or p.parent in listed], window=None)
+    _require_named([p for p, reason in failed if reason == NAMED_PATH_NOT_GRANTED], window=None)
     if record is not None:
         with contextlib.suppress(OSError):
             record[0].unlink()
@@ -149,12 +161,6 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
         # Like icacls /C: keep going, report the first few; the step stays owed only when nothing took.
         logger.warning("Restoring user access under %s failed for %d entr%s, e.g. %s: %s", home, len(failed),
                        "y" if len(failed) == 1 else "ies", failed[0][0], failed[0][1])
-
-
-def _named_paths(home: Path) -> tuple[set[Path], set[Path]]:
-    """``(named paths, dirs whose every entry is named)`` of :data:`STARTUP_PATHS` under *home*."""
-    return ({home / name if name else home for name in STARTUP_PATHS if not name.endswith("/*")},
-            {home / name[:-2] for name in STARTUP_PATHS if name.endswith("/*")})
 
 
 def _require_named(left: list[Path], *, window: str | None) -> None:

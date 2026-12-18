@@ -387,9 +387,17 @@ def unbootable_launch_exit_code(project_root: Path) -> int:
     return fatal_exit_code
 
 
+def acl_repair_paths(project_root: Path) -> tuple[Path, Path]:
+    """``(update id, deferral record)`` of the Windows ACL repair, bound to the pending tail."""
+    pending = completion_pending_path(project_root)
+    return pending.with_name("windows-acl-repair-update-id"), pending.with_name("windows-acl-repair-deferred")
+
+
 def clear_completion(root: Path) -> None:
     completion_pending_path(root).unlink(missing_ok=True)
     _completion_attempts_path(root).unlink(missing_ok=True)
+    for path in acl_repair_paths(root):
+        path.unlink(missing_ok=True)
 
 
 def refuse_foreign_owned_venv(project_root: Path) -> None:

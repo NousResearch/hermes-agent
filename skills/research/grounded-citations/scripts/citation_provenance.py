@@ -482,7 +482,7 @@ def _read_lines(
 def _claim_lines(
     claims: list[dict[str, Any]], by_id: dict[int, dict[str, Any]], heading: str, refs: AppendixRefs
 ) -> list[str]:
-    open_claims = [c for c in claims if c.get("status") != "resolved"]
+    open_claims = [c for c in claims if c.get("status") != "resolved" and not c.get("retired")]
     if not open_claims:
         return []
     lines = [heading]

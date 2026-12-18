@@ -426,7 +426,14 @@ def verify_text(
             + ", ".join(f"[{i}]" for i in extra_in_block)
         )
 
-    registered_uncited = sorted(set(by_id) - cited_set)
+    retired = [i for i in sorted(cited_set) if by_id.get(i, {}).get("retired")]
+    if retired:
+        errors.append(
+            "cites sources the research brief retired (rewrite those sentences): "
+            + "; ".join(f"[{i}] revision {by_id[i]['retired']['revision']}, {by_id[i]['retired']['rule']}" for i in retired)
+        )
+
+    registered_uncited = sorted(i for i in set(by_id) - cited_set if not by_id[i].get("retired"))
     if registered_uncited:
         warnings.append(
             "registered in the ledger but not cited in this draft: "

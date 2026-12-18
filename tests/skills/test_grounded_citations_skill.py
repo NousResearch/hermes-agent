@@ -1060,3 +1060,55 @@ def test_redaction_never_moves_a_citation(sources_mod, parts) -> None:
     cite = re.compile(r"\[(\d{1,4})\](?![(:])")
     assert cite.findall(redacted) == cite.findall(text)
     assert all(p not in redacted for p, *_ in parts)
+
+
+def test_brief_amendment_quarantines_late_results_and_queues_only_affected_sections(
+    sources_mod, tmp_path: Path, capsys
+) -> None:
+    """Removing a source mid-run retires its citations, quarantines a late
+    worker result from it, and requeues only the sections that relied on it."""
+    report = tmp_path / "report"
+    r = ["--report", str(report)]
+    _cli(sources_mod, capsys, *r, "add", "https://keep.example/a")       # [1]
+    _cli(sources_mod, capsys, *r, "add", "https://drop.example/b")       # [2]
+    draft = tmp_path / "draft.md"
+    draft.write_text(
+        "# Findings\n\nKept finding stands on its own.[1]\n\n"
+        "## Pricing\n\nPricing claim rests on the dropped site.[2]\n",
+        encoding="utf-8",
+    )
+    # A worker fetched the dropped site before the brief changed.
+    _cli(sources_mod, capsys, *r, "--worker", "lane1", "add", "https://drop.example/late")
+
+    code, out = _cli(sources_mod, capsys, *r, "brief", "--exclude", "drop.example",
+                     "--reason", "user removed this site", "--draft", str(draft))
+    assert code == 0 and "revision 2" in out
+    assert "Pricing" in out and "Findings" not in out  # only the affected section
+
+    # New retrieval is paused until the amendment is applied.
+    with pytest.raises(SystemExit, match="paused"):
+        sources_mod.main([*r, "add", "https://keep.example/new"])
+
+    # The late result merges but is quarantined, never citable.
+    code, out = _cli(sources_mod, capsys, *r, "merge")
+    assert code == 0 and "quarantined" in out
+    ledger = sources_mod.load_ledger(sources_mod.resolve_ledger_path(report=str(report)))
+    retired = {s["url"] for s in ledger["sources"] if s.get("retired")}
+    assert retired == {"https://drop.example/b", "https://drop.example/late"}
+
+    code, _ = _cli(sources_mod, capsys, *r, "verify", str(draft))
+    assert code == 1
+    code, out = _cli(sources_mod, capsys, *r, "resume")
+    assert code == 1 and "Pricing" in out
+
+    draft.write_text(
+        "# Findings\n\nKept finding stands on its own.[1]\n\n"
+        "## Pricing\n\nPricing is not covered by the remaining sources.[unverified]\n",
+        encoding="utf-8",
+    )
+    code, out = _cli(sources_mod, capsys, *r, "resume")
+    assert code == 0 and "revision 2" in out
+    _cli(sources_mod, capsys, *r, "add", "https://keep.example/new")
+    _cli(sources_mod, capsys, *r, "render", "--replace-in", str(draft))
+    code, out = _cli(sources_mod, capsys, *r, "verify", str(draft))
+    assert code == 0, out

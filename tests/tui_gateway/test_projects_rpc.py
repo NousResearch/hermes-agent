@@ -106,6 +106,44 @@ def test_add_folder_and_for_cwd(tmp_path):
     assert "branch" in resolved
 
 
+def test_add_folder_rpc_adds_secondary_folder(tmp_path):
+    # projects.add_folder {id, path, label?}: attaches a SECONDARY folder to an
+    # existing project (the primary stays), answers with the refreshed project,
+    # and files a chat whose cwd is under the new folder into the same project.
+    primary = tmp_path / "main"
+    primary.mkdir()
+    created = _call("projects.create", {"name": "Union", "folders": [str(primary)]})["project"]
+
+    secondary = tmp_path / "extra"
+    secondary.mkdir()
+    resp = _call("projects.add_folder", {"id": created["id"], "path": str(secondary), "label": "Extra"})
+    folders = {f["path"]: f for f in resp["project"]["folders"]}
+    assert str(secondary) in folders
+    assert folders[str(secondary)]["is_primary"] is False
+    assert folders[str(secondary)]["label"] == "Extra"
+    assert resp["project"]["primary_path"] == str(primary)
+
+    nested = secondary / "sub"
+    nested.mkdir()
+    resolved = _call("projects.for_cwd", {"cwd": str(nested)})
+    assert resolved["project"]["id"] == created["id"]
+
+
+def test_add_folder_rpc_missing_project_is_5062(tmp_path):
+    # No such project → the same 5062 the create/archive neighbours use.
+    resp = server._methods["projects.add_folder"](1, {"id": "nope", "path": str(tmp_path)})
+    assert resp["error"]["code"] == 5062
+
+
+def test_add_folder_rpc_probe_without_id_is_5062(tmp_path):
+    # The plugin feature-detect contract: `projects.add_folder {}` must answer
+    # anything EXCEPT JSON-RPC -32601 (method not found) on a build that has
+    # the method, and must write nothing (5062 no-such-project, list unchanged).
+    resp = server._methods["projects.add_folder"](1, {})
+    assert resp["error"]["code"] == 5062
+    assert len(_call("projects.list")["projects"]) == 0
+
+
 def test_project_info_for_cwd_returns_status_payload(tmp_path):
     # The status-surface resolver returns the owning project's identity for a
     # nested cwd — the shape the TUI status label + /status read.

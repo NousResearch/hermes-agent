@@ -248,6 +248,28 @@ Hermes to apply changes to existing sessions. Built-in memory and normal
 plugin-hook spilling are unaffected. See
 [Plugins — oversized-context spill](./plugins/index.md#oversized-context-spill).
 
+### Recall for "continue" after compression
+
+After compression a bare "continue" or "continue the migration" says little, and
+"continue" alone skips recall entirely. A provider can opt in to search with the
+session's open task instead:
+
+```python
+class MyMemoryProvider(MemoryProvider):
+    reads_checkpoint_query = True
+```
+
+When the user's message only asks to keep going (`continue`, `resume`,
+`keep going`, `carry on`, `proceed`, optionally naming the task in a few words),
+`prefetch()` receives the session's current task list item as its `query`:
+the first in-progress item, else the first pending one, prefixed by its parent
+item and capped at 400 characters. The task list is explicit state the agent
+wrote with the `todo_list` tool and that survives compression, never summary prose.
+If the message names a task the item doesn't mention ("continue the essay"
+while the open item is a migration), or there is no open item, nothing changes.
+Thanks, acknowledgements and new asks never get it. Providers without the flag
+receive the message as typed, and the transcript and prompt are never rewritten.
+
 ## Pre-Compress Checkpoints (fail-closed)
 
 `on_pre_compress()` is best-effort by default: if your provider raises, the

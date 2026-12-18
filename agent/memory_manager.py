@@ -27,7 +27,9 @@ from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
-from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
+from agent.memory_provider import (
+    MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, is_trivial_prompt, spawn_context_thread,
+)
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
 from agent.hook_output_spill import get_spill_config, spill_if_oversized
@@ -386,16 +388,28 @@ class MemoryManager:
     # providers get just the user's instruction (None for a bare invocation).
     _strip_skill_scaffolding = staticmethod(extract_user_instruction_from_skill_message)
 
-    def prefetch_all(self, query: str, *, session_id: str = "") -> str:
-        """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
+    def prefetch_all(self, query: str, *, session_id: str = "", checkpoint_query: str = "") -> str:
+        """Merge non-empty prefetch context from all providers (failures are non-fatal).
+        ``checkpoint_query`` (the open task an ambiguous continuation refers to) replaces the query only
+        for providers with ``reads_checkpoint_query``; the rest skip a trivial query as before."""
         if self._fork_turn_hooks_suppressed():
             return ""
         clean_query = self._strip_skill_scaffolding(query)
-        if not clean_query or not self._owner_allows("prefetch"):
+        if not (clean_query or checkpoint_query) or not self._owner_allows("prefetch"):
             return ""
-        clean_query = _redact_for_provider(clean_query)
+        clean_query = _redact_for_provider(clean_query) if clean_query else ""
+        checkpoint = _redact_for_provider(checkpoint_query) if checkpoint_query else ""
+        # Only a checkpoint lets a trivial query this far; providers that did not opt in still skip it.
+        trivial = bool(checkpoint) and is_trivial_prompt(clean_query)
+
+        def _query_for(p: MemoryProvider) -> str:
+            if checkpoint and getattr(p, "reads_checkpoint_query", False) is True:
+                return checkpoint
+            return "" if trivial else clean_query
+
         parts = self._each_provider(
-            "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
+            "prefetch failed (non-fatal)",
+            lambda p: self._prefetch_provider(p, q, session_id=session_id) if (q := _query_for(p)) else "",
         )
         return "\n\n".join(p for p in parts if p and p.strip())
 

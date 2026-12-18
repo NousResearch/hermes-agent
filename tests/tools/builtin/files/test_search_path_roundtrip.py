@@ -37,6 +37,21 @@ def test_content_match_roundtrips_path_line_and_text(tmp_path, lane, name):
 
 
 @needs_rg
+@pytest.mark.parametrize("lane", ["rg-native", "rg-shell"])
+def test_unframed_context_row_holding_nul_keeps_its_path(tmp_path, monkeypatch, lane):
+    # A user rg config forcing --text lets a NUL byte through into an unframed (context) row.
+    config = tmp_path / "rgrc"
+    config.write_text("--text\n", encoding="utf-8")
+    monkeypatch.setenv("RIPGREP_CONFIG_PATH", str(config))
+    target = tmp_path / "data.log"
+    target.write_bytes(b"alpha\x009:tail\nbeta\n")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    with patch.object(ops.shell, "native_read_enabled", return_value=(lane == "rg-native")):
+        r = ops.search("alpha", path=str(target), target="content", limit=10, context=1)
+    assert r.error is None and _rows(r)[0] == (target.resolve(), 1, "alpha\x009:tail")
+
+
+@needs_rg
 def test_search_tool_json_keeps_timestamped_path(tmp_path, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))

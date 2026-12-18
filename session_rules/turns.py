@@ -1111,6 +1111,20 @@ def message_uid_or_none(msg: Mapping[str, Any]) -> Optional[str]:
     return uid if isinstance(uid, str) and uid else None
 
 
+def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
+    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
+
+    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
+    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
+    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
+    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
+    """
+    uid = message_uid_or_none(msg)
+    if uid is None:
+        uid = msg[MESSAGE_UID] = mint_uid()
+    return uid
+
+
 def _is_empty_content(content: Any) -> bool:
     """Nothing to fold: any part (an image too) is content, unlike ``is_content_blank``'s text-only test."""
     return content is None or content == [] or (isinstance(content, str) and not content.strip())

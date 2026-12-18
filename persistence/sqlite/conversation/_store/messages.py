@@ -13,7 +13,7 @@ from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
     COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
-    restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND,
+    restates_inflight_request, sidecar_steer_text, stamp_message_uid, STEER_DISPLAY_KIND,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -43,7 +43,7 @@ from persistence.sqlite.conversation._store.messages_sql import (
 )
 from persistence.sqlite.conversation._store.rules import (
     CANONICAL_ROW, DATA_USE, DB_ROW_SNAPSHOT, TOOL_CALL_UID,
-    _sanitize_surrogates, coerce_epoch, lift_data_use, stamp_message_uid,
+    _sanitize_surrogates, coerce_epoch, lift_data_use,
 )
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 

@@ -6,7 +6,6 @@ from typing import (
     Any, MutableMapping, Optional,
 )
 from session_rules.turns import (
-    MESSAGE_UID, message_uid_or_none, mint_uid,
     _AUTO_LOAD_PREFIX, _SKILL_INVOCATION_PREFIX,
 )
 import logging
@@ -36,19 +35,6 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
     metadata = message.get("display_metadata")
     if isinstance(metadata, dict) and metadata.get(DATA_USE):
         message[DATA_USE] = list(metadata[DATA_USE])
-
-
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert, and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
 
 
 # As agent.conversation_compression_archive defines it.

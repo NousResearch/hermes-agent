@@ -8,7 +8,7 @@ from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeV
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
-    _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
+    _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
 
 
@@ -167,20 +167,6 @@ def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
     if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):
         return msg
     return {k: v for k, v in msg.items() if k not in PERSISTENCE_ONLY_MESSAGE_FIELDS}
-
-
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
-    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
 
 
 # Producer-owned provenance for the compressor's standalone in-flight-task restatement

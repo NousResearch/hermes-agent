@@ -96,9 +96,9 @@ def _completed_turn_prefix(history: list) -> list:
 def _parent_turn_live(parent_session_id: str, persistence) -> bool:
     """Whether a branch's parent has a turn in flight: a session this process is running, or a turn
     lease its store holds (a session another process runs)."""
-    with _sessions_lock:
+    with _sessions_lock:  # ty: ignore[unresolved-reference]
         if any(record.get("session_key") == parent_session_id and record.get("running")
-               for record in _sessions.values()):
+               for record in _sessions.values()):  # ty: ignore[unresolved-reference]
             return True
     if persistence is None:
         return False

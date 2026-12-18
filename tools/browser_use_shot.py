@@ -11,7 +11,10 @@ from Hermes and touches the harness only through the helpers module it is given.
 from __future__ import annotations
 
 import base64
+import contextlib
+import hashlib
 import io
+import json
 import logging
 import os
 import tempfile
@@ -46,15 +49,53 @@ def _bring_to_front_if_hidden(cdp: Callable[..., Any], current_tab: Callable[[],
         return
 
 
-def _write_shot(data: bytes, path: str, fmt: str) -> None:
-    """Write ``data`` (encoded as ``fmt``) to ``path``, re-encoding a jpeg as png when the path says png:
-    callers and the screenshot embed trust the extension."""
-    if fmt == "jpeg" and path.lower().endswith(".png"):
-        from PIL import Image
-        Image.open(io.BytesIO(data)).save(path, format="PNG")
+def _encode_shot(data: bytes, path: str, fmt: str, max_dim: Any) -> bytes:
+    """The bytes to save: a jpeg re-encoded as png when the path says png (callers and the screenshot embed
+    trust the extension), and shrunk to ``max_dim`` when asked. Done in memory, so the file is written once."""
+    to_png = fmt == "jpeg" and path.lower().endswith(".png")
+    if not (to_png or max_dim):
+        return data
+    from PIL import Image  # health: allow PLC0415 -- harness interpreter; only a re-encode or resize needs it
+    img = Image.open(io.BytesIO(data))
+    shrink = bool(max_dim) and max(img.size) > max_dim
+    if not (to_png or shrink):
+        return data
+    if shrink:
+        img.thumbnail((max_dim, max_dim))
+    out = io.BytesIO()
+    img.save(out, format=Image.registered_extensions().get(os.path.splitext(path)[1].lower()) or img.format or "PNG")
+    return out.getvalue()
+
+
+def _log_shot(path: str, tmp: str, digest: str) -> None:
+    """Record, before anything is written, which bytes this call is about to save where. The sensitive-page
+    shield discards a withheld call's screenshot only while ``path`` still holds exactly these bytes (an
+    earlier or another call's screenshot there survives), plus the call's own unfinished ``tmp`` file. A log
+    that cannot be written refuses the capture: an unrecorded screenshot could not be withheld."""
+    log_path = os.environ.get(SHOTS_LOG_ENV, "")
+    if not log_path:
         return
-    with open(path, "wb") as f:
-        f.write(data)
+    entry = {"path": os.path.abspath(path), "tmp": tmp, "sha256": digest}
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def _save_shot(data: bytes, path: str) -> None:
+    """Replace ``path`` with ``data`` in one step: it holds either its earlier bytes or this capture's, never
+    a partial file, and a capture that fails before this leaves it untouched."""
+    fd, tmp = tempfile.mkstemp(prefix=".shot-", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        _log_shot(path, tmp, hashlib.sha256(data).hexdigest())
+        with os.fdopen(fd, "wb") as f:
+            fd = -1
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        if fd != -1:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], dict],
@@ -81,13 +122,7 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
                 raise RuntimeError(
                     f"Page.captureScreenshot timed out (png after {PNG_DEADLINE_S:g}s, "
                     f"jpeg after {JPEG_DEADLINE_S:g}s)") from e
-        _write_shot(base64.b64decode(r["data"]), path, fmt)
-        if max_dim:
-            from PIL import Image
-            img = Image.open(path)
-            if max(img.size) > max_dim:
-                img.thumbnail((max_dim, max_dim))
-                img.save(path)
+        _save_shot(_encode_shot(base64.b64decode(r["data"]), path, fmt, max_dim), path)
         return path
     return capture_screenshot
 
@@ -134,6 +169,7 @@ def _activation_check(mode: str) -> Callable[[], bool]:
 
 
 CREATED_TARGETS_ENV = "HERMES_BROWSER_CREATED_TARGETS_FILE"
+SHOTS_LOG_ENV = "HERMES_BROWSER_SHOTS_LOG_FILE"
 
 
 def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:

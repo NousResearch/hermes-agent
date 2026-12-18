@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Denied"
   cancelled: "      ✗ Cancelled"
   blocklist_message: "This command is on the unconditional blocklist and cannot be approved."
+  browser_handback_title: "Hand the browser back?"
+  browser_handback_message: "Hand the browser back to Hermes? Protected page: {pages}"
+  browser_handback_description: "Hermes stopped reading and controlling the browser because this page asks for a password, card or one-time code. Finish that step yourself in the browser. Allow lets Hermes read and use only the pages listed here again, including anything still shown on them; Deny keeps them hidden."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y"
     deny: "deny,no,reject,cancel,n"

@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ 已拒絕"
   cancelled: "      ✗ 已取消"
   blocklist_message: "此指令位於無條件封鎖清單中，無法被批准。"
+  browser_handback_title: "要交還瀏覽器嗎？"
+  browser_handback_message: "要將瀏覽器交還給 Hermes 嗎？受保護的頁面：{pages}"
+  browser_handback_description: "此頁面要求輸入密碼、卡片或一次性驗證碼，因此 Hermes 已停止讀取與控制瀏覽器。請自行在瀏覽器中完成該步驟。選擇允許後，Hermes 只能再次讀取與使用此處列出的頁面，包括頁面上仍顯示的內容；選擇拒絕則保持隱藏。"
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,批准,同意,是,好,確認"
     deny: "deny,no,reject,cancel,n,拒絕,否,不,取消"

@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ Diúltaithe"
   cancelled: "      ✗ Cealaithe"
   blocklist_message: "Tá an t-ordú seo ar an liosta cosc gan choinníoll agus ní féidir é a cheadú."
+  browser_handback_title: "An bhfillfear an brabhsálaí?"
+  browser_handback_message: "An bhfillfear an brabhsálaí ar Hermes? Leathanach cosanta: {pages}"
+  browser_handback_description: "Stop Hermes ag léamh agus ag rialú an bhrabhsálaí mar go n-iarrann an leathanach seo pasfhocal, cárta nó cód aonúsáide. Críochnaigh an chéim sin tú féin sa bhrabhsálaí. Le Ceadaigh, is féidir le Hermes na leathanaigh atá liostaithe anseo amháin a léamh agus a úsáid arís, lena n-áirítear aon rud atá fós le feiceáil orthu; coinníonn Diúltaigh i bhfolach iad."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,ceadaigh,tá,sea,t"
     deny: "deny,no,reject,cancel,n,diúltaigh,níl,ní hea,cealaigh"

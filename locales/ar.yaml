@@ -15,6 +15,9 @@ approval:
   denied: "      ✗ مرفوض"
   cancelled: "      ✗ أُلغي"
   blocklist_message: "هذا الأمر مدرج في قائمة الحظر غير المشروطة ولا يمكن الموافقة عليه."
+  browser_handback_title: "هل تعيد المتصفح؟"
+  browser_handback_message: "هل تعيد المتصفح إلى Hermes؟ صفحة محمية: {pages}"
+  browser_handback_description: "توقف Hermes عن قراءة المتصفح والتحكم فيه لأن هذه الصفحة تطلب كلمة مرور أو بطاقة أو رمزًا لمرة واحدة. أكمل هذه الخطوة بنفسك في المتصفح. السماح يتيح لـ Hermes قراءة الصفحات المدرجة هنا فقط واستخدامها مجددًا، بما في ذلك أي شيء لا يزال معروضًا عليها؛ الرفض يبقيها مخفية."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,موافق,نعم,أوافق,تأكيد,حسنًا"
     deny: "deny,no,reject,cancel,n,رفض,لا,أرفض,إلغاء"

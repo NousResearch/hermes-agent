@@ -28,6 +28,19 @@ def run_worker(tmp_path, body, mode="safe"):
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+def test_managed_worker_bootstrap_binds_before_runtime_imports(tmp_path):
+    result = run_worker(tmp_path, '''
+        import json, sys
+        from agent import managed_worker
+        from agent.safe_worker_policy import _RUNTIME_IMPORTS, _bind_worker_config, worker_config_snapshot
+        early = sorted(_RUNTIME_IMPORTS.intersection(sys.modules))
+        assert not early, early
+        _bind_worker_config({"agent": {"max_turns": 3}})
+        print(json.dumps({"bound": worker_config_snapshot()["agent"]["max_turns"]}))
+    ''', "managed-bootstrap")
+    assert result == {"bound": 3}
+
+
 @pytest.mark.parametrize("mode", ["safe", "config", "ordinary"])
 def test_worker_config_is_frozen_before_any_profile_read(tmp_path, mode):
     result = run_worker(tmp_path, '''

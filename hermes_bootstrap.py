@@ -747,5 +747,9 @@ if not _pm_repair and not getattr(sys, '_hermes_managed_worker_bootstrap', False
 
             print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)
             raise SystemExit(unbootable_launch_exit_code(_root)) from None
+elif getattr(sys, '_hermes_managed_worker_bootstrap', False):
+    # The owner already chose the interpreter, but its PM store Python still needs the
+    # committed dependency generation on sys.path. This path does not read profile config.
+    activate_dependencies(_root)
 install_happy_eyeballs_socket_connect()
 export_scratch_tmp_env()

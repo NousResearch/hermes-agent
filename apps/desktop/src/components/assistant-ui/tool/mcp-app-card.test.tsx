@@ -5,7 +5,10 @@ import { I18nProvider, resolveTranslations } from '@/i18n'
 
 const request = vi.hoisted(() => vi.fn())
 
-vi.mock('@/store/gateway', () => ({ requestGatewayForAgent: request }))
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  requestGatewayForAgent: request
+}))
 vi.mock('@/store/connection-request', () => ({
   connectionOwnerFor: vi.fn(async () => ({ connectionId: 'conn-1', profile: 'work' }))
 }))
@@ -24,10 +27,10 @@ const VIEW = {
   tool: { name: 'demo' }
 }
 
-function renderCard() {
+function renderCard(onContextOffer?: (text: string) => void) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <McpAppCard mcpApp={REF} sessionId="rt-1" storedId="stored-1" />
+      <McpAppCard mcpApp={REF} onContextOffer={onContextOffer} sessionId="rt-1" storedId="stored-1" />
     </I18nProvider>
   )
 }
@@ -119,5 +122,49 @@ describe('McpAppCard', () => {
     expect(await screen.findByText(en.assistant.tool.mcpAppUnavailable)).toBeTruthy()
     expect(container.querySelector('[data-slot="mcp-app-fallback"]')).not.toBeNull()
     expect(container.querySelector('iframe')).toBeNull()
+  })
+
+  it('hands a view context request to the side panel as an offer, never as a send', async () => {
+    const select = {
+      id: 9,
+      jsonrpc: '2.0',
+      method: 'ui/update-model-context',
+      params: { content: [{ text: 'row 3', type: 'text' }] }
+    }
+
+    // Inline: the method stays unsupported.
+    request.mockResolvedValueOnce(VIEW)
+    const inline = renderCard()
+    const inlineChild = (await findFrame(inline.container)).contentWindow!
+    await act(async () => undefined)
+    const inlinePosted = vi.spyOn(inlineChild, 'postMessage').mockImplementation(() => undefined)
+    act(() => frameFrom(inlineChild, select))
+    expect(inlinePosted).toHaveBeenLastCalledWith(
+      { error: { code: -32601, message: 'Method not found: ui/update-model-context' }, id: 9, jsonrpc: '2.0' },
+      '*'
+    )
+    cleanup()
+
+    // Side panel: the text becomes an offer; nothing reaches the gateway.
+    const offers: string[] = []
+    request.mockReset()
+    request.mockResolvedValueOnce(VIEW)
+    const panel = renderCard(text => offers.push(text))
+    const child = (await findFrame(panel.container)).contentWindow!
+    await act(async () => undefined)
+    const posted = vi.spyOn(child, 'postMessage').mockImplementation(() => undefined)
+    act(() => frameFrom(child, select))
+    act(() =>
+      frameFrom(child, {
+        id: 10,
+        jsonrpc: '2.0',
+        method: 'ui/message',
+        params: { content: { text: 'send this', type: 'text' }, role: 'user' }
+      })
+    )
+
+    expect(offers).toEqual(['row 3', 'send this'])
+    expect(posted).toHaveBeenCalledWith({ id: 9, jsonrpc: '2.0', result: {} }, '*')
+    expect(request).toHaveBeenCalledTimes(1) // the view fetch only
   })
 })

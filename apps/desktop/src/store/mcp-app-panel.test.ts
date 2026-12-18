@@ -58,7 +58,12 @@ describe('MCP App side panel authority', () => {
     expect(chips[0].refText).toContain('row 4: ship Monday')
 
     scope.remove(chips[0].id)
-    expect(scope.$attachments.get().map(a => a.refText).filter(Boolean)).toEqual([])
+    expect(
+      scope.$attachments
+        .get()
+        .map(a => a.refText)
+        .filter(Boolean)
+    ).toEqual([])
   })
 
   it('switching chat or agent closes the view and refuses its late offers', () => {

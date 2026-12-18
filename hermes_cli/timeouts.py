@@ -35,6 +35,11 @@ def get_provider_request_timeout(provider_id: str, model: str | None = None) -> 
     return _configured_timeout(provider_id, model, "timeout_seconds", "request_timeout_seconds")
 
 
+def get_provider_connect_timeout(provider_id: str, model: str | None = None) -> float | None:
+    """Return a configured TCP/TLS connect timeout in seconds, if any (streaming chat completions)."""
+    return _configured_timeout(provider_id, model, "connect_timeout_seconds", "connect_timeout_seconds")
+
+
 def get_provider_stale_timeout(provider_id: str, model: str | None = None) -> float | None:
     """Return a configured non-stream stale timeout in seconds, if any."""
     return _configured_timeout(provider_id, model, "stale_timeout_seconds", "stale_timeout_seconds")

@@ -94,3 +94,21 @@ def test_resolved_api_call_timeout_priority(monkeypatch, tmp_path):
 
 
 
+
+
+def test_stream_connect_timeout_is_independent_of_request_timeout(monkeypatch, tmp_path):
+    """connect_timeout_seconds caps the handshake only; read/write keep request_timeout_seconds."""
+    from types import SimpleNamespace
+    from agent.chat_completion_helpers import _StreamingCall
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    agent = SimpleNamespace(provider="lan", model="qwen", base_url="http://llama.lan/v1")
+    call = SimpleNamespace(agent=agent, _stream_stale_timeout=None)
+
+    def timeouts(body):
+        _write_config(tmp_path, body)
+        return _StreamingCall._stream_timeouts(call)
+
+    assert timeouts("providers: {lan: {request_timeout_seconds: 600}}") == (600, 600, 60)
+    assert timeouts("providers: {lan: {request_timeout_seconds: 600, connect_timeout_seconds: 3}}") == (600, 600, 3)
+    assert timeouts("providers: {lan: {connect_timeout_seconds: 3}}")[2] == 3

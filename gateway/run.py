@@ -3480,8 +3480,11 @@ class GatewayRunner(
         return self._under_authorization_profile(source, lambda: self._admit_bot_message(source))
 
     def _under_authorization_profile(self, source: SessionSource, check):
-        from gateway.authorization_scope import run_under_authorization_home  # never waits on a vault on the loop
-        return run_under_authorization_home(self._authorization_home_for_source(source), check)
+        authorization_home = self._authorization_home_for_source(source)
+        if authorization_home is None:
+            return check()
+        with _profile_runtime_scope(Path(authorization_home)):
+            return check()
 
     def _cache_session_source(self, session_key: str, source) -> None:
         if not session_key or source is None:

@@ -307,18 +307,6 @@ def _loaded_snapshot(home_key: str) -> dict[str, str] | None:
         return dict(_SECRET_SOURCE_VALUES_BY_HOME.get(home_key, {}))
 
 
-def secret_sources_loaded(hermes_home: str | os.PathLike) -> bool:
-    """Whether *hermes_home* needs no pull: its sources are hydrated and current, or it configures none
-    (the same signature-cached config read hydration starts with)."""
-    home = Path(hermes_home)
-    if _loaded_snapshot(hermes_home_key(home)) is not None:
-        return True
-    try:
-        return not _load_secrets_config(home)
-    except Exception:  # health: allow BLE001 -- the same fail-open read hydration does: an unreadable config pulls nothing
-        return True
-
-
 def _generation(home_key: str) -> tuple[int, int]:
     return _GLOBAL_GENERATION[0], _HOME_GENERATIONS.get(home_key, 0)
 

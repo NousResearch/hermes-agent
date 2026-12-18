@@ -4,8 +4,14 @@ from dataclasses import dataclass, field
 
 from hermes_upgrade.lib.writers import config
 from hermes_upgrade.passes.api import PassState
+from hermes_upgrade.passes.scoped_write import stage
 
 KEY = "_default_plugins_installed"
+CONFIG = "config.yaml"
+UNREADABLE = "config.yaml: cannot be read as settings; the release keeps this home owed. Left as it is."
+MANAGED = "The administrator's config.yaml cannot be read as settings; default plugins not recorded."
+BUNDLE = "No verified bundled plugin inventory for this selection; default plugins not recorded."
+VETO = "The lazy-install switch may be set for the update process; default plugins not recorded."
 
 
 @dataclass
@@ -13,6 +19,7 @@ class Memory:
     raw: bytes | None = None
     settings: dict | None = None  # None: policy denies or is unknown
     env: dict = field(default_factory=dict)
+    error: str | None = None  # an owed home: reported, nothing recorded
 
 
 State = PassState[Memory]
@@ -48,7 +55,11 @@ def secure(state: State) -> bool:
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/default_plugins.py:148-163; changes: writer images and overlay.
-def record(work: dict, state: State, marker: list[str], first: dict) -> None:
+# A failed write is scoped to this home and phase, as `_install_phase` catches it per home
+# (default_plugins.py:442-455): only this write's stage is dropped; the image staged before it (the
+# previous phase's, or an earlier pass's) is put back by passes/scoped_write.py, and the failure is
+# reported (SK03).
+def record(work: dict, state: State, marker: list[str], first: dict) -> bool:
     memory, machine = state.extra, state.machine
     if memory.raw is None:
         image = config.save(
@@ -69,8 +80,13 @@ def record(work: dict, state: State, marker: list[str], first: dict) -> None:
             old=state.home.info(state.key).mode,
             secure=secure(state),
         )
-    state.home.write_bytes(state.key, image.data)
-    if image.mode is not None:
-        state.home.chmod(state.key, image.mode)
+    if (exc := stage(state.home, state.key, image.data, image.mode)) is not None:
+        state.hold(
+            "plugin-defaults",
+            f"{CONFIG}: cannot be written ({type(exc).__name__}); default plugins not yet recorded "
+            "are left for Hermes to record.",
+        )
+        return False
     memory.raw = image.data
     work[KEY] = marker
+    return True

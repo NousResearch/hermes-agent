@@ -64,13 +64,12 @@ def settled(state: State, name: str, tree: str | None, trees: dict) -> bool:
 
 
 # v1.0.2 default_plugins.py:388-455 (phase order); no install or cache cleanup for unsettled trees.
+# A first stamp that cannot be decided offline is yielded as its report (str) instead of a stamp.
 # Copied from hermes-agent v1.0.2 hermes_cli/default_plugins.py:324-384; changes: yield settled sets only.
 def additions(work: dict, state: State):
     if state.target == SINCE or state.extra.settings is None:
         return
-    stamp = first_stamp(state)
-    if stamp is None:
-        return
+    stamp = None
     rows = sidecar(state)
     trees = None
     for phase in PHASES:
@@ -89,15 +88,27 @@ def additions(work: dict, state: State):
             if settled(state, name, tree, trees or {}):
                 have.add(name)
         if have:
+            stamp = first_stamp(state) if stamp is None else stamp
             yield sorted(own | have), stamp
 
 
-# Original: probe the first positive phase without staging anything.
+# Original: probe the first positive phase without staging anything; an owed home is reported.
 def pending(work: dict, state: State) -> bool:
-    return next(additions(work, state), None) is not None
+    return state.extra.error is not None or next(additions(work, state), None) is not None
 
 
+# A withheld first stamp is reported with this home (C55/C52), never an implicit success. A failed
+# write is caught per home inside its phase (v1.0.2 hermes_cli/default_plugins.py:442-455,
+# `_install_phase`): reported once, and the next phase still runs from the unchanged marker, as the
+# release re-reads the home's (unwritten) config for it (:329,383-384; SK03).
 # Original: each phase sees the previous one's updated marker and bytes.
 def run(work: dict, state: State) -> None:
+    if state.extra.error is not None:
+        state.hold("plugin-defaults", state.extra.error)
+        return
     for marker, stamp in additions(work, state):
+        if isinstance(stamp, str):
+            ident, _, text = stamp.partition(": ")
+            state.hold(ident, text)
+            return
         record(work, state, marker, stamp)

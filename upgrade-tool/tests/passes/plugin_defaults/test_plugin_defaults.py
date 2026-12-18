@@ -6,15 +6,16 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import harness
 import pytest
+import yaml
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
 from hermes_upgrade.engine import api
-from hermes_upgrade.engine.home import discover
+from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import recover, run
 from hermes_upgrade.lib.writers import POSIX, WINDOWS
 from hermes_upgrade.passes import plan, plugin_defaults
@@ -25,7 +26,7 @@ NAME = "plugin-defaults"
 TARGETS = RELEASES[RELEASES.index("0.23.2") :]
 
 
-def execute(root: Path, target="1.0.2", *, hold=False, later=False, **facts):
+def execute(root: Path, target="1.0.2", *, hold=False, later=False, owed=(), **facts):
     machine = replace(
         Machine.current(),
         platform=POSIX,
@@ -52,7 +53,9 @@ def execute(root: Path, target="1.0.2", *, hold=False, later=False, **facts):
     if later:
         evidence = Mock(wraps=evidence, later_than=Mock(return_value=True))
     result = run(installation, [migration], reporter=reporter, evidence=evidence)
-    assert [entry.kind for entry in result.owed] == (["held"] if hold else [])
+    assert [entry.kind for entry in result.owed] == (["held"] if hold else []) + ["damaged"] * len(owed)
+    reports = [entry for entry in result.owed if entry.kind == "damaged"]
+    assert all(text in entry.message for text, entry in zip(owed, reports, strict=True)), reports
     return [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list]
 
 
@@ -77,40 +80,223 @@ def test_checkout_inventory(tmp_path, target):
 
 
 @pytest.mark.parametrize(
-    "body",
+    "body,report",
     [
-        b"null",
-        b"[]",
-        b"",
-        b"bad: [",
-        b"x: a\nx: b\n",
-        b"security: {allow_lazy_installs: false}",
-        b"security: {allow_lazy_installs: 1}",
-        b"security: {allow_lazy_installs: 'true'}",
-        b"security: ${MISSING}",
-        b"security:\n  allow_lazy_installs: ${MISSING}\n",
+        (b"[]", "config.yaml: cannot be read"),
+        (b"bad: [", "config.yaml: cannot be read"),
+        (b"x: a\nx: b\n", "config.yaml: cannot be read"),
+        (b"security: {allow_lazy_installs: false}", None),
+        (b"security: {allow_lazy_installs: 1}", None),
+        (b"security: {allow_lazy_installs: 'true'}", None),
+        (b"security: ${MISSING}", "policy is unresolved"),
+        (b"security:\n  allow_lazy_installs: ${MISSING}\n", "policy is unresolved"),
     ],
 )
-def test_unknown_or_denied(tmp_path, body):
+def test_unknown_or_denied(tmp_path, body, report):
+    # SK05: a malformed or non-mapping file keeps the home owed in the release (fetch_policy
+    # "unreadable", v1.0.2 hermes_cli/default_plugins.py:300-305,383-384): reported, distinct from a
+    # policy denial, which records nothing silently.
     (tmp_path / "plugins/google").mkdir(parents=True)
     path = tmp_path / "config.yaml"
     path.write_bytes(body)
-    assert execute(tmp_path) == [True]
+    assert execute(tmp_path, owed=[report] if report else []) == [report is None]
     assert path.read_bytes() == body
 
 
+@pytest.mark.parametrize("body", [b"", b"# retained\n", b"null\n", b"~\n"])
+def test_empty_document_is_an_empty_layer(tmp_path, body):
+    # SK05: v1.0.2 gateway/config_loader.py:520-537 reads `read_config_doc(...) or {}`; the settled
+    # tree is recorded into the existing file (default_plugins.py:148-163), with no first stamp.
+    (tmp_path / "plugins/google").mkdir(parents=True)
+    path = tmp_path / "config.yaml"
+    path.write_bytes(body)
+    assert execute(tmp_path) == [False]
+    assert yaml.safe_load(path.read_bytes()) == {"_default_plugins_installed": ["google"]}
+    assert execute(tmp_path) == [True]
+
+
 @pytest.mark.parametrize(
-    "switch,value",
+    "switch,value,report",
     [
-        ("HERMES_DISABLE_LAZY_INSTALLS", " Yes "),
-        ("HERMES_CONFIG_BACKEND", "other"),
-        ("HERMES_IGNORE_USER_CONFIG", "1"),
+        ("HERMES_DISABLE_LAZY_INSTALLS", " Yes ", None),
+        ("HERMES_CONFIG_BACKEND", "other", "policy is unresolved"),
+        ("HERMES_IGNORE_USER_CONFIG", "1", None),
+        ("HERMES_BUNDLED_PLUGINS", "/nix/store/other", "bundled plugin inventory"),
     ],
 )
-def test_process_policy(tmp_path, switch, value):
+def test_process_policy(tmp_path, switch, value, report):
     (tmp_path / "plugins/google").mkdir(parents=True)
-    assert execute(tmp_path, hermes_env={switch: value}.get) == [True]
+    owed = [report] if report else []
+    assert execute(tmp_path, hermes_env={switch: value}.get, owed=owed) == [report is None]
     assert not (tmp_path / "config.yaml").exists()
+
+
+VETO_REPORT = "lazy-install switch may be set"
+
+
+@pytest.mark.parametrize("profile_env", [b"HERMES_DISABLE_LAZY_INSTALLS=no\n", b""], ids=["lifted", "absent"])
+def test_process_veto_reaches_every_home(tmp_path, profile_env):
+    # SK02: fetch_policy reads the update process's os.environ for every home and never binds a
+    # profile (v1.0.2 hermes_cli/default_plugins.py:294-308). With no home lifting it, every possible
+    # launch denies: silent, nothing recorded. A profile dotenv that would lift it if that profile
+    # launched the update (env_loader.py:727-763, home .env with override) leaves the launch deciding:
+    # every home is kept and reported (ruling SK02), never recorded.
+    profile = tmp_path / "profiles/p"
+    for home in (tmp_path, profile):
+        (home / "plugins/google").mkdir(parents=True)
+    (profile / ".env").write_bytes(profile_env)
+    veto = {"HERMES_DISABLE_LAZY_INSTALLS": "yes"}.get
+    if profile_env:
+        assert execute(tmp_path, hermes_env=veto, owed=[VETO_REPORT] * 2) == [False, False]
+    else:
+        assert execute(tmp_path, hermes_env=veto) == [True, True]
+    assert not (tmp_path / "config.yaml").exists() and not (profile / "config.yaml").exists()
+
+
+@pytest.mark.parametrize("carrier", ["root", "p", "q"])
+def test_dotenv_veto_in_any_home_reaches_every_home(tmp_path, carrier):
+    # SK02 ruling: the launch home is unknown, so a veto in ANY home's dotenv (a profile's too) may be
+    # in effect for the whole update: every home is kept and reported, not just the carrier.
+    homes = {"root": tmp_path, "p": tmp_path / "profiles/p", "q": tmp_path / "profiles/q"}
+    for home in homes.values():
+        (home / "plugins/google").mkdir(parents=True)
+    (homes[carrier] / ".env").write_bytes(b"HERMES_DISABLE_LAZY_INSTALLS=1\n")
+    assert execute(tmp_path, owed=[VETO_REPORT] * 3) == [False, False, False]
+    assert not any((home / "config.yaml").exists() for home in homes.values())
+
+
+def test_veto_in_every_home_is_a_certain_denial(tmp_path):
+    homes = (tmp_path, tmp_path / "profiles/p")
+    for home in homes:
+        (home / "plugins/google").mkdir(parents=True)
+        (home / ".env").write_bytes(b"HERMES_DISABLE_LAZY_INSTALLS=true\n")
+    assert execute(tmp_path) == [True, True]
+    assert not any((home / "config.yaml").exists() for home in homes)
+
+
+@pytest.mark.parametrize("carrier", ["root", "p", "q"])
+@pytest.mark.parametrize("value", [b"other-bundle", b"' '"], ids=["path", "one-space"])
+def test_bundle_selection_in_any_home_reaches_every_home(tmp_path, carrier, value):
+    # SK02: the witness of the review: one named profile carries the only HERMES_BUNDLED_PLUGINS
+    # binding; if it launched the update, every home sees that bundle. One space is a nonempty
+    # (unstripped) selection in v1.0.2 hermes_cli/plugin_identity.py:173-177.
+    homes = {"root": tmp_path, "p": tmp_path / "profiles/p", "q": tmp_path / "profiles/q"}
+    for home in homes.values():
+        (home / "plugins/qqbot").mkdir(parents=True)
+    (homes[carrier] / ".env").write_bytes(b"HERMES_BUNDLED_PLUGINS=" + value + b"\n")
+    assert execute(tmp_path, owed=["bundled plugin inventory"] * 3) == [False, False, False]
+    assert not any((home / "config.yaml").exists() for home in homes.values())
+
+
+def test_process_bundle_selection_is_not_stripped(tmp_path):
+    (tmp_path / "plugins/qqbot").mkdir(parents=True)
+    space = {"HERMES_BUNDLED_PLUGINS": " "}.get
+    assert execute(tmp_path, hermes_env=space, owed=["bundled plugin inventory"]) == [False]
+    assert not (tmp_path / "config.yaml").exists()
+    empty = {"HERMES_BUNDLED_PLUGINS": ""}.get
+    assert execute(tmp_path, hermes_env=empty) == [False]  # stock: recorded
+    assert b"qqbot" in (tmp_path / "config.yaml").read_bytes()
+
+
+def test_root_dotenv_veto_reaches_profiles(tmp_path):
+    profile = tmp_path / "profiles/p"
+    for home in (tmp_path, profile):
+        (home / "plugins/google").mkdir(parents=True)
+    (tmp_path / ".env").write_bytes(b"HERMES_DISABLE_LAZY_INSTALLS=1\n")
+    assert execute(tmp_path, owed=[VETO_REPORT] * 2) == [False, False]
+    assert not (profile / "config.yaml").exists() and not (tmp_path / "config.yaml").exists()
+
+
+def test_bundled_override_is_reported(tmp_path):
+    # SK02: with another bundle selected, a platform default the bundle still ships is no default
+    # (v1.0.2 hermes_cli/default_plugins.py:78-100, plugin_identity.py:173-177). No inventory: report.
+    (tmp_path / "plugins/qqbot").mkdir(parents=True)
+    path = tmp_path / "config.yaml"
+    path.write_bytes(b"{}\n")
+    other = {"HERMES_BUNDLED_PLUGINS": "other-bundle"}.get
+    assert execute(tmp_path, hermes_env=other, owed=["bundled plugin inventory"]) == [False]
+    assert path.read_bytes() == b"{}\n"
+    (tmp_path / ".env").write_bytes(b"HERMES_BUNDLED_PLUGINS=other-bundle\n")
+    assert execute(tmp_path, owed=["bundled plugin inventory"]) == [False]
+    assert path.read_bytes() == b"{}\n"
+
+
+def write_failure(fails):
+    original = View.write_bytes
+
+    def write(self, rel, data):
+        if fails(self, rel, data):
+            raise PermissionError("synthetic configuration write failure")
+        return original(self, rel, data)
+
+    return patch.object(View, "write_bytes", write)
+
+
+def test_write_failure_is_scoped_to_its_home(tmp_path):
+    # SK03: one home's failed save is caught per home (v1.0.2 default_plugins.py:442-455); the
+    # healthy profile is still recorded and the run is not rolled back.
+    profile = tmp_path / "profiles/p"
+    for home in (tmp_path, profile):
+        (home / "plugins/google").mkdir(parents=True)
+        (home / "config.yaml").write_bytes(b"x: 1\n")
+    with write_failure(lambda view, rel, _: view.id == "root" and rel == "config.yaml"):
+        assert execute(tmp_path, owed=["cannot be written (PermissionError)"]) == [False, False]
+    assert (tmp_path / "config.yaml").read_bytes() == b"x: 1\n"
+    assert yaml.safe_load((profile / "config.yaml").read_bytes()) == {
+        "x": 1, "_default_plugins_installed": ["google"]
+    }
+
+
+def test_second_phase_failure_keeps_the_first(tmp_path):
+    # SK03: the release saves each phase (v1.0.2 default_plugins.py:420-435); a failed platform phase
+    # leaves the settled first phase recorded, and other homes keep their own phases.
+    (tmp_path / "config.yaml").write_bytes(b"x: 1\n")
+    for name in ("google", "qqbot"):
+        (tmp_path / "plugins" / name).mkdir(parents=True)
+    (tmp_path / "profiles/p/plugins/qqbot").mkdir(parents=True)
+
+    def second(view, rel, data):
+        return view.id == "root" and b"qqbot" in data
+
+    with write_failure(second):
+        assert execute(tmp_path, owed=["cannot be written"]) == [False, False]
+    assert yaml.safe_load((tmp_path / "config.yaml").read_bytes()) == {
+        "x": 1, "_default_plugins_installed": ["google"]
+    }
+    assert yaml.safe_load((tmp_path / "profiles/p/config.yaml").read_bytes())[
+        "_default_plugins_installed"
+    ] == ["qqbot"]
+    assert execute(tmp_path) == [False, True]
+    assert yaml.safe_load((tmp_path / "config.yaml").read_bytes())["_default_plugins_installed"] == [
+        "google", "qqbot"
+    ]
+
+
+def test_first_phase_failure_still_runs_the_second(tmp_path):
+    # SK03: `_install_phase` catches per home inside each phase (v1.0.2 default_plugins.py:442-455) and
+    # the platform phase re-reads the unwritten config (:329,383-384): a failed first-phase save is
+    # reported and the root's writable platform phase is still recorded; the profile records both.
+    profile = tmp_path / "profiles/p"
+    for home in (tmp_path, profile):
+        for name in ("google", "qqbot"):
+            (home / "plugins" / name).mkdir(parents=True)
+        (home / "config.yaml").write_bytes(b"{}\n")
+    attempted = []
+
+    def first(view, rel, data):
+        if view.id == "root" and rel == "config.yaml":
+            attempted.append(yaml.safe_load(data)["_default_plugins_installed"])
+            return attempted[-1] == ["google"]
+        return False
+
+    with write_failure(first):
+        assert execute(tmp_path, owed=["cannot be written (PermissionError)"]) == [False, False]
+    assert attempted == [["google"], ["qqbot"]]
+    root = yaml.safe_load((tmp_path / "config.yaml").read_bytes())
+    assert root == {"_default_plugins_installed": ["qqbot"]}
+    assert yaml.safe_load((profile / "config.yaml").read_bytes()) == {
+        "_default_plugins_installed": ["google", "qqbot"]
+    }
 
 
 def test_managed_and_dotenv(tmp_path):
@@ -277,9 +463,17 @@ def test_sidecar_and_manifest(tmp_path):
     ],
 )
 def test_unresolved_stamp(tmp_path, unsafe):
+    # SK05: a withheld first stamp is reported with its home (C52), never silent or a success.
     (tmp_path / "plugins/google").mkdir(parents=True)
     (tmp_path / ".env").write_bytes(unsafe)
-    assert execute(tmp_path) == [True]
+    assert execute(tmp_path, owed=["C52: config.yaml not created"]) == [False]
+    assert not (tmp_path / "config.yaml").exists()
+
+
+def test_unresolved_camofox_first_stamp_is_reported(tmp_path):
+    (tmp_path / "plugins/google").mkdir(parents=True)
+    (tmp_path / ".env").write_bytes(b"CAMOFOX_URL=local\nBROWSER_CDP_URL=${MISSING}\n")
+    assert execute(tmp_path, owed=["C55: config.yaml not created"]) == [False]
     assert not (tmp_path / "config.yaml").exists()
 
 
@@ -291,7 +485,7 @@ def test_first_stamp_safe_layers(tmp_path):
     )
     path = tmp_path / "config.yaml"
     admin = {".env": b"AGENT_BROWSER_ENGINE=chrome\n"}
-    assert execute(tmp_path, managed_file=admin.get) == [True]
+    assert execute(tmp_path, managed_file=admin.get, owed=["C52"]) == [False]
     assert not path.exists()
     assert execute(tmp_path, family="linux") == [False]
     assert path.read_bytes() == (
@@ -302,7 +496,8 @@ def test_first_stamp_safe_layers(tmp_path):
 
 def test_invalid_managed_policy(tmp_path):
     (tmp_path / "plugins/google").mkdir(parents=True)
-    assert execute(tmp_path, managed_file={"config.yaml": b"security: ["}.get) == [True]
+    managed = {"config.yaml": b"security: ["}.get
+    assert execute(tmp_path, managed_file=managed, owed=["administrator's config.yaml"]) == [False]
     assert not (tmp_path / "config.yaml").exists()
 
 

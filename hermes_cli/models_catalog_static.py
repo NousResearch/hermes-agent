@@ -33,7 +33,7 @@ OPENROUTER_MODELS: list[tuple[str, str]] = [
         "openai/gpt-6.2-sol",
         "openai/gpt-6.2-sol-pro", "openai/gpt-6.1-terra", "openai/gpt-6-luna", "openai/gpt-6-luna-pro",
         "openai/gpt-5.5", "openai/gpt-5.5-pro", "openai/gpt-5.4-mini", "google/gemini-4-neon",
-        "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon",
+        "google/gemini-helium", "google/gemini-4-hydrogen", "google/gemini-4-carbon", "google/gemini-4-argon",
         "google/gemini-3.8-flash", "x-ai/grok-4.7",
         "deepseek/deepseek-v4-pro", "deepseek/deepseek-v4-pro-0813", "deepseek/deepseek-v4.1-flash",
         "deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4.1-flash-1017", "qwen/qwen3.8-max-0902", "qwen/qwen3.8-flash",
@@ -49,6 +49,7 @@ OPENROUTER_MODELS: list[tuple[str, str]] = [
 # OpenRouter entries the Nous Portal does not carry (routing/fast variants; ``:free`` SKUs are
 # dropped separately below).
 _OPENROUTER_ONLY = {
+    "google/gemini-helium",  # omitted from Nous Portal until Nous Portal lists it
     "meta/muse-spark-1.3-contributor", "openrouter/pareto-code",
 }
 

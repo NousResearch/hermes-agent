@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-14T14:43:11Z",
+  "updated_at": "2026-12-18T16:57:02Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -74,6 +74,10 @@
         },
         {
           "id": "google/gemini-4-neon",
+          "description": ""
+        },
+        {
+          "id": "google/gemini-helium",
           "description": ""
         },
         {

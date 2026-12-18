@@ -47,6 +47,71 @@ def middleware_payload(**kwargs: Any) -> dict[str, Any]:
     return kwargs
 
 
+PROVIDER_ID_BUILTIN = "builtin"
+PROVIDER_ID_ALIAS = "alias"
+PROVIDER_ID_CUSTOM = "custom"
+
+
+def _builtin_provider_id(name: str) -> str:
+    """The built-in provider id *name* normalises to, or "" when it is no registry provider.
+
+    A ``providers:`` entry (ProviderDef source ``user-config``) is a custom endpoint, not a built-in.
+    """
+    from hermes_cli.providers import get_provider, normalize_provider
+
+    canonical = normalize_provider(name)
+    pdef = get_provider(canonical, allow_network=False) if canonical else None
+    return canonical if pdef is not None and pdef.source != "user-config" else ""
+
+
+def _identity_from_spelling(spelling: str) -> tuple[str, str]:
+    """(provider_id, source) for one provider spelling. ``custom:<x>`` is an alias of the built-in
+    ``<x>`` when one exists, else the named custom endpoint."""
+    low = spelling.strip().lower()
+    if low.startswith("custom:"):
+        name = low.split(":", 1)[1].strip()
+        if not name:
+            return PROVIDER_ID_CUSTOM, PROVIDER_ID_CUSTOM
+        builtin = _builtin_provider_id(name)
+        return (builtin, PROVIDER_ID_ALIAS) if builtin else (name, PROVIDER_ID_CUSTOM)
+    builtin = _builtin_provider_id(low)
+    return (builtin, PROVIDER_ID_BUILTIN) if builtin else (low, PROVIDER_ID_CUSTOM)
+
+
+def provider_identity(provider: Any, *, base_url: Any = "", model: Any = "",
+                      requested: Any = "") -> tuple[str, str]:
+    """Resolved ``(provider_id, source)`` for the llm middleware context.
+
+    The context carries ``provider`` as the config spelling (``nous`` | ``custom`` | ``custom:<name>``).
+    Only the host can resolve what it means: ``custom:<name>`` is either an alias for the built-in
+    ``<name>`` or a ``providers:`` / ``custom_providers:`` entry, and a bare ``custom`` is identified
+    only by the requested provider or its endpoint. Keying per-provider state on the resolved id
+    spares middleware from re-deriving it from a URL or guessing across providers.
+
+    ``source``: ``"builtin"`` (a built-in provider id), ``"alias"`` (``custom:<builtin>`` or an
+    endpoint-resolved built-in), or ``"custom"`` (a named custom endpoint; bare ``custom`` when
+    nothing identifies it).
+    """
+    raw = str(provider or "").strip()
+    low = raw.lower()
+    if low and low != "custom":
+        return _identity_from_spelling(raw)
+    requested_low = str(requested or "").strip().lower()
+    if requested_low and requested_low not in ("custom", "auto"):
+        return _identity_from_spelling(requested_low)
+    if not low and not requested_low:
+        return "", ""
+    url = str(base_url or "").strip()
+    if url:
+        from agent.model_metadata import _infer_provider_from_url
+        from hermes_cli.providers import normalize_provider
+
+        inferred = _infer_provider_from_url(url, metadata=False)
+        if inferred:
+            return normalize_provider(inferred), PROVIDER_ID_ALIAS
+    return PROVIDER_ID_CUSTOM, PROVIDER_ID_CUSTOM
+
+
 def _safe_copy(payload: Any) -> Any:
     """Deep-copy a request payload, tolerating non-deepcopyable members.
 

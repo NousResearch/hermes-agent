@@ -160,12 +160,16 @@ def build_request_payload(
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
     try:
-        from hermes_cli.middleware import apply_llm_request_middleware
+        from hermes_cli.middleware import apply_llm_request_middleware, provider_identity
 
+        provider_id, provider_id_source = provider_identity(
+            agent.provider, base_url=agent.base_url, model=agent.model,
+            requested=getattr(agent, "requested_provider", ""))
         _llm_request_mw = apply_llm_request_middleware(
             api_kwargs, task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+            provider_id=provider_id, provider_id_source=provider_id_source,
             api_call_count=api_call_count,
         )
         api_kwargs = _llm_request_mw.payload

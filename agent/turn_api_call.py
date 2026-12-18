@@ -123,7 +123,11 @@ def perform_api_call(
             defer_logical_completion=True,
         )
 
-    from hermes_cli.middleware import run_llm_execution_middleware
+    from hermes_cli.middleware import provider_identity, run_llm_execution_middleware
+
+    provider_id, provider_id_source = provider_identity(
+        agent.provider, base_url=agent.base_url, model=agent.model,
+        requested=getattr(agent, "requested_provider", ""))
 
     # The ``_model_request_active`` bracket is taken under the redirect lock when one exists,
     # so redirect() can't observe a half-toggled flag.
@@ -139,6 +143,7 @@ def perform_api_call(
             task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
+            provider_id=provider_id, provider_id_source=provider_id_source,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
     finally:

@@ -14,6 +14,7 @@ import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot } from './mention-match'
+import { hydrateRemoteRoster } from './remote-roster'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -862,9 +863,7 @@ interface UnionAgentRow {
   connectionLabel?: string
   handle?: string
   profile?: string
-  /** Credential-free metadata Electron enumerates alongside the name — the
-   *  only source of a REMOTE row's title, since profiles.list is asked of the
-   *  active gateway alone. */
+  /** Credential-free presentation metadata, independent of optional session reads. */
   profileMetadata?: Pick<RosterRow, 'description' | 'display_name' | 'has_avatar' | 'title' | 'ui_meta'>
   /** False when the source lists the profile but does not serve it. */
   reachable?: boolean
@@ -1012,24 +1011,20 @@ async function fetchRosterSnapshot(
 
   // Discover the wider fleet alongside the active source. A dead remote may
   // delay enrichment, but cannot hold the active source's rows off screen.
-  let unionSettled = typeof host.agents !== 'function'
+  let fleetPending = typeof host.agents === 'function'
 
   const unionRead =
     typeof host.agents === 'function'
       ? Promise.resolve()
           .then(() => host.agents())
-          .then(
-            union => {
-              unionSettled = true
+          .catch(() => null)
+          .then(union => {
+            fleetPending = Boolean(
+              union?.sources?.some(source => source.connectionId !== activeConnectionId && source.reachable && !source.error)
+            )
 
-              return union as UnionRoster
-            },
-            () => {
-              unionSettled = true
-
-              return null
-            }
-          )
+            return union as UnionRoster | null
+          })
       : null
 
   const local = await readActiveRoster(activeConnectionId, checkOwner)
@@ -1037,7 +1032,7 @@ async function fetchRosterSnapshot(
   // trigger the pane's SOUL.md backfill.
   serverInjectsProtocol = Boolean(local?.bot_mode_protocol)
 
-  if (publish && !unionSettled) {
+  if (publish && fleetPending) {
     const previous = $lastRoster.get().filter(row => !row?.ghost)
 
     const verified = (local.profiles || []).filter(
@@ -1068,7 +1063,8 @@ async function fetchRosterSnapshot(
       const merged = mergeMultiSourceRoster(local, union, activeConnectionId, previous)
       const sources = Array.isArray(union?.sources) ? union.sources : []
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
-      const profiles = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
+      const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
+      const profiles = await hydrateRemoteRoster(annotated)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {

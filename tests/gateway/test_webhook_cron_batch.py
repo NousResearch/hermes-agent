@@ -65,7 +65,7 @@ async def test_three_events_and_a_retry_reach_one_run_as_three_entries():
     assert [r[1].get("pending") for r in replies] == [1, 2, None, 3]
     assert replies[2][1]["status"] == "duplicate"
     assert status["pending"] == 3 and status["delivery_ids"] == ["d-1", "d-2", "d-3"]
-    assert flushed["flushed"] == 3
+    assert flushed["flushed"] == 3 and flushed["started"] is True
     assert len(fired) == 1
     assert [fired[0].count(f"ticket {n}: issue {n}") for n in (1, 2, 3)] == [1, 1, 1]
 

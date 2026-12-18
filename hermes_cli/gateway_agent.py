@@ -1170,7 +1170,8 @@ class GatewayAgent:
             self._refresh_stats()
         if self.tool_progress_callback is not None:
             from agent.display import build_tool_preview
-            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args)
+            self.tool_progress_callback("tool.started", name, build_tool_preview(name, args), args,
+                                        tool_call_id=call_id or None)
         # No tool_start_callback: main's snapshots the local FS for inline diffs; the gateway
         # snapshots before its tool writes and ships ``tool.complete.inline_diff`` instead.
 
@@ -1185,7 +1186,8 @@ class GatewayAgent:
             duration = (time.monotonic() - started) if started is not None else 0.0
         if self.tool_progress_callback is not None:
             self.tool_progress_callback("tool.completed", name, None, None, duration=duration,
-                                        is_error=bool(payload.get("is_error")), result=result)
+                                        is_error=bool(payload.get("is_error")), result=result,
+                                        tool_call_id=call_id or None)
         self._usage_stale = True
         from hermes_cli.gateway_tools import mark_dirty
         mark_dirty()  # a terminal/process call may have started or stopped a background process

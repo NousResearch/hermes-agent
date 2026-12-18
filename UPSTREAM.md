@@ -2,9 +2,20 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `e74fcb0b9108c723762081cbc92b3d59f41c68aa`
+Pinned commit: `6e1207a8890bf49553fdbf7c1bedfd95d88204f2`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6e1207a8890b`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **2 non-merge commits** (**2 total** including **0 merge commits**) in `e74fcb0b9108c723762081cbc92b3d59f41c68aa..6e1207a8890bf49553fdbf7c1bedfd95d88204f2`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..6e1207a8890bf49553fdbf7c1bedfd95d88204f2` to **1145 non-merge commits** (**1283 total** including **138 merge commits**).
+
+`git diff e74fcb0b9108..6e1207a8890b -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `d4eb52cf30b1` | N/A — Electron desktop only | `apps/desktop/src/app/redesign/portal-conversation-header.tsx`<br>`apps/desktop/src/app/redesign/portal-zone-header.test.tsx`<br>`apps/desktop/src/app/redesign/portal-zone-stripless.ts`<br>`apps/desktop/src/components/pane-shell/tree/model-edge-groups.test.ts`<br>`apps/desktop/src/components/pane-shell/tree/model.ts`<br>`apps/desktop/src/components/pane-shell/tree/renderer/drag-session-threshold.test.ts`<br>`apps/desktop/src/components/pane-shell/tree/renderer/drag-session.ts`<br>`apps/desktop/src/store/session-focus.ts`<br>`apps/desktop/src/store/session-states.test.ts`<br>`apps/desktop/src/store/session-states.ts` | `fix(desktop): show Simple split tab close controls, deduplicate multi-panel toggles, raise drag threshold, and dedupe Portal Bot Chat (HADESK-1016, HADESK-1017) (#172259)` changes only Electron desktop code and tests. No `apps/desktop/` surface exists in this workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
+| `6e1207a8890b` | N/A — Python-only | `gateway/restart_launch.py`<br>`gateway/restart_when_idle.py`<br>`gateway/run_bootstrap.py`<br>`gateway/run_shutdown.py`<br>`gateway/slash_commands.py`<br>`hermes_cli/_launchers.py`<br>`hermes_platform/resolver/windows_package.py`<br>`tests/gateway/test_restart_drain.py`<br>`tests/gateway/test_restart_missing_interpreter.py`<br>`tests/gateway/test_stop_path_preload.py` | `fix(gateway): keep /restart alive when a Windows Store update removes its interpreter (HADESK-1020) (#172028)` is confined to the Python gateway/CLI restart launcher, idle/shutdown handling, Windows package resolution, and tests. This workspace ships compiled Rust binaries, which have no Windows Store Python interpreter to lose across `/restart`; the Python implementation and its regression tests therefore have no corresponding surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `e74fcb0b9108`
 

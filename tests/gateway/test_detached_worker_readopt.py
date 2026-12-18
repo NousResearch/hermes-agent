@@ -67,13 +67,16 @@ def _worker_epoch(home, execution_id):
 
 
 @pytest.mark.platforms('linux')
-@pytest.mark.parametrize('identity', ['live', 'exited', 'reused-pid'])
-def test_recover_spares_only_a_live_matching_process(reserved, identity, tmp_path):
+@pytest.mark.parametrize('identity', ['live', 'exited', 'reused-pid', 'earlier-boot'])
+def test_recover_spares_only_a_live_matching_process(reserved, identity, tmp_path, monkeypatch):
     store, old, claimed, child = reserved
     scope = _reserve(store, old, claimed, child, birth_offset=(100 if identity == 'reused-pid' else 0))
     if identity == 'exited':
         child.stdin.close()
         child.wait(timeout=5)
+    if identity == 'earlier-boot':
+        # Linux births are boot-relative ticks: after a reboot a reused pid can carry the same one.
+        monkeypatch.setattr('hermes_cli.process_identity._live_boot_id', lambda: 'a-later-boot')
     new = store.runtime.begin_epoch(instance_id='new')
     store.admissions.recover(epoch=new)
     store.admissions.recover(epoch=new)  # a repeat must not undo an already transferred row

@@ -649,3 +649,14 @@ def test_displaced_bundle_cannot_decide_installed_leaf(plugin_home, tmp_path):
     assert plugins_cmd._user_installed_plugin_dir("chronos") is None
     assert plugins_cmd._user_installed_plugin_dir(key) == broken
     assert plugins_cmd._user_installed_plugin_dir("baz") == working
+
+
+def test_catalog_install_survives_nested_key_collision(plugin_home):
+    home, _, _ = plugin_home
+    root = home / "plugins"
+    installed = _write_plugin(root, "zrepo", "name: extras/same\n")
+    broken = _write_plugin(root, "extras/same", "name: [\n")
+    plugins_cmd._write_install_metadata({"zrepo": {"catalog": {"name": "cat-demo"}}})
+    assert plugins_cmd._user_installed_plugin_dir("cat-demo") == installed
+    plugins_cmd.cmd_remove("cat-demo")
+    assert not installed.exists() and broken.is_dir()

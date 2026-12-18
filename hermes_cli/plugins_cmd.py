@@ -1036,13 +1036,14 @@ def _with_diagnostics(seen: dict, broken: dict, *, for_maintenance: bool) -> lis
             if key in seen and seen[key][3] not in ("user", "git"):
                 del seen[key]
         declared = {row[0] for row in seen.values() if isinstance(row[0], str)} if masked else set()
+        installed = []
         for key, row in broken.items():
             if key in masked:
-                # Neither a display alias nor a bundled fallback can replace an installed folder.
-                # Count its fallback name against a declaration, otherwise let all leaves compete.
-                seen[key] = row if row[0] in declared else (key, *row[1:])
+                # Keep both installed paths when a flat manifest also declares the nested key.
+                installed.append(row if row[0] in declared else (key, *row[1:]))
             elif key not in aliases:
                 seen.setdefault(key, (key, *row[1:]) if row[0] in aliases or row[0] in leaves else row)
+        return [*seen.values(), *installed]
     return list(seen.values())
 
 

@@ -34,7 +34,7 @@ from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
-from bots.desktop import runtime as bd_runtime
+from terminal_backends.local import served_profile_child_env
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
@@ -216,7 +216,6 @@ def _base_subprocess_env() -> dict:
     # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own
     # (the env before that merge, so no second read of the publication), or starting or stopping the screen
     # renames every daemon and orphans the live ones.
-    from terminal_backends.local import served_profile_child_env
     profile_xdg = served_profile_child_env(inherit_credentials=False).get("XDG_CONFIG_HOME", "")
     namespace_harness_dirs(env, hermes_home_key(), {**env, "XDG_CONFIG_HOME": profile_xdg})
     # A daemon the CLI starts inherits this tag; _own_harness_daemon owns only one that names us.

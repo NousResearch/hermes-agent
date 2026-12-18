@@ -53,6 +53,7 @@ describe('providerUpdateVerdict', () => {
 
   it('stays unknown when the check failed for the source or the source is not ready', () => {
     expect(providerUpdateVerdict(identifier, { updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }, [source])).toBe('unknown')
+    expect(providerUpdateVerdict(identifier, { updates: [], provider_errors: [{ source: source.id, code: 'unsupported', message: 'Method is unsupported.' }] }, [source])).toBe('unknown')
     expect(providerUpdateVerdict(identifier, { updates: [], provider_errors: [{ source: 'plugin.other.team', code: 'timeout', message: '' }] }, [source])).toBe('current')
     expect(providerUpdateVerdict(identifier, { updates: [] }, [{ ...source, state: 'sign_in_required' }])).toBe('unknown')
     expect(providerUpdateVerdict(identifier, { updates: [] }, [])).toBe('unknown')

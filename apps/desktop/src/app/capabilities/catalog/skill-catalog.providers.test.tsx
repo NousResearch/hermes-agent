@@ -1177,15 +1177,18 @@ it.each(['still in flight', 'request failed', 'source check failed'])('offers no
 // The answer must say so where the source's other notices live, with a retry that re-asks the check.
 const sourceCheckFailed = { updates: [], provider_errors: [{ source: source.id, code: 'timeout', message: 'Catalog request timed out.' }] }
 
-it('shows a failed source check with retry, and the retry recovers the update the failure hid', async () => {
+it.each([
+  sourceCheckFailed.provider_errors[0],
+  { source: source.id, code: 'unsupported', message: 'Method is unsupported.' }
+])('shows a failed source check ($code) with retry, and the retry recovers the update the failure hid', async failure => {
   const original = api.getMockImplementation()!
   let checks = 0
-  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(checks++ === 0 ? sourceCheckFailed : updatesReady) : original(request))
+  api.mockImplementation((request: { path: string }) => request.path === '/api/skills/hub/updates' ? Promise.resolve(checks++ === 0 ? { updates: [], provider_errors: [failure] } : updatesReady) : original(request))
   setup([managedAtLatest()])
   const card = await teamCard()
   const alert = await screen.findByRole('alert')
   expect(within(alert).getByText(source.label)).toBeTruthy()
-  expect(within(alert).getByText('Catalog request timed out.')).toBeTruthy()
+  expect(within(alert).getByText(failure.message)).toBeTruthy()
   expect(within(card).queryByRole('button', { name: 'Review update' })).toBeNull()
   fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
   await within(card).findByRole('button', { name: 'Review update' })

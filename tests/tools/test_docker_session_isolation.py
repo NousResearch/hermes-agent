@@ -272,7 +272,7 @@ class TestSessionScopedMountResolution:
 
     def test_dispatcher_workspace_enables_the_docker_bind(self, monkeypatch, tmp_path):
         """The resolved worker workspace reaches Docker as an explicit bind request."""
-        from tools import terminal_tool_backends
+        from terminal_backends import backends as terminal_tool_backends
 
         captured = {}
 

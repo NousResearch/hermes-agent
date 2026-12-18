@@ -89,6 +89,9 @@ _RELEASED_BRIDGE_CLAIMS_BY_HOME: dict[str, dict[str, tuple[str, str]]] = {}
 # re-parse + ASCII sweep re-run each time (Bitwarden's own cache only saves the network call).
 _APPLIED_HOMES: set[str] = set()
 _SECRET_SOURCE_CACHE_LOCK = threading.RLock()
+# One hydration lock per canonical home: concurrent callers for one home still fetch once, while a slow
+# pull for one home never blocks another home's hydration (#152902).
+_HYDRATE_HOME_LOCKS: dict[str, threading.RLock] = {}
 # Leaf lock (nothing is taken under it): every write, pop or clear of a home's values and restore records holds
 # it, so a reader never sees half a change.
 _SECRET_SOURCE_RECORD_LOCK = threading.Lock()
@@ -266,17 +269,26 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
     Fail-open / once-per-home like ``_apply_external_secret_sources``; never returns plaintext .env entries.
     The one fail-closed case is D32's: under the remote config backend, a source that supplies a
     protected name raises :class:`ConfigBackendUnavailable` and records nothing for the home."""
-    with _SECRET_SOURCE_CACHE_LOCK:
-        return _hydrate_profile_secret_sources(Path(hermes_home))
-
-
-def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
-    """Locked implementation for :func:`hydrate_profile_secret_sources`."""
     from agent.safe_worker_policy import worker_config_snapshot
 
     if worker_config_snapshot() is not None:
         return {}
+    home = Path(hermes_home)
     home_key = hermes_home_key(home)
+    # Loop-side callers (sender authorization, dashboard handlers) land here on every request. A home
+    # already loaded must never wait, and a pull holds only ITS home's lock: one profile's slow vault
+    # fetch never stalls another profile's scope (#152902).
+    if home_key in _APPLIED_HOMES:
+        return get_secret_source_values(home)
+    with _SECRET_SOURCE_RECORD_LOCK:
+        home_lock = _HYDRATE_HOME_LOCKS.setdefault(home_key, threading.RLock())
+    with home_lock:
+        return _hydrate_profile_secret_sources(home, home_key)
+
+
+def _hydrate_profile_secret_sources(home: Path, home_key: str) -> dict[str, str]:
+    """Implementation for :func:`hydrate_profile_secret_sources`, under *home*'s hydration lock. The
+    source fetch runs outside ``_SECRET_SOURCE_CACHE_LOCK``; only the process-wide bookkeeping takes it."""
     if home_key in _APPLIED_HOMES:
         return get_secret_source_values(home)
 
@@ -317,6 +329,19 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     except Exception:
         return {}
 
+    from hermes_cli.config_backend import get_config_backend
+
+    # The fetch above ran under this home's lock alone; the process-wide maps are written under the
+    # shared lock, held only for this in-memory bookkeeping. The backend is resolved before it: its
+    # first call may import a module, and nothing that can wait on a home lock runs under the shared one.
+    backend = get_config_backend()
+    with _SECRET_SOURCE_CACHE_LOCK:
+        return _record_hydrated_sources(home, home_key, report, local_env, env_before, backend)
+
+
+def _record_hydrated_sources(home: Path, home_key: str, report, local_env: dict, env_before: dict,
+                             backend) -> dict[str, str]:
+    """Record one finished hydration of *home* (see :func:`_hydrate_profile_secret_sources`)."""
     if not report.sources:  # every source disabled: nothing is applied any more, so stop masking it
         from agent.redact_secret_sources import publish_secret_source_values
 
@@ -327,15 +352,8 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     # profile's secret scope, which the Portal/plane resolvers read). Checked before anything of
     # this attempt is recorded: the remote backend refuses the profile (raises, nothing cached, so
     # every retry refuses again until the mapping is removed); the file backend drops the selector.
-    from hermes_cli.config_backend import get_config_backend
+    _refuse_protected_env_from_sources(report, backend, env_before, env=local_env, routed_home=home)
 
-    _refuse_protected_env_from_sources(report, get_config_backend(), env_before, env=local_env, routed_home=home)
-
-    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
-    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
-    # mixed report are still snapshotted below and can be used while the failed source recovers.
-    if all(src.result.ok for src in report.sources):
-        _APPLIED_HOMES.add(home_key)
     # Same ownership bookkeeping as the process-global path: a name this profile's source supplied — applied,
     # or skipped because the private mapping already had it — is a source-owned name the routed-child scrub
     # must know about, or a sibling still inherits the launch value for it (review on f5f88d5058).
@@ -353,6 +371,13 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
     from agent.redact_secret_sources import publish_secret_source_values
 
     publish_secret_source_values(home, values)
+    # Routed profiles have no runtime reset path. Keep a failed source retryable so correcting its
+    # profile-local bootstrap credentials takes effect on the next turn; successful sources from a
+    # mixed report are still snapshotted above and can be used while the failed source recovers.
+    # Marked last: the lock-free applied check in hydrate_profile_secret_sources must never see a
+    # home as loaded before its values are recorded.
+    if all(src.result.ok for src in report.sources):
+        _APPLIED_HOMES.add(home_key)
     return dict(values)
 
 

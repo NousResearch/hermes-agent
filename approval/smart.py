@@ -280,6 +280,12 @@ _REQUEST_CUES = re.compile(
     re.IGNORECASE)
 
 
+def asks_for_a_job(user_message: "str | None") -> bool:
+    """The person's own message words a reminder, check or alert (``_REQUEST_CUES``). What a profile's
+    suggestion pause keeps: a job the user's words might ask for still gets its card."""
+    return bool(user_message and _REQUEST_CUES.search(user_message))
+
+
 def _quoted_request(answer: str, user_message: str) -> bool:
     """The review's APPROVE quote is the user's own text and requests something."""
     quote = re.search(r'"([^"]{3,})"', answer)

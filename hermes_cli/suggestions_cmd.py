@@ -82,11 +82,38 @@ def _clear(store, rest: str, origin, surface: str) -> str:
     return f"Cleared {store.clear_resolved()} resolved suggestion record(s)."
 
 
+def _not_covered(store) -> str:
+    return "Not paused by this: " + "; ".join(store.PAUSE_NOT_COVERED) + "."
+
+
+def _pause(store, rest: str, origin, surface: str) -> str:
+    withdrawn = store.pause_volunteered()
+    dropped = f" Withdrew {withdrawn} pending suggestion(s) nobody asked for." if withdrawn else ""
+    return ("Paused suggestions Hermes volunteers for this profile: no new ones are offered, and the "
+            f"model's own job ideas get no card.{dropped} What you ask for, your scheduled jobs and "
+            "other profiles are unchanged. `/suggestions resume` turns them back on.\n" + _not_covered(store))
+
+
+def _resume(store, rest: str, origin, surface: str) -> str:
+    if not store.resume_volunteered():
+        return "Suggestions were not paused for this profile."
+    return "Resumed suggestions for this profile (cron.proactive still applies)."
+
+
+def _list(store, rest: str, origin, surface: str) -> str:
+    text = _fmt_pending(store.list_pending())
+    since = store.paused_since()
+    if since is None:
+        return text
+    return (f"Volunteered suggestions are paused for this profile (since {since}); "
+            f"`/suggestions resume` turns them back on.\n{_not_covered(store)}\n\n{text}")
+
+
 _SUBCOMMANDS = {
-    "": lambda store, rest, origin, surface: _fmt_pending(store.list_pending()),
+    "": _list,
     "accept": _accept, "add": _accept, "schedule": _accept,
     "dismiss": _dismiss, "no": _dismiss, "reject": _dismiss,
-    "catalog": _catalog, "clear": _clear}
+    "catalog": _catalog, "clear": _clear, "pause": _pause, "resume": _resume}
 
 _USAGE = (
     "Usage:\n"
@@ -94,6 +121,8 @@ _USAGE = (
     "  /suggestions accept N     schedule suggestion N\n"
     "  /suggestions dismiss N    dismiss suggestion N\n"
     "  /suggestions catalog      add curated starter automations\n"
+    "  /suggestions pause        stop volunteered suggestions for this profile\n"
+    "  /suggestions resume       turn them back on\n"
     "  /suggestions clear        housekeeping")
 
 

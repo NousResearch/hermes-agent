@@ -318,6 +318,21 @@ def proactive_enabled() -> bool:
     return suggestion_policy() == "on"
 
 
+PAUSED_MESSAGE = ("Suggestions you volunteer are paused for this profile (/suggestions pause); nothing was "
+                  "saved and no card was shown. Do not propose jobs the user did not ask for; if they want "
+                  "this one, they can ask for it.")
+
+
+def volunteering_paused(request: Optional[str]) -> bool:
+    """This profile paused volunteered suggestions and the user's own words this turn ask for no job,
+    so a proposal is the model's idea: refused, never carded. Words that may ask keep their card, and
+    runs nobody watches (a scheduled job's own run, kanban workers, ``-q``) save as before: the pause
+    holds what is offered to a person, never work already set up. A standing "allow new jobs" grant does
+    not lift it."""
+    return (suggestion_policy() == "paused" and not smart.asks_for_a_job(request)
+            and gate.schedule_card_skip_reason() is None)
+
+
 # ---- asking -------------------------------------------------------------------------------------
 
 def _skip_reason(pattern_key: str) -> Optional[str]:
@@ -524,6 +539,8 @@ class NewJobConsent:
                     batch.decided[self.key] = (True, _fingerprint(job))
                 return None
         self.tier = "proposed"
+        if volunteering_paused(request):
+            raise _declined(PAUSED_MESSAGE)
         if not _skip_reason(CREATE_KEY) and turn_proposals.defer(self.args, job):
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
         return self._proposal_card(job, request)

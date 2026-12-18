@@ -105,6 +105,45 @@ class TestStore:
             job_spec={"prompt": "p", "schedule": "0 9 * * *", "name": "Asked", "deliver": "origin"}))
         assert asked is not None and asked["title"] == "Asked"
 
+    def test_pause_withdraws_volunteered_offers_and_spares_asks_config_and_other_profiles(self, tmp_path):
+        """A profile's pause refuses new volunteered offers, withdraws pending ones (a stale one can no
+        longer be accepted), keeps what the user asked for, never edits config.yaml and leaves another
+        profile alone; resume offers again, the withdrawn one included."""
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        from hermes_cli.suggestions_cmd import handle_suggestions_command
+        import cron.suggestions as suggestions_mod
+
+        homes = {n: tmp_path / n for n in ("work", "home")}
+        for h in homes.values():
+            h.mkdir()
+            (h / "config.yaml").write_text("cron:\n  proactive: on\n")
+
+        def in_home(name, fn):
+            token = set_hermes_home_override(homes[name])
+            try:
+                return fn()
+            finally:
+                reset_hermes_home_override(token)
+
+        offer = lambda key: _add(suggestions_mod, key=key, title=key, source="blueprint")
+        asked = lambda: suggestions_mod.add_suggestion(
+            title="Asked", description="d", source="catalog", dedup_key="asked", requested=True,
+            job_spec={"prompt": "p", "schedule": "0 9 * * *", "name": "Asked", "deliver": "origin"})
+        stale = in_home("work", lambda: offer("stale"))
+        in_home("work", asked)
+        reply = in_home("work", lambda: handle_suggestions_command("pause", origin={}))
+        assert "Withdrew 1" in reply and "plugins and MCP servers" in reply
+        assert [s["title"] for s in in_home("work", suggestions_mod.list_pending)] == ["Asked"]
+        assert in_home("work", lambda: suggestions_mod.accept_suggestion(stale["id"])) is None
+        assert in_home("work", lambda: offer("new")) is None
+        assert in_home("work", suggestions_mod.suggestion_policy) == "paused"
+        assert "paused" in in_home("work", lambda: handle_suggestions_command("", origin={}))
+        assert (homes["work"] / "config.yaml").read_text() == "cron:\n  proactive: on\n"
+        assert in_home("home", lambda: offer("new")) is not None  # another profile still gets offers
+
+        assert "Resumed" in in_home("work", lambda: handle_suggestions_command("resume", origin={}))
+        assert in_home("work", lambda: offer("stale")) is not None
+
     def test_add_and_list_pending(self, store):
         rec = _add(store)
         assert rec is not None

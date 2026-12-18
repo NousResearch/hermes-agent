@@ -105,6 +105,35 @@ def test_an_interrupted_turn_shows_no_card_drops_its_proposals_and_says_so(chat)
     assert "interrupted" in note and '"Pack for Lisbon"' in note and "nothing was saved" in note
 
 
+def test_a_suggestion_pause_drops_proposals_in_flight_refuses_new_ones_and_keeps_asked_jobs(chat):
+    """Paused while the turn was proposing: no card, nothing saved, the model is told. Paused before:
+    the model's own ideas are refused outright. Words that ask for a reminder still get their card."""
+    from agent.subagent_lifecycle import bind_subagent_parent
+    from cron import suggestions
+    from cron.session_notes import pop_session_notes
+    from tools import cronjob_turn_proposals as turn
+    agent, cards, jobs = chat
+    agent._turn_user_request = "I fly to Lisbon Thursday and my tax return is due Friday."
+    try:
+        with bind_subagent_parent(agent), turn.turn_job_proposals(agent) as proposals:
+            assert turn.defer({"action": "create"}, {"name": "Online check-in"})
+            suggestions.pause_volunteered()  # the user pauses before the turn-end card
+            proposals.result = {"completed": True}
+        assert cards == [] and jobs.load_jobs() == []
+        assert "paused" in pop_session_notes("sess-proposals")
+
+        _Provider.replies += [_create("c1", "Tax return due", "in 50h"), _text_resp("ok")]
+        result = agent.run_conversation("My tax return is due Friday.", conversation_history=[], task_id="t")
+        refused = [json.loads(m["content"]) for m in result["messages"] if m.get("role") == "tool"]
+        assert cards == [] and jobs.load_jobs() == [] and "paused" in refused[0]["error"]
+
+        _Provider.replies += [_create("c2", "Stretch", "every day at 8am"), _text_resp("ok")]
+        agent.run_conversation("Remind me every morning to stretch.", conversation_history=[], task_id="t")
+        assert cards == [["Stretch"]] and [j["name"] for j in jobs.load_jobs()] == ["Stretch"]
+    finally:
+        suggestions.resume_volunteered()
+
+
 def test_undo_tells_the_chat_that_saved_the_job_at_its_next_turn(tmp_path, monkeypatch):
     """Desktop's Undo removes through the dashboard API with the chat's session id; that chat's next
     turn learns the job is gone instead of claiming it is still scheduled."""

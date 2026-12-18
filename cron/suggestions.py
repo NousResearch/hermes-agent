@@ -93,13 +93,74 @@ def list_pending() -> list[dict[str, Any]]:
 
 _PROACTIVE_OFF = frozenset({"off", "false", "0", "no"})
 _PROACTIVE_ON = frozenset({"on", "true", "1", "yes"})
+_STATUS_WITHDRAWN = "withdrawn"  # pending when the profile paused: gone from the list, offered again later
+
+# What a pause does NOT reach: they produce no offer through this store, so nothing here can hold them.
+PAUSE_NOT_COVERED = (
+    "plugins and MCP servers that message you on their own",
+    "jobs already scheduled (pause those with /cron pause)",
+    "the background memory and skill review",
+)
+
+
+def _pause_file() -> Path:
+    return _current_suggestions_file().parent / "suggestions_pause.json"
+
+
+def paused_since() -> Optional[str]:
+    """When this profile paused volunteered suggestions (ISO time), or None. A runtime switch kept
+    beside the profile's suggestions, never written to ``config.yaml``: ``cron.proactive`` stays what
+    the user set, and resuming restores it. Unreadable counts as paused (fail closed)."""
+    path = _pause_file()
+    if not path.exists():
+        return None
+    try:
+        return str(json.loads(path.read_text(encoding="utf-8")).get("paused_at") or "unknown")
+    except (OSError, ValueError, AttributeError):
+        return "unknown"
+
+
+def _volunteered(record: dict[str, Any]) -> bool:
+    """Offered without the user asking. Records from before ``requested`` was stored: only the
+    catalog is seeded on request (``/suggestions catalog``)."""
+    return not record.get("requested", record.get("source") == "catalog")
+
+
+def pause_volunteered() -> int:
+    """Pause volunteered suggestions for this profile: new ones are refused (:func:`add_suggestion`,
+    model-proposed jobs in ``tools/cronjob_consent.py``) and pending ones are withdrawn, so a stale
+    offer cannot be accepted. Requested ones stay. Returns how many were withdrawn."""
+    with _suggestions_lock:
+        _ensure_dir()
+        if not _pause_file().exists():
+            atomic_json_write(_pause_file(), {"paused_at": _hermes_now().isoformat()}, mode=0o600)
+        suggestions = _load_raw().get("suggestions", [])
+        withdrawn = [s for s in _pending(suggestions) if _volunteered(s)]
+        for s in withdrawn:
+            s["status"], s["resolved_at"] = _STATUS_WITHDRAWN, _hermes_now().isoformat()
+        if withdrawn:
+            _save_raw(suggestions)
+        return len(withdrawn)
+
+
+def resume_volunteered() -> bool:
+    """Lift this profile's pause; False when it was not paused."""
+    with _suggestions_lock:
+        try:
+            _pause_file().unlink()
+        except FileNotFoundError:
+            return False
+        return True
 
 
 def suggestion_policy() -> str:
-    """The current profile's ``cron.proactive`` as ``on`` / ``off`` / ``unavailable``.
+    """The current profile's ``cron.proactive`` as ``on`` / ``off`` / ``unavailable``, or ``paused``.
 
     Unset means on (the default). A value that is neither on nor off (or a ``cron`` key that is not a
-    mapping) is ``unavailable``: nothing proactive is offered until it resolves."""
+    mapping) is ``unavailable``: nothing proactive is offered until it resolves. ``paused`` is the
+    profile's runtime pause (:func:`pause_volunteered`), read apart from the config."""
+    if paused_since() is not None:
+        return "paused"
     cron_cfg = load_config_readonly().get("cron")
     if cron_cfg is None:
         return "on"
@@ -124,11 +185,10 @@ def add_suggestion(
         raise ValueError(f"unknown suggestion source: {source!r}")
     if not title.strip() or not dedup_key.strip():
         raise ValueError("title and dedup_key are required")
-    if not requested and (policy := suggestion_policy()) != "on":
-        logger.info("Suggestion %r not offered: cron.proactive is %s for this profile", title, policy)
-        return None
-
-    with _suggestions_lock:
+    with _suggestions_lock:  # read under the lock: a pause landing mid-generation wins over this write
+        if not requested and (policy := suggestion_policy()) != "on":
+            logger.info("Suggestion %r not offered: cron.proactive is %s for this profile", title, policy)
+            return None
         suggestions = _load_raw().get("suggestions", [])
         if any(
             existing.get("dedup_key") == dedup_key
@@ -148,6 +208,7 @@ def add_suggestion(
             "job_spec": job_spec,
             "dedup_key": dedup_key.strip(),
             "status": _STATUS_PENDING,
+            "requested": bool(requested),
             "created_at": _hermes_now().isoformat(),
         }
         suggestions.append(record)

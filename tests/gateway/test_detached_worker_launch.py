@@ -516,3 +516,38 @@ def test_automation_turn_settles_its_silence_marker_from_the_admission_row(monke
     response, result = _pump_finished_turn(monkeypatch, 'NO_REPLY', {})
     assert response == 'NO_REPLY'
     assert result['silenced'] is False
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('handed_off', [False, True])
+def test_an_answer_after_hand_off_leaves_the_prompt_for_the_next_owner(tmp_path, handed_off):
+    """Between the stop's hand-off and the turn's release the worker reads its next owner's controls,
+    not this one's: a viewer's answer is refused and the prompt stays pending, never queued to a closed
+    stream and reported resolved. Before the hand-off the answer reaches the worker as usual."""
+    from gateway.session_authority import LiveSession
+    from persistence.core.errors import AuthorityRefusal
+    seen = tmp_path / 'controls'
+    child, worker = _detachable_worker(seen)
+    try:
+        controls = LiveSession(SimpleNamespace(platform=None), 'route').controls
+        controls.pending['c'] = (SimpleNamespace(), {'kind': 'clarify', 'prompt_id': 'c', 'execution_generation': 3})
+        controls.pending['a'] = (SimpleNamespace(), {'kind': 'approval', 'prompt_id': 'a', 'execution_generation': 3,
+                                                     'choices': ['once', 'deny']})
+        controls.remote_responders.update(c=worker.respond, a=worker.respond)
+        if not handed_off:
+            assert controls.respond('s', 3, 'c', {'answer': 'yes'}, kind='clarify')['status'] == 'resolved'
+            assert child.wait(timeout=10) == 0
+            assert json.loads(seen.read_bytes()) == {'type': 'clarify', 'prompt_id': 'c', 'value': 'yes'}
+            return
+        worker.hand_off()
+        for prompt_id, kind, response in (('c', 'clarify', {'answer': 'yes'}), ('a', 'approval', {'choice': 'once'})):
+            with pytest.raises(AuthorityRefusal, match='runtime_draining'):
+                controls.respond('s', 3, prompt_id, response, kind=kind)
+        assert sorted(controls.pending) == ['a', 'c'] and worker.commands.empty()
+        assert child.wait(timeout=10) == 0 and seen.read_bytes() == b''
+    finally:
+        worker.closed.set()
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=10)
+        child.stdout.close()

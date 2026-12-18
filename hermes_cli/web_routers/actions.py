@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
@@ -677,6 +678,13 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
     return await _build_update_check_payload(force=True, profile=profile)
 
 
+def _action_result(name: str, log_dir: Path) -> Optional[dict[str, Any]]:
+    result = _ACTION_RESULTS.get(name)
+    if result is None and name == "gateway-restart":
+        return restart_successor_result(log_dir)
+    return result
+
+
 def _completed_exit_code(
     result: Optional[dict[str, Any]], durable_action_id: Optional[str], receipt: Optional[dict[str, Any]],
 ) -> Optional[int]:
@@ -801,8 +809,8 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     proc = _ACTION_PROCS.get(name)
     observed_exit_action_id = None
     if proc is None:
-        result = _ACTION_RESULTS.get(name)
-        running = False
+        result = _action_result(name, log_dir)
+        running = bool(result and result.get("running"))
         pid = result.get("pid") if result else None
         exit_code = _completed_exit_code(result, durable_update_action_id, action_receipt_summary)
     else:

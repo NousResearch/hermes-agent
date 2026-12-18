@@ -684,7 +684,7 @@ class FencePlugin:
         def mark(event: Any, fields: Any) -> Any:
             name = str(getattr(event, "name", "") or "")
             data = (fields or {}).get("data")
-            if name in allowed and _bounded_mark_data(name, data):
+            if name in allowed and isinstance(data, dict) and _bounded_mark_data(name, data):
                 return {"data": dict(data), "category_profile": None, "metadata": None}
             return dict(_CLEARED)
 

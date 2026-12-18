@@ -6,15 +6,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
+import { $queuedPromptsBySession, enqueueQueuedPrompt } from '@/store/composer-queue'
+import { $notifications, clearNotifications } from '@/store/notifications'
 
+import { handleWindowPaste } from './paste-to-focus'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
-import type { ChatBarState } from './types'
+import { ComposerSurfaceProvider } from './scope'
+import type { ChatBarProps, ChatBarState } from './types'
 
 import { ChatBar } from './index'
 
 afterEach(() => {
   cleanup()
   mainComposerScope.clear()
+  $queuedPromptsBySession.set({})
+  clearNotifications()
 })
 
 const state: ChatBarState = {
@@ -26,9 +32,13 @@ const state: ChatBarState = {
 const image = (name: string, bytes: string) => new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
 
 function Harness({
+  busy = false,
+  onAttachDroppedItems,
   onAttachImageBlob,
   sessionId
 }: {
+  busy?: boolean
+  onAttachDroppedItems?: ChatBarProps['onAttachDroppedItems']
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean> | boolean
   sessionId?: string
 }) {
@@ -44,9 +54,10 @@ function Harness({
       <MemoryRouter>
         <I18nProvider configClient={null} initialLocale="en">
           <ChatBar
-            busy={false}
+            busy={busy}
             disabled={false}
             gateway={null}
+            onAttachDroppedItems={onAttachDroppedItems}
             onAttachImageBlob={onAttachImageBlob}
             onCancel={vi.fn()}
             onSubmit={vi.fn(async () => true)}
@@ -59,11 +70,8 @@ function Harness({
   )
 }
 
-/** Paste the given clipboard files into the composer's contentEditable. */
-function pasteImages(editor: HTMLElement, files: File[]) {
-  Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true })
-  editor.focus()
-
+/** Paste files into the editor or onto the transcript outside it. */
+function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
   const items = files.map(file => ({
     kind: 'file',
     type: file.type,
@@ -84,11 +92,107 @@ function pasteImages(editor: HTMLElement, files: File[]) {
   })
 
   act(() => {
-    fireEvent(editor, event)
+    if (focused) {
+      Object.defineProperty(editor, 'isContentEditable', { configurable: true, value: true })
+      editor.focus()
+      fireEvent(editor, event)
+    } else {
+      editor.blur()
+      fireEvent(editor.ownerDocument.body, event)
+    }
   })
 
   return event
 }
+
+describe('clipboard file paste', () => {
+  it('keeps a busy draft out of the queue until both pasted files finish staging', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
+    const attach = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { container } = render(<Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    editor.textContent = 'Compare the clips'
+    fireEvent.input(editor)
+    pasteFiles(editor, [new File(['one'], 'one.mp4')])
+    pasteFiles(editor, [new File(['two'], 'two.mp4')])
+    await act(async () => second.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    expect(composerPlainText(editor)).toBe('Compare the clips')
+    expect($queuedPromptsBySession.get()).toEqual({})
+
+    await act(async () => first.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    expect(composerPlainText(editor)).toBe('')
+    expect($queuedPromptsBySession.get().a).toEqual([expect.objectContaining({ text: 'Compare the clips' })])
+  })
+
+  it('discards a slow video paste when switching between the draft and a queued edit', async () => {
+    enqueueQueuedPrompt('a', { text: 'queued question', attachments: [] })
+    const staged = Promise.withResolvers<void>()
+    const stillCurrent: boolean[] = []
+    const attach: NonNullable<ChatBarProps['onAttachDroppedItems']> = async (_, isCurrent) => {
+      await staged.promise
+      stillCurrent.push(isCurrent?.() ?? true)
+    }
+    const { container } = render(<Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    const files = [new File(['clip'], 'movie.mp4')]
+    expect(pasteFiles(editor, files).defaultPrevented).toBe(true)
+    fireEvent.keyDown(editor, { key: 'ArrowUp' })
+    expect(composerPlainText(editor)).toBe('queued question')
+    expect(pasteFiles(editor, files).defaultPrevented).toBe(true)
+    fireEvent.keyDown(editor, { key: 'ArrowDown' })
+    expect(composerPlainText(editor)).toBe('')
+    await act(async () => staged.resolve())
+    expect(stillCurrent).toEqual([false, false])
+  })
+
+  it('points to the file picker when the clipboard provides a video without bytes', () => {
+    const attach = vi.fn()
+    const { container } = render(<Harness onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+    const event = pasteFiles(editor, [new File([], 'blocked.mp4', { type: 'video/mp4' })])
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(attach).not.toHaveBeenCalled()
+    expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('Files') }))
+  })
+
+  it.each(['editor', 'transcript'])('attaches one ordered image and clip batch from the %s', async target => {
+    const attach = vi.fn<NonNullable<ChatBarProps['onAttachDroppedItems']>>()
+    const files = [image('frame.png', 'frame'), new File(['clip'], 'movie.mp4'), new File(['sound'], 'voice.wav')]
+    const chat = (sessionId: string) => (
+      <div data-composer-surface-id="chat-a" data-composer-target="main">
+        <ComposerSurfaceProvider value="chat-a">
+          <Harness onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId={sessionId} />
+        </ComposerSurfaceProvider>
+      </div>
+    )
+    const { container, rerender } = render(chat('a'))
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+
+    window.addEventListener('paste', handleWindowPaste)
+    try {
+      const event = pasteFiles(editor, files, target === 'editor')
+
+      expect(event.defaultPrevented).toBe(true)
+      expect(attach).toHaveBeenCalledTimes(1)
+      const [batch, isCurrent] = attach.mock.calls[0]!
+      expect(batch.map(item => item.file?.name)).toEqual(files.map(file => file.name))
+      expect(isCurrent?.()).toBe(true)
+      rerender(chat('b'))
+      rerender(chat('a'))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(isCurrent?.()).toBe(false)
+    } finally {
+      window.removeEventListener('paste', handleWindowPaste)
+    }
+  })
+})
 
 describe('multi-image clipboard paste (HADESK-593)', () => {
   it('attaches every pasted image, in clipboard order, without waiting on them in parallel', async () => {
@@ -109,7 +213,7 @@ describe('multi-image clipboard paste (HADESK-593)', () => {
     const { container } = render(<Harness onAttachImageBlob={onAttachImageBlob} />)
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
-    const event = pasteImages(editor, [first, second])
+    const event = pasteFiles(editor, [first, second])
 
     await act(async () => {
       await Promise.resolve()
@@ -145,7 +249,7 @@ describe('multi-image clipboard paste (HADESK-593)', () => {
     const { container } = render(<Harness onAttachImageBlob={onAttachImageBlob} />)
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
-    pasteImages(editor, [first, second, third])
+    pasteFiles(editor, [first, second, third])
 
     await act(async () => {
       await Promise.resolve()
@@ -177,7 +281,7 @@ describe('multi-image clipboard paste (HADESK-593)', () => {
     const view = render(<Harness onAttachImageBlob={onAttachImageBlob} sessionId="session-a" />)
     const editor = view.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
-    pasteImages(editor, [first, second])
+    pasteFiles(editor, [first, second])
 
     await act(async () => {
       await Promise.resolve()
@@ -220,7 +324,7 @@ describe('multi-image clipboard paste (HADESK-593)', () => {
     const view = render(<Harness onAttachImageBlob={onAttachImageBlob} sessionId="session-a" />)
     const editor = view.container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
-    pasteImages(editor, [first, second])
+    pasteFiles(editor, [first, second])
 
     await act(async () => {
       await Promise.resolve()

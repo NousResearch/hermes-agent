@@ -84,7 +84,8 @@ def pending_rows(authority, ref):
         row = authority_persistence(authority).admissions.get(admission_id=admission_id)
         if row is not None and row.status == 'terminal' and row.outcome == STEERING:
             rows[admission_id] = admission_row(row)
-    return sorted(rows.values(), key=lambda row: row['seq'])
+    from gateway.session_queue_hold import queue_order
+    return sorted(rows.values(), key=queue_order)
 
 
 async def _queued(connection, ref, admission_id):

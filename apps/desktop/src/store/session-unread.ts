@@ -75,6 +75,10 @@ type SeenCounts = Record<string, Record<string, number>>
 /** profile key → durable ids flagged by the live busy→idle edge. */
 type Markers = Record<string, string[]>
 
+/** Profile keys are opaque strings, so a marker record has no prototype: a
+ *  profile named `__proto__` or `constructor` is just another bucket. */
+const markerRecord = (from?: Markers): Markers => Object.assign(Object.create(null) as Markers, from)
+
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
@@ -86,7 +90,7 @@ export const $sessionSeenCounts = persistentAtom<SeenCounts>(
 
 export const $unreadFinishedMarkers = persistentAtom<Markers>(
   'hermes.desktop.unreadFinishedSessions',
-  {},
+  markerRecord(),
   Codecs.json(sanitizeMarkers)
 )
 
@@ -124,10 +128,10 @@ function sanitizeSeenCounts(value: unknown): SeenCounts {
 // not an object of arrays, so it decodes to {}.
 function sanitizeMarkers(value: unknown): Markers {
   if (!isPlainRecord(value)) {
-    return {}
+    return markerRecord()
   }
 
-  const next: Markers = {}
+  const next = markerRecord()
 
   for (const [profile, bucket] of Object.entries(value)) {
     if (!Array.isArray(bucket)) {
@@ -271,7 +275,7 @@ function resolveSelectedOwnerProfile(storedSessionId: string): null | string {
  *  don't persist a graveyard of `[]`. */
 function setMarkerBucket(profile: string, ids: readonly string[]): void {
   const markers = $unreadFinishedMarkers.get()
-  const next = { ...markers }
+  const next = markerRecord(markers)
 
   if (ids.length) {
     next[profile] = [...ids]
@@ -601,7 +605,7 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
 
   if (includeUnloadedProfiles) {
     if (Object.keys(markers).length) {
-      $unreadFinishedMarkers.set({})
+      $unreadFinishedMarkers.set(markerRecord())
     }
 
     return
@@ -850,7 +854,7 @@ function rehydrateFromDiskOnce(): void {
     const rawMarkers = readKey('hermes.desktop.unreadFinishedSessions')
     const diskMarkers = rawMarkers ? sanitizeMarkers(JSON.parse(rawMarkers) as unknown) : {}
     const memoryMarkers = $unreadFinishedMarkers.get()
-    const merged: Markers = { ...diskMarkers }
+    const merged = markerRecord(diskMarkers)
 
     for (const [profile, ids] of Object.entries(memoryMarkers)) {
       merged[profile] = [...new Set([...(merged[profile] ?? []), ...ids])]

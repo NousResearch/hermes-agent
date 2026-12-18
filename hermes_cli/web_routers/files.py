@@ -628,21 +628,42 @@ async def _media_proxy_get(url: str):
     """GET ``url``, following up to ``_MEDIA_PROXY_MAX_REDIRECTS`` redirects only while each hop
     stays on the allowlist (httpx's ``follow_redirects`` would chase a 30x to any host, e.g. a
     link-local metadata or RFC1918 address). A redirect still pending after the cap is returned
-    as-is and fails the caller's 200 check."""
+    to the same status check as any other non-200 response."""
     import httpx
 
-    async with httpx.AsyncClient(timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=False) as client:
-        response = await client.get(url)
-        for _ in range(_MEDIA_PROXY_MAX_REDIRECTS):
-            location = response.headers.get("location")
-            if response.status_code not in _MEDIA_PROXY_REDIRECT_CODES or not location:
-                break
+    # Avoid expanding compressed chunks before we can count their bytes.
+    async with httpx.AsyncClient(
+        timeout=_MEDIA_PROXY_TIMEOUT_S, follow_redirects=False, headers={"Accept-Encoding": "identity"}
+    ) as client:
+        for hop_index in range(_MEDIA_PROXY_MAX_REDIRECTS + 1):
+            async with client.stream("GET", url) as response:
+                location = response.headers.get("location")
+                if (
+                    response.status_code not in _MEDIA_PROXY_REDIRECT_CODES
+                    or not location
+                    or hop_index == _MEDIA_PROXY_MAX_REDIRECTS
+                ):
+                    return await _read_proxy_image(response)
             url = urllib.parse.urljoin(url, location)
             hop = urllib.parse.urlparse(url)
             if hop.scheme not in ("http", "https") or not _media_proxy_host_allowed(hop.hostname or ""):
                 raise HTTPException(status_code=403, detail="Image redirect host not allowed")
-            response = await client.get(url)
-    return response
+
+
+async def _read_proxy_image(response) -> tuple[str, bytearray]:
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Image fetch returned HTTP {response.status_code}")
+    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if content_type not in _MEDIA_CONTENT_TYPES.values():
+        raise HTTPException(status_code=415, detail="Unsupported media type")
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+        raise HTTPException(status_code=502, detail="Unsupported image encoding")
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > _MEDIA_MAX_BYTES:
+            raise HTTPException(status_code=413, detail="File too large")
+        data.extend(chunk)
+    return content_type, data
 
 
 @router.get("/api/media/proxy")
@@ -667,20 +688,11 @@ async def proxy_remote_media(url: str, request: Request):
             raise HTTPException(status_code=415, detail="Unsupported media type")
 
     try:
-        response = await _media_proxy_get(url)
+        content_type, data = await _media_proxy_get(url)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Image fetch failed: {exc}")
-
-    if response.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Image fetch returned HTTP {response.status_code}")
-    content_type = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if content_type not in _MEDIA_CONTENT_TYPES.values():
-        raise HTTPException(status_code=415, detail="Unsupported media type")
-    data = response.content
-    if len(data) > _MEDIA_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="File too large")
 
     encoded = base64.b64encode(data).decode("ascii")
     return {"data_url": f"data:{content_type};base64,{encoded}"}
@@ -1444,10 +1456,16 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
             _raise_fs_backend_error(exc)
         if _is_sensitive_path(Path(target)):
             raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+        # mv follows a linked parent directory, so judge and write where the save lands, as reads judge the realpath.
         try:
-            target, byte_size = await asyncio.to_thread(
+            destination = await asyncio.to_thread(backend.resolve_write_target, target)
+        except SshWorkspaceFsError as exc:
+            _raise_fs_backend_error(exc)
+        _guard_remote_target_path(backend, payload.path, destination)
+        try:
+            _, byte_size = await asyncio.to_thread(
                 backend.write_text,
-                target,
+                destination,
                 text,
                 max_bytes=_FS_TEXT_WRITE_MAX_BYTES,
             )

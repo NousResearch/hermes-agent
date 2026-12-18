@@ -362,7 +362,7 @@ def _child_sees(names):
     import subprocess
     import sys
 
-    from tools.environments import local
+    from terminal_backends import local
 
     code = f"import json,os; print(json.dumps({{k: os.environ.get(k) for k in {list(names)!r}}}))"
     seen = []

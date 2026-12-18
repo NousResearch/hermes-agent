@@ -34,7 +34,7 @@ If you don't want to configure tunnels, TLS reverse proxies, OAuth registration,
 hermes auth add nous            # sign in to Nous Portal (recommended auth)
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keep loopback when the tunnel/proxy runs on this machine
-hermes gateway restart          # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status          # confirm: Serving at ...
 ```
 
@@ -157,7 +157,7 @@ Examples:
 hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when proxy/tunnel runs on this host
-hermes gateway restart                                 # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach                        # reload public_url & OAuth registration if 9120 was already running
 
 # Register for direct LAN access (plain HTTP)
 hermes webapp register --lan
@@ -167,7 +167,7 @@ hermes webapp --host 0.0.0.0
 hermes webapp register
 ```
 
-Native Hermes Desktop's **Settings → Web Access** writes the same `<gateway_home>/webapp/sign-in-registration.json` file, so registrations created from the CLI and from Desktop stay in sync.
+Native Hermes Desktop's **Settings → Machines → Web access** writes the same `<gateway_home>/webapp/sign-in-registration.json` file, so registrations created from the CLI and from Desktop stay in sync.
 
 ### Managing registrations in Nous Portal
 
@@ -445,7 +445,7 @@ dashboard:
 
 Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`. **MagicDNS** is enabled by default on new tailnets; if **Serve** or **HTTPS Certificates** are not yet enabled on your tailnet, `tailscale serve` prints a one-click browser approval link.
 
-Check existing Serve routes first so you do not overwrite an existing port-443 mapping, start Tailscale Serve to get your `https://<machine>.<tailnet>.ts.net` URL, then register it with Nous Portal OAuth (either via **Settings → Web access → My own URL → Start** in Hermes Desktop, or via the CLI below):
+Check existing Serve routes first so you do not overwrite an existing port-443 mapping, start Tailscale Serve to get your `https://<machine>.<tailnet>.ts.net` URL, then register it with Nous Portal OAuth (either via **Settings → Machines → Web access → My own URL → Start** in Hermes Desktop, or via the CLI below):
 
 ```bash
 tailscale serve status                  # check existing port-443 routes first
@@ -453,7 +453,7 @@ tailscale serve --bg 9120               # prints https://<machine>.<tailnet>.ts.
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<machine>.<tailnet>.ts.net
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
-hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach         # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 
@@ -476,13 +476,13 @@ Cloudflare Tunnel exposes your Webapp at `https://<your-hostname>` over an outbo
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Networking → Tunnels** → **Create a tunnel**, give it a name (e.g. `hermes`), and select **Create Tunnel**.
 2. Under **Setup Environment**, pick your host's OS and architecture, then copy and run the commands under **Install and Run** on your Hermes host — this installs `cloudflared` and runs it as a background service (macOS, Linux, Windows, or Docker; see [Cloudflare Tunnel docs](https://developers.cloudflare.com/tunnel/get-started/) for full package options). Wait for the tunnel to connect and select **Continue**.
 3. On the tunnel's **Routes** tab, select **Add route** → **Published application**, choose your subdomain (`https://<your-hostname>`), set **Service URL** to `http://127.0.0.1:9120`, and select **Add route**.
-4. Register that URL with **Nous Portal OAuth** and start the Webapp on loopback `9120` — either via **Settings → Providers** + **Settings → Web access → My own URL → Start** in Hermes Desktop, or from the CLI:
+4. Register that URL with **Nous Portal OAuth** and start the Webapp on loopback `9120` — either via **Settings → Providers** + **Settings → Machines → Web access → My own URL → Start** in Hermes Desktop, or from the CLI:
 
 ```bash
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<your-hostname>
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
-hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach         # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 
@@ -549,11 +549,19 @@ def register(ctx):
 
 Multiple providers can be registered side by side; `/login` lists all of them so the user can choose.
 
+Hermes reads your provider's `name` once, when it registers the provider. It must be a non-empty string, and that string stays the provider's name for as long as it is registered, even if `name` later answers something else:
+
+- `/login`, `/api/auth/providers` and `/api/status` show it, and sign-in dispatches on it.
+- The sign-in round trip returns to the provider that started it. Hermes writes the provider name, the post-login target and the native-app handle into its PKCE cookie itself; the same fields in your `start_login` payload are ignored.
+- The `provider` of every `Session` (and `TokenPrincipal`) Hermes accepts from your provider is set to that name, so the session cookie, the native app's token response, the audit log and later verification and refresh all name it. Hermes does this by copying the object with `dataclasses.replace`, so return a `Session` or `TokenPrincipal` itself; a subclass works only if its constructor accepts every dataclass field as a keyword.
+- If the name is not a string, the provider is ignored with a warning. The rest of your plugin still loads.
+
 Important provider hooks and flags:
 
 - **Logout & refresh replay:** Override `revoke_access_session(access_token=...)` when access tokens can outlive refresh tokens (logout passes the access-token cookie too). Set `refresh_reuse_detection = False` when a used refresh token stays valid, so the gate's 30-second refresh replay cache never serves a rotation revoked by logout.
 - **Native-app bearer isolation:** Behind the Webapp sign-in gate, a standalone bearer token (`Authorization: Bearer` or WebSocket `?token=`) is accepted only when no browser login on that listener could hold it, preventing cookie tokens from bypassing `hermes webapp --sign-out`. Three classes qualify: tokens minted by that listener's `/auth/native/*` flow, the deployment session token (`HERMES_DASHBOARD_SESSION_TOKEN` while `session-token` is enabled), and tokens issued directly by an IdP to a native app. For the last case, override `issued_to_native_app(token=...) -> bool` (only that same provider's `verify_session` may then accept the token; `/auth/native/refresh` refuses it; exceptions fail closed to `False`). The bundled Nous provider returns `True` for Portal machine passes (`hdk_` Desktop, `hmb_` mobile, or `act` claim derived from a Hermes install login) matching its portal URL and `client_id`, and `False` for browser (`acg_`) tokens.
 - **Single-account declaration:** Set `single_account = True` only when the provider itself can never admit more than one account. Left unset, Hermes surfaces the multi-account owner warning at startup, in `hermes doctor`, and in Desktop's **Web Access** pane ([one owner per Hermes](#one-owner-per-hermes)).
+- **Issuer id:** Override the read-only `issuer_id` property to return the public identifier of your registration with the identity issuer (an OAuth client id); the default is `None`. A direct local `GET /api/status` reports it under `auth_provider_issuers` (a property that raises reports `null`), so it must never be a secret.
 
 ## Non-interactive (bearer-token) auth
 
@@ -597,5 +605,20 @@ curl -s http://<host>:9120/api/status | jq '.auth_required, .auth_providers'
 - `auth_required: true` and your provider in `auth_providers` → the gate is active and ready.
 - `auth_required: false` → the Webapp is bound to loopback with no `webapp.public_url`.
 - `hermes webapp --status` reports the Webapp is off → read the printed reason (missing auth provider, invalid `webapp.public_url`, or port conflict), fix it, and run `hermes gateway restart`.
+
+On the machine itself, a direct request to a loopback address (`127.0.0.1`, `localhost` or `[::1]`) with no forwarding headers also gets two read-only fields, so a local supervisor (for example one that runs a tunnel in front of the Webapp) can check the live listener without signing in:
+
+```bash
+curl -s http://127.0.0.1:9120/api/status | jq '.bound_host, .auth_provider_issuers'
+# "127.0.0.1"
+# {"nous": "agent:<id>"}
+```
+
+- `bound_host`: the address this listener bound (`webapp.host`, or the dashboard's `--host`).
+- `auth_provider_issuers`: each provider's registered name (the key sign-in dispatches on, not whatever its `name` reports later) mapped to its public client id: the effective one for `nous` (the Webapp's own registration, then `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, then `dashboard.oauth.client_id`), the configured one for `self-hosted`, and `null` for providers that have none. Its keys are exactly the `auth_providers` list, in the same order: both come from one read of the registry.
+
+Neither field is a secret. Both are left out unless the request is a direct local connection: a loopback socket peer, exactly one `Host` header naming a loopback address, and none of the headers a proxy adds when it relays a request (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, `X-Forwarded-Server`, `X-Forwarded-Prefix`, `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `Via`). So a request from another machine, a tunnel on the same machine that forwards the public hostname as Host, and a same-machine proxy that rewrites Host to `localhost` but adds forwarding headers never see them.
+
+This check proves a direct local connection, not that the caller is on this machine. A same-machine relay that presents Host as `localhost` and adds no forwarding header looks exactly like a local client, so its remote callers would see both fields. Plain TCP forwarding (`ssh -L`, `socat`) is like that out of the box; an HTTP proxy is like that when it rewrites Host and strips forwarding headers. That is acceptable only because neither value is secret; don't expose the listener that way, and never return a secret from a provider's `issuer_id`.
 
 After signing in through the browser (or with a token), `GET /api/auth/me` returns the verified session identity and provider name.

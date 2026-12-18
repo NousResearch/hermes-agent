@@ -641,3 +641,25 @@ def test_native_logout_during_renewal(gated, monkeypatch):
     monkeypatch.setattr(routes, "refresh_session_coalesced", finish_after_logout)
     assert _renew(gated, refresh).status_code == 401
     _refused_alone(gated, access, refresh)
+
+
+def test_native_viewer_follows_its_chat_login(gated, monkeypatch):
+    from hermes_cli import web_session_sockets
+    from hermes_cli.dashboard_auth import ws_tickets
+    from hermes_cli.web_routers import display
+    from tests.hermes_cli.test_display_ws_ticket import _viewer_ticket
+
+    async def watch(ws, _info):
+        while (await ws.receive())["type"] != "websocket.disconnect":
+            pass
+
+    monkeypatch.setattr(display, "_bridge", watch)
+    access, refresh = _native_app_password_sign_in(gated)
+    client = gated.browser()
+    ticket = client.post("/api/auth/ws-ticket", headers=_bearer(access)).json()["ticket"]
+    binding = web_session_sockets.admitted_with(ws_tickets.consume_ticket(ticket))
+    viewer = _viewer_ticket(admitted_with=binding)
+    with client.websocket_connect(f"ws://hermes.lan:9120/api/display/ws?display_ticket={viewer}") as screen:
+        assert _close_code(screen, 0.2) is None
+        assert client.post("/auth/native/logout", json={"token": refresh}).json()["revoked"]
+        assert _close_code(screen) == 4401

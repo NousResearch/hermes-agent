@@ -659,6 +659,9 @@ export const ruOverrides = {
       backdropDesc: 'Блёклый силуэт позади диалога.',
       edgeHoverRevealTitle: 'Показывать скрытые боковые панели при наведении на край',
       edgeHoverRevealDesc: 'Наведение на край окна выдвигает скрытую боковую панель или панель файлов. Если выключено, они остаются закрытыми до нажатия кнопки или сочетания клавиш.',
+      composerAutopredictTitle: 'Автоподсказки в поле ввода',
+      composerAutopredictDesc:
+        'Показывать при вводе призрачные дополнения из прошлых запросов и подсказки для следующего сообщения.',
       userBubbleTitle: 'Пузырь сообщения',
       userBubbleDesc: 'Насколько прозрачны ваши сообщения. 0 — сплошная заливка, 100 — остаётся только контур.',
       textDirectionTitle: 'Направление текста',
@@ -2900,6 +2903,7 @@ export const ruOverrides = {
     placeholderStarting: 'Запуск Hermes...',
     placeholderReconnecting: 'Переподключение к Hermes…',
     placeholderFollowUp: 'Отправить продолжение',
+    useSuggestion: 'Использовать подсказку',
     browseAllSessions: 'Все сеансы…',
     newSessionPlaceholders: [
       'Что будем делать?',
@@ -4301,8 +4305,8 @@ export const ruOverrides = {
     promptFailed: 'Промпт не удался',
     providerCredentialRequired: 'Добавьте учётные данные провайдера перед отправкой первого сообщения.',
     emptySlashCommand: 'пустая слэш-команда',
-    steerAttachmentsIgnoredBody:
-      'Направление не может содержать вложения; используйте /queue или отправьте после завершения хода.',
+    slashCommandIgnoredTitle: 'Вложения не отправлены',
+    slashCommandIgnoredBody: 'Эта команда не отправила вложения. Они остались в черновике.',
     desktopCommands: 'Команды desktop',
     skillCommandsAvailable: count =>
       `${count} ${RU_NOUN(count, 'команда навыка', 'команды навыка', 'команд навыка')} доступно.`,

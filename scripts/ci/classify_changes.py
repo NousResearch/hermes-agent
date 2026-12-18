@@ -439,6 +439,7 @@ _UPDATE_DEPENDENCIES = (
     "gateway/runtime_ownership.py",  # the guard holds the maintenance reservation across copy + restore
     original_path("sqlite_support.py"),  # the guard opens the restored state.db read-only to check its tables
     "hermes_cli/config_backend.py",  # update_channel writes the channel key through the seam
+    "hermes_cli/config_backend_selection.py",  # venv_sync's launch check names the config backend
     "hermes_cli/env_loader.py",  # update_proxy_env keeps proxy keys a .env load wrote
     "agent/proxy_bypass.py",  # update_proxy_env reads NO_PROXY entries with it
     "hermes_cli/relay_plugin_migrate.py",

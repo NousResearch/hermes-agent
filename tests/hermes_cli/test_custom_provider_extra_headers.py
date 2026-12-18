@@ -5,6 +5,7 @@ PR #3526 salvage — user-configurable extra HTTP headers on LLM API calls
 """
 
 import json
+from typing import Any
 
 from hermes_cli.config import (
     _normalize_custom_provider_entry,
@@ -176,6 +177,29 @@ def test_apply_extra_headers_merges_onto_existing_defaults():
         "X-Keep": "1",             # untouched defaults preserved
         "X-New": "2",
     }
+
+
+def test_apply_extra_headers_authorization_replaces_sdk_bearer_in_any_case():
+    """A provider Authorization override is the only Authorization the OpenAI client sends,
+    whatever the spelling of the configured name or the existing default."""
+    from openai import OpenAI
+    from openai._models import FinalRequestOptions
+
+    client_kwargs: dict[str, Any] = {
+        "api_key": "sdk-TEST",
+        "base_url": "https://llm.internal.example.com/v1",
+        "default_headers": {"authorization": "Bearer global-TEST"},
+    }
+    providers = [{
+        "name": "my-proxy",
+        "base_url": "https://llm.internal.example.com/v1",
+        "extra_headers": {"AUTHORIZATION": "Bearer gw-TEST"},
+    }]
+    apply_custom_provider_extra_headers_to_client_kwargs(
+        client_kwargs, "https://llm.internal.example.com/v1", custom_providers=providers)
+    client = OpenAI(**client_kwargs)
+    headers = client._build_headers(FinalRequestOptions(method="post", url="/chat/completions"))
+    assert headers.get_list("authorization") == ["Bearer gw-TEST"]
 
 
 def test_apply_extra_headers_noop_without_match():

@@ -74,8 +74,10 @@ import { useApprovalAnswers } from './useApprovalAnswers.js'
 import { useBatteryPoll } from './useBatteryPoll.js'
 import { useComposerState } from './useComposerState.js'
 import { useConfigSync } from './useConfigSync.js'
+import { useDrainQueueOnSettle } from './useDrainQueueOnSettle.js'
 import { shouldDetachEditedHistoryInput, useInputHandlers } from './useInputHandlers.js'
 import { useLongRunToolCharms } from './useLongRunToolCharms.js'
+import { usePromptSuggestion } from './usePromptSuggestion.js'
 import {
   backendGaveUp,
   backendGaveUpActivity,
@@ -981,29 +983,9 @@ export function useMainApp(gw: GatewayClient) {
 
   submitLiteralRef.current = submitLiteral
 
-  // Drain one queued message whenever the session settles (busy → false):
-  // agent turn ends, interrupt, shell.exec finishes, error recovered, or the
-  // session first comes up with pre-queued messages. Without this, shell.exec
-  // and error paths never emit message.complete, so anything enqueued while
-  // `!sleep` / a failed turn was running would stay stuck forever.
-  useEffect(() => {
-    if (
-      !ui.sid ||
-      ui.gatewayConnected === false ||
-      ui.busy ||
-      composerRefs.queueEditRef.current !== null ||
-      composerRefs.queueRef.current.length === 0
-    ) {
-      return
-    }
-
-    const next = composerActions.dequeue()
-
-    if (next) {
-      patchUiState({ busy: true, status: 'running…' })
-      sendQueued(next)
-    }
-  }, [ui.sid, ui.busy, ui.gatewayConnected, composerActions, composerRefs, sendQueued])
+  useDrainQueueOnSettle(ui, composerActions, composerRefs, sendQueued)
+  const promptSuggestion = usePromptSuggestion(ui, composerState, voiceRecording || voiceProcessing)
+  const liveInputRef = useRef(composerState.input)
 
   const { pagerPageSize } = useInputHandlers({
     actions: {
@@ -1017,7 +999,7 @@ export function useMainApp(gw: GatewayClient) {
       openBacktrack: () => slashRef.current('/rewind', undefined, false),
       sys
     },
-    composer: { actions: composerActions, refs: composerRefs, state: composerState },
+    composer: { actions: composerActions, liveInputRef, refs: composerRefs, state: composerState, suggestion: promptSuggestion },
     gateway,
     terminal: { hasSelection, scrollRef, scrollWithSelection, selection, stdout },
     voice: {
@@ -1564,6 +1546,7 @@ export function useMainApp(gw: GatewayClient) {
       handleTextPaste: composerActions.handleTextPaste,
       input: composerState.input,
       inputBuf: composerState.inputBuf,
+      liveInputRef,
       pagerPageSize,
       pasteHint: composerState.pasteExpanded
         ? ('collapse' as const)
@@ -1573,10 +1556,11 @@ export function useMainApp(gw: GatewayClient) {
       queueEditIdx: composerState.queueEditIdx,
       queuedDisplay: composerState.queuedDisplay,
       submit,
+      suggestion: promptSuggestion,
       updateInput,
       voiceRecordKey
     }),
-    [cols, composerActions, composerState, empty, pagerPageSize, submit, updateInput, voiceRecordKey]
+    [cols, composerActions, composerState, empty, pagerPageSize, promptSuggestion, submit, updateInput, voiceRecordKey]
   )
 
   // Pass current progress through unfrozen — streaming update throttling

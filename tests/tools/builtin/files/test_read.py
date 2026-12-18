@@ -24,10 +24,46 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+@pytest.mark.parametrize("search", [False, True])
+def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+
+    def retrieve(task):
+        if search:
+            return _j(file_tools.search_tool("flag", path=str(path), task_id=task))
+        return _j(read_file_tool(str(path), limit=1, task_id=task))
+
+    for size in range(1, 4):
+        path.write_text("flag" * size if search else "flag-new\n" + "x" * size, encoding="utf-8")
+        for task in ("compact", "control"):
+            assert ("flag" * size if search else "flag-new") in json.dumps(retrieve(task))
+    file_tools_read_tracking.reset_file_dedup("compact")
+    path.write_text("flag-new" if search else "flag-new\nxxxx", encoding="utf-8")
+    fresh = retrieve("compact")
+    assert "flag-new" in json.dumps(fresh) and "_warning" not in fresh
+    assert "BLOCKED" in retrieve("control")["error"]
+
+
 def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
+@pytest.mark.parametrize("width, tail", [(58, "next"), (59, "next"), (59, "")])
+def test_read_budget_distinguishes_clipping_from_paging(monkeypatch, tmp_path, width, tail):
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text("file_read_max_chars: 60\n", encoding="utf-8")
+    path = tmp_path / "boundary.txt"
+    path.write_text("x" * width + "\n" + tail, encoding="utf-8")
+    result = _j(read_file_tool(str(path), task_id=tmp_path.name))
+    assert result["content"] == "1|" + "x" * 58
+    assert bool(result.get("truncated_lines")) == (width > 58)
+    assert result.get("next_offset") == (2 if tail else None)
+    assert ("Use offset=" in result["hint"]) == bool(tail)
 
 
 def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
@@ -272,6 +308,16 @@ def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkey
         reset_current_write_origin(tok)
     assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
     assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
+
+    # A region whose content changes between reads (an external writer, same size) is not a loop:
+    # every read serves the new content with no "unchanged" warning and no block.
+    live = tmp_path / "colors.txt"
+    changing = []
+    for color in ("cyan", "gold", "pink", "mint"):
+        live.write_text(f"{color}\nblue\n", encoding="utf-8")
+        changing.append(_j(read_file_tool(str(live), task_id="tchange")))
+    assert [f"1|{c}" in r.get("content", "") for c, r in zip(("cyan", "gold", "pink", "mint"), changing)] == [True] * 4
+    assert not any("_warning" in r or r.get("error") for r in changing)
 
     # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
     # out-of-band creation then defeats the cache immediately.

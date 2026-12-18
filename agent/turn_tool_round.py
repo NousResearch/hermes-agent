@@ -13,10 +13,9 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import normalize_provider_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
-from agent.turn_tool_validation import validate_tool_calls
+from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -95,20 +94,14 @@ def run_tool_round(
     assistant_message.tool_calls = expand_local_tool_batches(assistant_message.tool_calls, provider_data=provider_data)
 
     # Post-call guardrails. A dropped call gets no result, so it must leave the native
-    # replay sidecars too (before id normalization, while their ids still match).
+    # replay sidecars too (before the final id repair, while their ids still match).
     emitted = assistant_message.tool_calls
     assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
     if provider_data and len(assistant_message.tool_calls) < len(emitted):
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
     # before it is staged (idempotent for already-normalized ids).
-    normalize_provider_tool_call_ids(assistant_message.tool_calls)
-    taken = {
-        coalesce_tool_call_id(tc)
-        for msg in messages if msg.get("role") == "assistant"
-        for tc in msg.get("tool_calls") or ()
-    }
-    agent._uniquify_tool_call_ids(assistant_message.tool_calls, taken=taken)
+    repair_turn_tool_ids(agent, assistant_message, messages)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.

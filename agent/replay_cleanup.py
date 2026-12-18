@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
+from session_rules.recovery import DANGLING_NOTICES
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
 from hermes_cli.timefmt import coerce_epoch
 
@@ -25,11 +26,6 @@ _INTERRUPTED_NOTICES = (
     "[Orphan recovery: interrupted side-effecting tool may have executed; its effect is UNKNOWN. Inspect state before retrying.]",
     "[Orphan recovery: interrupted read-only tool did not complete.]",
 )
-_DANGLING_NOTICES = (
-    "[Orphan recovery: this tool may have executed before Hermes stopped; its effect is UNKNOWN. Inspect current state before retrying.]",
-    "[Orphan recovery: this read-only tool did not complete and had no effect.]",
-)
-
 
 # Every executor ends the killed run's ``output`` with a bracketed marker line: "[Command
 # interrupted]" (terminal_backends/, exit 130), "[Command interrupted - Modal ...]"
@@ -136,7 +132,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
         recovered = list(agent_history)
         for call in tool_calls:
             name = _call_name(call) or "unknown"
-            disposition, content = _orphan_recovery(name, _DANGLING_NOTICES)
+            disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
             recovered.append(make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition))
         logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
         return recovered

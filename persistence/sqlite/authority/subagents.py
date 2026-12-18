@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -32,7 +32,7 @@ from persistence.authority.subagents import (
 from .._backend import translated
 from ..conversation._store.compression import _CHAIN_STEP_SQL, _walk_compression_chain
 
-__all__ = ["KEEP_WAITING_UNITS_SQL", "SubagentLedgerVerbs", "recover_subagents"]
+__all__ = ["KEEP_PROTECTED_ROUTES_SQL", "SubagentLedgerVerbs", "recover_subagents"]
 
 T = TypeVar("T")
 
@@ -45,16 +45,19 @@ _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
 _CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
 
-# A promised record no give-up failure was delivered for: its parent is owed exactly one report.
+# A promised record whose give-up has not been recorded.
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
 _SET_CANCEL = "'$.auto_cancel', json_object('state', ?, 'note', ?)"
-# The ledger prune keeps the unit row a waiting child reports on: a silent unit is 'delivered', the first kind the
-# count cap deletes, and the child's give-up failure is routed through that row.
-KEEP_WAITING_UNITS_SQL = (
+# The prune keeps the unit row a child may still report through: a silent unit is 'delivered', the first kind the
+# count cap deletes, and the child's give-up failure is routed through that row. A claim takes the row out of
+# 'resumable' and a manual claim clears auto_promised, yet a refused continue hands the promise back and an unstarted
+# automatic run returns the row still owed, so a claimed child keeps its route too.
+KEEP_PROTECTED_ROUTES_SQL = (
     " AND delegation_id NOT IN (SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents WHERE "
-    f"state IN ('resumable','expired') AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
+    f"(state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})) "
+    "AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
 
 
 def _record(row) -> SubagentRecord:
@@ -173,15 +176,18 @@ def _insert_completion(conn, completion: GaveUpCompletion, now: float) -> None:
     """The give-up's failed completion on its own ledger row, pending, never replacing a row."""
     evt, result = completion.event, completion.result
     task = {k: evt.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch")}
-    conn.execute(
-        "INSERT OR IGNORE INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
+    inserted = conn.execute(
+        "INSERT INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
         "parent_session_id, state, dispatched_at, completed_at, updated_at, event_json, result_json, delivery_state, "
         "delivery_attempts, owner_pid, owner_started_at, task_json, origin_session_id) "
-        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?) "
+        "ON CONFLICT(delegation_id) DO NOTHING",
         (evt["delegation_id"], evt.get("session_key") or "", evt.get("origin_ui_session_id") or "",
          evt.get("parent_session_id"), evt.get("dispatched_at") or now, evt.get("completed_at") or now, now,
          json.dumps(evt), json.dumps(result), completion.owner_pid, completion.owner_started_at, json.dumps(task),
          evt.get("origin_session_id") or ""))
+    if inserted.rowcount != 1:
+        raise AuthorityRefusal("admission_conflict", field="delegation_id")
 
 
 def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits],
@@ -199,7 +205,8 @@ def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Opti
 
 
 class _RouteMoved(Exception):
-    """Rolls a give-up back when its unit row changed since the caller built the completion."""
+    """Rolls a give-up back when the unit row is not as the caller observed it: changed or gone since the
+    completion was built, or present when the caller saw none."""
 
 
 def _at(now: Optional[float]) -> float:
@@ -485,25 +492,22 @@ class SubagentLedgerVerbs:
                 _refund(conn, subagent_id)
         self._subagent_write(_do)
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            now: Optional[float] = None) -> GiveUpOutcome:
-        """ONE write marks the record and records its one failed completion as its own pending ledger row, so a crash
-        on either side of the commit leaves the report replayable and never doubled."""
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = _at(now)
         def _do(conn):
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "
                     "'$.auto_note', ?), updated_at=? WHERE subagent_id=? AND state IN ('resumable','expired') "
-                    f"AND {OWED_SQL}",  # a cancel since the caller read it cleared the debt: nothing to report
-                    (reason, reason, reason, at, subagent_id)).rowcount != 1:
+                    f"AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS ?",
+                    (reason, reason, reason, at, subagent_id, unit_id)).rowcount != 1:
                 return GiveUpOutcome.NOT_OWED
+            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?", (unit_id,)).fetchone()
             if completion is None:
+                if got is not None:
+                    raise _RouteMoved
                 return GiveUpOutcome.NO_ROUTE
-            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?",
-                               (str(completion.unit_id),)).fetchone()
-            if got is None:  # pruning keeps a waiting child's unit row: only a nested or joined child has none
-                return GiveUpOutcome.NO_ROUTE
-            if got[0] != completion.unit_updated_at:
+            if got is None or got[0] != completion.unit_updated_at:
                 raise _RouteMoved
             _insert_completion(conn, completion, at)
             return GiveUpOutcome.RECORDED

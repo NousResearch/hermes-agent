@@ -12,15 +12,25 @@ Part two loses one update in the MIDDLE of a streamed reply (CHUNK's ``w60``) wh
 answer to the catch-up read is slowed by 4 s on the wire, and records whether the chat says it is
 catching up and whether the missing word lands in order.
 
-Every poll also saves a JPEG frame (``<run>/shots/<leg>-video/``) for the flow video.
+QUIET's own catch-up state is read from ``$sessionCatchUps`` for its runtime (not from whichever
+notice is on screen), and QUIET's turn end is dropped too once its 30 s of silence is over, so a
+quiet turn must neither be flagged while it thinks nor lose its late final. Each chat's reply count
+and settle time are recorded. A second CDP socket records the window continuously
+(``<run>/shots/<leg>-video/``).
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/live_catch_up.py \\
         --expect "head.final_recovered_within_20s=yes" --expect "head.quiet_flagged=no"
 """
 
-import base64
+import importlib.util
 import json
 import time
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("rig_recorder", Path(__file__).with_name("rig_recorder.py"))
+assert _spec and _spec.loader
+_rec = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_rec)
 
 SESSIONS = """(async () => { const s = await import('/src/store/session.ts');
   return s.$sessions.get().map(r => [r.id, r.message_count]) })()"""
@@ -89,6 +99,18 @@ def live_of(runtime: str) -> str:
       return t.isLiveTurnAwaitingEvents(t.$sessionStates.get()[{json.dumps(runtime)}]) }})()"""
 
 
+def catching_up(runtime: str) -> str:
+    """Whether *runtime* itself is in the catch-up store (false on a build without the store)."""
+    return f"""(async () => {{ try {{ const c = await import('/src/store/session-catch-up.ts');
+      return c.$sessionCatchUps.get().has({json.dumps(runtime)}) }} catch {{ return false }} }})()"""
+
+
+def replies_of(runtime: str) -> str:
+    return f"""(async () => {{ const t = await import('/src/store/session-states.ts');
+      const s = t.$sessionStates.get()[{json.dumps(runtime)}];
+      return s ? s.messages.filter(m => m.role === 'assistant').length : 0 }})()"""
+
+
 def text_of(runtime: str) -> str:
     return f"""(async () => {{ const t = await import('/src/store/session-states.ts');
       const s = t.$sessionStates.get()[{json.dumps(runtime)}];
@@ -115,19 +137,21 @@ def start_chat(leg, text: str) -> str:
 
 
 class Video:
+    """Kept for the per-poll frame calls; the continuous recorder runs beside it."""
+
     def __init__(self, leg):
-        self.leg, self.dir, self.n = leg, leg.out_dir / f"{leg.name}-video", 0
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.leg, self.n = leg, 0
 
     def frame(self) -> None:
-        data = self.leg.cdp("Page.captureScreenshot", format="jpeg", quality=80)["data"]
-        (self.dir / f"{self.n:05d}.jpg").write_bytes(base64.b64decode(data))
         self.n += 1
 
 
 def part_one(leg, tag: str, video: Video) -> None:
     busy = start_chat(leg, f"busy {tag} [stream:900:30]")
-    quiet = start_chat(leg, f"quiet {tag} [delay:30]")
+    quiet_word = f"quiet-{tag}"
+    quiet = start_chat(leg, f"quiet {tag} [delay:30] [say:{quiet_word}]")
+    quiet_rule = json.dumps({"name": "quiet", "all": ['"type":"message.complete"', quiet_word], "remaining": 1, "tailMs": 1500})
+    leg.eval(f"(() => {{ window.__cu.rules.push({quiet_rule}); return true }})()")
     word = f"final-{tag}"
     rule = json.dumps({"name": "final", "all": ['"type":"message.complete"', word], "remaining": 1, "tailMs": 1500})
     leg.eval(f"(() => {{ window.__cu.rules.push({rule}); return true }})()")
@@ -136,36 +160,55 @@ def part_one(leg, tag: str, video: Video) -> None:
     started = time.monotonic()
     rt = {name: leg.eval(runtime_of(chat)) for name, chat in (("busy", busy), ("quiet", quiet), ("final", final))}
 
-    timeline, settled_at, quiet_flagged, shots = [], None, False, {8: "final-lost-8s", 22: "final-22s"}
-    while time.monotonic() - started < 58:
+    timeline, settled_at, quiet_settled_at, quiet_flagged_at = [], None, None, None
+    shots = {8: "final-lost-8s", 22: "final-22s"}
+    quiet_dropped = "window.__cu.dropped.filter(d => d.rule === 'quiet').length"
+    while time.monotonic() - started < 75:
         t = round(time.monotonic() - started, 1)
         final_live = leg.eval(live_of(rt["final"]))
         notice = leg.eval(NOTICE)
         quiet_live = leg.eval(live_of(rt["quiet"]))
-        if notice and quiet_live and leg.eval("location.hash").find(quiet) >= 0:
-            quiet_flagged = True
+        quiet_lost = leg.eval(quiet_dropped) > 0
+        if quiet_flagged_at is None and quiet_live and not quiet_lost and leg.eval(catching_up(rt["quiet"])):
+            quiet_flagged_at = t
         if settled_at is None and not final_live and leg.eval("window.__cu.dropped.length") > 0:
             settled_at = t
-        timeline.append([t, final_live, quiet_live, notice])
+        if quiet_settled_at is None and quiet_lost and not quiet_live:
+            quiet_settled_at = t
+        timeline.append([t, final_live, quiet_live, quiet_lost, notice])
         video.frame()
         for at, name in list(shots.items()):
             if t >= at:
                 leg.shot(name)
                 del shots[at]
-        if settled_at is not None and not quiet_live and t > 34:
+        if settled_at is not None and quiet_settled_at is not None:
             break
         time.sleep(0.5)
 
     since = leg.eval("window.__cu.since")
-    leg.record("final_dropped_frames", leg.eval("window.__cu.dropped.length"))
+    leg.record("final_dropped_frames", leg.eval("window.__cu.dropped.filter(d => d.rule !== 'quiet').length"))
+    leg.record("quiet_dropped_frames", leg.eval(quiet_dropped))
     leg.record("final_settled_after_s", settled_at)
     leg.record("final_recovered_within_20s", "yes" if settled_at is not None and settled_at <= 20 else "no")
     leg.record("final_reply_shown", "yes" if word in (leg.eval(text_of(rt["final"])) or "") else "no")
-    leg.record("quiet_flagged", "yes" if quiet_flagged else "no")
+    leg.record("quiet_flagged", "yes" if quiet_flagged_at is not None else "no")
+    leg.record("quiet_flagged_at_s", quiet_flagged_at)
     leg.record("quiet_finished", "no" if leg.eval(live_of(rt["quiet"])) else "yes")
+    leg.record("quiet_settled_after_s", quiet_settled_at)
+    leg.record("quiet_reply_shown", "yes" if quiet_word in (leg.eval(text_of(rt["quiet"])) or "") else "no")
+    leg.record("replies", {name: leg.eval(replies_of(rt[name])) for name in rt})
     leg.record("since_reads", {name: sum(1 for r in since if r["sid"] == rt[name]) for name in rt})
     leg.record("prompts_resubmitted", leg.eval("window.__cu.sent.filter(m => m === 'prompt.submit').length") - submitted_before - 1)
     leg.record("timeline_final", timeline[::4])
+    # A background chat keeps no live transcript: open each recovered chat and count its final on screen.
+    for name, chat, needle in (("quiet", quiet, quiet_word), ("final", final, word)):
+        leg.eval(f"location.hash = {json.dumps('#/' + chat)}")
+        time.sleep(3)
+        count = leg.eval(f"(() => document.body.innerText.split({json.dumps(needle)}).length - 1)()")
+        stored = dict(leg.eval(SESSIONS)).get(chat)
+        leg.record(f"{name}_final_on_screen", count)
+        leg.record(f"{name}_stored_messages", stored)
+        leg.shot(f"{name}-reopened")
 
 
 def part_two(leg, tag: str, video: Video) -> None:
@@ -207,7 +250,10 @@ def run(leg):
     # Any request lets the shim see the gateway socket before the first chat.
     leg.eval("(async () => { const g = await import('/src/store/gateway.ts'); "
              "await g.activeGateway()?.request('commands.catalog', {}).catch(() => null); return true })()")
-    video = Video(leg)
-    part_one(leg, tag, video)
-    part_two(leg, tag, video)
-    leg.record("video_frames", video.n)
+    video, recorder = Video(leg), _rec.Recorder(leg)
+    try:
+        part_one(leg, tag, video)
+        part_two(leg, tag, video)
+    finally:
+        time.sleep(1.5)
+        leg.record("video_frames", recorder.stop())

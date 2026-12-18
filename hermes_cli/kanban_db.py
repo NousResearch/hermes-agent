@@ -2729,24 +2729,15 @@ def _substantive_text(value: Optional[str]) -> bool:
 
 
 def _gate_empty_completion(
-    conn: sqlite3.Connection,
-    task_id: str,
-    *,
-    result: Optional[str],
-    summary: Optional[str],
+    conn: sqlite3.Connection, task_id: str, *, result: Optional[str], summary: Optional[str],
 ) -> None:
     """Refuse a completion that would leave the card with no evidence.
 
     Review approvals are exempt: a human vouches for the card and
     ``_REVIEW_APPROVED_NOTE`` is the documented record.
     """
-    row = conn.execute(
-        "SELECT status, result FROM tasks WHERE id = ?",
-        (task_id,),
-    ).fetchone()
-    if row is None:
-        return
-    if row["status"] == "review":
+    row = conn.execute("SELECT status, result FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None or row["status"] == "review":
         return
     stored = row["result"]
     if _substantive_text(result) or _substantive_text(summary) or _substantive_text(stored):
@@ -4121,7 +4112,6 @@ def current_run_started_ats(conn: sqlite3.Connection, task_ids: Iterable[str]) -
 
 # --- Split modules (imported at the tail: they import this module as ``_kb``) ---
 from hermes_cli import kanban_board_completion_check as _board_check
-from hermes_cli.kanban_board_completion_check import BoardCompletionCheckError
 from hermes_cli.kanban_db_boards import (
     _default_board_display_name,
     _dir_holds_board,

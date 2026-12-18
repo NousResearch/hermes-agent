@@ -1436,7 +1436,7 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
 
     _ephemeral_out = _consume_ephemeral_max_output(agent)
     from agent.reasoning_carriers import shape_wire_carriers
-    api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url, scope=agent)
+    api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url, provider=agent.provider, scope=agent)
     # Strip image parts for non-vision models on BOTH paths (registered
     # providers with profiles used to bypass it).
     compat = resolve_request_compat(**request_compat_inputs(agent, profile=_profile))

@@ -31,6 +31,30 @@ def make_agent(tmp_path, monkeypatch):
     return _make
 
 
+@pytest.mark.parametrize("provider, base_url, keep", [
+    ("gemini", "https://proxy.example/v1", True),
+    ("custom", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+    ("custom", "https://api.groq.com/openai/v1", False),
+])
+def test_text_signature_on_aliased_route(make_agent, provider, base_url, keep):
+    from agent.reasoning_carriers import CARRIER_TYPE
+
+    agent = make_agent(base_url, provider)
+    signature = {"google": {"thought_signature": "SIG"}}
+    history = [
+        {"role": "user", "content": "one"},
+        {"role": "assistant", "content": "live", "extra_content": signature},
+        {"role": "user", "content": "two"},
+        {"role": "assistant", "content": "resumed",
+         "reasoning_details": [{"type": CARRIER_TYPE, "extra_content": signature}]},
+    ]
+    before = copy.deepcopy(history)
+    wire = _build_api_kwargs_for_mode(agent, history)["messages"]
+    assert [m.get("extra_content") for m in wire if m["role"] == "assistant"] == [signature if keep else None] * 2
+    assert all("reasoning_details" not in m for m in wire)
+    assert history == before
+
+
 def test_anthropic_summary_messages_keep_reasoning_details(make_agent):
     agent = make_agent("https://api.anthropic.com", "anthropic")
     assert agent.api_mode == "anthropic_messages"

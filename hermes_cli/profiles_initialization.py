@@ -165,6 +165,9 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
             saved = read_consent_config(config_path)
             if saved is None or any(_lookup(saved, p) != _lookup(recipient, p) for p in paths | _consent_paths(saved)):
                 raise ValueError("could not preserve the recipient's approvals")
+        except InvalidConsentConfig:
+            # The distribution caller can identify the source of the temporary copy.
+            raise
         except (OSError, RuntimeError, ValueError) as exc:  # e.g. YAML merge keys the writer cannot keep
             raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
 

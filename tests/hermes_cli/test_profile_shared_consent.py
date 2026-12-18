@@ -414,22 +414,37 @@ def test_remote_import_resets_local_archive(profile_env, tmp_path, monkeypatch):
     assert "# shipped persona" in (installed / "config.yaml").read_text(encoding="utf-8")
 
 
-def test_staged_read_error_names_source(profile_env, tmp_path, monkeypatch):
+@pytest.mark.parametrize("verification", [False, True], ids=["initial", "verification"])
+def test_staged_read_error_names_source(profile_env, tmp_path, monkeypatch, verification):
+    from hermes_cli import config
     from hermes_cli.config_backend import FileBackend
 
     src = _dist_source(tmp_path, [])
     target = install_distribution(str(src)).target_dir
     before = (target / "config.yaml").read_bytes()
+    _write_source(src, ["plugin_grant"])
+    (src / "SOUL.md").write_bytes(b"new")
     read = FileBackend.read_path
+    write = config.atomic_config_replace
+    written = False
+
+    def save(path, settings):
+        nonlocal written
+        write(path, settings)
+        written = True
 
     def fail_staged(path):
-        if path.parent.name.startswith(".dist-config-"):
+        if path.parent.name.startswith(".dist-config-") and written == verification:
             raise OSError(5, "Input/output error", str(path))
         return read(path)
 
-    monkeypatch.setattr(FileBackend, "read_path", staticmethod(fail_staged))
-    with pytest.raises(ValueError, match="staged copy") as exc:
-        update_distribution("shared", force_config=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(config, "atomic_config_replace", save)
+        mp.setattr(FileBackend, "read_path", staticmethod(fail_staged))
+        with pytest.raises(ValueError, match="staged copy") as exc:
+            update_distribution("shared", force_config=True)
     assert str(src / "config.yaml") in str(exc.value) and "Input/output error" in str(exc.value)
     assert ".dist-config-" not in str(exc.value)
     assert (target / "config.yaml").read_bytes() == before
+    update_distribution("shared", force_config=True)
+    assert (target / "SOUL.md").read_bytes() == b"new"

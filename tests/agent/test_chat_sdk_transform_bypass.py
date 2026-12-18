@@ -138,6 +138,7 @@ def test_iteration_summary_path_hands_the_sdk_only_the_placeholder(monkeypatch):
     transport = types.SimpleNamespace(normalize_response=lambda response, **kw: types.SimpleNamespace(content="ok", tool_calls=None))
     agent = types.SimpleNamespace(
         provider="p", model="m", api_mode="chat_completions", _force_ascii_payload=False,
+        tools=body["tools"], _use_prompt_caching=False,
         _build_api_kwargs=lambda messages: dict(body),
         _get_transport=lambda: transport)
     agent._interruptible_api_call = lambda request: chat_completion_helpers._dispatch_nonstreaming_api_request(

@@ -1960,7 +1960,7 @@ from gateway.config import (
     ChannelOverride, Platform, GatewayConfig, PlatformConfig, _getenv, load_gateway_config)
 from gateway.session import (
     AsyncSessionStore, SessionStore, SessionSource, SessionContext, build_session_key,
-    parse_session_key)
+    parse_session_key as _parse_session_key)  # the notification/shutdown/busy paths import it from here
 # Telegram topic routing (#22773, regression fixed #52060): a
 # ``telegram:<positive_chat_id>:<numeric_thread_id>`` cron target is ambiguous — a forum-style topic in a
 # private chat and a genuine Bot API channel Direct-Messages topic share the same shape and need OPPOSITE
@@ -2716,16 +2716,6 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
     if hermes_bin:
         return [hermes_bin]
     return None
-
-
-def _parse_session_key(session_key: str) -> dict | None:
-    """Parse a session key — ``gateway.session.parse_session_key``, the inverse of the builder.
-
-    ``build_session_key`` owns the layout (namespace, Slack's workspace slot, chat id, thread and
-    participant suffixes), so the parser lives next to it; the notification, shutdown and busy paths
-    keep importing it from the runner.
-    """
-    return parse_session_key(session_key)
 
 
 def _shorten_command_for_display(command: str, limit: int = 80) -> str:

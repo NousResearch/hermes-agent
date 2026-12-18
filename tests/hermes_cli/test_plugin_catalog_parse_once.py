@@ -96,3 +96,55 @@ def test_a_same_size_edit_inside_one_timestamp_tick_is_read_again(tmp_path, monk
                      encoding="utf-8")
 
     assert [e.description for e in catalog.load_catalog(tmp_path)] == ["two"]
+
+
+def _write_entries(root, count: int) -> int:
+    """*count* entries shaped like the shipped ones; returns their total size on disk."""
+    tools = "".join(f"    - example_tool_{i}\n" for i in range(24))
+    for n in range(count):
+        (root / f"plugin-{n:04d}.yaml").write_text(
+            f"name: plugin-{n:04d}\ntitle: Plugin {n}\nrepo: https://github.com/example/plugin-{n:04d}\n"
+            f"sha: {'a' * 40}\ndescription: Does one thing for entry {n}, with a sentence of prose.\n"
+            "maintainer: example\ntier: community\ncategory: automation\nrequires_hermes: \">=0.23.1\"\n"
+            f"docs_url: https://github.com/example/plugin-{n:04d}/blob/{'a' * 40}/README.md\n"
+            "platforms:\n  - linux\n  - macos\nknown_issues:\n  - One caveat a user should read first.\n"
+            "  - Another caveat, about the optional parts this plugin needs.\n"
+            f"capabilities:\n  provides_tools:\n{tools}  provides_hooks: []\n  requires_env: []\n",
+            encoding="utf-8")
+    return sum(path.stat().st_size for path in root.glob("*.yaml"))
+
+
+def test_the_process_lifetime_parse_cache_costs_under_twice_the_files_it_holds(tmp_path):
+    """A gateway keeps the parse cache for its whole life after one boot-time read of the in-tree catalog
+    (thousands of files): it must not hold several times the catalog's size as parsed objects."""
+    import gc
+    import tracemalloc
+
+    on_disk = _write_entries(tmp_path, 200)
+    tracemalloc.start()
+    try:
+        assert len(catalog.load_catalog(tmp_path)) == 200
+        gc.collect()
+        with_cache = tracemalloc.get_traced_memory()[0]
+        catalog._YAML_CACHE.clear()
+        gc.collect()
+        held = with_cache - tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+
+    assert held < 2 * on_disk, f"cache holds {held} bytes for {on_disk} bytes of catalog"
+
+
+def test_an_entry_with_a_yaml_timestamp_reads_the_same_every_time(tmp_path):
+    """YAML timestamps parse to dates, which the compact cache form cannot hold; such an entry still reads,
+    and each caller still gets its own copy."""
+    (tmp_path / "alpha.yaml").write_text(
+        f"name: alpha\nrepo: https://example.invalid/alpha\nsha: {'a' * 40}\ndescription: one\n"
+        "known_issues:\n  - fixed on 2026-01-02\nadded: 2026-01-02\n", encoding="utf-8")
+
+    first = catalog._read_yaml(tmp_path / "alpha.yaml")
+    first["description"] = "mutated by a caller"
+    second = catalog._read_yaml(tmp_path / "alpha.yaml")
+
+    assert str(second["added"]) == "2026-01-02" and second["description"] == "one"
+    assert [e.name for e in catalog.load_catalog(tmp_path)] == ["alpha"]

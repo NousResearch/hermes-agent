@@ -816,7 +816,7 @@ const setupBeat: Handler = ctx => {
     toolCallId: str(request.params.tool_call_id) || null
   })
   markNeedsInput(ctx)
-  notifyInput(ctx, question)
+  notifyInput(ctx, markdownPreviewText(question))
 }
 
 // ── plugin.request ──────────────────────────────────────────────────────────

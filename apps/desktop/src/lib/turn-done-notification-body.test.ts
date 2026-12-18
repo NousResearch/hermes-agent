@@ -44,7 +44,9 @@ describe('turnDoneNotificationBody', () => {
       ['Use \\*literal\\* and snake_case_name; 2 * 3 * 4 = 24.', 'Use *literal* and snake_case_name; 2 * 3 * 4 = 24.'],
       ['Keep an unmatched * and **unfinished', 'Keep an unmatched * and **unfinished'],
       ['**完成** — [報告](https://example.com)', '完成 — 報告'],
-      ['  First\n\n  second\tthird  ', 'First second third']
+      ['  First\n\n  second\tthird  ', 'First second third'],
+      ['A<br>B', 'A B'],
+      ['Done[^1].\n\n[^1]: a footnote', 'Done.']
     ]
 
     expect(cases.map(([markdown]) => turnDoneNotificationBody(markdown))).toEqual(cases.map(([, text]) => text))

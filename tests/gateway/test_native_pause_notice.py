@@ -65,6 +65,7 @@ async def test_paused_fifo_releases_the_messaging_waiter_with_one_notice_per_epi
         await asyncio.wait_for(authority.sessions['s'].task, 5)
         assert executed == ['FOLLOWER', 'one', 'two']
         assert not authority.sessions['s'].pause_notified
+        assert authority.sessions['s'].pause_notified_at is None  # the next pause re-notifies at once
         await viewer.close()
     finally:
         store.close_all_db_handles()

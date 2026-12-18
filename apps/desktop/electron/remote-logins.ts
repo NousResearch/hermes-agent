@@ -94,7 +94,8 @@ async function endNativeLogin(
       return false
     }
     const endpoint = new URL('logout', nativeRefreshUrl(url)).href
-    const result = await post(endpoint, { token: tokens.refreshToken || tokens.accessToken }, { timeoutMs: 5000 })
+    const body = { token: tokens.refreshToken || tokens.accessToken, access_token: tokens.accessToken }
+    const result = await post(endpoint, body, { timeoutMs: 5000 })
     return (result as { revoked?: boolean })?.revoked === true
   } catch {
     return false

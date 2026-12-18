@@ -663,3 +663,23 @@ def test_native_viewer_follows_its_chat_login(gated, monkeypatch):
         assert _close_code(screen, 0.2) is None
         assert client.post("/auth/native/logout", json={"token": refresh}).json()["revoked"]
         assert _close_code(screen) == 4401
+
+
+def test_native_logout_when_access_outlasts_refresh(gated, monkeypatch, clock):
+    import time
+
+    from hermes_cli import webapp_sign_in
+    from hermes_cli.dashboard_auth import get_provider
+
+    day = 86400
+    monkeypatch.setattr(get_provider("basic"), "_ttl", 60 * day)
+    access, refresh = _native_app_password_sign_in(gated)
+    clock(31 * day)
+    monkeypatch.setattr(webapp_sign_in, "time", SimpleNamespace(time=lambda: time.time() + 31 * day))
+    other, _ = _native_app_password_sign_in(gated)
+    client = gated.browser()
+    assert client.get("/api/auth/me", headers=_bearer(access)).status_code == 200
+    result = client.post("/auth/native/logout", json={"token": refresh, "access_token": access})
+    assert result.json() == {"revoked": True}
+    _refused_alone(gated, access, refresh)
+    assert client.get("/api/auth/me", headers=_bearer(other)).status_code == 200

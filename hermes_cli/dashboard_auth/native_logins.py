@@ -34,7 +34,7 @@ def is_current(binding: str) -> bool:
         return any(login in records.values() for records in store._records.values())
 
 
-def revoke(request, token: str) -> bool:
+def revoke(request, token: str, access_token: str = "") -> bool:
     from hermes_cli import web_session_sockets as sockets
 
     # A running pre-update listener cannot account for its open native sockets.
@@ -44,6 +44,9 @@ def revoke(request, token: str) -> bool:
     with store._records_lock:
         records = store._loaded(home)
         login = records.get("login:" + store._digest(token))
+        # The provider's access lifetime can exceed the gateway's refresh lifetime.
+        if login is None and access_token:
+            login = records.get("login:" + store._digest(access_token))
         if login is None:
             return False
         for key in [k for k, value in records.items() if k.startswith("login:") and value == login]:

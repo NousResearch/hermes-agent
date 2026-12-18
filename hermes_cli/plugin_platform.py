@@ -4,6 +4,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from hermes_sdk.plugin import availability_check
 from hermes_sdk.platform import (
     ChatInfo,
     DirectMessage,
@@ -135,10 +136,11 @@ def bind_platform(ctx: "_Registrar", platform: Platform, services: "Services") -
     async def disconnect() -> None:
         await platform.disconnect()
 
+    available = availability_check(platform.available)
     ctx.register_sdk_platform(
         platform.name,
         platform.label,
-        available=lambda: platform.available(services) is True,
+        available=lambda: available(services) is True,
         connect=connect,
         disconnect=disconnect,
         send=send,

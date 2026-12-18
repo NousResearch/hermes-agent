@@ -252,18 +252,24 @@ def _declare(
     )
 
 
-def _check_availability(available: Callable[[Services], bool] | None) -> None:
-    if available is not None:
-        if (
-            iscoroutinefunction(available)
-            or isgeneratorfunction(available)
-            or isasyncgenfunction(available)
-        ):
-            raise TypeError("available must be a synchronous predicate")
+def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], bool]:
+    """Normalize a declared predicate once, without running it during inspection."""
+    if (
+        iscoroutinefunction(predicate)
+        or isgeneratorfunction(predicate)
+        or isasyncgenfunction(predicate)
+    ):
+        raise TypeError("available must be a synchronous predicate")
+    sig = signature(predicate)
+    try:
+        sig.bind()
+    except TypeError:
         try:
-            signature(available).bind(None)
+            sig.bind(None)
         except TypeError as exc:
-            raise TypeError("available must accept the plugin's Services") from exc
+            raise TypeError("available expects () or (services)") from exc
+        return predicate
+    return lambda services: predicate()
 
 
 _Event = TypeVar("_Event")
@@ -467,7 +473,6 @@ class Plugin:
         """Declare a gateway text transport without exposing its native client."""
         if platform.name in self._platforms:
             raise ValueError(f"Duplicate platform: {platform.name}")
-        _check_availability(platform.available)
         self._platforms[platform.name] = platform
 
     @property
@@ -576,7 +581,7 @@ class Plugin:
         self,
         fn: _F,
         *,
-        available: Callable[[Services], bool] | None = None,
+        available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
@@ -586,7 +591,7 @@ class Plugin:
     def tool(
         self,
         *,
-        available: Callable[[Services], bool] | None = None,
+        available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
@@ -596,7 +601,7 @@ class Plugin:
         self,
         fn: _F | None = None,
         *,
-        available: Callable[[Services], bool] | None = None,
+        available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
@@ -605,7 +610,7 @@ class Plugin:
         name to preserve user selections. The display icon and environment names describe
         the tool; only `available` controls listing. Hermes supplies the first `ToolCall`.
         """
-        _check_availability(available)
+        check = availability_check(available) if available is not None else None
         if toolset is not None and (
             not isinstance(toolset, str) or not toolset.strip()
         ):
@@ -618,7 +623,7 @@ class Plugin:
             raise TypeError("requires_env must be a tuple of environment names")
 
         def declare(callback: Callable[..., object]) -> Callable[..., object]:
-            tool = _declare(callback, available, toolset, emoji, requires_env)
+            tool = _declare(callback, check, toolset, emoji, requires_env)
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool: {tool.name}")
             self._tools[tool.name] = tool

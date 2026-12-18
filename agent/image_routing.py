@@ -283,13 +283,15 @@ def _entry_probe_key(cfg: dict[str, Any], owner: dict[str, Any], base_url: str) 
     slug = next((k for k, row in _dict_or_empty(cfg.get("providers")).items() if row is owner), None)
     name = _clean_str(slug or owner.get("name"))
     from hermes_cli.config import is_provider_enabled
+    from hermes_cli.config_providers import _normalize_custom_provider_entry
 
+    owner = _normalize_custom_provider_entry(owner, provider_key=slug or "") or owner
     legacy = [row for row in _custom_provider_list(cfg) if is_provider_enabled(row)]
     with rp.frozen_runtime_config({**cfg, "custom_providers": legacy}):
         # The pool resolver checks the URL but can find a same-named legacy row
         # first. Only use a pool when both endpoint and entry identity match.
         route = _owning_entry(rp, base_url, name)
-        if route and route.get("provider_key") == slug and (slug or route.get("name") == name):
+        if route and route == owner:
             return _named_entry_probe_key(rp, route, base_url) or ""
     # Ambiguous pool ownership doesn't invalidate a default paired with this URL.
     key = _named_entry_key(rp, owner, base_url, name)

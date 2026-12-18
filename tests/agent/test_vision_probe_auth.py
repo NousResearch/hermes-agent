@@ -100,12 +100,31 @@ def test_vision_probe_skips_disabled_legacy_twin(port, key):
     assert saved["custom_providers"][0]["enabled"] is False
 
 
-def _assert_vision_requests(saved, url, key):
+@pytest.mark.parametrize("alias,port", [("url", 19136), ("api", 19138), ("baseUrl", 19140)])
+@pytest.mark.parametrize("key", ["chosen-example", None])
+def test_vision_probe_pairs_legacy_alias_headers_and_key(monkeypatch, alias, port, key):
+    url = f"http://127.0.0.1:{port + int(key is None)}/v1"
+    monkeypatch.setenv("OLD_STUDIO_KEY", "other-example")
+    selected = {"name": "studio", "base_url": url, "extra_headers": {"X-Row": "selected"}}
+    if key:
+        selected["api_key"] = key
+    save_config({
+        "model": {"provider": "custom:studio"},
+        "custom_providers": [
+            {"name": "studio", alias: url, "key_env": "OLD_STUDIO_KEY", "extra_headers": {"X-Row": "old"}},
+            selected,
+        ],
+    })
+    _assert_vision_requests(load_config(), url, key, row="selected")
+
+
+def _assert_vision_requests(saved, url, key, *, row=None):
     seen = []
     expected = f"Bearer {key}" if key else None
 
     def respond(request):
         seen.append(request.url.path)
+        assert request.headers.get("X-Row") == row
         if request.url.port != httpx.URL(url).port or request.headers.get("authorization") != expected:
             return httpx.Response(401)
         if request.url.path in ("/api/tags", "/api/show"):

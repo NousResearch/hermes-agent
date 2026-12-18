@@ -76,7 +76,7 @@ def folder_part(leg, main: Path, wt: Path) -> str:
     base.run_move(leg, "Move work to main checkout", "Move work to the main checkout", "folder-preview", "folder-moved")
     leg.record("folder_branch_main", branch(main))
     leg.record("folder_main_config_is_file", (main / "config").is_file())
-    leg.record("folder_main_config", (main / "config").read_text(encoding="utf-8").strip().replace("\n", ";"))
+    leg.record("folder_main_config", (main / "config").read_text(encoding="utf-8-sig").strip().replace("\n", ";"))
     leg.record("folder_status_main_equals_worktree_before", status(main) == before)
     leg.record("folder_worktree", f"{branch(wt)} clean={status(wt) == ''}")
     leg.record("folder_env_stayed", (wt / ".env").exists() and not (main / ".env").exists())
@@ -86,7 +86,7 @@ def folder_part(leg, main: Path, wt: Path) -> str:
 
 def failed_back_part(leg, main: Path, wt: Path) -> None:
     snapshot = (status(main), status(wt), branch(main), branch(wt))
-    readme = (main / "README.md").read_text(encoding="utf-8")
+    readme = (main / "README.md").read_text(encoding="utf-8-sig")
     dirs = [wt, *[p for p in wt.rglob("*") if p.is_dir() and ".git" not in p.parts]]
     for d in dirs:
         d.chmod(0o555)
@@ -104,7 +104,7 @@ def failed_back_part(leg, main: Path, wt: Path) -> None:
         for d in reversed(dirs):
             d.chmod(0o755)
     leg.record("back_failed_nothing_changed", snapshot == (status(main), status(wt), branch(main), branch(wt)))
-    leg.record("back_failed_main_readme_kept", (main / "README.md").read_text(encoding="utf-8") == readme)
+    leg.record("back_failed_main_readme_kept", (main / "README.md").read_text(encoding="utf-8-sig") == readme)
     leg.record("back_failed_chat_cwd", base.chat_cwd(leg))
     leg.record("back_failed_recovery_refs", len(git(main, "for-each-ref", "--format=%(refname)", "refs/hermes").split()))
 

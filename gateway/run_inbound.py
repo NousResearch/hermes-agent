@@ -1007,15 +1007,20 @@ class GatewayInboundMixin(
     async def _hm_cmd_implement(self, event, source, _quick_key):
         # The plan resolves in the SESSION's directory (/init's ladder), read before the ack so
         # the ack names the plan that will run.
-        from agent.implement_prompt import build_implement_prompt_for_session
+        from agent.implement_prompt import implement_command
 
         try:
-            prompt, label = await asyncio.to_thread(
-                build_implement_prompt_for_session, event.get_command_args().strip(),
+            prompt, reply, label = await asyncio.to_thread(
+                implement_command, event.get_command_args().strip(),
                 session_key=_quick_key or self._session_key_for_source(source))
         except OSError:  # an unreadable plan dir; find_plan already tolerates missing plans
             return True, t("gateway.prompt_command.start_failed", command="implement")
-        _ack = t("gateway.implement.ack_plan", plan=label) if label else t("gateway.implement.ack_locate")
+        if reply:  # review verbs and an unapproved reviewed plan answer without starting a turn
+            return True, reply
+        if prompt.startswith("[/plan"):  # /implement revise: a plan-mode turn on the same file
+            _ack = t("gateway.plan.ack_task", task=f"revise {label}")
+        else:
+            _ack = t("gateway.implement.ack_plan", plan=label) if label else t("gateway.implement.ack_locate")
         await self._send_command_ack(source, _ack, "implement")
         event.text = prompt
         return False, None

@@ -190,7 +190,7 @@ import {
   rereadPageAfterResumeBarrier
 } from './resume-barrier-reread'
 import { recoverGoneResume } from './resume-gone'
-import { clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions } from './resume-latches'
+import { activateForResume, clearResumeLatches, clearResumeToasts, notifyResumeFailed, type ResumeAttemptOptions } from './resume-latches'
 import {
   ambientResumeConnectionId,
   closeSettingsRoute,
@@ -333,6 +333,7 @@ export function useSessionActions({
 
   useEffect(
     () => () => {
+      resumeRequestRef.current += 1
       if (pendingGuardTimeoutRef.current != null) {
         clearTimeout(pendingGuardTimeoutRef.current)
       }
@@ -1326,6 +1327,11 @@ export function useSessionActions({
             syncSessionStateToView(cachedRuntimeId, cachedViewState)
           }
 
+          const ownsWarmRuntime = () =>
+            isCurrentResume() && !isSessionRemovalPending(storedSessionId) &&
+            activeSessionIdRef.current === cachedRuntimeId &&
+            runtimeIdByStoredSessionIdRef.current.get(storedSessionId) === cachedRuntimeId
+
           setFreshDraftReady(false)
           clearResumeToasts(options)
           setSelectedStoredSessionId(storedSessionId)
@@ -1345,11 +1351,8 @@ export function useSessionActions({
           try {
             const replay = pendingSessionReplay(cachedRuntimeId)
 
-            // Only ordering matters here. A lost socket (false) still goes on
-            // to session.activate so its existing branches own the outcome:
-            // degraded warm cache on a transport error, cold resume when the
-            // runtime is gone, or a normal rebind on a redialed socket (whose
-            // history publication is re-gated after the REST read below).
+            // Even a failed replay can be followed by a successful activation
+            // on the replacement socket. The REST read below rechecks replay.
             if (replay) {
               await replay
 
@@ -1365,11 +1368,9 @@ export function useSessionActions({
             const connectionOpIdAtActivateStart = $connectionRequests.get()[cachedRuntimeId]?.opId
 
             try {
-              activated = noteSnapshotShown(await requestForSession<SessionResumeResult>('session.activate', {
-                session_id: cachedRuntimeId,
-                cols: 96,
-                omit_messages: true
-              }))
+              activated = noteSnapshotShown(await activateForResume(
+                cachedRuntimeId, requestForSession, () => resumedSameSelectedSession && ownsWarmRuntime()
+              ))
             } catch (error) {
               // Compatibility for older backends. Modern backends require
               // session.activate here because it rebinds the live session's
@@ -1393,7 +1394,7 @@ export function useSessionActions({
               return
             }
 
-            if (!isCurrentResume()) {
+            if (!ownsWarmRuntime()) {
               return
             }
 
@@ -1744,14 +1745,10 @@ export function useSessionActions({
               return
             }
           } catch (error) {
-            // The cached runtime id was minted by a prior backend instance. A
-            // pooled profile backend that gets idle-reaped (pruneSecondaryGateways)
-            // and respawned across a profile swap mints fresh ids, so this mapping
-            // now 404s ("session not found"). Drop it and fall through to a full
-            // resume that rebinds a live runtime id. A transient timeout or
-            // transport error is NOT proof that the session is dead: keep the
-            // cache and optimistic turn intact for the next reconnect attempt.
-            if (!isCurrentResume()) {
+            // A respawned profile backend mints fresh ids. Only "session not
+            // found" warrants discarding the mapping and resuming cold. Keep
+            // the cached turn on transport failures while it owns the view.
+            if (!ownsWarmRuntime()) {
               return
             }
 

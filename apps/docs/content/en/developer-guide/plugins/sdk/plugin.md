@@ -204,6 +204,20 @@ Plugin.provider(instance: Provider) -> None
 Plugin.providers: tuple[Provider, ...]
 ```
 
+### Plugin.speech [#plugin-speech]
+
+Build a TTSProvider or TranscriptionProvider with this activation's Services.
+
+```python
+Plugin.speech(factory: SpeechFactory) -> None
+```
+
+### Plugin.speech_factories [#plugin-speech-factories]
+
+```python
+Plugin.speech_factories: tuple[SpeechFactory, ...]
+```
+
 ### Plugin.memory [#plugin-memory]
 
 Give each memory manager its own provider instead of sharing a session-bound instance.
@@ -471,6 +485,22 @@ Would replacing this dotted setting affect an operator pin?
 PolicyService.is_managed(key: str) -> bool
 ```
 
+### PolicyService.check_read [#policy-service-check-read]
+
+Return the host's refusal or None. Pass an absolute path for a non-host workspace.
+
+```python
+PolicyService.check_read(path: str | Path) -> str | None
+```
+
+### PolicyService.check_write [#policy-service-check-write]
+
+Return a write denial or None. This check does not grant approval.
+
+```python
+PolicyService.check_write(path: str | Path) -> str | None
+```
+
 ### PolicyService.check_navigation [#policy-service-check-navigation]
 
 Check token patterns, metadata endpoints and site rules for local browsing.
@@ -719,6 +749,7 @@ These local type names describe callbacks and declarations. They are not imports
 ```python
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar('_F', bound=Callable[..., object])
+SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']
 Setup = Callable[[SetupContext], Callable[[], None] | None]
 _Setup = TypeVar('_Setup', bound=Setup)
 _Output = TypeVar('_Output', bound=OutputHandler)

@@ -700,8 +700,17 @@ def test_manifest_warning_once_per_view(plugin_home, caplog, view):
     assert sum("provides_locales must" in message for message in caplog.messages) == 1
 
 
-def test_dashboard_removes_exact_broken_install_behind_bundle(plugin_home, tmp_path):
+@pytest.mark.parametrize("linked", [None, "home", "plugins"])
+def test_dashboard_removes_exact_broken_install_behind_bundle(plugin_home, tmp_path, monkeypatch, linked):
     home, _, _ = plugin_home
+    if linked:
+        home = tmp_path / "home"
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        link = home if linked == "home" else home / "plugins"
+        link.parent.mkdir(exist_ok=True)
+        storage = tmp_path / "storage"
+        storage.mkdir()
+        link.symlink_to(storage, target_is_directory=True)
     bundle = _write_plugin(tmp_path / "bundled", "demo", "name: demo\n")
     target = _write_plugin(home / "plugins", "demo", "name: [\n")
     sibling = _write_plugin(home / "plugins", "other/demo", "name: sibling\n")

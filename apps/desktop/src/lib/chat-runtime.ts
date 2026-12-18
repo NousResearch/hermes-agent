@@ -503,7 +503,10 @@ function turnRowsMeta(
 function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
   const sessions = branchRowSessions(message)
 
-  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+  return {
+    ...(message.interim ? { interim: true as const } : {}),
+    ...(sessions ? { branchRowSessions: sessions } : {})
+  }
 }
 
 // A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it),

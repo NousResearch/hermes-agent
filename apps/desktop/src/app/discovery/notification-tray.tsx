@@ -71,11 +71,7 @@ export function NotificationBell() {
   // leaves this button, so a dismissal never strands the person without the introduction. A
   // returning user gets the rename splash, a newcomer the first-time one; the two are mutually
   // exclusive, so whichever the ledger can reopen is the one this opens.
-  const openIntroduction = renameReopenable
-    ? reopenRenameSplash
-    : firstTimeReopenable
-      ? reopenFirstTimeSplash
-      : null
+  const openIntroduction = renameReopenable ? reopenRenameSplash : firstTimeReopenable ? reopenFirstTimeSplash : null
 
   const trigger = (
     <button
@@ -150,10 +146,7 @@ export function NotificationBell() {
               </Button>
             )}
             {hasUnseenListed && (
-              <Button
-                onClick={() => setNewOnOpen(NOTHING_UNSEEN)}
-                variant="secondary"
-              >
+              <Button onClick={() => setNewOnOpen(NOTHING_UNSEEN)} variant="secondary">
                 {copy.tray.markAllRead}
               </Button>
             )}

@@ -14,6 +14,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
+import { fileExists } from './fs-probes'
+import type { PayloadInfo } from './payload-backend'
+
 export const CREATE_NO_WINDOW = 0x08000000
 
 export const NO_CONSOLE_GIT_SCRIPT = `import json, os, subprocess, sys
@@ -49,10 +52,38 @@ export interface NoConsoleGitHost {
   scriptPath: string
 }
 
-let configuredRoots: string[] = []
+type GitPayload = Pick<PayloadInfo, 'toolsDir' | 'storePython'>
 
-export function setNoConsoleGitRoots(roots: Array<string | null | undefined | false>) {
+let configuredRoots: string[] = []
+let configuredPayload: GitPayload | null = null
+
+export function setNoConsoleGitRoots(
+  roots: Array<string | null | undefined | false>,
+  payload: GitPayload | null = null
+) {
   configuredRoots = roots.filter((root): root is string => Boolean(root))
+  configuredPayload = payload
+}
+
+// An external venv can see MSIX Git but fail to start it (WinError 5). Only the stamped
+// interpreter for this payload may bypass the generic WindowsApps alias filter.
+function bundledGitPython(gitBin: string | undefined): string | null {
+  if (!configuredPayload || !gitBin || !path.win32.isAbsolute(gitBin)) {
+    return null
+  }
+
+  const { toolsDir, storePython } = configuredPayload
+  const relative = path.win32.relative(toolsDir, gitBin)
+
+  if (!relative || relative === '..' || relative.startsWith(`..${path.win32.sep}`) || path.win32.isAbsolute(relative)) {
+    return null
+  }
+
+  return path.win32.isAbsolute(storePython) &&
+    path.win32.basename(storePython).toLowerCase() === 'python.exe' &&
+    fileExists(storePython)
+    ? storePython
+    : null
 }
 
 function isPythonW(candidate: string) {
@@ -130,12 +161,15 @@ export function ensureNoConsoleGitScript(dir = os.tmpdir()) {
   return scriptPath
 }
 
-export function windowsGitHost(isWindows = process.platform === 'win32'): NoConsoleGitHost | null {
+export function windowsGitHost(
+  gitBin: string | undefined,
+  isWindows = process.platform === 'win32'
+): NoConsoleGitHost | null {
   if (!isWindows) {
     return null
   }
 
-  const pythonBin = resolveNoConsolePython({ isWindows: true })
+  const pythonBin = bundledGitPython(gitBin) ?? resolveNoConsolePython({ isWindows: true })
 
   if (!pythonBin) {
     return null
@@ -219,7 +253,7 @@ export function hiddenGitSpawnSpec(
   options: SpawnOptions & { isWindows?: boolean } = {}
 ) {
   const isWindows = options.isWindows ?? process.platform === 'win32'
-  const host = isWindows ? windowsGitHost(true) : null
+  const host = windowsGitHost(gitBin, isWindows)
 
   const plan = planNoConsoleGitSpawn({
     gitBin,

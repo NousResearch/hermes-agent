@@ -16,12 +16,12 @@ Create, read, and edit Word, PowerPoint, and Excel files.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/productivity/microsoft-office` |
-| Version | `2.0.0` |
+| Version | `2.1.0` |
 | Author | Nous Research |
 | License | MIT |
 | Platforms | linux, macos, windows |
 | Tags | `office`, `word`, `docx`, `powerpoint`, `pptx`, `excel`, `xlsx`, `csv`, `documents`, `slides`, `spreadsheets` |
-| Related skills | [`pdf`](../../bundled/productivity/productivity-pdf.md) |
+| Related skills | [`pdf`](../../bundled/productivity/productivity-pdf.md), [`grounded-citations`](../../bundled/research/research-grounded-citations.md) |
 
 ## Reference: full SKILL.md
 
@@ -47,8 +47,9 @@ Pick the format, then read its reference with `skill_view` before working:
 | `.pptx` | `references/powerpoint.md` | pitch decks, brand-template decks, chart refreshes, speaker notes, slide PNGs |
 | `.xlsx`, `.csv` | `references/excel.md` | styled multi-sheet workbooks, formulas, charts, CSV conversion, row/column restructures |
 
-Deeper notes: `references/revisions-and-comments.md` (Word review markup) and
-`references/restructuring.md` (Excel reference shifting).
+Deeper notes: `references/revisions-and-comments.md` (Word review markup),
+`references/restructuring.md` (Excel reference shifting) and
+`references/research-handoff.md` (cited report → Word/PDF).
 
 - Not for `.doc`/`.ppt`/`.xls`: convert first with
   `soffice --headless --convert-to docx|pptx|xlsx old-file` when LibreOffice is installed.
@@ -79,7 +80,7 @@ Deeper notes: `references/revisions-and-comments.md` (Word review markup) and
       mkdir -p "$HOME/.cache" && cd "$HOME/.cache" && stage="$(mktemp -d hermes-docs-venv.XXXXXX)" || exit 1
       old="$(readlink hermes-docs-venv)"  # the published build, if any (another agent may have just published it)
       python3 -m venv "$stage" &&
-        "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.0 pypdf==6.21.4 pdfplumber==0.11.10 pypdfium2==5.14.0 &&
+        "$stage/bin/python" -m pip install -q --disable-pip-version-check python-docx==1.2.0 openpyxl==3.1.5 python-pptx==1.0.2 reportlab==5.1.3 pypdf==6.21.4 pdfplumber==0.11.11 pypdfium2==5.15.2 &&
         "$stage/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" &&
         if [ -z "$old" ]; then python3 -c 'import os, sys; os.symlink(*sys.argv[1:])' "$stage" hermes-docs-venv
         elif [ "$(readlink hermes-docs-venv)" = "$old" ] && ! "$old/bin/python" -c "import docx, openpyxl, pptx, reportlab, pypdf, pdfplumber, pypdfium2" 2>/dev/null; then
@@ -124,6 +125,7 @@ the skill directory. Author JSON specs with `write_file`; read results with
 | Edit | `docx_edit.py` | `pptx_edit.py` | `xlsx_edit.py`, `xlsx_restructure.py` |
 | Fill a template | `docx_template.py` | `pptx_from_template.py` | — |
 | Review / check | `docx_revisions.py`, `docx_comments.py`, `docx_validate.py` | `pptx_render.py` (slide PNGs) | `xlsx_recalc.py`, `xlsx_to_csv.py` |
+| Cited report → md/docx/pdf | `report_export.py` | — | — |
 
 The per-format reference has the full flag table.
 
@@ -151,6 +153,19 @@ the host are substituted, so render-check decks before shipping. There is no
 pure-Python path to PDF for any of these formats: if `soffice` is missing, say
 so rather than approximating. For other sheets use
 `xlsx_to_csv.py --sheet NAME`.
+
+A Markdown report with `[n]` citations and a Sources block (the
+`grounded-citations` skill's output) goes through `report_export.py`
+instead: never `soffice` on the `.md`, which turns tables, links and
+citations into plain text. It publishes the selected, available formats
+from one snapshot after checking the Markdown copy, Word and PDF links,
+evidence quotes and chart counts. Use inline HTTP(S) links and relative
+image paths. Check `out_dir` and `unavailable` in the JSON result; add
+`--require-all` to refuse a partial set if a converter is missing:
+
+```bash
+"$PY" scripts/report_export.py report.md --out-dir out/ --formats md,docx,pdf
+```
 
 ## Pitfalls
 

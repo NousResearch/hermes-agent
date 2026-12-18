@@ -249,6 +249,10 @@ class InMemoryCoordinationRepository(SubagentRecords, DelegationLedger, Obligati
             if conv_id and float(expires_at) > now and not _holder_process_is_dead(holder)
         )
 
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        # The reference store always has its lease table, so the answer is never None.
+        return tuple(holder for holder, expires_at in self._table("coord_turn_leases").values() if float(expires_at) > now)
+
     # ── hygiene streak ───────────────────────────────────────────────────
 
     def increment_hygiene_failure_streak(self, *, session_key: str) -> int:

@@ -40,8 +40,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
+from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
@@ -51,8 +53,10 @@ logger = logging.getLogger(__name__)
 
 # --- Budget ---
 
-# Never overridden; read_file=inf prevents infinite persist->read->persist loops.
-PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
+# Never overridden; read_file=inf prevents infinite persist->read->persist loops. skill_view=inf:
+# a skill is the rulebook the model is about to act on, so it loads whole, the same as a skill
+# preloaded with ``hermes -s``; a preview of it reads as "I have the skill" with the rules missing.
+PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf"), "skill_view": float("inf")}
 
 # Single source of truth for the defaults.
 DEFAULT_RESULT_SIZE_CHARS: int = 100_000
@@ -464,6 +468,8 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     try:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
+        if visible is None:
+            return None
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
         return None
@@ -505,8 +511,8 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
-# it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): persistent Docker
+# bind-mounts it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
 
@@ -517,10 +523,13 @@ def _archive_backend() -> str | None:
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
     from terminal_backends.hosted_scope import hosted_scope
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
 
     if hosted_scope() is not None:
         return None
     try:
+        if _docker_session_isolation_enabled():
+            return None
         backend = terminal_env("TERMINAL_ENV", "local").strip().lower() or "local"
     except TerminalPolicyUnavailable:
         return None
@@ -532,7 +541,7 @@ def _backend_reads_host_files() -> bool:
     return _archive_backend() == "local"
 
 
-def _archive_stub_path(host_path: str) -> str:
+def _archive_stub_path(host_path: str) -> str | None:
     """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
@@ -577,7 +586,8 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     host_path = str(archive_dir / filename)
     if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
         return None
-    return host_path, _archive_stub_path(host_path)
+    stub = _archive_stub_path(host_path)
+    return (host_path, stub) if stub else None
 
 
 # ── Archive-before-stub: compaction / proactive-prune originals under cache/pruned/ ──
@@ -735,8 +745,8 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     if not missing:
         return ""
     home = get_hermes_home()
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -763,6 +773,7 @@ class _Pageable(NamedTuple):
     lead: str = ""
     trail: str = ""
     command_output: bool = False
+    preview_lead: str = ""
 
     @property
     def content(self) -> str:
@@ -776,13 +787,20 @@ def _tool_metadata_block(fields: dict) -> str:
 
 def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
     strings = [(key, value) for key, value in payload.items() if isinstance(value, str)]
-    if not strings:
-        return _Pageable(content)
-    key, text = strings[0]
+    key, text = strings[0] if strings else ("", "")
     for name, value in strings[1:]:
         if len(value) > len(text):
             key, text = name, value
-    if "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+    if not text or "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+        # No dominant text to unwrap. A clipped search_files array/map hides its
+        # pagination flags after the rows: keep them in the preview only, since
+        # the saved file must remain loadable as JSON.
+        if type(payload.get("total_count")) is int and payload.keys() & {"files", "counts", "matches"}:
+            fields = {"total_count": payload["total_count"]}
+            for flag in ("total_count_is_lower_bound", "truncated"):
+                if isinstance(payload.get(flag), bool):
+                    fields[flag] = payload[flag]
+            return _Pageable(content, preview_lead=f"{_tool_metadata_block(fields)}\n\n")
         return _Pageable(content)
     header, trailer = {"text_field": key}, {}
     for name, value in payload.items():
@@ -904,7 +922,55 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     hidden = len(output) - len(head) - len(tail)
     # Neutral on purpose: the inline fallback for a failed save reuses this preview.
     marker = f"\n[... {hidden:,} chars elided ...]\n"
-    return f"{lead}{head}{marker}{tail}", True
+    # The marker covers the missing middle; the trailing "..." stays reserved for a missing tail.
+    return f"{lead}{head}{marker}{tail}", False
+
+
+def result_environment(task: str | None):
+    """Select the same environment as read_file without creating a terminal."""
+    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if terminal_tool._docker_session_isolation_enabled():
+        return _session_container(task)
+    return get_active_env(task) if task is not None else None
+
+
+def _session_container(task: str | None):
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if not task:
+        return None
+    # The raw task id may belong to a different profile. Never fall back to it on a miss.
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    if getattr(env, "env_type", None) != "docker":
+        return None
+    if getattr(env, "_session_scoped", False):
+        return env
+    # Batch images have a task-owned container but a different teardown policy.
+    has_override = terminal_tool._has_isolation_overrides(task)
+    if not has_override:
+        owner = terminal_tool._resolve_container_alias(task)
+        has_override = terminal_tool._qualify_task_key(owner) == key and terminal_tool._has_isolation_overrides(owner)
+    if (has_override
+            and getattr(env, "_task_id", None) == key
+            and getattr(env, "_persistent", None) is False):
+        return env
+    return None
+
+
+def spill_session_text(content: str) -> str | None:
+    """Best effort, only to this turn's existing per-session container."""
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+
+    env = _session_container(bound_terminal_task())
+    if env is None:
+        return None
+    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    return path if _write_to_sandbox(content, path, env) else None
 
 
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
@@ -995,7 +1061,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     persisted_content = page.content
     filename = _safe_result_filename(tool_use_id)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        persisted_content, max_chars=config.preview_size)
+        page.preview_lead + persisted_content, max_chars=config.preview_size)
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
@@ -1004,6 +1070,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
+
+    if env is None and _docker_session_isolation_enabled():
+        return _inline_truncated(preview, tool_name, content)
     # Always persist host-side first: cache/spillover is the single canonical home.
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
@@ -1085,11 +1155,15 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
-    sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
+    # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
+    # would spill every other result in the batch, however small, to make room it can never free.
+    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+             for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if isinstance(tool_messages[i].get("content"), list)
-                  or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", "")]
+                  if tool_messages[i].get("name") != "skill_view"
+                  and (isinstance(tool_messages[i].get("content"), list)
+                       or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):
@@ -1118,21 +1192,6 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
 # --- Classification ---
 
 FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
-
-
-# Tools whose interrupted/dangling execution is safe to discard because they
-# cannot mutate either external state or Hermes session state. Unknown/plugin/
-# MCP tools stay effect-capable by default.
-NO_EFFECT_TOOL_NAMES = frozenset({
-    "read_file", "search_files", "session_search", "skill_view", "skills_list",
-    "web_extract", "web_search", "vision_analyze", "browser_snapshot",
-    "browser_get_images", "browser_console", "read_terminal", "read_window_below",
-    "kanban_show", "kanban_list", "kanban_attachments",
-})
-
-
-def tool_may_have_side_effect(tool_name: str) -> bool:
-    return tool_name not in NO_EFFECT_TOOL_NAMES
 
 
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical

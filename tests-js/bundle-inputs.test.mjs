@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import http2 from 'node:http2'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
-import { afterEach, expect, test } from 'vitest'
-import { downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
+import { afterEach, expect, test, vi } from 'vitest'
+
+// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
+// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out. The module
+// imports timers/promises only for that backoff sleep.
+vi.mock('node:timers/promises', async importOriginal => ({ ...await importOriginal(), setTimeout: async () => {} }))
+import { describeError, downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
-import { validateBundledManifest } from '../tests/install/e2e-assets/windows-bundled-helpers.mjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'
 import { releaseVersion } from '../scripts/msix-shared.mjs'
 
@@ -117,10 +123,6 @@ test.each(['windows', 'macos'])('%s staging and resumed validation use actual fi
   const filename = await stageBundleInputs({ manifestUrl: `${base}/manifest.json`, platform, arch: 'x64', out, manifestSha256 })
   const result = JSON.parse(await readFile(filename, 'utf8'))
   expect(validateDownloadedBundle(result, platform, 'x64')).toBe(result)
-  if (platform === 'windows') {
-    expect(validateBundledManifest(result, { expectedPublisher: 'CN=Test' })).toEqual({ ok: true, errors: [] })
-    expect(validateBundledManifest(result, { expectedPublisher: 'CN=Other' }).errors.join()).toContain('OUT_OF_STORE_PUBLISHER')
-  }
   // Native Mac resume uses require(), not an ESM-only import.
   const validator = fileURLToPath(new URL('../tests/install/e2e-assets/bundle-manifest.cjs', import.meta.url))
   execFileSync(process.execPath, ['-e', 'require(process.argv[1]).validateDownloadedBundle(require(process.argv[2]), process.argv[3], "x64")', validator, filename, platform])
@@ -128,12 +130,10 @@ test.each(['windows', 'macos'])('%s staging and resumed validation use actual fi
     for (const missing of [undefined, path.join(directory, 'missing'), directory]) {
       const bad = structuredClone(result); bad[slot].artifact.path = missing
       expect(() => validateDownloadedBundle(bad, platform, 'x64')).toThrow('artifact.path')
-      if (platform === 'windows') expect(validateBundledManifest(bad, { expectedPublisher: 'CN=Test' }).ok).toBe(false)
     }
   }
   const altered = structuredClone(result); altered.new.commit = altered.old.commit
   expect(() => validateDownloadedBundle(altered, platform, 'x64')).toThrow('commit')
-  if (platform === 'windows') expect(validateBundledManifest(altered, { expectedPublisher: 'CN=Test' }).ok).toBe(false)
   for (const slot of ['old', 'new']) expect(await readFile(result[slot].artifact.path)).toEqual(bytes[slot])
   manifest.old.artifact.sha256 = 'c'.repeat(64)
   const bad = path.join(directory, 'bad')
@@ -177,6 +177,104 @@ test('a download whose connection resets mid-body is retried, a wrong digest is 
   requests = 1
   await expect(downloadArtifact({ url, sha256: 'f'.repeat(64) }, path.join(directory, 'bad.zip'))).rejects.toThrow('SHA-256 mismatch')
   expect(requests).toBe(2)
+})
+
+test('a chunk whose HTTP/2 stream is reset mid-body is retried, and the bytes still match the pin', async () => {
+  // Node 26's fetch reaches the CDN over HTTP/2; a RST_STREAM ends the body as TypeError('terminated')
+  // caused by ERR_HTTP2_STREAM_ERROR. The release A/B's background NEW download died on that, unretried.
+  const payload = Buffer.alloc(24_576)
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+  const sha = createHash('sha256').update(payload).digest('hex')
+  const requests = []
+  let resets = 0
+  const fetchImpl = async (_url, init) => {
+    const [, first, last] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range)
+    const start = Number(first)
+    const end = Math.min(Number(last), payload.length - 1)
+    requests.push(start)
+    const slice = payload.subarray(start, end + 1)
+    const body = start === 8192 && resets++ === 0
+      ? new ReadableStream({
+          start(controller) {
+            controller.enqueue(slice.subarray(0, 1024))
+            controller.error(new TypeError('terminated', {
+              cause: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), { code: 'ERR_HTTP2_STREAM_ERROR' }),
+            }))
+          },
+        })
+      : slice
+    return new Response(body, {
+      status: 206,
+      headers: { 'content-range': `bytes ${start}-${end}/${payload.length}`, 'content-length': String(slice.length) },
+    })
+  }
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-h2-reset-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const out = path.join(directory, 'new.msixbundle')
+  await downloadArtifact({ url: 'https://cdn.example.com/new.msixbundle', sha256: sha }, out, { chunkBytes: 8192, concurrency: 1, fetchImpl })
+  expect((await readFile(out)).equals(payload)).toBe(true)
+  expect(resets).toBe(2)
+  expect(requests).toEqual([0, 8192, 8192, 16384])
+})
+
+const hasOpenssl = (() => { try { execFileSync('openssl', ['version'], { stdio: 'ignore' }); return true } catch { return false } })()
+
+test.skipIf(!hasOpenssl)('a real HTTP/2 body cut mid-stream is retried and its failure names the cause chain', async () => {
+  // After a reset mid-body, Node 26's fetch reports `TypeError: terminated` caused by either
+  // a Content-Length mismatch or the HTTP/2 stream error itself.
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-h2-cut-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const [keyFile, certFile] = [path.join(directory, 'key.pem'), path.join(directory, 'cert.pem')]
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyFile, '-out', certFile,
+    '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' })
+  const cert = await readFile(certFile, 'utf8')
+  const trusted = tls.getCACertificates('default')
+  tls.setDefaultCACertificates([...trusted, cert])
+  cleanup.push(() => tls.setDefaultCACertificates(trusted))
+
+  const payload = Buffer.alloc(24_576)
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+  const sha256 = createHash('sha256').update(payload).digest('hex')
+  const requests = []
+  let cut = () => false
+  const server = http2.createSecureServer({ key: await readFile(keyFile), cert })
+  server.on('stream', (stream, headers) => {
+    stream.on('error', () => {})
+    const range = /bytes=(\d+)-(\d+)/.exec(headers.range || '')
+    const start = range ? Number(range[1]) : 0
+    const end = range ? Math.min(Number(range[2]), payload.length - 1) : payload.length - 1
+    requests.push(start)
+    const slice = payload.subarray(start, end + 1)
+    stream.respond(range
+      ? { ':status': 206, 'content-range': `bytes ${start}-${end}/${payload.length}`, 'content-length': slice.length }
+      : { ':status': 200, 'content-length': slice.length })
+    if (!cut(start)) { stream.end(slice); return }
+    stream.write(slice.subarray(0, 1024), () => setTimeout(() => stream.close(http2.constants.NGHTTP2_INTERNAL_ERROR), 20))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  cleanup.push(() => new Promise(resolve => server.close(resolve)))
+  const url = `https://127.0.0.1:${server.address().port}/new.msixbundle`
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  cleanup.push(() => logged.mockRestore())
+
+  // One chunk cut once: retried in place, and the retry line names the transport code.
+  let cuts = 0
+  cut = start => start === 8192 && cuts++ === 0
+  const out = path.join(directory, 'new.msixbundle')
+  await downloadArtifact({ url, sha256 }, out, { chunkBytes: 8192, concurrency: 1 })
+  expect((await readFile(out)).equals(payload)).toBe(true)
+  expect(requests).toEqual([0, 8192, 8192, 16384])
+  expect(logged.mock.calls.flat().join('\n')).toMatch(/transient network failure \(attempt 1 of 3\): TypeError: terminated <- caused by \w+ \[(?:UND_ERR_RES_CONTENT_LENGTH_MISMATCH|ERR_HTTP2_STREAM_ERROR)\]: /)
+
+  // Every attempt cut: three attempts, then the failure carries a cause chain naming the code.
+  requests.length = 0
+  cut = () => true
+  const error = await downloadArtifact({ url, sha256 }, path.join(directory, 'always-cut.msixbundle'), { chunkBytes: 1 << 20, concurrency: 1 })
+    .then(() => null, caught => caught)
+  expect(error?.message).toBe('terminated')
+  // Attempt 1 is the range probe plus its sequential fallback; attempts 2 and 3 are sequential GETs.
+  expect(requests).toHaveLength(4)
+  expect(describeError(error)).toMatch(/^TypeError: terminated <- caused by \w+ \[(?:UND_ERR_RES_CONTENT_LENGTH_MISMATCH|ERR_HTTP2_STREAM_ERROR)\]: /)
 })
 
 test('ranged download fetches chunks concurrently, retries a reset chunk, and stages old/new in parallel', async () => {

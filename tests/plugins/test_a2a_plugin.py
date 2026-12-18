@@ -25,14 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 from plugins.platforms.a2a import protocol, security, tools
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+from tests.loopback_ports import listen_port as _free_port
 
 
 # --------------------------------------------------------------------------
@@ -592,13 +585,13 @@ class TestClientTools:
 
     def test_rpc_url_prefers_supported_interfaces(self):
         card = {
-            "url": "http://legacy:1/",
+            "url": "http://base:3/legacy",
             "supportedInterfaces": [
-                {"url": "http://v1:2/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+                {"url": "http://base:3/v1", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
             ],
         }
-        assert tools._rpc_url("http://base:3", card) == "http://v1:2/"
-        assert tools._rpc_url("http://base:3", {"url": "http://legacy:1/"}) == "http://legacy:1/"
+        assert tools._rpc_url("http://base:3", card) == "http://base:3/v1"
+        assert tools._rpc_url("http://base:3", {"url": "http://base:3/legacy"}) == "http://base:3/legacy"
         assert tools._rpc_url("http://base:3/", None) == "http://base:3"
 
 

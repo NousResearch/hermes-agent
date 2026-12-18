@@ -225,6 +225,33 @@ def test_a_plugin_holding_a_core_pin_lower_keeps_it_while_core_does_not_move(upd
         assert yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["plugins"]["enabled"] == list(enabled)
 
 
+def test_a_seed_without_a_core_lock_record_moves_pins_only_as_far_as_plugins_allow(update):
+    """A generation built before core-uv.lock existed cannot tell whether core moved a pin (#157146)."""
+    core, home, plugin, enable, sync, ship = update
+    wheels = core.parent / "wheels"
+    _fixtures._wheel(wheels, "pkgd", "1.0")
+    manifest = core / "pyproject.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8-sig").replace('"pkga==1.0"', '"pkga==1.0", "pkgd>=1,<2"'),
+                        encoding="utf-8")
+    subprocess.run([shutil.which("uv"), "lock", "--offline"], cwd=core, check=True, capture_output=True, timeout=120)
+    ship("pkgb", "1.3")
+    plugin("holdback", "pkgb>=1.2,<1.3")
+    enable("holdback")
+    seed = sync()
+    assert _versions(seed, "pkgb") == ["1.2"]
+    seed.with_name(ws.CORE_LOCK_RECORD).unlink()
+    ship("pkgd", "1.1")
+    _fixtures._wheel(wheels, "pkgd", "1.2")  # a release core's lock never took
+
+    plugin("unrelated", "pkgc>=1,<2")
+    enable("holdback", "unrelated")
+    lock = sync()
+
+    assert _versions(lock, "pkgb") == ["1.2"] and _versions(lock, "pkgd") == ["1.1"]
+    assert yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8-sig"))["plugins"]["enabled"] == [
+        "holdback", "unrelated"]
+
+
 def test_a_bump_to_a_fork_this_python_never_installs_leaves_its_fork_on_cores_pin(update):
     """``-P`` unpins a name in every fork: a bump to the other fork must not float the host's."""
     from pm.environments import runtime_facts_path, venv_python

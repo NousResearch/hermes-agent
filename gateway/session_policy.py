@@ -113,6 +113,10 @@ _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (
 # ``oneshot`` (finite ``chat -q`` / ``-z`` runs) run as the CLI but keep their own stored label, so human
 # pickers hide them (INTERNAL_LISTING_SOURCES).
 SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 'cli', 'oneshot': 'cli'}
+# Other names wire clients send on ``session.create`` for the ``gui`` surface: ``desktop`` is its platform
+# name (SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile clients send (#143653).
+# Both are created as ``gui``, so they grant nothing ``gui`` does not; any other label is still refused.
+CREATE_SOURCE_ALIASES = {'desktop': 'gui', 'webui': 'gui'}
 # ``tool`` and ``oneshot`` stay stored under their own labels so pickers can hide them.
 # Creation labels of the owner's own chats: the only LOCAL routes that carry OpenAI Daybreak (agent.daybreak),
 # the approved account's own access (no third-party or downstream use). Not ``tool`` (third-party
@@ -724,6 +728,13 @@ def _apply_launch_overrides(params, config):
     if 'reasoning' in params:
         if not isinstance(params['reasoning'], str) or parse_reasoning_effort(params['reasoning']) is None:
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        block = config.get('model') if isinstance(config.get('model'), dict) else {}
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
+                                       params.get('model') or block.get('default') or block.get('model'),
+                                       block.get('base_url'), block.get('api_mode'))
+        if refusal is not None:  # the launch's resolved route, not just the vocabulary
+            _refuse('reasoning', refusal)
         pin_reasoning_effort(config, params['reasoning'])
 
 
@@ -1013,20 +1024,49 @@ def rebind_launch_key(authority, session, api_key):
     keys[_key_slot(ref)] = api_key
 
 
+@contextmanager
+def protect_branch_secrets(authority, session_id):
+    """Pin the slots a branch can inherit while its commit runs off the loop.
+
+    Prune can remove the parent (including its adapter policy) before the child is published.
+    Keep the references, not just the parent id: a later prune can remove their original owner.
+    """
+    from gateway.config import Platform
+    from gateway.session_local_recovery import local_adapter_map
+    adapter = local_adapter_map(authority).get(Platform.LOCAL)
+    policy = getattr(adapter, 'policies', {}).get(session_id)
+    if policy is None:
+        yield
+        return
+    pending = authority._pending_branch_policies
+    token = object()
+    pending[token] = policy
+    committed = False
+    try:
+        yield
+        committed = True
+    finally:
+        del pending[token]
+        # If prune won the transaction there is no child to publish. Finish the parent's cleanup.
+        if not committed and session_id not in authority.sessions and session_id not in authority.retired_local:
+            release_launch_secrets(authority, [session_id])
+
+
 def _secret_refs(authority, retired):
     """The launch-key slots and config-secret references the LOCAL policies outside *retired* name: the
     live sessions', and those of closed conversations ``session_retirement`` let go, which keep their
-    frozen policy on the local adapter and resume on it (a branch on its parent's slots)."""
+    frozen policy on the local adapter, plus branches committing on their parents' slots."""
     from gateway.config import Platform
     sources = [live.source for sid, live in authority.sessions.items() if sid not in retired]
     chats = {source.chat_id for source in sources if source is not None and source.platform == Platform.LOCAL}
     chats.update(sid for sid in getattr(authority, 'retired_local', ()) if sid not in retired)
-    if not chats:
-        return set()  # only a restored or retired LOCAL session has a policy in the adapter map
+    pending = getattr(authority, '_pending_branch_policies', {})
+    if not chats and not pending:
+        return set()
     from gateway.session_local_recovery import local_adapter_map
     policies = getattr(local_adapter_map(authority).get(Platform.LOCAL), 'policies', None) or {}
     refs = set()
-    for policy in filter(None, map(policies.get, chats)):
+    for policy in filter(None, (*map(policies.get, chats), *pending.values())):
         refs.update(ref for ref in (policy.credential_ref and _key_slot(policy.credential_ref),
                                     policy.config_secret_ref) if ref)
     return refs
@@ -1037,10 +1077,9 @@ def release_launch_secrets(authority, session_ids):
 
     They live only in this authority's memory for the session's lifetime; a deleted session can
     never run again, so keeping them would hold its credentials until the process exits. A branch's
-    policy names its parent's slots, so a slot named after a retired session stays while a policy the
-    local adapter holds references it, and then until restart, which revokes every launch secret anyway. Only
-    slots named after *session_ids* are released, so the set never exceeds release by name: no later
-    sweep, and a binding not yet published always sits under its own live session's name. Call
+    policy names its parent's slots. If a live, closed or committing branch still references a
+    retired session's slot, keep it until restart. Only slots named after *session_ids* are released:
+    no later sweep of unrelated bindings that may not yet be published. Call
     before the retired sessions leave ``authority.sessions``."""
     import hashlib
     from gateway.session_policy_credentials import PREFIX

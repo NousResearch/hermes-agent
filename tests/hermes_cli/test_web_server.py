@@ -817,32 +817,14 @@ CONFIG_SCHEMA = ProviderConfigSchema(
     def test_media_proxy_fetches_allowlisted_image_and_returns_data_url(self, monkeypatch):
         png_bytes = b"\x89PNG\r\n\x1a\n" + b"0" * 8
 
-        class _Resp:
-            status_code = 200
-            headers = {"content-type": "image/png"}
-            content = png_bytes
-
-        class _Client:
-            def __init__(self, *a, **k):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def get(self, url):
-                assert url == "https://v3.fal.media/media/abc123"
-                return _Resp()
-
-        import hermes_cli.web_routers.files as files_router
-
-        monkeypatch.setattr(files_router, "_require_token", lambda request: None, raising=False)
-        # The route imports httpx locally; patch the module it resolves from.
         import httpx
 
-        monkeypatch.setattr(httpx, "AsyncClient", _Client, raising=False)
+        def handler(request):
+            assert request.url == "https://v3.fal.media/media/abc123"
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=png_bytes)
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
 
         resp = self.client.get(
             "/api/media/proxy", params={"url": "https://v3.fal.media/media/abc123"}
@@ -855,27 +837,13 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         )
 
     def test_media_proxy_rejects_non_image_content_type(self, monkeypatch):
-        class _Resp:
-            status_code = 200
-            headers = {"content-type": "text/html"}
-            content = b"<html>nope</html>"
-
-        class _Client:
-            def __init__(self, *a, **k):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def get(self, url):
-                return _Resp()
-
         import httpx
 
-        monkeypatch.setattr(httpx, "AsyncClient", _Client, raising=False)
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>nope</html>")
+
+        client = httpx.AsyncClient
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handler), **kw))
 
         resp = self.client.get(
             "/api/media/proxy", params={"url": "https://fal.media/media/abc123"}
@@ -2720,42 +2688,23 @@ class TestNewEndpoints:
     # --- New profiles endpoints: active / description / model / describe-auto ---
 
 
-    def test_discord_toolsets_read_and_write_discord_platform(self):
-        """Platform-restricted toolsets must not be saved as successful CLI no-ops."""
-        from hermes_cli.config import load_config
+    def test_the_toolset_list_and_toggle_leave_out_the_context_engine_and_discord(self):
+        """The context engine follows ``context.engine`` and the Discord toolsets serve the Discord adapter's
+        own sessions: none of them is a row in the list Desktop/dashboard switch from, nor toggleable."""
+        from hermes_cli.config import load_config, save_config
 
-        listing = {t["name"]: t for t in self.client.get("/api/tools/toolsets").json()}
-        assert listing["discord"]["platform"] == "discord"
-        assert listing["discord"]["platform_label"] == "Discord"
-        assert listing["discord"]["enabled"] is False
+        save_config({"context": {"engine": "lcm"}, "platform_toolsets": {"discord": ["hermes-discord"]}})
+        before = load_config().get("platform_toolsets")
 
-        resp = self.client.put("/api/tools/toolsets/discord", json={"enabled": True})
-        assert resp.status_code == 200
-        assert resp.json() == {
-            "ok": True,
-            "name": "discord",
-            "platform": "discord",
-            "enabled": True,
-            # Install-on-enable: no provider post_setup pending for discord.
-            "post_setup_started": None,
-        }
+        names = {t["name"] for t in self.client.get("/api/tools/toolsets").json()}
+        assert "web" in names
+        assert names.isdisjoint({"context_engine", "discord", "discord_admin"})
 
-        config = load_config()
-        assert "discord" in config["platform_toolsets"]["discord"]
-        assert "discord" not in config["platform_toolsets"].get("cli", [])
-
-        listing = {t["name"]: t for t in self.client.get("/api/tools/toolsets").json()}
-        assert listing["discord"]["enabled"] is True
-        assert listing["discord_admin"]["enabled"] is False
-
-        resp = self.client.put(
-            "/api/tools/toolsets/discord_admin", json={"enabled": True}
-        )
-        assert resp.status_code == 200
-        config = load_config()
-        assert {"discord", "discord_admin"} <= set(
-            config["platform_toolsets"]["discord"]
-        )
+        for name in ("context_engine", "discord", "discord_admin"):
+            for enabled in (True, False):
+                resp = self.client.put(f"/api/tools/toolsets/{name}", json={"enabled": enabled})
+                assert resp.status_code == 400, (name, enabled)
+        assert load_config().get("platform_toolsets") == before
 
 
     def test_get_toolset_config_returns_provider_matrix(self):

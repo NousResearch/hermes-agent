@@ -40,12 +40,13 @@ export const frApproval: Partial<ApprovalCopy> = {
     alwaysDescription: 'Le site est ajouté aux sites autorisés de ce profil. Hermes ne le redemandera dans aucun chat.'
   },
   device: {
-    title: 'Exécuter sur votre ordinateur ?',
-    allowOnce: 'Autoriser une fois',
-    allowSession: 'Autoriser pour ce chat',
-    deny: 'Refuser',
     badge: 'Votre ordinateur',
     badgeHint: 'Exécuté sur votre ordinateur, pas sur la machine de l’agent.',
-    sendFailed: 'Impossible d’envoyer votre réponse'
+    askTitle: (agent, machine) => `Laisser ${agent} sur ${machine} utiliser cet ordinateur ?`,
+    askBody:
+      'Il pourra exécuter des commandes, modifier des fichiers et utiliser des apps ici, avec vos approbations de commandes habituelles. « Ne pas autoriser » le désactive pour cet agent ; vous pourrez le réactiver depuis sa page.',
+    allow: 'Autoriser',
+    deny: 'Ne pas autoriser',
+    askFailed: 'Impossible d’enregistrer votre réponse'
   }
 }

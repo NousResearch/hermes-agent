@@ -181,6 +181,11 @@ def check_provenanced(
         result.latest = entry.sha
         result.update_available = result.current != entry.sha
         result.min_hermes = entry.requires_hermes or None
+        if result.update_available:
+            from hermes_cli.plugins_cmd_catalog import stale_catalog_pin
+            stale = stale_catalog_pin(prov.path, entry)
+            if stale:  # never offer (or auto-apply) a pin that may be older than the install
+                result.update_available, result.reason = None, stale
         return result
     result = check_local_provenance(prov)
     if result.reason or result.needs_fixing:

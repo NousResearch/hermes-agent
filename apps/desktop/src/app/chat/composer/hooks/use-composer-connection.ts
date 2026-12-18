@@ -39,8 +39,13 @@ export function useComposerConnection(gatewayDisabled: boolean, profile: null | 
 }
 
 /**
- * Send and the controls beside it are off while the gateway is away, and while
- * the profile moves to another backend. The input stays usable either way.
+ * Send and the controls beside it are off while the gateway is away, while the
+ * profile moves to another backend, and while a chat switch is still loading its
+ * runtime (the attached model/session state is still the outgoing chat's). The
+ * input stays usable in every case.
  */
-export const controlsDisabled = (disabled: boolean, backendTransition: BackendTransitionKind | null) =>
-  disabled || changesBackend(backendTransition)
+export const controlsDisabled = (
+  disabled: boolean,
+  backendTransition: BackendTransitionKind | null,
+  sessionLoading = false
+) => disabled || sessionLoading || changesBackend(backendTransition)

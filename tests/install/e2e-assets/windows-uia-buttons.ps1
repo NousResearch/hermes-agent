@@ -6,9 +6,11 @@ function Get-UpdateNavigationPatterns {
     # - Check comes first so About does not re-select the sidebar entry.
     # - About comes ahead of Settings because the redesigned left rail keeps a "Settings"
     #   button visible while Settings is open, and clicking it again collapses the panel.
+    # - v1.0.0's Settings home row names itself from its title and description
+    #   ("About Your version, and getting the latest one"), so About may carry that description.
     return @(
         '^Check (?:now|for updates)$',
-        '^About(?: & Updates)?$',
+        '^About(?: & Updates)?(?:$|\s*Your version\b)',
         '^Open settings$',
         '^Settings$',
         'choose a provider later'
@@ -44,6 +46,49 @@ function Find-InvokableButton {
         }
     }
     return $null
+}
+
+function Get-UpdateActionPatterns {
+    # The app's own update action, pre-staged ('Restart to update') or not ('Update now').
+    return @(
+        '^Restart to update',
+        '^Update now',
+        'Update Hermes',
+        '^Update$'
+    )
+}
+
+function Invoke-UpdateTrigger {
+    # Presses the in-app update action until the UI stops offering one, navigating Settings ->
+    # About while none is shown. v1.0.0's rail row 'Restart to update' only opens the update
+    # dialog; the dialog's own 'Restart to update' starts the update, and Radix hides everything
+    # outside an open dialog from UI Automation, so the next lookup finds that button. A press
+    # counts once its control is invoked; the loop ends when, after a press, the window is gone
+    # or offers no update action (the hand-off started), or after MaxPresses presses.
+    # Returns the names pressed, in order; none when no update action appeared in time.
+    param([scriptblock]$GetWindow, [scriptblock]$Press, [scriptblock]$Navigate,
+        [int]$TimeoutSec, [int]$MaxPresses = 4, [int]$PollSec = 3)
+    $pressed = @()
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline -and $pressed.Count -lt $MaxPresses) {
+        $win = & $GetWindow
+        if ($win) {
+            $hit = Find-InvokableButton -Root $win -Patterns (Get-UpdateActionPatterns)
+            if ($hit) {
+                if (& $Press $hit) { $pressed += $hit.Name }
+            } elseif ($pressed.Count) {
+                break
+            } else {
+                # Use the visible settings flow; never call the updater bridge.
+                $navigation = Find-InvokableButton -Root $win -Patterns (Get-UpdateNavigationPatterns)
+                if ($navigation) { & $Navigate $navigation }
+            }
+        } elseif ($pressed.Count) {
+            break
+        }
+        Start-Sleep -Seconds $PollSec
+    }
+    return $pressed
 }
 
 function Invoke-Button($Element) {

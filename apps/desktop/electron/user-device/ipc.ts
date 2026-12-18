@@ -1,7 +1,6 @@
 // The hermes:user-device:* IPC surface: an agent's settings page reads/sets
-// that agent's mode, the renderer relays the four `device.*` server requests
-// (with the agent each came from) and, after the consent card, asks for a
-// grant. Main owns the authority (see authority.ts); a mode change is broadcast
+// that agent's mode and the renderer relays the four `device.*` server requests
+// (with the agent each came from). Main owns the authority (see authority.ts); a mode change is broadcast
 // so every window re-declares on its remote connections.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -126,6 +125,10 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     apply()
 
     for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) {
+        continue
+      }
+
       win.webContents.send(USER_DEVICE_CHANGED_CHANNEL, state())
     }
   }
@@ -163,15 +166,8 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // The owner is the profile the backend named on the request, never the agent on screen (requestUserDeviceAgent).
   const owner = (rawAgent: unknown, params: unknown) => requestUserDeviceAgent(connectionOf(rawAgent), params)
 
-  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown) =>
-    authority.authorize(params, owner(rawAgent, params))
-  )
-  ipcMain.handle('hermes:user-device:grant', (_event, rawAgent: unknown, sessionId: unknown, scope: unknown) =>
-    authority.grant(
-      requestUserDeviceAgent(connectionOf(rawAgent), rawAgent),
-      String(sessionId || ''),
-      scope === 'session' ? 'session' : 'once'
-    )
+  ipcMain.handle('hermes:user-device:authorize', (_event, params, rawAgent: unknown, consented: unknown) =>
+    authority.authorize(params, owner(rawAgent, params), consented === true)
   )
   ipcMain.handle('hermes:user-device:exec', (_event, params, rawAgent: unknown) =>
     authority.exec(params, owner(rawAgent, params))

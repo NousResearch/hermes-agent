@@ -397,20 +397,20 @@ export function useSessionTileDelegate({
       branchSession: async storedSessionId => {
         await branchStoredSession(storedSessionId)
       },
-      branchSessionAtMessage: async (storedSessionId, runtimeId, messageId) => {
+      branchSessionAtMessage: async (storedSessionId, runtimeId, messageId, historyRowId) => {
         const state = sessionStateByRuntimeIdRef.current.get(runtimeId)
 
         // The tile can disappear between render and click. Without its live
-        // state we cannot prove the busy flag or the transcript boundary, so
-        // do not manufacture an empty, apparently-idle branch.
+        // state we cannot prove the transcript boundary, so do not manufacture
+        // an empty branch.
         if (!state) {
           return false
         }
 
         // The tile's own machine: its stored id may also exist elsewhere.
         return await branchLoadedSession({
-          busy: state.busy,
           cwd: state.cwd,
+          historyRowId,
           messageId,
           messages: state.messages,
           owner: sessionTileOwnerRoute(storedSessionId),
@@ -422,7 +422,7 @@ export function useSessionTileDelegate({
         await removeSession(storedSessionId)
       },
       executeSlash: async (rawCommand, sessionId, options) => {
-        await executeSlashCommand(rawCommand, { sessionId, ...options })
+        return await executeSlashCommand(rawCommand, { ...options, sessionId })
       },
       // The picker's wire (config.set model), always --session (never the profile default), with a
       // guarded target asked through the ONE shared confirm flow and awaited: true only once the switch

@@ -1,11 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
-import { mutateSessionHttp } from '@/api/sessions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -17,7 +17,6 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { machineOrderKey } from '@/store/portal-agent-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
@@ -40,22 +39,29 @@ import {
   sessionOwnerRouteFromRow,
   sessionPinId
 } from '@/store/session'
-import { $sessionDotStateById } from '@/store/session-dot-state'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
+import { markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
+import { byChatActivity } from './portal/agent-chat-order'
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
-import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import {
+  effectivePortalOrdering,
+  filterPortalSessions,
+  hasPortalSessionFilter,
+  narrowingStatusFilter
+} from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
+import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
@@ -72,6 +78,8 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 }
 
 /** Session ownership and writes for the normal agent sidebar. */
+const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
+
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
@@ -91,7 +99,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const portalNoProjectPreview = useStore($portalNoProjectPreviewSessions)
   const pinIds = useStore($pinnedSessionIds)
   const unconfirmed = useStore($unconfirmedPinWrites)
-  const activeSessionId = useStore($focusedStoredSessionId)
   const loading = useStore($sessionsLoading)
   const archivedLoading = useStore($archivedSessionsLoading)
   const error = useStore($sessionsLoadError)
@@ -105,7 +112,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const archivedSessions = useStore($archivedSessions)
-  const dotStates = useStore($sessionDotStateById)
+  // Each row paints its own dot. Up here live status is read by the status sort and a narrowing
+  // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
+  // would re-render the whole sidebar.
+  const readsStatus = ordering === 'status' || narrowingStatusFilter(statusFilter).length > 0
+  const dotStates = useStoreSelector($sessionDotStateById, states => (readsStatus ? states : NO_DOT_STATES))
   const statusOrArchivedFiltering = hasPortalSessionFilter(statusFilter, showArchived)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived, hideMessaging)
   // Unsent new chats are never in `$sessions`; they ride one provisional row each
@@ -140,7 +151,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const fleetRoster = useStore($fleetRoster)
   // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
   const sessionTiles = useStore($sessionTiles)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
 
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
@@ -148,6 +158,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const [revealSession, setRevealSession] = useState<{ key: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
+
+  const trimmedQuery = query.trim()
+  const isSearching = Boolean(trimmedQuery)
+  const liveActivity = useSidebarTurnActivity(owner)
+  const turnActivity =
+    effectivePortalOrdering(ordering) === 'updated' && !isSearching && !showArchived ? liveActivity : undefined
 
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
@@ -203,7 +219,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       .filter(
         row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
       )
-      .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
+      .sort(byChatActivity(turnActivity))
   }, [
     carried,
     connectionsRegistry,
@@ -215,6 +231,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     messaging,
     cron,
     removed,
+    turnActivity,
     pinWrites.rows
   ])
 
@@ -227,9 +244,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
     [archivedSessions, removed]
   )
-
-  const trimmedQuery = query.trim()
-  const isSearching = Boolean(trimmedQuery)
 
   const matches = useCallback(
     (row: SessionInfo) =>
@@ -328,6 +342,11 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
+  // an unpinned chat leaves the pinned rows (and everything built on them) alone.
+  const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
+    id && pinnedBase.some(row => row.id === id) ? id : null
+  )
   const ambiguousIds = useMemo(
     () => ambiguousSessionIds([...all, ...rows], ambientOwner),
     [all, ambientOwner, rows]
@@ -335,7 +354,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),
-    activeSessionId,
+    markArchived: !showArchived,
     pinnedIds,
     pinPending: pinWrites.pending,
     onResumeSession: (id: string, row?: SessionInfo) => {
@@ -359,8 +378,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
-    const scope = { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
-
     try {
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
@@ -368,7 +385,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         return
       }
 
-      await mutateSessionHttp(row.id, 'PATCH', { [field]: value }, scope)
+      await markSessionUnread(row, value)
+      search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
@@ -391,14 +409,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   function resumePinned(id: string, row?: SessionInfo) {
+    // A pinned click only reveals the row's twin when its agent list is already open: expanding a
+    // group the user collapsed would overwrite that choice (HADESK-996).
     if (row) {
       setRevealSession({ key: sessionRowKey(row) })
-      const owner = row.connection_id || agents.owner
-      setExpanded(current => ({
-        ...current,
-        [JSON.stringify(['gateway', machineOrderKey(owner)])]: true,
-        [sessionAgentKey(row, agents.owner)]: true
-      }))
     }
 
     props.onResumeSession(id, row)
@@ -482,8 +496,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     // Only an open chat (a tile or the main chat) is held to one route.
     const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
 
-    if (selectedStoredSessionId) {
-      open.add(selectedStoredSessionId)
+    if (selectedPinnedId) {
+      open.add(selectedPinnedId)
     }
 
     return {
@@ -492,7 +506,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [connectionsRegistry, fleetRoster, selectedStoredSessionId, sessionTiles])
+  }, [connectionsRegistry, fleetRoster, selectedPinnedId, sessionTiles])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.
@@ -524,6 +538,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadMore,
     resumePinned,
     ordering,
+    turnActivity,
     statusFilter,
     showArchived,
     hideMessaging,

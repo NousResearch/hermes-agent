@@ -13,7 +13,10 @@ from persistence.conversation.sessions import NewSession, SessionLineageKind
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import SessionId
 from persistence.workers.delegations import WorkerDelegationPayload
-from persistence.workers.executions import AdmissionWorkerScope, ChildExecution, ChildReservation, WorkerExecutionId
+from persistence.workers.executions import (
+    AdmissionWorkerScope, ChildExecution, ChildReservation, DetachedHoldVerdict, DetachedWorkerHold,
+    DetachedWorkerReservation, WorkerExecutionId,
+)
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
 from session_rules.session_ids import new_session_id
@@ -59,8 +62,62 @@ class ReservationVerbs:
 
     _backend: Any
 
+    def detached_reservations(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerReservation, ...]:
+        state = authority_state(self._backend, self._backend.scope)
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            records = []
+            for worker in authority['workers'].values():
+                declaration = worker.get('detached')
+                if declaration is None or worker['owner_epoch'] != epoch:
+                    continue
+                # Finishing the execution closes writes; settlement closes the admission.
+                admission = authority['admissions'].get(declaration['admission_id'])
+                if (admission is not None and admission['status'] == 'started'
+                        and admission['owner_epoch'] == epoch and admission['generation'] == worker['generation']):
+                    records.append(dict(declaration))
+            return tuple(sorted(records, key=lambda record: record['execution_id']))
+
+    def detached_holds(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerHold, ...]:
+        state = authority_state(self._backend, self._backend.scope)
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            records = []
+            for worker in authority['workers'].values():
+                hold = worker.get('detached_hold')
+                if hold is None:
+                    continue
+                admission = authority['admissions'].get(hold['admission_id'])
+                if (admission is not None and admission['status'] == 'unknown'
+                        and admission['generation'] == worker['generation']
+                        and worker['status'] in ('unknown', 'terminal')):
+                    records.append(dict(hold))
+            return tuple(sorted(records, key=lambda record: record['execution_id']))
+
+    def recheck_detached_hold(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId) -> DetachedHoldVerdict:
+        state = authority_state(self._backend, self._backend.scope)
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            worker = authority['workers'].get(rows._bound_id(execution_id))
+            hold = None if worker is None else worker.get('detached_hold')
+            if hold is None:
+                return DetachedHoldVerdict(status='missing')
+            admission = authority['admissions'].get(hold['admission_id'])
+            if (admission is None or admission['status'] != 'unknown'
+                    or admission['generation'] != worker['generation']
+                    or worker['status'] not in ('unknown', 'terminal')):
+                worker.pop('detached_hold', None)
+                return DetachedHoldVerdict(status='missing')
+            return DetachedHoldVerdict(
+                status='unverified', check_window_expired=rows.now() >= float(hold['check_deadline_at']),
+            )
+
     def reserve_for_admission(self, *, epoch: AuthorityEpoch, admission_id: Any, principal_id: str, profile_id: str, pid: int, birth: float, secret: str,
-                              owner: OwnerRule | None, worker_subject: str | None = None) -> AdmissionWorkerScope:
+                              owner: OwnerRule | None, worker_subject: str | None = None,
+                              detach_socket: str | None = None) -> AdmissionWorkerScope:
         state = authority_state(self._backend, self._backend.scope)
         with state.transaction() as staged:
             authority = staged.authority
@@ -82,18 +139,24 @@ class ReservationVerbs:
                 raise stale_generation("session", physical)
             session_runtime(authority, physical)["generation"] = generation
             if physical != owner:
-                live = authority["admissions"].get(admission_id)
-                if live is not None:
-                    live["lineage"] = [*(live.get("lineage") or [owner]), physical]
+                # Every member of a grouped execution follows the worker onto the physical transcript.
+                for live in rows.execution_rows(authority, admission):
+                    if live["admission_id"] in authority["admissions"]:
+                        live["lineage"] = [*(live.get("lineage") or [owner]), physical]
             scope = dict(profile_id=profile_id, session_id=physical, execution_id=execution_id, generation=generation, pid=pid, birth=birth, secret=secret)
             claim = admission_fingerprint(canonical_target=physical, payload=scope | {"principal": worker_subject or principal_id})
             authority["workers"][execution_id] = {
                 "execution_id": execution_id, "session_id": physical, "kind": "compute", "owner_epoch": epoch,
                 "generation": generation, "status": "registered", "secret_digest": secret_digest(claim), "last_sequence": 0,
             }
+            if detach_socket is not None:
+                authority['workers'][execution_id]['detached'] = dict(
+                    admission_id=admission_id, execution_id=execution_id, session_id=physical,
+                    generation=generation, pid=pid, birth=birth, socket=detach_socket)
             return AdmissionWorkerScope(**scope, epoch=epoch)
 
-    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: Any, execution_id: WorkerExecutionId, generation: ExecutionGeneration) -> None:
+    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: Any, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
         state = authority_state(self._backend, self._backend.scope)
         with state.transaction() as staged:
             authority = staged.authority
@@ -106,7 +169,10 @@ class ReservationVerbs:
                 raise stale_generation("worker_execution", execution_id)
             worker["status"] = "terminal"
             receipt.compact_terminal_receipts(authority, staged.scope, worker["execution_id"])
-            current["status"] = "unknown"
+            # The worker ran every member of its execution: none may stay started behind the loss.
+            for member in rows.execution_rows(authority, current):
+                if member["status"] == "started":
+                    member["status"] = "unknown"
             rows.bump_revision(authority, current["target_session_id"])
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:

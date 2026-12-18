@@ -13,7 +13,7 @@ from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tok
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.file_tools import read_file_tool
+from tools.builtin.files.tool import read_file_tool
 
 
 def _pair(call_id, name, arguments, content):

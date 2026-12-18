@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantDesktopHalf } from './zh-hant_desktop_half'
 import { zhHantPluginPreviewAccess } from './zh-hant_plugin_preview_access'
 import { zhHantPluginUpdateAll } from './zh-hant_plugin_update_all'
 
@@ -19,6 +20,7 @@ export const zhHantCapabilities = {
       pinInspectionMismatch: pin => `尚未檢查提交 ${pin}。請重新檢查後再安裝。`,
       ...zhHantPluginPreviewAccess,
       ...zhHantPluginUpdateAll,
+      ...zhHantDesktopHalf,
       pageBlurb: '外掛可以擴充本應用程式、代理，或兩者 — 每一部分都有自己的開關。',
       restartRequired: '需要重新啟動',
       restartRequiredTip: '重新啟動 Hermes 後此外掛才會生效。',

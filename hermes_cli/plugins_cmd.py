@@ -16,8 +16,10 @@ from pathlib import Path
 from typing import Any, NoReturn, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
+from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
+from hermes_cli.plugins_manifest import package_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -100,6 +102,11 @@ class PluginOperationError(Exception):
         if failure_class is not None:
             self.failure_class = failure_class
 
+    def as_markup(self) -> str:
+        # The report already escaped its raw fields. Rich consumes a backslash
+        # even before non-tags like [1], so quote every opening bracket only.
+        return str(self).replace("[", r"\[[none][/]")
+
 
 class PluginSourceMoved(PluginOperationError):
     """The source is no longer at the commit the install dialog reviewed. Clients answer it by reading
@@ -137,9 +144,9 @@ def _is_tty() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _fail(console, message: str) -> NoReturn:
+def _fail(console, message: str, *, emoji: Optional[bool] = None) -> NoReturn:
     """Print *message* and exit 1."""
-    console.print(message)
+    console.print(message, emoji=emoji)
     sys.exit(1)
 
 
@@ -186,11 +193,14 @@ def _config_str(*keys: str, default: str) -> str:
 
 
 def _write_config_value(section: str, key: str, value: Any) -> None:
-    """Persist ``config[section][key] = value`` to config.yaml (creating the section)."""
-    from hermes_cli.config import load_config, save_config
-    config = load_config()
-    config.setdefault(section, {})[key] = value
-    save_config(config)
+    """Persist ``config[section][key] = value`` to config.yaml via key-level write."""
+    from hermes_cli.config import is_managed, managed_error
+    from hermes_cli.config_store import ConfigStore
+
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"{section}.{key}", value)
 
 
 def _scan_on_install_enabled() -> bool:
@@ -244,7 +254,7 @@ def _scan_plugin_tree(plugin_dir: Path, identifier: str, *, force: bool, scan_de
         notes.extend(f"Security scan: {line}" for line in reviewed_finding_lines(result))
     elif reviewed_note:
         # The reason is catalog text: printed literally, never as Rich markup.
-        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False)
+        _console().print(f"Security scan:{reviewed_note}", highlight=False, markup=False, emoji=False)
     return result
 
 
@@ -254,8 +264,10 @@ def _preserved_files_note(exc: PluginScanBlocked, merged: list[str]) -> str:
     findings = exc.scan_result.findings if exc.scan_result is not None else ()
     hits = sorted({f.file for f in findings if f.file in preserved})
     if hits:
+        from tools.skills_guard import _one_line
+
         note = ("These findings come from user files preserved from the installed copy: "
-                f"{', '.join(hits)}. Move or remove them and retry the update.")
+                f"{', '.join(map(_one_line, hits))}. Move or remove them and retry the update.")
     else:
         note = "The scanned tree included user files preserved from the installed copy."
     return f"{exc}\n\n{note}"
@@ -428,10 +440,16 @@ def _looks_like_plugin_dir(target: Path) -> bool:
 
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
-    never overwriting an existing file so reinstall keeps user config."""
+    never overwriting an existing file so reinstall keeps user config. A symlinked example or
+    destination is skipped: copying through it would read or write outside the plugin directory."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
+        if example_file.is_symlink() or real_path.is_symlink():
+            from rich.markup import escape
+            console.print(f"[yellow]Warning:[/yellow] Skipped {escape(example_file.name)}: "
+                          f"{escape(real_name)} or its example is a symlink", emoji=False)
+            continue
         if real_path.exists():
             continue
         try:
@@ -888,7 +906,8 @@ def _read_manifest_info(d: Path, prefix: str):
             manifest = {}
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
-    return name, manifest.get("version", ""), manifest.get("description", ""), key
+    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
+    return name, package_manifest_version(d), manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:
@@ -1017,7 +1036,11 @@ def _plugin_status(name: str, enabled: set, disabled: set, key: str = "", *, sou
 
 # memory.provider ("" = built-in) and context.engine config accessors.
 _get_current_memory_provider = functools.partial(_config_str, "memory", "provider", default="")
-_get_current_context_engine = functools.partial(_config_str, "context", "engine", default="compressor")
+def _get_current_context_engine() -> str:
+    """``context.engine`` as the loader takes it: the legacy ``default`` placeholder reads as the built-in."""
+    return normalize_engine_name(_config_str("context", "engine", default="compressor"))
+
+
 _save_memory_provider = functools.partial(_write_config_value, "memory", "provider")
 _save_context_engine = functools.partial(_write_config_value, "context", "engine")
 

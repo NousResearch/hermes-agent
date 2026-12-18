@@ -14,6 +14,7 @@ import logging
 import os
 import threading
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 from hermes_cli import profile_env
@@ -25,6 +26,22 @@ from hermes_cli.terminal_env import (
 )
 
 logger = logging.getLogger(__name__)
+_TERMINAL_TASK: ContextVar[str | None] = ContextVar("terminal_task", default=None)
+
+
+def bound_terminal_task() -> str | None:
+    """The task ID supplied to this turn's tools, not its durable session ID."""
+    return _TERMINAL_TASK.get()
+
+
+@contextmanager
+def bind_terminal_task(task_id: str | None) -> Iterator[None]:
+    """Scope terminal-backed file lookup to the turn that owns this task."""
+    token = _TERMINAL_TASK.set(task_id)
+    try:
+        yield
+    finally:
+        _TERMINAL_TASK.reset(token)
 
 # The policy is the ``terminal`` field of the runtime scope state (``hermes_scope``):
 # None = no scope bound (process-env behavior); dict = complete policy; Refusal = resolution failed.

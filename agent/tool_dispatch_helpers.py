@@ -4,7 +4,11 @@ Stateless utilities extracted from ``run_agent.py`` (which re-exports each name)
 batch-parallelism planner (path-overlap admission; V4A patch scope comes from patch-body
 headers, not a decoy ``path=``), multimodal ``{"_multimodal": True, "content": [...],
 "text_summary": ...}`` envelope helpers, file-mutation verifier inputs, trajectory
-normalisation, and the tool-result message constructor with untrusted-content wrapping.
+normalisation, and the tool-result message constructor with untrusted-content wrapping. Moved
+from ``tool_executor`` (not re-exported): the blocked-call result (emits its terminal
+post_tool_call) and the pruned-argument refusal.
+Beside the blocked-call result: the per-call claim that keeps its post_tool_call single when a
+sequential worker blocks a call its runner already gave up on.
 """
 
 from __future__ import annotations
@@ -13,13 +17,17 @@ import json
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE
+from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
-from tools.patch_parser import PatchShape, patch_shape
+from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.context import acting_for_tid
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
     tool_may_have_side_effect,
@@ -100,6 +108,102 @@ def _context_pruned_argument_paths(tool_name: str, args: Any) -> list[str]:
 
     _walk(args, "$")
     return found
+
+
+_PRUNED_TOOL_ARGUMENTS_ERROR = "suspected_pruned_tool_arguments"
+_PRUNED_TOOL_ARGUMENTS_MESSAGE = (
+    "Tool was not executed because effect-capable arguments contain a Hermes context-compression artifact. "
+    "Recover the exact content from its durable source or re-read it, then issue a complete new call; "
+    "do not retry these arguments. To remove a marker that already landed in a file, match it by its "
+    f"{_COMPRESSION_MARKER_PREFIX.strip('⟪:')} prefix (e.g. a terminal sed on that line) instead of quoting the full marker."
+)
+
+
+def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
+    """The blocked-call body (the JSON the model sees) when ``args`` carry a compression artifact, else ``None``."""
+    paths = _context_pruned_argument_paths(tool_name, args)
+    if not paths:
+        return None
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+
+
+class _TerminalPostClaim:
+    """The one terminal post_tool_call of a call run on a sequential worker thread. The runner that gives up on
+    the call (deadline, Stop) and the worker that later blocks it would each report it; the first claim wins.
+    ``abandoned`` is set when the runner gives up on the call: unlike the worker tid's interrupt bit, which the
+    worker clears on exit, it stays visible to a middleware thread still running the dispatch callback."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._claimed = False
+        self.abandoned = threading.Event()
+
+    def claim(self) -> bool:
+        with self._lock:
+            first, self._claimed = not self._claimed, True
+        return first
+
+
+# Set on a sequential worker until its call passes every blocked exit; calls the handler nests must not see it.
+_worker_post_claim: ContextVar[_TerminalPostClaim | None] = ContextVar("worker_post_claim", default=None)
+
+
+def _worker_abandoned() -> bool:
+    """Whether the runner already gave up on the sequential call this thread is dispatching."""
+    claim = _worker_post_claim.get()
+    return claim is not None and claim.abandoned.is_set()
+
+
+@contextmanager
+def _bound_post_claim(claim: _TerminalPostClaim):
+    token = _worker_post_claim.set(claim)
+    try:
+        yield
+    finally:
+        _worker_post_claim.reset(token)
+
+
+def _bind_worker_dispatch(dispatch):
+    """Middleware that runs the dispatch callback on its own thread must keep the sequential worker's deadline
+    (the runner interrupts only the worker's tid) and its one-shot terminal report."""
+    claim = _worker_post_claim.get()
+    if claim is None:
+        return dispatch
+    owner_tid = threading.get_ident()
+
+    def invoke(*args, **kwargs):
+        if threading.get_ident() == owner_tid:
+            return dispatch(*args, **kwargs)
+        token = acting_for_tid.set(owner_tid)
+        try:
+            with _bound_post_claim(claim):
+                return dispatch(*args, **kwargs)
+        finally:
+            acting_for_tid.reset(token)
+
+    return invoke
+
+
+def _release_post_claim() -> None:
+    """The call reaches its handler: the runner reports its result, so no blocked exit of a nested call may claim."""
+    _worker_post_claim.set(None)
+
+
+def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
+    """Synthesize the result for a call blocked by scope/plugin/pruned-args/dispatch gate (unrecorded or interrupted)
+    (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
+    post_tool_call, unless the runner already reported the call as timed out or cancelled."""
+    if block_body is not None:
+        result = json.dumps(block_body, ensure_ascii=False)
+        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
+    else:
+        result = agent._guardrail_block_result(guardrail_decision)
+        error_type = "guardrail_block"
+        error_message = getattr(guardrail_decision, "message", None) or "Tool blocked by guardrail policy"
+    claim = _worker_post_claim.get()
+    if claim is None or claim.claim():
+        ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
+    return result
 
 
 def _is_destructive_command(cmd: str) -> bool:
@@ -439,17 +543,22 @@ def make_tool_result_message(
     tool_call_id: str,
     *,
     effect_disposition: str | None = None,
+    untrusted_source: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is
-    wrapped in untrusted-data delimiters — the defense against indirect prompt injection.
+    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is wrapped
+    in untrusted-data delimiters — the defense against indirect prompt injection.
+    ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
+    (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
     """
     # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
     tool_call_id = _normalize_tool_call_id(tool_call_id)
+    source = untrusted_source or name
+    untrusted = untrusted_source is not None or _is_untrusted_tool(name)
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content)
-    wrapped = _maybe_wrap_untrusted(name, _maybe_append_elision_notice(name, content))
+    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
@@ -458,7 +567,7 @@ def make_tool_result_message(
         "tool_call_id": tool_call_id,
     })
     try:
-        risk_metadata = _tool_output_risk_metadata(name, content)
+        risk_metadata = _tool_output_risk_metadata(content) if untrusted else None
     except Exception as exc:
         logger.debug("Tool output risk scan failed for %s: %s", name, exc)
     else:
@@ -480,6 +589,17 @@ _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
     return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
+
+
+def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
+    """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
+    output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
+    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+
+    if name != TOOL_CALL_NAME or not isinstance(args, dict):
+        return None
+    entries, _error = normalize_tool_call_entries(args)
+    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
 
 
 def _is_text_item(item: Any) -> bool:
@@ -514,11 +634,9 @@ def _detect_upstream_elision(content: Any) -> bool:
     return any(p.search(window) for p in _UPSTREAM_ELISION_PATTERNS)
 
 
-def _maybe_append_elision_notice(name: str, content: Any) -> Any:
-    """Append the incompleteness notice to untrusted results with elision markers. A multimodal part list (an MCP
+def _maybe_append_elision_notice(content: Any) -> Any:
+    """Append the incompleteness notice to an untrusted result with elision markers. A multimodal part list (an MCP
     result that also carries images) is judged by its first text part, which is where the notice goes."""
-    if not _is_untrusted_tool(name):
-        return content
     if isinstance(content, list):
         idx = next((i for i, item in enumerate(content) if _is_text_item(item)), None)
         if idx is not None and _detect_upstream_elision(content[idx]["text"]):
@@ -530,11 +648,9 @@ def _maybe_append_elision_notice(name: str, content: Any) -> Any:
     return content
 
 
-def _tool_output_risk_metadata(name: str, content: Any) -> Optional[dict[str, Any]]:
+def _tool_output_risk_metadata(content: Any) -> Optional[dict[str, Any]]:
     """Internal-only advisory classification of attacker-controlled output: deterministic
     finding ids, never blocks or redacts, omits the scanned text."""
-    if not _is_untrusted_tool(name):
-        return None
     if isinstance(content, str):
         text_parts = [content]
     elif isinstance(content, list):
@@ -559,13 +675,11 @@ def _neutralize_delimiters(content: str) -> str:
 
 
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
-    """Wrap high-risk tool content in untrusted-data delimiters: strings are neutralized and
-    wrapped in exactly one block; text parts of a multimodal list are wrapped individually
-    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-high-risk tools,
-    non-str/list content, or short strings. Deliberately no "already wrapped" fast-path:
-    it would be attacker-forgeable, so harmless re-wrapping is the safe choice."""
-    if not _is_untrusted_tool(name):
-        return content
+    """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
+    and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
+    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content or
+    short strings. Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
+    so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
         if len(content) < _UNTRUSTED_WRAP_MIN_CHARS:
             return content
@@ -595,7 +709,11 @@ __all__ = [
     "_PATH_SCOPED_TOOLS",
     "_PATH_SCOPED_WRITERS",
     "_REDIRECT_OVERWRITE",
+    "_TerminalPostClaim",
     "_append_subdir_hint_to_multimodal",
+    "_bind_worker_dispatch",
+    "_blocked_tool_result",
+    "_bound_post_claim",
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
@@ -608,7 +726,11 @@ __all__ = [
     "_maybe_append_elision_notice",
     "_paths_overlap",
     "_plan_tool_batch_segments",
+    "_pruned_arguments_block",
+    "_release_post_claim",
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
+    "_worker_abandoned",
     "make_tool_result_message",
+    "untrusted_bridge_entry",
 ]

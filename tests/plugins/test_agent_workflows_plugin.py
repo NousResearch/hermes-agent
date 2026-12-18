@@ -299,6 +299,8 @@ def test_approval_shows_every_task_and_children_get_exactly_the_approved_tools(w
     assert workflows.call({"action": "run", "spec": spec})["success"] is True
     assert spec["stages"][1]["goal"].strip() in workflows.asks[0]["detail"]
     assert "review: WRITES [skills]" in workflows.asks[0]["reason"]
+    # Desktop's card shows only the body: it must carry the cap, ceiling and write scopes too.
+    assert workflows.asks[0]["reason"].splitlines()[:-1] == workflows.asks[0]["detail"].splitlines()[:len(spec["stages"]) + 1]
     assert all(launch["exact_toolsets"] is True for launch in workflows.launches)
     empty = _spec(fix_toolsets=())
     assert "at least one toolset" in json.dumps(workflows.call({"action": "preview", "spec": empty}))

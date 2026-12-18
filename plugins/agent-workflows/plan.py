@@ -325,7 +325,8 @@ def describe(plan: Plan) -> str:
 def full_text(plan: Plan) -> str:
     """Every consent-bearing field in full, including each stage's task and context: the card's expandable
     body (CLI 'view'), so nothing the approval binds is hidden behind the digest."""
-    out = [f"Workflow '{plan.name}' #{plan.digest[:12]}"]
+    # Desktop's card shows only this body, so it opens with the summary (cap, ceiling, write scopes, routes).
+    out = describe(plan).splitlines()[:-1]
     for s in plan.stages:
         out.append(f"[{s.id}] toolsets: {', '.join(s.toolsets)}" + (f"; continues {s.continues}" if s.continues else ""))
         out.append(f"  task: {s.goal}")

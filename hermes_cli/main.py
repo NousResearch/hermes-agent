@@ -1410,8 +1410,6 @@ def cmd_chat(args):
         _refuse_unforwarded_tui_flags(args)
 
     _resolve_chat_session_args(args, use_tui)
-    from hermes_cli.main_worker_pairing import apply_worker_pairing
-    apply_worker_pairing(args)
 
     _warn_retired_xai_models()
 
@@ -1472,12 +1470,11 @@ def cmd_chat(args):
         "query": args.query,
         "oneshot": bool(getattr(args, "oneshot_exit", False)),
         "run_budget": getattr(args, "run_budget", None),
-        "worker": getattr(args, "worker", None),
         "output_format": getattr(args, "output_format", "text"),
         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
         "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
         "compact": getattr(args, "compact", False),
-        **{k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH + (("api_key", None), ("base_url", None))},
+        **{k: getattr(args, k, d) for k, d in _CHAT_PASSTHROUGH + (("api_key", None), ("base_url", None), ("worker", None), ("worker_dry_run", None))},
     }
     kwargs = {k: v for k, v in kwargs.items() if v is not None}
 

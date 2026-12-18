@@ -96,13 +96,14 @@ export function pluginActive(id: string, defaultEnabled = true): boolean {
 }
 
 function saveDecisions(next: Record<string, boolean>) {
-  $pluginDecisions.set(next)
-
   try {
     window.localStorage.setItem(DECISIONS_KEY, JSON.stringify(next))
   } catch {
-    // Nonfatal.
+    return false
   }
+  $pluginDecisions.set(next)
+
+  return true
 }
 
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
@@ -190,7 +191,9 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
   const key = $pluginRecords.get()[id]?.folder ?? id
-  saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })
+  if (!saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })) {
+    return
+  }
 
   const handle = handles.get(id)
 

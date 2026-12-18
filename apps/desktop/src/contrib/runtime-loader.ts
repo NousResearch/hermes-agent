@@ -56,6 +56,7 @@ import {
 } from './plugins-store'
 
 interface LoadOptions {
+  entry?: DiskPlugin
   current?: () => boolean
   folder?: string
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
@@ -531,7 +532,10 @@ export async function loadRuntimePlugin(
       }
     }
 
-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate: () => unloadRuntimePlugin(plugin.id) })
+    publishPlugin(
+      { ...record, status: 'disabled' },
+      options.entry ? diskHandle(options.entry) : { activate, deactivate: () => unloadRuntimePlugin(plugin.id) }
+    )
 
     // A disabled plugin still inventories (settings shows it, toggle
     // reactivates via the handle above) — it just never registers. A root-level
@@ -548,18 +552,7 @@ export async function loadRuntimePlugin(
     }
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
-    publishPlugin({
-      id: inventoryId(origin, options.file),
-      folder: options.folder,
-      name: origin,
-      kind: options.kind ?? 'disk',
-      file: options.file,
-      packageName: options.packageName,
-      packageOrigin: options.packageOrigin,
-      packageVersion: options.packageVersion,
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error)
-    })
+    publishFailure(origin, options, error)
 
     return null
   }
@@ -748,6 +741,18 @@ function diskRow(file: string) {
   return Object.values($pluginRecords.get()).find(row => row.file === file)
 }
 
+function publishFailure(origin: string, options: LoadOptions, error: unknown) {
+  const { entry, file, folder, kind = 'disk', packageName, packageOrigin, packageVersion } = options
+  publishPlugin(
+    {
+      id: inventoryId(origin, file), folder, name: origin, kind, file, packageName, packageOrigin, packageVersion,
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    },
+    entry && diskHandle(entry)
+  )
+}
+
 function inventoryId(origin: string, file?: string) {
   const owner = $pluginRecords.get()[origin]
 
@@ -780,6 +785,21 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
+// Never retain a module closure behind a disk switch. A retry reads the current file.
+function diskHandle(entry: DiskPlugin) {
+  return {
+    activate: async () => {
+      await loadDiskPlugin(entry)
+    },
+    deactivate: () => {
+      entry.pending = undefined
+      if (entry.id) {
+        unloadRuntimePlugin(entry.id)
+      }
+    }
+  }
+}
+
 function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null, displaced?: string): true {
   const { file, origin } = entry
   const row = diskRow(file)
@@ -790,14 +810,7 @@ function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null, displa
   const { packageName, packageOrigin, packageVersion } = identity ?? {}
   publishPlugin(
     { id, file, folder: origin, name: origin, kind: 'disk', status: 'disabled', packageName, packageOrigin, packageVersion },
-    {
-      activate: async () => {
-        await loadDiskPlugin(entry)
-      },
-      deactivate: () => {
-        entry.pending = undefined
-      }
-    }
+    diskHandle(entry)
   )
 
   return true
@@ -826,7 +839,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     }
 
     const previous = diskRow(entry.file)
-    const options = { ...identity, current, folder: entry.origin, file: entry.file }
+    const options = { ...identity, entry, current, folder: entry.origin, file: entry.file }
     const id = await loadRuntimePlugin(text, entry.origin, options)
     if (!current()) {
       return true

@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
+import { QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $catalogCardView } from '@/app/capabilities/catalog/store'
+import { PluginsTab } from '@/app/capabilities/plugins/plugins-tab'
 import type { HermesReadDirResult } from '@/global'
+import { queryClient } from '@/lib/query-client'
 import { grantPreviewScript, hasPreviewScriptGrant } from '@/store/plugin-preview-grants'
+import { $gatewayState } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import {
   $pluginDecisions,
@@ -471,5 +479,82 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().peach.status).toBe('loaded')
     expect(hasPreviewScriptGrant('peach', 'https://example.com')).toBe(true)
     expect(revoke).not.toHaveBeenCalled()
+  })
+
+  it('the Plugins tab cannot reactivate the previous module after a broken same-name save', async () => {
+    const registered = vi.fn()
+    vi.stubGlobal('regSwitch', registered)
+    const files = { 'plugin.js': `export default {id:'linen',register(){globalThis.regSwitch()}}` }
+    $pluginDecisions.set({ linen: true })
+    stubDisk({ linen: files })
+    await discoverRuntimePlugins()
+    expect(registered).toHaveBeenCalledOnce()
+    files['plugin.js'] = 'export default {'
+    await discoverRuntimePlugins()
+    expect($pluginDecisions.get()).toEqual({ linen: true })
+    expect($pluginRecords.get().linen.status).toBe('error')
+    const previous = [$catalogCardView.get(), $shellChoice.get(), $gatewayState.get()] as const
+    $catalogCardView.set(false)
+    $shellChoice.set(true)
+    $gatewayState.set('open')
+    const page = render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(PluginsTab, { profile: null, query: '', onQueryChange: () => undefined })))
+    const toggle = () => page.getByRole('switch', { name: /linen/i })
+    try {
+      expect(toggle().getAttribute('aria-checked')).toBe('true')
+      fireEvent.click(toggle())
+      await vi.waitFor(() => {
+        expect(toggle().getAttribute('aria-checked')).toBe('false')
+        expect(toggle().hasAttribute('disabled')).toBe(false)
+      })
+      fireEvent.click(toggle())
+      await vi.waitFor(() => expect($pluginRecords.get().linen.status).not.toBe('disabled'))
+      expect(registered).toHaveBeenCalledOnce()
+      expect($pluginRecords.get().linen.status).toBe('error')
+    } finally {
+      cleanup()
+      $catalogCardView.set(previous[0])
+      $shellChoice.set(previous[1])
+      $gatewayState.set(previous[2])
+    }
+  })
+
+  it.each(['toggle', 'catalog', 'package'])('retries the current file via %s after a broken save', async action => {
+    const files = {
+      'plugin.js': countingPlugin('thread'),
+      [action === 'package' ? '.hermes-package.json' : '.hermes-origin.json']: action === 'package'
+        ? packageMarker('loom') : JSON.stringify({ catalogName: 'loom', repo: 'weave/loom' })
+    }
+    $pluginDecisions.set({ thread: true })
+    stubDisk({ thread: files })
+    await discoverRuntimePlugins()
+    files['plugin.js'] = 'export default {'
+    await discoverRuntimePlugins()
+    await setPluginEnabled('thread', false)
+    files['plugin.js'] = countingPlugin('repaired', action.length)
+    if (action === 'toggle') {
+      await setPluginEnabled('thread', true)
+    } else if (action === 'catalog') {
+      await enableCatalogDesktopPlugin('loom')
+    } else {
+      await enablePackageDesktopHalf('loom')
+    }
+    expect($pluginRecords.get().repaired?.status).toBe('loaded')
+    expect($pluginRecords.get().thread).toBeUndefined()
+  })
+
+  it('a failed decision write does not turn on a disabled disk plugin', async () => {
+    $pluginDecisions.set({ spool: false })
+    stubDisk({ spool: { 'plugin.js': countingPlugin('spool') } })
+    await discoverRuntimePlugins()
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    try {
+      await setPluginEnabled('spool', true)
+      expect($pluginDecisions.get().spool).toBe(false)
+      expect($pluginRecords.get().spool.status).toBe('disabled')
+      expect(evaluated('spool')).toBe(0)
+    } finally {
+      write.mockRestore()
+    }
   })
 })

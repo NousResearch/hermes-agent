@@ -9,6 +9,7 @@ The supply-chain half of the plugin-catalog admission gate. For every entry path
 * a repo that does not clone, or a pin that is not a reachable commit object;
 * a subdir or any symlink in the clone that resolves outside the pinned clone;
 * a subdir with no ``plugin.yaml``/``plugin.yml``/``plugin.json``;
+* with ``--require-sdk-for-added``, a new native Python package without public SDK declarations;
 * a failing ``hermes plugins validate --install-deps --catalog-entry <entry>``: the entry's
   maintainer-reviewed ``reviewed_scan_findings`` leave the scan verdict at this pin exactly as they
   do for a catalog install, each one printed with its reason; one that no longer occurs warns.
@@ -33,14 +34,19 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+from collections.abc import Callable
+from functools import cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _FIELDS_SCRIPT = Path(__file__).resolve().with_name("catalog_entry_fields.py")
 _MANIFESTS = ("plugin.yaml", "plugin.yml", "plugin.json")
@@ -95,6 +101,9 @@ class EntryRejected(Exception):
 
 
 def _run(argv: list[str], timeout: int | None = None, **kwargs) -> subprocess.CompletedProcess:
+    if argv[0] == "hermes":
+        # Dependency installation and the capability probe must not inherit the attestation token.
+        kwargs["env"] = {k: v for k, v in os.environ.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}}
     if timeout is not None:
         argv = ["timeout", str(timeout), *argv]
     try:
@@ -286,6 +295,57 @@ def _report_line(text: object) -> str:
     return "  " + str(text).replace("\r", " ").replace("\n", " ").replace("::", ": :")
 
 
+_Packages = frozenset[tuple[str, str]]
+
+
+def _package(repo: str, subdir: str) -> tuple[str, str]:
+    url = urlsplit(repo)
+    host, path = url.netloc.lower().removesuffix(":443"), url.path.rstrip("/")
+    # GitHub ignores owner/repo case. Other HTTPS servers and git subdirectories need not.
+    if host in {"github.com", "www.github.com"}:
+        host, path = "github.com", path.lower()
+    return url._replace(netloc=host, path=path.removesuffix(".git")).geturl(), subdir
+
+
+def _base_packages() -> _Packages:
+    """Match catalog_changed_entries.py's merge parent, including entries renamed or removed by the PR."""
+    _import_from_workspace()
+    from catalog_entry_fields import source_fields
+    from ruamel.yaml import YAML
+
+    result = _run(["git", "archive", "--format=tar", "HEAD^1:plugin-catalog", "--", "*.yaml"],
+                  cwd=_workspace_root(), stdout=subprocess.PIPE)
+    if result.returncode:
+        raise EntryRejected("cannot read plugin-catalog at the PR base (HEAD^1)")
+    packages = set()
+    with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as catalog:
+        for member in catalog:
+            if not member.isfile() or "/" in member.name or member.name == "removed.yaml":
+                continue
+            source = catalog.extractfile(member)
+            if source is None:
+                raise EntryRejected("cannot read base catalog entry")
+            fields = source_fields(YAML(typ="safe").load(source.read()))
+            if fields["BAD"]:
+                raise EntryRejected(f"invalid base catalog entry: {member.name}")
+            packages.add(_package(fields["REPO"], fields["SUBDIR"]))
+    return frozenset(packages)
+
+
+def _requires_sdk(plugin_dir: Path, repo: str, subdir: str, base: Callable[[], _Packages]) -> bool:
+    _import_from_workspace()
+    from hermes_cli.plugin_validate_sdk import sdk_applicable, sdk_issues
+
+    if not sdk_applicable(plugin_dir) or _package(repo, subdir) in base():
+        return False
+    # A version cap may excuse a failed import, never an unsupported source declaration.
+    if issues := sdk_issues(plugin_dir):
+        for issue in issues:
+            print(_report_line(issue))
+        raise EntryRejected("new Python plugins must use the public hermes_sdk API")
+    return True
+
+
 def _validate_without_load(plugin_dir: str, entry: str) -> None:
     """``hermes plugins validate`` for a pin capped below this core: only the load may fail."""
     run = _run(["hermes", "plugins", "validate", "--json", "--install-deps", "--catalog-entry", entry, plugin_dir],
@@ -381,7 +441,8 @@ def _check_default_venv_rebuild(
 
 
 def validate_entry(entry: str, workroot: str, *, core_version: str,
-                   fail_on_default_rebuild: bool = False) -> str:
+                   fail_on_default_rebuild: bool = False,
+                   base_packages: Callable[[], _Packages] | None = None) -> str:
     """Run every gate on one entry; raises EntryRejected on the first failure.
 
     Returns why the capability probe was not required to pass (the entry's ``requires_hermes``
@@ -409,12 +470,16 @@ def validate_entry(entry: str, workroot: str, *, core_version: str,
     # Manifest schema + declared-vs-registered capability check, on this core. An entry capped
     # below it (pinned code that needs core modules this release dropped) is installed only by the
     # older Hermes it names, so its import here may fail; every check that reads files still gates.
+    strict = base_packages is not None and _requires_sdk(Path(plugin_dir), repo, subdir, base_packages)
     skipped = core_excluded(fields["REQUIRES_HERMES"], core_version)
     if skipped:
         _validate_without_load(plugin_dir, entry)
-    elif _run(["hermes", "plugins", "validate", "--install-deps", "--catalog-entry", entry, plugin_dir],
-              timeout=_VALIDATE_SECONDS).returncode != 0:
-        raise EntryRejected("hermes plugins validate failed")
+    else:
+        validate = ["hermes", "plugins", "validate", "--install-deps", "--catalog-entry", entry]
+        if strict:
+            validate.append("--require-sdk")
+        if _run([*validate, plugin_dir], timeout=_VALIDATE_SECONDS).returncode != 0:
+            raise EntryRejected("hermes plugins validate failed")
     _check_self_updater(plugin_dir, repo, sha)
     _check_attested(fields["ATTESTED"], plugin_dir, repo, sha)
     _check_payloads(plugin_dir)
@@ -437,9 +502,15 @@ def main(argv: list[str] | None = None) -> int:
         default=_FAIL_ON_DEFAULT_PLUGIN_REBUILD,
         help="fail the gate instead of warning when a default: true plugin triggers a PM venv rebuild",
     )
+    parser.add_argument(
+        "--require-sdk-for-added", action="store_true",
+        help="require hermes_sdk for native Python packages absent from the base catalog (HEAD^1)",
+    )
     args = parser.parse_args(argv)
+    base_packages = cache(_base_packages) if args.require_sdk_for_added else None
     # Line-buffered so log lines interleave with the children's output in order.
-    sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")  # type: ignore[attr-defined]
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True, errors="surrogateescape")
     failed = False
     workroot = os.path.realpath(tempfile.mkdtemp(prefix="tmp."))
     version = core_version()
@@ -447,7 +518,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::group::validate {entry}")
         try:
             skipped = validate_entry(entry, workroot, core_version=version,
-                                     fail_on_default_rebuild=args.fail_on_default_rebuild)
+                                     fail_on_default_rebuild=args.fail_on_default_rebuild,
+                                     base_packages=base_packages)
             if skipped:
                 print(f"::notice file={_escape_gha_property(entry)}::capability probe not required on this "
                       f"core: {_escape_gha_data(skipped)}")

@@ -606,6 +606,7 @@ class RepinResult(NamedTuple):
 # Surfaces a re-pin can widen without the user seeing a diff: each is a list of identifiers the
 # new manifest adds (``desktop`` = a Desktop half appeared). Compared as sets — removals are not consent events.
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
+                   "middleware": "middleware",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
                    "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
 
@@ -626,6 +627,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
     return {
         "capabilities": set(_declared_capabilities_from_manifest(manifest, str(manifest.get("name") or "?"))),
         "tools": _list("provides_tools"), "hooks": _list("provides_hooks", "hooks"),
+        "middleware": _list("provides_middleware"),
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
@@ -931,7 +933,7 @@ def _entry_from_file(path: str) -> PluginCatalogEntry:
 
 
 def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
-                 catalog_entry: Optional[str] = None) -> None:
+                 catalog_entry: Optional[str] = None, *, require_sdk: bool = False) -> None:
     """Catalog-admission validation of a plugin directory (the CI gate); exits 0/1. *install_deps*
     installs the declared Python deps first so the capability probe imports what an install would.
     *catalog_entry* is the entry YAML being admitted (CI passes it): its maintainer-reviewed scanner
@@ -954,7 +956,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe, entry)
+    report = validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk)
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)

@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from hermes_cli.middleware import SdkMiddleware
+from hermes_cli.plugin_sdk import note_legacy_entry
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PluginHostUnavailable, PluginHostUnsupported, declared_return,
     decode, encode, is_async_callable, restore, restore_callback_arguments, signature_from,
@@ -353,6 +354,8 @@ class PluginHost:
                     logger.warning("Plugin '%s' cleanup after a failed load failed", plugin_key, exc_info=True)
             raise
         ctx.on_unload(functools.partial(self._unload, plugin_key))
+        if (result or {}).get("legacy_entry") is True:
+            note_legacy_entry(plugin_key, manifest.source)
         return str((result or {}).get("module") or module_name or "")
 
     def load_instance(self, plugin_dir: Path, *, module_name: str, base_ref: str, capture: str,

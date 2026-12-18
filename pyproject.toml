@@ -774,6 +774,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+hermes_sdk = ["py.typed"]
 hermes_cli = [
   "observability/schemas/*.json",
   "data/*.json",

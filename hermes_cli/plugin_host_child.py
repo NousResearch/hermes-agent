@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
 
 from hermes_cli.middleware import SdkMiddleware
-from hermes_cli.plugin_sdk import declared_engine, memory_registration, publish_profiles, registration
+from hermes_cli.plugin_sdk import declared_engine, legacy_entry, memory_registration, publish_profiles, registration
 from hermes_cli.plugin_host_wire import (
     Channel, HostCallableReleased, Opaque, PROTOCOL_VERSION, PluginHostUnsupported, bind_serving_request,
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
@@ -401,7 +401,7 @@ class HostRuntime:
                 return {}
             self.modules[plugin_key] = str(module_name or "")
         self._run(register(RemotePluginContext(self, plugin_key, params)))
-        return {"module": module_name}
+        return {"module": module_name, "legacy_entry": legacy_entry(target)}
 
     def op_load_instance(self, params: dict[str, Any]) -> Any:
         """Category plugins (memory provider, context engine, cron scheduler): import the directory,

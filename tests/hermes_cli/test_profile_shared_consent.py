@@ -4,6 +4,7 @@ never the sender's decisions to trust them; a distribution update keeps the reci
 from __future__ import annotations
 
 import json
+import shutil
 import tarfile
 from pathlib import Path
 
@@ -167,3 +168,23 @@ def test_a_config_that_cannot_be_reset_is_refused_before_anything_is_written(pro
     with pytest.raises(ValueError, match="approvals"):
         _import(tmp_path / "a", [], {"config.yaml": MERGED})
     assert not profiles.get_profile_dir("recipient").exists()
+
+
+def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monkeypatch):
+    src = _dist_source(tmp_path, [])
+    target = install_distribution(str(src)).target_dir
+    (target / "config.yaml").write_text("command_allowlist: [git push]\n", encoding="utf-8")
+    _write_source(src, ["command_allowlist"])
+    (src / "SOUL.md").write_text("v2", encoding="utf-8")
+    write_manifest(src, DistributionManifest(name="shared", distribution_owned=["config.yaml", "SOUL.md"]))
+    copy = shutil.copy2
+
+    def fail_persona(source, dest, *args, **kwargs):
+        if dest == target / "SOUL.md":
+            raise PermissionError("persona locked")
+        return copy(source, dest, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", fail_persona)
+    with pytest.raises(PermissionError, match="persona locked"):
+        update_distribution("shared", force_config=True)
+    assert _consent(target)["command_allowlist"] == ["git push"]

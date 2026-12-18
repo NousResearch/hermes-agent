@@ -559,14 +559,6 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
             _refuse_store_ancestor_replacement(path / rel_parts[-1], rel_parts)
 
 
-def _check_consent_reset(shipped: Path, recipient: dict) -> None:
-    """Rehearse the consent reset on a scratch copy, so a shipped config.yaml it cannot rewrite is
-    refused before any file is replaced (never leaving the author's grants installed)."""
-    with tempfile.TemporaryDirectory(prefix="hermes_dist_config_") as tmp:
-        shutil.copyfile(shipped, Path(tmp) / "config.yaml")
-        reset_shared_consent(Path(tmp) / "config.yaml", recipient)
-
-
 def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool) -> None:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
@@ -582,13 +574,32 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     target.mkdir(parents=True, exist_ok=True)
     entries = list(_owned_entries(staged, manifest))
     _refuse_symlinked_targets(target, entries)
-    shipped_config = next((src for src, rel in entries if rel == ("config.yaml",)), None)
-    if shipped_config is not None and not (preserve_config and (target / "config.yaml").exists()):  # config-reader: ok — file tooling
-        recipient = read_recipient_config(target / "config.yaml")
-        _check_consent_reset(shipped_config, recipient)
-    else:
-        recipient = shipped_config = None
+    config = target / "config.yaml"
+    shipped = next((src for src, rel in entries if rel == ("config.yaml",)), None)
+    with tempfile.TemporaryDirectory(prefix=".dist-config-", dir=target) as tmp:
+        prepared = Path(tmp) / "config.yaml"
+        replace = shipped is not None and not (preserve_config and config.exists())  # config-reader: ok — file tooling
+        if replace:
+            shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
+            reset_shared_consent(prepared, read_recipient_config(config))
+            shutil.copymode(shipped, prepared)
+            drop_other_access(prepared)
+        _copy_non_config_entries(entries, target)
+        if replace:
+            if config.is_dir() and not config.is_symlink():
+                _remove_existing(config)
+            os.replace(prepared, config)
+    drop_other_access(config)
 
+    # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
+    if manifest.env_requires and not (target / ENV_EXAMPLE_FILENAME).exists():
+        (target / ENV_EXAMPLE_FILENAME).write_text(_env_template_from_manifest(manifest), encoding="utf-8")
+
+    # Make sure the manifest on disk reflects resolved name + source
+    write_manifest(target, manifest)
+
+
+def _copy_non_config_entries(entries, target: Path) -> None:
     # The cron merge runs first: it is the one step that can reject shipped content
     # (an unschedulable job), and rejecting before any file is replaced keeps the profile whole.
     cron_store = _shipped_cron_store(entries)
@@ -605,22 +616,12 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
                 # _replace_entry unlinks first so copy2 cannot write through a symlinked .env.EXAMPLE.
                 _replace_entry(src, target / ENV_EXAMPLE_FILENAME)
                 continue
-            if name == "config.yaml" and preserve_config and (target / "config.yaml").exists():  # config-reader: ok — file tooling
+            if name == "config.yaml":
                 continue
         if _merges_per_root(src, rel_parts):
             _merge_dir(src, _real_dir(target, rel_parts), rel_parts)
             continue
         _replace_entry(src, _real_dir(target, rel_parts[:-1]) / rel_parts[-1])
-    if shipped_config is not None:  # the installed copy only: a local-dir source is the author's own tree
-        reset_shared_consent(target / "config.yaml", recipient)
-    drop_other_access(target / "config.yaml")  # copy2 carries the staged checkout's mode
-
-    # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
-    if manifest.env_requires and not (target / ENV_EXAMPLE_FILENAME).exists():
-        (target / ENV_EXAMPLE_FILENAME).write_text(_env_template_from_manifest(manifest), encoding="utf-8")
-
-    # Make sure the manifest on disk reflects resolved name + source
-    write_manifest(target, manifest)
 
 
 def _bootstrap_user_dirs(target: Path) -> None:

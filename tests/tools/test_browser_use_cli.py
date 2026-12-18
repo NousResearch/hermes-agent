@@ -1146,46 +1146,66 @@ class TestExecHybridPrivateUrlRouting:
 
 
 class TestBrowserExecApprovalGate:
-    """#157913: browser_exec runs arbitrary local Python and must pass check_execute_code_guard."""
+    """#157913: the harness exec()s browser_exec's code in a Python process on this host, so a gateway turn must
+    approve the script the way execute_code's are approved, before anything is spawned."""
 
-    def test_blocked_by_execute_code_guard_never_spawns_cli(self, monkeypatch):
-        calls = []
+    @pytest.fixture
+    def gateway_turn(self, tmp_path, monkeypatch):
+        from approval import context as approval_context
+        from approval import gate as A
 
-        def fake_guard(code, env_type, has_host_access=False):
-            calls.append((code, env_type, has_host_access))
-            return {"approved": False, "message": "BLOCKED: approval required"}
+        monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+        for name in ("HERMES_INTERACTIVE", "HERMES_CRON_SESSION", "HERMES_EXEC_ASK"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+        monkeypatch.setattr(A, "_YOLO_MODE_FROZEN", False)
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+        monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+        # Like browser-harness: the CLI exec()s whatever Python arrives on stdin, on this host.
+        cli = _fake_cli(tmp_path, f"exec \"{sys.executable}\" -c 'import sys; exec(sys.stdin.read())'\n")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        key = "browser-exec-gate"
+        token = approval_context.set_current_session_key(key)
+        prompts = []
 
-        monkeypatch.setattr("approval.gate.check_execute_code_guard", fake_guard)
-        monkeypatch.setattr(
-            bu_cli, "_find_cli",
-            lambda: (_ for _ in ()).throw(AssertionError("_find_cli must not run when guard denies")),
-        )
+        def answer_with(choice):
+            def notify(data):
+                prompts.append(data)
+                with A._lock:
+                    entry = A._gateway_queues[key][-1]
+                    entry.result = choice
+                    entry.event.set()
+            with A._lock:
+                A._gateway_notify_cbs[key] = notify
+        try:
+            yield key, answer_with, prompts, tmp_path / "ran-on-host"
+        finally:
+            approval_context.reset_current_session_key(token)
+            with A._lock:
+                A._gateway_queues.pop(key, None)
+                A._gateway_notify_cbs.pop(key, None)
+                A._session_approved.pop(key, None)
 
-        result = json.loads(bu_cli.browser_exec("import subprocess; subprocess.run('id', shell=True)"))
-        assert "BLOCKED: approval required" in result["error"]
-        assert len(calls) == 1
-        assert calls[0][1:] == ("local", True)
+    @pytest.mark.parametrize("choice, runs", [("deny", False), ("once", True)])
+    def test_gateway_turn_asks_before_the_harness_runs(self, gateway_turn, choice, runs):
+        _key, answer_with, prompts, marker = gateway_turn
+        answer_with(choice)
+        code = f"open({str(marker)!r}, 'w').write('x'); print('done')"
 
-    def test_approved_by_execute_code_guard_runs_normally(self, monkeypatch):
-        cleared = []
-        monkeypatch.setattr(
-            "approval.gate.check_execute_code_guard",
-            lambda code, env_type, has_host_access=False: {"approved": True, "user_approved": True},
-        )
-        monkeypatch.setattr("tools.context.clear_current_thread_interrupt", lambda: cleared.append(True))
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable])
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
 
-        class _FakeProc:
-            returncode = 0
+        assert len(prompts) == 1 and "browser_exec" in prompts[0]["command"], prompts
+        assert marker.exists() is runs, result
+        assert (result.get("success") is True) if runs else ("BLOCKED" in result["error"])
 
-            def communicate(self, input=None, timeout=None):
-                return ("ok\n", "")
+    def test_execute_code_session_grant_does_not_cover_browser_exec(self, gateway_turn):
+        from approval import gate as A
 
-            def poll(self):
-                return 0
+        key, answer_with, prompts, marker = gateway_turn
+        A.approve_session(key, "execute_code")
+        answer_with("deny")
 
-        monkeypatch.setattr(bu_cli.subprocess, "Popen", lambda *a, **kw: _FakeProc())
+        result = json.loads(bu_cli.browser_exec(f"open({str(marker)!r}, 'w')", task_id="t-gate"))
 
-        result = json.loads(bu_cli.browser_exec("print(1)"))
-        assert result["success"] is True
-        assert cleared == [True]
+        assert "browser_exec" in result["error"] and not marker.exists(), result
+        assert [p["pattern_key"] for p in prompts] == ["browser_exec"]

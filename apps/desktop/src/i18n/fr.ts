@@ -5353,8 +5353,12 @@ export const frOverrides = {
     page: {
       copyPageUrl: "Copier l'URL de la page",
       inspectElement: "Inspecter l'élément"
+    },
+    selection: {
+      addToChat: 'Ajouter au chat'
     }
   },
+
   assistant: {
     thread: {
       loadingSession: 'Chargement de la session',

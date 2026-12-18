@@ -136,9 +136,25 @@ def _bundle_without_committed_environment(tmp_path, monkeypatch, *, current: boo
     monkeypatch.setattr(steward_mod, "sealed_steward", lambda _root: steward)
     monkeypatch.setattr(pm_paths, "facts_path", lambda: tmp_path / "baked-facts.json")
     Facts(tmp_path / "baked-facts.json").record_state("venv", "baked", [])
+    import pm
+    from hermes_cli import venv_sync
+
     probes = []
     monkeypatch.setattr(client, "venv_is_current", lambda **kw: probes.append(kw) or current)
+    monkeypatch.setattr(pm, "venv_is_current", client.venv_is_current, raising=False)
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
     return root, probes
+
+
+def test_unadopted_probe_answers_in_process_and_keeps_a_current_verdict_for_check_runtime(tmp_path, monkeypatch):
+    """A plugin-free bundle launches with no extra PM worker: the probe is the launch's own check."""
+    from hermes_cli import venv_sync
+
+    root, probes = _bundle_without_committed_environment(tmp_path, monkeypatch, current=False)
+    monkeypatch.setattr(venv_sync, "_in_process_venv_is_current", lambda _root: True)
+    assert er._unadopted_payload_selection(root) is False
+    assert probes == []
+    assert venv_sync._LAUNCH_CURRENCY == {root.resolve(): True}
 
 
 def test_fresh_bundle_key_with_out_of_sync_stamp_commits_an_environment(tmp_path, monkeypatch):

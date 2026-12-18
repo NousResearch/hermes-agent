@@ -4139,6 +4139,11 @@ shared:
     leg_model: "model"
     leg_fallback: "fallback model"
     leg_compression: "compression model"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Local inference only is on. Send this turn to {model} via {provider} at {host}, off this machine? The conversation so far goes with it. This allows that model for this turn only."
+    escalation_allow: "Allow once"
+    escalation_keep: "Keep local"
+    kept_local: "Kept local: {model} via {provider} at {host} was not called and nothing was sent. Your message is saved; send it again to retry, or pick a local model with /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Files changed in the undone turns: {files}. Run /rollback to see checkpoints and restore them."

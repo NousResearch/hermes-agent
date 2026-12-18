@@ -4340,6 +4340,11 @@ shared:
     leg_model: "modèle"
     leg_fallback: "modèle de secours"
     leg_compression: "modèle de compression"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "L'inférence locale uniquement est activée. Envoyer ce tour à {model} via {provider} sur {host}, hors de cette machine ? La conversation jusqu'ici part avec lui. Ce modèle n'est autorisé que pour ce tour."
+    escalation_allow: "Autoriser une fois"
+    escalation_keep: "Rester en local"
+    kept_local: "Resté en local : {model} via {provider} sur {host} n'a pas été appelé et rien n'a été envoyé. Votre message est enregistré ; renvoyez-le ou choisissez un modèle local avec /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Fichiers modifiés dans les tours annulés : {files}. Lancez /rollback pour lister les checkpoints et en restaurer un."

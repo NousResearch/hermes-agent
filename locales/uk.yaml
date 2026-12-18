@@ -4027,6 +4027,11 @@ shared:
     leg_model: "модель"
     leg_fallback: "резервна модель"
     leg_compression: "модель стиснення"
+    # privacy.cloud_escalation: ask: the one-turn exception question and its two answers.
+    escalation_question: "Увімкнено лише локальний висновок. Надіслати цей хід до {model} через {provider} на {host}, за межі цього комп'ютера? Разом із ним піде вся розмова. Це дозволяє модель лише для цього ходу."
+    escalation_allow: "Дозволити один раз"
+    escalation_keep: "Залишити локально"
+    kept_local: "Залишено локально: {model} через {provider} на {host} не викликано, нічого не надіслано. Ваше повідомлення збережено; надішліть його знову або виберіть локальну модель через /model."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Файли, змінені у скасованих ходах: {files}. Виконайте /rollback, щоб переглянути контрольні точки й відновити одну."

@@ -17,6 +17,13 @@ under it stays locked in this process when the setting is turned off, through a 
 a compression rotation (``carry``) and in helper calls made for it (auxiliary calls read the current
 session from ``gateway.session_context``). A new session (``/new``) takes the setting as it is now;
 turning the setting on applies at once.
+
+Local with exceptions (``privacy.cloud_escalation: ask``): a main-model route the lock would refuse is
+offered to the user as one question (Allow once / Keep local) instead. Allow once is a grant for this
+turn and this exact destination (provider, model, host), held on the agent in memory: it ends with the
+turn, a different destination asks again, and it is never written anywhere. No answer (a timeout, a
+headless run, a surface that cannot ask) keeps the turn local and sends nothing. Helper tasks and
+subagents never ask: they stay refused.
 """
 
 from __future__ import annotations
@@ -98,11 +105,65 @@ def refusal(provider: Any, model: Any, base_url: Any, key: str = "shared.local_i
     return t(key, model=str(model or "?"), provider=str(provider or "?"), host=_host(base_url), **extra)
 
 
+def escalation_asks() -> bool:
+    """The active profile's ``privacy.cloud_escalation`` is ``ask`` (Local with exceptions)."""
+    privacy = (load_config_readonly() or {}).get("privacy")
+    return isinstance(privacy, dict) and str(privacy.get("cloud_escalation") or "").strip().lower() == "ask"
+
+
+_ESCALATION_QID = "cloud_escalation"
+
+
+def open_escalation_turn(agent: Any) -> None:
+    """A turn starts: no grant yet, nothing declined."""
+    agent._cloud_escalation = {}
+
+
+def close_escalation_turn(agent: Any) -> None:
+    """The turn ended: its grant (if any) is gone. Outside a turn nothing is ever asked or allowed."""
+    agent._cloud_escalation = None
+
+
+def _escalation_allowed(agent: Any, provider: Any, model: Any, base_url: Any) -> bool:
+    """True when this turn holds (or the user now grants) a one-turn exception for exactly this
+    destination. Asks at most until the user keeps the turn local; any non-answer keeps it local."""
+    state = getattr(agent, "_cloud_escalation", None) if agent is not None else None
+    if not isinstance(state, dict) or not escalation_asks():
+        return False
+    destination = (str(getattr(agent, "session_id", "") or ""), str(provider or ""), str(model or ""), _host(base_url))
+    if state.get("grant") == destination:
+        return True
+    callback = getattr(agent, "clarify_callback", None)
+    if state.get("declined") or not callable(callback):
+        state["declined"] = True
+        return False
+    allow, keep = t("shared.local_inference.escalation_allow"), t("shared.local_inference.escalation_keep")
+    question = t("shared.local_inference.escalation_question", model=destination[2] or "?",
+                 provider=destination[1] or "?", host=destination[3])
+    try:
+        reply = callback([{"qid": _ESCALATION_QID, "question": question, "choices": [allow, keep],
+                           "multi_select": False}])
+    except Exception:  # health: allow BLE001 -- a surface that cannot ask keeps the turn local
+        reply = None
+    answered = isinstance(reply, dict) and reply.get("outcome", "submitted") == "submitted"
+    if answered and (reply.get("answers") or {}).get(_ESCALATION_QID) == allow:
+        state["grant"] = destination
+        return True
+    state["declined"] = True
+    return False
+
+
 def check_route(provider: Any, model: Any, base_url: Any, *, agent: Any = None,
                 key: str = "shared.local_inference.refused", **extra: Any) -> None:
-    """Raise :class:`LocalInferenceRefused` when the lock is on and the route leaves this machine."""
+    """Raise :class:`LocalInferenceRefused` when the lock is on and the route leaves this machine,
+    unless ``agent``'s turn holds a one-turn exception for this destination (``cloud_escalation``)."""
     if route_is_local(provider, base_url) or not lock_active(agent):
         return
+    if _escalation_allowed(agent, provider, model, base_url):
+        return
+    state = getattr(agent, "_cloud_escalation", None) if agent is not None else None
+    if isinstance(state, dict) and state.get("declined") and key == "shared.local_inference.refused":
+        key = "shared.local_inference.kept_local"
     raise LocalInferenceRefused(refusal(provider, model, base_url, key, **extra))
 
 

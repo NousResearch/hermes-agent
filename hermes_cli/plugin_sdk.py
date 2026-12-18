@@ -115,6 +115,9 @@ class _Secrets:
     def get(self, name: str) -> str | None:
         return self._ctx.declared_secret(name)
 
+    def location(self) -> str:
+        return self._ctx.secret_location()
+
 
 class _Redaction:
     def __init__(self, ctx: "_Registrar"):

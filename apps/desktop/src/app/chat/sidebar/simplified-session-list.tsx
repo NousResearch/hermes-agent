@@ -438,12 +438,13 @@ function sessionRowAccessibleName(
 /** An archived chat a search found outside the Archived view (HADESK-792): its spoken and
  *  visible "Archived", and the row attribute that steps its title back. */
 function archivedRowMark(row: SessionInfo, mark: boolean | undefined, t: Translations) {
-  // An archived chat says so; a live chat filed under an archived project names that project.
+  // An archived chat says so; a live chat filed under an archived project names that project after
+  // the word, so a narrow row that cuts the chip still reads "Archived".
   const label =
     mark && row.archived
       ? t.sidebar.filter.archived
       : row.archived_project
-        ? `${row.archived_project} · ${t.sidebar.filter.archived}`
+        ? `${t.sidebar.filter.archived} · ${row.archived_project}`
         : undefined
 
   return {
@@ -460,7 +461,7 @@ function ArchivedRowTag({ label }: { label?: string }) {
   }
 
   return (
-    <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag">
+    <span aria-hidden="true" className="portal-session-branch" data-slot="session-archived-tag" title={label}>
       {label}
     </span>
   )

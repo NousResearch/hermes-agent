@@ -1130,6 +1130,13 @@ button.portal-section-title:hover {
 /* The worktree branch tag on a project chat row (HADESK-531, Figma 3175:10891): a neutral ink
    chip between the name and the age. It never gives up width — the title truncates first — and
    its text reads at the AA ink floor on both sidebar modes and the selected row fill. */
+/* The archived-project chip carries a project name: it gives way before the chat title does. */
+.portal-session-branch[data-slot='session-archived-tag'] {
+  flex-shrink: 1;
+  min-width: 4.5rem;
+  max-width: 35%;
+}
+
 .portal-session-branch {
   flex-shrink: 0;
   max-width: 45%;

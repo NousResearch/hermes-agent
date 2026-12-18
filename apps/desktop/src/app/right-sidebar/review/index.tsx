@@ -45,6 +45,7 @@ import { PaneEmptyState, RightSidebarSectionHeader } from '../index'
 
 import { ReviewFileTree } from './file-tree'
 import { ReviewComments, useReviewCommentLines } from './review-comments'
+import { ReviewFindings, useReviewFindingLines } from './review-findings'
 import { ReviewViewedProgress, ReviewViewedToggle } from './review-viewed'
 import { ReviewScopeRow } from './scope-row'
 import { ReviewShipBar } from './ship-bar'
@@ -77,7 +78,9 @@ export function ReviewPane() {
   const diffSize = useReviewDiffSize()
   const selectedFile = files.find(file => file.path === selectedPath)
 
-  const interactiveLines = useReviewCommentLines(selectedPath)
+  const commentLines = useReviewCommentLines(selectedPath)
+  const findingLines = useReviewFindingLines(selectedPath)
+  const interactiveLines = commentLines && { ...commentLines, ...findingLines }
 
   const hasFiles = files.length > 0
   // A repo (or a load that may reveal one) gets the header + scope chrome.
@@ -244,6 +247,8 @@ export function ReviewPane() {
           </div>
         </div>
       )}
+
+      <ReviewFindings />
 
       <ReviewComments />
 

@@ -25,7 +25,12 @@ import { cn } from '@/lib/utils'
  *  `extend` (Shift held) grows the open selection instead of starting one. */
 export interface InteractiveDiffLines {
   commented: ReadonlySet<string>
+  /** Rows a reviewer finding names (tinted in the warning colour). */
+  flagged?: ReadonlySet<string>
+  /** Rows of the finding the user opened (outlined), and the row to scroll to. */
+  focusedKeys?: ReadonlySet<string>
   onLineClick: (line: DiffLine, extend: boolean) => void
+  revealKey?: null | string
   selectedKeys: ReadonlySet<string>
 }
 
@@ -131,6 +136,8 @@ function PreviewDiffRows({
             const lineKey = diffLineKey(line)
             const clickable = Boolean(interactive && lineKey)
             const commented = Boolean(lineKey && interactive?.commented.has(lineKey))
+            const flagged = Boolean(lineKey && interactive?.flagged?.has(lineKey))
+            const focused = Boolean(lineKey && interactive?.focusedKeys?.has(lineKey))
 
             return (
               <span
@@ -138,11 +145,14 @@ function PreviewDiffRows({
                   PREVIEW_DIFF_LINE_BASE,
                   DIFF_KIND_TINT[line.kind],
                   interactive && 'border-l-2',
+                  flagged && 'bg-[color-mix(in_srgb,var(--ui-status-warning)_16%,transparent)]',
                   clickable &&
                     'cursor-pointer hover:bg-(--ui-control-hover-background) focus-visible:ring-1 focus-visible:ring-(--ui-accent) focus-visible:outline-hidden focus-visible:ring-inset',
                   lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
+                  focused && 'ring-1 ring-(--ui-status-warning) ring-inset',
                   commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
                 )}
+                data-review-finding={flagged ? (focused ? 'open' : '') : undefined}
                 data-review-line={interactive ? (lineKey ?? undefined) : undefined}
                 key={`${index}-${line.text}`}
                 onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}
@@ -422,6 +432,23 @@ export function FileDiffPanel({
   })
 
   const visibleLineChunks = lineChunks.slice(startChunk, endChunk + 1)
+
+  // Opening a reviewer finding scrolls its first row into view.
+  const revealKey = interactiveLines?.revealKey
+
+  React.useEffect(() => {
+    const scroller = scrollerRef.current
+
+    if (!revealKey || !scroller) {
+      return
+    }
+
+    const index = lines.findIndex(line => diffLineKey(line) === revealKey)
+
+    if (index >= 0) {
+      scroller.scrollTop = Math.max(0, index * PREVIEW_LINE_PX - scroller.clientHeight / 3)
+    }
+  }, [lines, revealKey, scrollerRef])
 
   const language = shikiLanguageForFilename(path)
   const canHighlight = Boolean(language) && !exceedsHighlightBudget(fullText ?? diff)

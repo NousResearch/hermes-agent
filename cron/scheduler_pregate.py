@@ -48,14 +48,15 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
     script_path = job.get("script")
-    if prepared is not None:
+    if prepared is not None and prepared["monitor_ok"]:
         monitor_context = prepared["monitor_context"]
-        prerun_script = None if prepared["prerun_script"] is None else tuple(prepared["prerun_script"])
     else:
         early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt)
         if early is not None:
             return early, None, None
-        prerun_script = None
+    prerun_script = None
+    if prepared is not None and prepared["prerun_script"] is not None:
+        prerun_script = tuple(prepared["prerun_script"])
     # The script runs once; its result feeds _build_job_prompt. The session store opens only after
     # every early return here (#96290).
     if prerun_script is None and script_path:
@@ -80,12 +81,13 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     return None, monitor_context, prerun_script
 
 
-_GATE_FIELDS = ("script", "monitor_script", "monitor_url", "interpreter", "workdir", "no_agent")
+_MONITOR_FIELDS = ("monitor_script", "monitor_url", "interpreter", "workdir")
+_SCRIPT_FIELDS = ("script", "interpreter", "workdir")
 
 
 def _gate_inputs(job: dict) -> dict:
-    """The job fields the forwarded output was computed from."""
-    return {field: job.get(field) for field in _GATE_FIELDS}
+    """The job fields each forwarded result was computed from."""
+    return {"monitor": {f: job.get(f) for f in _MONITOR_FIELDS}, "script": {f: job.get(f) for f in _SCRIPT_FIELDS}}
 
 
 def _pregate_applies(job: dict, execution_id: Optional[str]) -> bool:
@@ -141,11 +143,18 @@ def owner_prepared(owner_execution: Optional[tuple], job: dict, extra_prompt: Op
     if not isinstance(record, dict) or record.get("params") != {
             "job_id": job["id"], "request_id": execution_id, "extra_prompt": extra_prompt}:
         return None
-    prepared = record.get("prepared")
-    # A job edited between the firer's gates and admission froze other sources: run them again.
-    if not isinstance(prepared, dict) or prepared.get("gate_inputs") != _gate_inputs(job):
+    prepared = _valid_prepared(record.get("prepared"))
+    if prepared is None:
         return None
-    return _valid_prepared(prepared)
+    # A job edited between the firer's gates and admission froze other sources: rerun only the
+    # check whose inputs changed. The monitor already saved its new hash, so its result is kept
+    # whenever its own source is unchanged (rerunning it would read the change as no_change).
+    inputs = record["prepared"].get("gate_inputs") or {}
+    now = _gate_inputs(job)
+    prepared["monitor_ok"] = inputs.get("monitor") == now["monitor"]
+    if inputs.get("script") != now["script"]:
+        prepared["prerun_script"] = None
+    return prepared
 
 
 def _valid_prepared(prepared: Any) -> Optional[dict]:

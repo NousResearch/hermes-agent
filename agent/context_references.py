@@ -435,6 +435,14 @@ def _expand_source_reference(ref: ContextReference, cwd: Path, *, max_inline_tok
         body = src.body or ""
         origin = f"saved reply from session {src.origin_session_id}" if src.origin_session_id else "saved reply"
         return None, f"📌 {ref.raw} ({estimate_tokens_rough(body)} tokens, {origin})\n{body}"
+    if src.kind == pdb.SOURCE_KIND_CONNECTOR:
+        from tools.connectors.project_source import SourceUnavailable, read_source
+        try:
+            read = read_source(src.connector or "", src.connection_id or "", src.object_kind or "", src.object_id or "")
+        except (SourceUnavailable, ValueError) as exc:
+            return f"{ref.raw}: unavailable: {exc}", None
+        what = f"{src.connector} {src.object_kind} via {read.account}, read now"
+        return None, f"📌 {ref.raw} ({estimate_tokens_rough(read.text)} tokens, {what})\n{read.text}"
     if not src.file_status()["available"]:
         return f"{ref.raw}: source file is missing ({src.path}); re-add or detach it", None
     file_ref = ContextReference(ref.raw, "file", str(src.path), ref.start, ref.end)

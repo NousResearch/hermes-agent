@@ -21,6 +21,23 @@ def _names_literal_backslash_shell(text: str) -> bool:
     return any(_LITERAL_BACKSLASH_SHELL_RE.search(unquoted.replace("\\", sep)) for sep in ("", "/"))
 
 
+# A command word expanded at run time (`${C}md`, `$SHELL_BIN`, `[c]md`, `c{m..m}d`), not a `[` / `[[` test
+# or a `{` group.
+_BUILT_WORD_RE = re.compile(r"[$`*?]|\[(?!\[?$)|\{(?!$)")
+
+
+def _built_program_commands(text: str, preserved: str, command_words) -> list[str]:
+    """Normalized commands of *preserved* whose program name is built at run time and so may be cmd,
+    PowerShell or ssh. Bash still splits the arguments, so only that command needs their reading of
+    `\\"`; doing it on the whole text would rescan long scripts. *command_words* (a budgeted scan of
+    *preserved*) runs only when *text* has an escaped quote."""
+    from approval.detection.patterns import _normalize_command_for_detection, _shell_command_segment
+    if not re.search(r"""\\["']""", text):
+        return []
+    return [_normalize_command_for_detection(_shell_command_segment(preserved, start))
+            for start, _, word in command_words() if _BUILT_WORD_RE.search(word)]
+
+
 def _backtick_end_from(segment: str, i: int) -> int | None:
     """Index of the backtick closing the one opened at ``i``, or None when none follows."""
     j = segment.find("`", i + 1)

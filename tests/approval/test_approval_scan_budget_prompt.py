@@ -74,9 +74,12 @@ def test_an_unread_command_is_approved_one_run_at_a_time(manual_cli):
     again.assert_called_once()
 
 
-def test_teknium_175_script_completes_within_scan_budget():
-    assert detect_hardline_command(TEKNIUM_175) == (False, None)
-    assert detect_dangerous_command(TEKNIUM_175) == (False, None, None)
+# A program name built at run time (`"$PY"`) next to an escaped quote gets the escape-stripped reading of
+# its own command only; reading the whole script that way ran this one out of budget.
+@pytest.mark.parametrize("prefix", ["", '"$PY" build.py\n'], ids=["plain", "run-time-program-name"])
+def test_teknium_175_script_completes_within_scan_budget(prefix):
+    assert detect_hardline_command(prefix + TEKNIUM_175) == (False, None)
+    assert detect_dangerous_command(prefix + TEKNIUM_175) == (False, None, None)
 
 
 @pytest.mark.parametrize("command", [TEKNIUM_280, GREP_500], ids=["teknium-280-lines", "grep-500"])

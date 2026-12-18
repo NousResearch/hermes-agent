@@ -439,25 +439,28 @@ def test_settle_refusal_leaves_another_owners_state(store):
     assert coord.get_subagent(subagent_id="sa-1").state is S.CLAIMED
 
 
+U1 = DelegationId("u-1")
+
+
 def _route_completion(coord, unit="u-1", sid="sa-1"):
     route = coord.get_delegation_route(delegation_id=DelegationId(unit))
     evt = {"type": "async_delegation", "delegation_id": f"{unit}:auto:{sid}", "session_key": "sk", "origin_ui_session_id": "ui",
            "parent_session_id": "p-1", "origin_session_id": "os", "goal": "g", "status": "failed", "dispatched_at": T0, "completed_at": T0 + 9}
-    return GaveUpCompletion(unit_id=DelegationId(unit), unit_updated_at=route.updated_at, event=evt, result={"status": "failed"}, owner_pid=5, owner_started_at=6)
+    return GaveUpCompletion(unit_updated_at=route.updated_at, event=evt, result={"status": "failed"}, owner_pid=5, owner_started_at=6)
 
 
 def test_give_up_records_one_failed_completion(coord):
     _dispatch(coord)
     seed(coord, state=S.RESUMABLE, now=T0, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="gave up: x", completion=completion, now=T0 + 10) is GiveUpOutcome.RECORDED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="gave up: x", unit_id=U1, completion=completion, now=T0 + 10) is GiveUpOutcome.RECORDED
     # CONTRACT: the record is marked and the failed completion is pending on its own row.
     row = coord.get_subagent(subagent_id="sa-1")
     assert (row.document["auto_gave_up"], row.document["auto_off"], row.document["auto_note"], row.owed) == ("gave up: x", "gave up: x", "gave up: x", False)
     failed = coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1"))
     assert (failed.state, failed.delivery_state, failed.origin_session, failed.completed_at) == ("failed", DeliveryState.PENDING, "sk", T0 + 9)
     # CONTRACT: no longer owed, a second give-up writes nothing.
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="again", completion=completion, now=T0 + 11) is GiveUpOutcome.NOT_OWED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="again", unit_id=U1, completion=completion, now=T0 + 11) is GiveUpOutcome.NOT_OWED
 
 
 @pytest.mark.parametrize("old_route", [False, True])
@@ -466,13 +469,12 @@ def test_give_up_cannot_settle_a_later_units_promise(coord, old_route):
     _dispatch(coord, "u-2")
     stale = _route_completion(coord) if old_route else None
     current = seed(coord, auto_promised=True, unit_id="u-2")
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", completion=stale,
-                                       missing_unit_id=None if old_route else DelegationId("u-1"))
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", unit_id=U1, completion=stale)
     assert outcome is GiveUpOutcome.NOT_OWED
     assert coord.get_subagent(subagent_id="sa-1") == current
     assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
     fresh = _route_completion(coord, "u-2")
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="new", completion=fresh) is GiveUpOutcome.RECORDED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="new", unit_id=DelegationId("u-2"), completion=fresh) is GiveUpOutcome.RECORDED
 
 
 def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
@@ -483,7 +485,7 @@ def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
     child = seed(coord, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
     with pytest.raises(AuthorityRefusal) as refused:
-        coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+        coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=completion)
     assert refused.value.reason == "admission_conflict"
     assert coord.get_delegation(delegation_id=report) == occupied
     assert coord.get_subagent(subagent_id="sa-1") == child
@@ -493,30 +495,28 @@ def test_give_up_retries_a_disappeared_route_before_marking_it_missing(coord):
     _dispatch(coord)
     child = seed(coord, state=S.EXPIRED, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
-    coord.delete_unscheduled_delegation(delegation_id=completion.unit_id)
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+    coord.delete_unscheduled_delegation(delegation_id=U1)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=completion)
     assert outcome is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1") == child
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=None,
-                                       missing_unit_id=completion.unit_id)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=None)
     assert outcome is GiveUpOutcome.NO_ROUTE
     assert not coord.get_subagent(subagent_id="sa-1").owed
     assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
 
 
 def test_give_up_rechecks_a_missing_route_before_marking_the_child(coord):
-    unit = DelegationId("u-1")
-    child = seed(coord, auto_promised=True, unit_id=unit)
+    child = seed(coord, auto_promised=True, unit_id=U1)
     _dispatch(coord)
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=None, missing_unit_id=unit)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=None)
     assert outcome is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1") == child
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=_route_completion(coord)) is GiveUpOutcome.RECORDED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=_route_completion(coord)) is GiveUpOutcome.RECORDED
 
 
 def test_give_up_without_a_route_marks_only(coord):
     seed(coord, state=S.EXPIRED, now=T0, auto_promised=True)
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=None, now=T0 + 1) is GiveUpOutcome.NO_ROUTE
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=None, completion=None, now=T0 + 1) is GiveUpOutcome.NO_ROUTE
     assert doc(coord)["auto_gave_up"] == "r"
 
 
@@ -528,7 +528,7 @@ def test_give_up_with_a_moved_route_writes_nothing(coord):
     if coord.get_delegation_route(delegation_id=DelegationId("u-1")).updated_at == completion.unit_updated_at:
         pytest.skip("the unit's updated_at did not advance within the clock's resolution")
     # CONTRACT: a unit row that changed since the read answers route_moved and leaves the record owed.
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=completion, now=T0 + 1) is GiveUpOutcome.ROUTE_MOVED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=completion, now=T0 + 1) is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1").owed is True
     assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
 

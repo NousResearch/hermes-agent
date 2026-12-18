@@ -76,10 +76,10 @@ def test_prune_preserves_the_report_route_during_a_refused_continue(backend, sco
     route = coord.get_delegation_route(delegation_id=unit)
     assert route is not None
     report = DelegationId("u-1:auto:sa-1")
-    completion = GaveUpCompletion(unit_id=unit, unit_updated_at=route.updated_at, owner_pid=2, owner_started_at=3,
+    completion = GaveUpCompletion(unit_updated_at=route.updated_at, owner_pid=2, owner_started_at=3,
                                   event={"delegation_id": report, "session_key": route.origin_session,
                                          "completed_at": clock[0]}, result={"status": "failed"})
-    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", completion=completion)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=unit, completion=completion)
     assert outcome == GiveUpOutcome.RECORDED
     coord.prune_delegation_ledger()
     assert coord.get_delegation_route(delegation_id=unit) is None

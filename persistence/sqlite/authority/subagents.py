@@ -491,10 +491,9 @@ class SubagentLedgerVerbs:
                 _refund(conn, subagent_id)
         self._subagent_write(_do)
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            missing_unit_id: Optional[DelegationId] = None, now: Optional[float] = None) -> GiveUpOutcome:
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = _at(now)
-        unit_id = completion.unit_id if completion else missing_unit_id
         def _do(conn):
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "

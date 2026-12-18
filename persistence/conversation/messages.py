@@ -753,7 +753,7 @@ class ResumeConversations:
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
-    # The ancestor display prefix (``ancestor_display_prefix``) from the same read, or None when not computed.
+    # The ancestor display prefix (``ancestor_display_prefix``) from the same read; None unless requested and supported.
     ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
@@ -1325,8 +1325,8 @@ class MessageRepository(Protocol):
         """The replay projection of the session shaped by ``request``, after the shared projection policy; the stored rows are never changed by the read."""
         ...
 
-    def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
-        """Both resume projections from one read, each equal to its separate ``read_conversation``."""
+    def read_resume_conversations(self, session_id: SessionId, *, with_ancestor_prefix: bool = False) -> ResumeConversations:
+        """Both resume projections from one read, each equal to its separate ``read_conversation``. ``with_ancestor_prefix`` (opt-in, gateway resume) also fills ``ancestor_prefix`` equal to ``ancestor_display_prefix``; a backend may leave it None and callers then read it separately."""
         ...
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:

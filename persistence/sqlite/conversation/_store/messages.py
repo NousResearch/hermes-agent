@@ -2,7 +2,6 @@
 
 
 from __future__ import annotations
-import copy
 import hashlib
 import json
 import sqlite3
@@ -1723,15 +1722,17 @@ def get_resume_conversations(holder: StoreHolder, session_id: str, *, with_ances
         include_ancestors=True, repair_alternation=False, include_row_ids=True)
     if not with_ancestor_prefix:
         return model_history, display_history
-    # Use row origin, not the length of the alternation-repaired model history.
-    if len(session_ids) <= 1:
-        return model_history, display_history, []
+    # Row origin, not the length of the alternation-repaired model history; a lone session has none.
     ancestor_ids = {int(row["id"]) for row in display_rows if row["session_id"] != session_id and row["id"] is not None}
-    # Keep mutable JSON independent, as it was when these were separate reads.
-    prefix = [{k: copy.deepcopy(v) if isinstance(v, (dict, list)) else v
-               for k, v in message.items() if k != "_row_id"}
-              for message in display_history if message.get("_row_id") in ancestor_ids]
-    return model_history, display_history, prefix
+    if not ancestor_ids:
+        return model_history, display_history, []
+    # Decode the same deduped rows again (exactly get_ancestor_display_prefix's pass, minus its fetch): fresh
+    # JSON keeps the prefix independent of the display history without a deepcopy, which recursion-bombs on
+    # deeply nested stored payloads (reasoning_details), and a tip-row clone still displaces its ancestor copy.
+    lineage = _rows_to_conversation(holder, display_rows, session_id=session_id,
+        include_ancestors=True, repair_alternation=False, include_row_ids=True)
+    return model_history, display_history, [{k: v for k, v in message.items() if k != "_row_id"}
+        for message in lineage if message.get("_row_id") in ancestor_ids]
 
 
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:

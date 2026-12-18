@@ -39,7 +39,7 @@ def _seed(db):
 @pytest.mark.parametrize("target", ["seg-2", "seg-1", "fork", "plain", "nope"])
 def test_resume_read_carries_the_separate_prefix_read(store, target):
     _seed(store.holder())
-    resume = store.messages.read_resume_conversations(target)
+    resume = store.messages.read_resume_conversations(target, with_ancestor_prefix=True)
     assert resume.ancestor_prefix == store.lineage.ancestor_display_prefix(target)
     if target == "seg-2":
         assert len(resume.ancestor_prefix) > 0
@@ -47,6 +47,36 @@ def test_resume_read_carries_the_separate_prefix_read(store, target):
         first = resume.ancestor_prefix[0].as_openai_message()["content"]
         first[0]["text"] = "changed"
         assert resume.display[0].as_openai_message()["content"][0]["text"] == "seg-0 q"
+
+
+def test_prefix_is_opt_in_so_callers_that_discard_it_pay_nothing(store, monkeypatch):
+    """Classic CLI resume and /branch read only model/display: no prefix, no extra decode pass."""
+    _seed(store.holder())
+    decodes = []
+    real = M._rows_to_conversation
+    monkeypatch.setattr(M, "_rows_to_conversation", lambda *a, **k: decodes.append(1) or real(*a, **k))
+    plain = store.messages.read_resume_conversations("seg-2")
+    assert plain.ancestor_prefix is None and len(decodes) == 2
+    full = store.messages.read_resume_conversations("seg-2", with_ancestor_prefix=True)
+    assert (full.model, full.display) == (plain.model, plain.display) and full.ancestor_prefix
+
+
+def test_deeply_nested_stored_ancestor_payload_reads_into_the_prefix(store):
+    """A stored assistant ancestor with deeply nested reasoning_details (the writer and the separate read accept it)
+    reaches the one-read prefix intact instead of raising RecursionError."""
+    db = store.holder()
+    nested: list = ["leaf"]
+    for _ in range(540):
+        nested = [nested]
+    create_session(db, session_id="deep-0", source="tui")
+    M.append_messages_batch(db, "deep-0", [{"role": "user", "content": "q"}, {
+        "role": "assistant", "content": "a", "reasoning_details": [{"type": "reasoning.text", "text": "t", "x": nested}]}])
+    end_session(db, "deep-0", "compression")
+    create_session(db, session_id="deep-1", source="tui", parent_session_id="deep-0")
+    M.append_messages_batch(db, "deep-1", [{"role": "user", "content": "q2"}])
+    resume = store.messages.read_resume_conversations("deep-1", with_ancestor_prefix=True)
+    assert resume.ancestor_prefix == store.lineage.ancestor_display_prefix("deep-1")
+    assert resume.ancestor_prefix[1].as_openai_message()["reasoning_details"][0]["x"] == nested
 
 
 def test_resume_history_read_fetches_the_lineage_once(store, monkeypatch):

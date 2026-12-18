@@ -227,7 +227,8 @@ class MessageReadsMixin(MessageBase):
         return _messages(conversation_dicts(rows, include_lineage=request.include_lineage, repair_alternation=request.repair_alternation,
                                             include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation))
 
-    def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+    def read_resume_conversations(self, session_id: SessionId, *, with_ancestor_prefix: bool = False) -> ResumeConversations:
+        # ``ancestor_prefix`` stays None: callers fall back to ``ancestor_display_prefix``.
         scope = self._backend.scope
         pairs = self._pairs(scope, resume_lineage(self._backend, scope, str(session_id)))
         # The model projection is the tip's working context: active rows, without the gateway's session_meta bookkeeping row.

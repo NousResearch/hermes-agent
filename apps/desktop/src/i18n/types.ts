@@ -3476,6 +3476,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       scopeUncommitted: string
       scopeBranch: string
       scopeLastTurn: string
+      turnRootsLabel: string
+      turnRootUnavailable: string
+      turnRootNoBaseline: string
+      turnRootReview: (folder: string) => string
       /** Review header line while the pane belongs to a chat other than the focused one. */
       pinnedTo: (title: string) => string
       pinnedToOtherChat: string

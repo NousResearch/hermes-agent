@@ -40,6 +40,15 @@ def test_replay_keeps_a_user_rows_typed_ask_beside_the_scaffolding_flag():
     assert replay_metadata_fields({"role": "assistant", "content": "x"}) == {}
 
 
+def test_replay_keeps_display_kind_without_making_scaffolding():
+    """A notification row must classify the same after gateway replay as live (#162372):
+    dropping display_kind turned internal_notification rows into ordinary user turns."""
+    note = {"role": "user", "content": "x", "display_kind": "internal_notification"}
+    assert replay_metadata_fields(note) == {"display_kind": "internal_notification"}
+    assert not is_compaction_scaffolding(note)
+    assert replay_metadata_fields({"role": "user", "content": "x", "display_kind": ""}) == {}
+
+
 _NOTES = "PLUGIN NOTE"
 
 

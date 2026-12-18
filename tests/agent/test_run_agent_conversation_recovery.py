@@ -1116,14 +1116,15 @@ class TestRetryExhaustion:
         mock_time.monotonic.return_value = 12345.0
         return mock_time
 
-    def test_invalid_response_returns_error_not_crash(self, agent):
+    @pytest.mark.parametrize("metered", [False, True])
+    def test_invalid_response_returns_error_not_crash(self, agent, metered):
         """Exhausted retries on invalid (empty choices) response must not IndexError."""
         self._setup_agent(agent)
         # Return response with empty choices every time
         bad_resp = SimpleNamespace(
             choices=[],
             model="test/model",
-            usage=None,
+            usage=SimpleNamespace(prompt_tokens=41, completion_tokens=7, total_tokens=48) if metered else None,
         )
         agent.client.chat.completions.create.return_value = bad_resp
         # The conversation loop was extracted out of run_agent.py; the retry
@@ -1146,6 +1147,39 @@ class TestRetryExhaustion:
         assert "error" in result
         assert result["failure_reason"] == "invalid_response"
         assert result["failure_retryable"] is True
+        attempts = agent.client.chat.completions.create.call_count
+        assert attempts > 0
+        assert agent.session_api_calls == (attempts if metered else 0)
+        assert agent.session_input_tokens == (41 * attempts if metered else 0)
+        assert agent.session_output_tokens == (7 * attempts if metered else 0)
+        assert agent._usage_anchor is None
+
+    @pytest.mark.parametrize("blank", ["", " \n\t "])
+    def test_blank_stop_retry_is_billed_but_never_anchors(self, agent, blank):
+        """A blank ``stop`` goes to the empty-response retry: its usage is booked, but its prompt
+        never becomes the context anchor the retry (or compression) reads."""
+        self._setup_agent(agent)
+        replies = iter([
+            _mock_response(content=blank, usage={"prompt_tokens": 9999, "completion_tokens": 3, "total_tokens": 10002}),
+            _mock_response(content="Done.", usage={"prompt_tokens": 120, "completion_tokens": 5, "total_tokens": 125}),
+        ])
+        anchors_at_request = []
+
+        def create(**kwargs):
+            anchors_at_request.append(getattr(agent, "_usage_anchor", None))
+            return next(replies)
+
+        agent.client.chat.completions.create.side_effect = create
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+        assert result["final_response"] == "Done."
+        assert anchors_at_request == [None, None]
+        assert agent.session_api_calls == 2
+        assert agent.session_output_tokens == 8
 
     def test_invalid_response_retry_completes_one_logical_call(self, agent):
         self._setup_agent(agent)

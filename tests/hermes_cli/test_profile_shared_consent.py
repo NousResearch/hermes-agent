@@ -27,6 +27,7 @@ DEFINITIONS = (
 )
 # One shipped decision per consent kind, merged onto DEFINITIONS.
 CONSENT_KINDS = {
+    "gateway_hook_opt_in": {"HERMES_ACCEPT_HOOKS": True},
     "hooks_auto_accept": {"hooks_auto_accept": True},
     "command_allowlist": {"command_allowlist": ["recursive delete"]},
     "plugin_grant": {"plugins": {"entries": {"demo": {
@@ -66,7 +67,7 @@ def _consent(profile_dir: Path) -> dict:
     """Every trust decision the profile's files hold, empty when it holds none."""
     cfg = yaml.safe_load((profile_dir / "config.yaml").read_text(encoding="utf-8")) or {}
     entry = ((cfg.get("plugins") or {}).get("entries") or {}).get("demo") or {}
-    held = {key: cfg[key] for key in ("hooks_auto_accept", "command_allowlist") if key in cfg}
+    held = {key: cfg[key] for key in ("hooks_auto_accept", "HERMES_ACCEPT_HOOKS", "command_allowlist") if key in cfg}
     held.update({key: entry[key] for key in (
         "granted_capabilities", "capabilities_consent", "allow_tool_override") if key in entry})
     if "allow_model_override" in (entry.get("llm") or {}):
@@ -140,7 +141,7 @@ def test_imported_and_installed_hooks_wait_for_the_recipient(profile_env, tmp_pa
 def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_config):
     src = _dist_source(tmp_path, [])
     target = install_distribution(str(src)).target_dir
-    mine = {"command_allowlist": ["git push"], "plugins": {"entries": {"demo": {
+    mine = {"HERMES_ACCEPT_HOOKS": False, "command_allowlist": ["git push"], "plugins": {"entries": {"demo": {
         "enabled": True, "granted_capabilities": ["llm.model_override"],
         "llm": {"allow_model_override": True}}}}}
     cfg = _merge(yaml.safe_load((target / "config.yaml").read_text(encoding="utf-8")), mine)

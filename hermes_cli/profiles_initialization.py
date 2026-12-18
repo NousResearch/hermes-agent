@@ -69,7 +69,7 @@ def _consent_paths(cfg: dict) -> set[tuple]:
     grants = [(GRANTED_KEY,), (CONSENT_KEY,), *(s.legacy_path for s in CAPABILITY_REGISTRY.values() if s.legacy_path)]
     entries = _lookup(cfg, ("plugins", "entries"))
     plugin_ids = list(entries) if isinstance(entries, dict) else []
-    return {("hooks_auto_accept",), ("command_allowlist",),
+    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",),
             *(("plugins", "entries", pid, *grant) for pid in plugin_ids for grant in grants)}
 
 

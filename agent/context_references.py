@@ -855,7 +855,12 @@ def _file_metadata(path: Path) -> str:
             with path.open("rb") as fh:
                 # UTF-8 never embeds 0x0A inside a multibyte sequence, so counting bytes
                 # matches a decoded newline while streaming instead of read_text.
-                lines = sum(chunk.count(b"\n") for chunk in iter(lambda: fh.read(1 << 20), b""))
-            return f"{lines + 1} lines"
+                lines, last = 0, b""
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    lines += chunk.count(b"\n")
+                    last = chunk[-1:]
+            # The final line has no newline of its own, unless the file is empty or ends with one.
+            final_line = 1 if last and last != b"\n" else 0
+            return f"{lines + final_line} lines"
     except (LiveConnectionError, OSError):
         return f"{size} bytes"

@@ -281,7 +281,41 @@ def test_folder_listing_caps_line_count_io(tmp_path: Path, monkeypatch):
 
     result = preprocess_context_references("list @folder:assets", cwd=tmp_path, context_length=10_000_000)
     assert "big.txt" in result.message and "bytes" in result.message
-    assert "3 lines" in result.message  # small file still reports a line count
+    assert "small.txt (2 lines)" in result.message  # small file still reports a line count
+
+
+@pytest.mark.parametrize(
+    "content,expected",
+    [
+        (b"a\nb\n", "2 lines"),  # a trailing newline ends the last line, it does not start another
+        (b"a\nb", "2 lines"),
+        (b"a\n", "1 lines"),
+        (b"a", "1 lines"),
+        (b"", "0 lines"),
+        (b"\n\n", "2 lines"),
+    ],
+)
+def test_folder_listing_counts_lines_not_newlines_plus_one(tmp_path: Path, content: bytes, expected: str):
+    from agent.context_references import preprocess_context_references
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "note.txt").write_bytes(content)
+
+    result = preprocess_context_references("list @folder:docs", cwd=tmp_path, context_length=100_000)
+
+    assert f"note.txt ({expected})" in result.message
+
+
+def test_folder_listing_line_count_spans_read_chunks(tmp_path: Path):
+    from agent.context_references import preprocess_context_references
+
+    (tmp_path / "docs").mkdir()
+    # 1 MiB chunks: the file ends in a newline exactly on a chunk edge, then has one more line.
+    (tmp_path / "docs" / "edge.txt").write_bytes(b"x" * ((1 << 20) - 1) + b"\n" + b"tail")
+
+    result = preprocess_context_references("list @folder:docs", cwd=tmp_path, context_length=1_000_000)
+
+    assert "edge.txt (2 lines)" in result.message
 
 
 def test_line_range_bounds_reads_on_single_line_file(tmp_path: Path, monkeypatch):

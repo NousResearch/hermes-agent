@@ -577,7 +577,7 @@ def _no_commits(path):
 
 
 def test_a_pruned_unit_does_not_leave_a_child_owed_on_every_disabled_tick(tmp_path):
-    from agent.subagents.auto_resume import tick
+    from agent.subagents.auto_resume import NO_COMPLETION_ROUTE, tick
     _enable()
     parent = _parent()
     sid, unit = _silent_stop(tmp_path, parent)
@@ -585,7 +585,7 @@ def test_a_pruned_unit_does_not_leave_a_child_owed_on_every_disabled_tick(tmp_pa
     _turn_off()
     assert tick(_scheduler(parent, []), capacity=0) == []
     record = _db_rows(parent)[sid][2]
-    assert record["auto_gave_up"] and "no completion route" in record["auto_note"]
+    assert record["auto_gave_up"] and NO_COMPLETION_ROUTE in record["auto_note"]
     with _no_commits(_store_path(parent)):
         assert tick(_scheduler(parent, []), capacity=0) == []
     assert _ledger(parent, f"{unit}:auto:{sid}") is None

@@ -285,6 +285,33 @@ def test_resolve_keeps_catalog_meta_when_later_sources_do_not_fetch():
     assert matched.__class__ is CatalogSource
 
 
+def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
+    from hermes_cli import skills_hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    files: dict[str, str | bytes] = {
+        "SKILL.md": "line\n" * 49 + "last shown\nnot shown",
+        "scripts/[bold]run[/bold].py": "script body",
+        "notes/:sunny:.txt": "note body",
+        "report\\": "", "report\\\\": "", "tab\tname": "",
+    }
+    meta = SkillMeta("example", "metadata", "test", "example/id", "community")
+    bundle = SkillBundle("example", files, "test", meta.identifier, "community")
+    monkeypatch.setattr(skills_hub, "_sources", list)
+    monkeypatch.setattr(skills_hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    sink = StringIO()
+    skills_hub.do_inspect(meta.identifier, Console(file=sink, width=100, color_system=None))
+
+    output = sink.getvalue()
+    assert "SKILL.md (first 50 lines)" in output
+    assert "last shown" in output and "not shown" not in output
+    assert output.index("notes/:sunny:.txt") < output.index("scripts/[bold]run[/bold].py")
+    assert "  report\\" in output.splitlines() and "  report\\\\" in output.splitlines()
+    assert r"  tab\tname" in output.splitlines()
+    assert "script body" not in output and "note body" not in output
+    assert output.count("SKILL.md") == 1
+
+
 def test_inspect_reuses_one_ssrf_safe_client_for_metadata_and_bundle(monkeypatch, tmp_path):
     """A preview's (and an install's) sequential resolver calls must share one guarded connection pool."""
     import hermes_cli.skills_hub as cli_hub
@@ -805,3 +832,80 @@ def test_built_in_restore_into_a_leftover_dir_never_writes_through_links_or_over
     (dest / "SKILL.md").write_text("---\nname: my-own-thing\ndescription: x\n---\nmine\n")
     assert ensure_bundled_skill("arxiv")["action"] == "not_restored"
     assert "my-own-thing" in (dest / "SKILL.md").read_text()
+
+@pytest.mark.parametrize("name, displayed", [("on", "True"), ("123", "123"), ("2025-01-02", "2025-01-02")])
+def test_inspect_yaml_scalar(monkeypatch, name, displayed):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_github import GitHubSource
+
+    source = GitHubSource(auth=None)
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    monkeypatch.setattr(source, "_fetch_file_content", lambda *_: f"---\nname: {name}\ndescription: Hello\n---\n")
+    monkeypatch.setattr(source, "fetch", lambda *_: None)
+    sink = StringIO()
+    hub.do_inspect("owner/repo/demo", Console(file=sink, width=100, color_system=None))
+    assert f"Skill: {displayed}" in sink.getvalue()
+
+
+@pytest.mark.parametrize("tag", ["word", 123])
+def test_inspect_literal_values(monkeypatch, tag):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    value = "[bold]Hi[/bold]:rocket:\n\t\r\x1b"
+    meta = SkillMeta(value, value, "github", value, "community", tags=[value, tag],
+                     extra={"installs": value})
+    bundle = SkillBundle("demo", {"SKILL.md": "first\n[dim]:rocket:[/dim]\t\x07"}, "github", "demo", "community")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: ("demo", meta, bundle, None))
+    sink = StringIO()
+    hub.do_inspect("demo", Console(file=sink, width=120, color_system=None))
+    assert sink.getvalue().count(r"[bold]Hi[/bold]:rocket:\n\t\r\x1b") == 6
+    assert r"[dim]:rocket:[/dim]\t\x07" in sink.getvalue()
+
+
+@pytest.mark.parametrize("width", [80, 160])
+def test_ordinary_styled_output_matches_main(monkeypatch, tmp_path, width):
+    import importlib.util
+    import subprocess
+    import sys
+
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    def load_main(module):
+        path = tmp_path / f"{module.split('/')[-1]}.py"
+        with path.open("wb") as stream:
+            result = subprocess.run(["git", "show", f"origin/main:{module}.py"], stdout=stream, check=False)
+        if result.returncode:
+            pytest.skip("requires a checkout with origin/main")
+        spec = importlib.util.spec_from_file_location(f"main_{module}", path)
+        assert spec is not None and spec.loader is not None
+        base = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, spec.name, base)
+        spec.loader.exec_module(base)
+        return base
+
+    meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
+                     "official", "owner/demo", "trusted", tags=["notes", "text"],
+                     extra={"installs": 123, "security_audits": {"check": "ok"}})
+    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
+    files: dict[str, str | bytes] = {"SKILL.md": body}
+    bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
+
+    def render(cli):
+        console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
+        monkeypatch.setattr(cli, "_sources", list)
+        monkeypatch.setattr(cli, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+        cli.do_inspect(meta.identifier, console)
+        output = console.export_text(styles=True)
+        assert "\x1b[" in output
+        return output
+
+    expected = render(load_main("hermes_cli/skills_hub"))
+    actual = render(hub)
+    # Only the preview title and its centering change for a single-file bundle.
+    assert "SKILL.md (first 50 lines)" in actual
+    assert [line for line in actual.splitlines() if "SKILL.md (first 50 lines)" not in line] == [
+        line for line in expected.splitlines() if "SKILL.md Preview" not in line and "SKILL.md (first 50 lines)" not in line
+    ]

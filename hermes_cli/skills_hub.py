@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.console import Console
+from rich.emoji import Emoji
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 
@@ -173,15 +175,26 @@ def _skill_md_preview(bundle) -> Optional[str]:
     return "\n".join(lines[:50]) + more
 
 
+def _display_value(value: object) -> str:
+    """Quote a single field for Rich, including panels which parse emoji independently."""
+    text = "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
+                   for ch in str(value))
+    # No closing tag follows a standalone value, so don't double a final backslash.
+    quoted = escape(text + " ")[:-1]
+    # An empty span splits a shortcode without changing the enclosing style or visible text.
+    return quoted.replace(":", ":[none][/]") if Emoji.replace(text) != text else quoted
+
+
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for key, label in _EXTRA_META_LABELS:
         value = extra.get(key)
         if value is not None and (value or key == "installs"):  # installs: 0 is still shown
-            lines.append(f"[bold]{label}:[/] {value}")
+            lines.append(f"[bold]{label}:[/] {_display_value(value)}")
     security = extra.get("security_audits")
     if isinstance(security, dict) and security:
-        ordered = ", ".join(f"{name}={status}" for name, status in sorted(security.items()))
+        ordered = ", ".join(f"{_display_value(name)}={_display_value(status)}"
+                            for name, status in sorted(security.items(), key=lambda item: str(item[0])))
         lines.append(f"[bold]Security:[/] {ordered}")
     return lines
 
@@ -498,17 +511,25 @@ def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
         _print_error(c, f"Could not find '{identifier}' in any source.")
         return
     c.print()
-    info_lines = [f"[bold]Name:[/] {meta.name}", f"[bold]Description:[/] {meta.description}",
-                  f"[bold]Source:[/] {meta.source}",
-                  f"[bold]Trust:[/] {_trust_cell(meta.trust_level, meta.source)}",
-                  f"[bold]Identifier:[/] {meta.identifier}"]
+    info_lines = [f"[bold]Name:[/] {_display_value(meta.name)}",
+                  f"[bold]Description:[/] {_display_value(meta.description)}",
+                  f"[bold]Source:[/] {_display_value(meta.source)}",
+                  f"[bold]Trust:[/] {_trust_cell(_display_value(meta.trust_level), meta.source)}",
+                  f"[bold]Identifier:[/] {_display_value(meta.identifier)}"]
     if meta.tags:
-        info_lines.append(f"[bold]Tags:[/] {', '.join(meta.tags)}")
+        info_lines.append(f"[bold]Tags:[/] {', '.join(map(_display_value, meta.tags))}")
     info_lines.extend(_format_extra_metadata_lines(meta.extra))
-    c.print(Panel("\n".join(info_lines), title=f"Skill: {meta.name}"))
+    c.print(Panel("\n".join(info_lines), title=f"Skill: {_display_value(meta.name)}"), emoji=False)
     preview = _skill_md_preview(bundle)
     if preview is not None:
-        c.print(Panel(preview, title="SKILL.md Preview", subtitle="hermes skills install <id> to install"))
+        preview = "\n".join(map(_display_value, preview.split("\n")))
+        c.print(Panel(preview, title="SKILL.md (first 50 lines)",
+                      subtitle="hermes skills install <id> to install"), emoji=False)
+    other_files = sorted(bundle.files.keys() - {"SKILL.md"}) if bundle else []
+    if other_files:
+        c.print("[bold]Other files in this bundle:[/]")
+        for name in other_files:
+            c.print(f"  {_display_value(name)}", emoji=False)
     c.print()
 
 

@@ -207,9 +207,19 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
             return False
         previous, current = dict(previous), dict(current)
         previous_target, current_target = previous.pop("target", None), current.pop("target", None)
+        # A label is presentation and an older room never stored one, so adoption may now carry it. Ignore
+        # it on both sides: it never decides who is seated, and refusing it would strand every legacy room
+        # behind a titled profile.
+        previous.pop("display_name", None)
+        current.pop("display_name", None)
         if previous != current or (previous_target not in (None, {}) and previous_target != current_target):
             return False
     return True
+
+
+def _without_label(member: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of ``member`` without ``display_name``; the roster being stored is never mutated."""
+    return {key: value for key, value in member.items() if key != "display_name"}
 
 
 def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
@@ -227,6 +237,11 @@ def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, An
     for member_id, member in proposed.items():
         old = retained.get(member_id)
         if old == member:
+            continue
+        # The label is presentation, not identity. A seat that keeps its id, profile, handle and target may
+        # be renamed without becoming a different Bot; compare copies with the label removed, so a rename
+        # alone passes while a rename bundled with a seat change still falls through and refuses below.
+        if old is not None and _without_label(old) == _without_label(member):
             continue
         if (member.get("target") or {}).get("kind") == "peer" and (
                 old is None or (old.get("target") or {}).get("kind") != "peer"):

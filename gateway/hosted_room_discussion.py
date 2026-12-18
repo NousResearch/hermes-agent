@@ -332,6 +332,36 @@ def validate_roster(value: Any, *, local_profiles: Iterable[str]) -> tuple[Discu
     return tuple(members)
 
 
+def member_records(members: Iterable[DiscussionMember]) -> list[dict[str, Any]]:
+    """The roster rows ``create_room`` stores: the client's ``display_name`` when it gave one,
+    otherwise the local profile's own title (``hermes profile rename`` writes ``display_name`` and
+    Bot Mode writes ``ui_meta['hermes-bots'].title``; the desktop label picker reads them in this
+    order too). A peer member's title lives on its own install, so a peer row keeps only what rode
+    the wire — deriving here would resurrect the both-names-are-one bug for a profile name that
+    collides with a peer's."""
+    records: list[dict[str, Any]] = []
+    for member in members:
+        label = member.display_name or ("" if _peer_id(member) is not None else _profile_title(member.profile))
+        records.append({
+            "member_id": member.member_id, "profile": member.profile, "handle": member.handle,
+            "target": dict(member.target or {}),
+            **({"display_name": label} if label else {}),
+        })
+    return records
+
+
+def _profile_title(profile: str) -> str:
+    """The title ``profile.yaml`` carries for a local profile; empty when absent or unreadable, so
+    an untitled profile stores no label and clients keep their present fallbacks. Lazy like every
+    other ``hermes_cli`` import here — reads must not drag the CLI module into the room path."""
+    try:
+        from hermes_cli.profiles import get_profile_dir, read_profile_meta
+        meta = read_profile_meta(get_profile_dir(profile))
+    except Exception:
+        return ""
+    return str(meta.get("bot_title") or meta.get("display_name") or "").strip()
+
+
 def validate_room(value: Any, *, local_profiles: Iterable[str]) -> DiscussionRoom:
     """Project a hosted-room row into the strict same-gateway policy shape."""
     if not isinstance(value, Mapping):

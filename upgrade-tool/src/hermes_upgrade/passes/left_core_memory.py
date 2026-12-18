@@ -1,12 +1,15 @@
 """One pre-update snapshot; only the raw candidate is writable. Never load a plugin."""
 
 import ast
+import codecs
+import re
+from copy import deepcopy
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.lib import effective_config as effective
-from hermes_upgrade.lib import jsonio
+from hermes_upgrade.lib import envfile, jsonio
 from hermes_upgrade.lib.writers import since
 from hermes_upgrade.passes.api import Deviation, PassState
 
@@ -80,7 +83,10 @@ class Memory:
     valid: bool
     additions: dict = field(default_factory=dict)
     order: tuple = ()
-    browser: dict = field(default_factory=dict)
+    browser: dict | None = field(default_factory=dict)  # None: first-stamp moves not carried (C52)
+    secrets: dict = field(default_factory=dict)  # the home's .env as the profile tokenizer reads it
+    rejected: set = field(default_factory=set)  # rows whose write the release refuses (omission guard)
+    error: str | None = None  # unreadable input: reported, nothing converted in this home
 
 
 type State = PassState[Memory]
@@ -116,6 +122,71 @@ def env(state, name):
     return text(state.extra.env.get(name))
 
 
+# Copied from hermes-agent v0.21.6 agent/secret_scope.py:257-276; changes: none.
+def _strip_inline_comment(value):
+    value = value.strip()
+    if not value:
+        return value
+    quote = value[0]
+    if quote in ("'", '"'):
+        i = 1
+        while i < len(value):
+            ch = value[i]
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                return value[: i + 1] if value[i + 1 :].lstrip().startswith("#") else value
+            i += 1
+        return value
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
+
+
+# Copied from hermes-agent v0.21.6 agent/secret_scope.py:279-295; changes: none.
+def _parse_env_value(raw_value):
+    value = raw_value.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        quoted = value[1:-1]
+        parsed = []
+        i = 0
+        while i < len(quoted):
+            escaped = quoted[i] == "\\" and quoted[i + 1 : i + 2] in ('"', "\\")
+            parsed.append(quoted[i + 1] if escaped else quoted[i])
+            i += 2 if escaped else 1
+        return "".join(parsed)
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1]
+    return value
+
+
+# The profile-local, non-interpolating `load_env_file` the left-core use checks call on the home's own
+# .env (v0.21.6 hermes_cli/left_core_migration.py:79-97; v1.0.2 left_core_migration/platform_use.py:24):
+# a raw presence test, `${VAR}` stays literal. Through 0.23.5 its own tokenizer (identical bodies at
+# v0.21.6 agent/secret_scope.py:324-348, v0.22.5, v0.23.5); from 0.23.6 the dotenv grammar without
+# interpolation (v0.23.6 hermes_cli/env_loader.py:415-436, v1.0.2 hermes_cli/profile_env.py:131-134).
+# Copied from hermes-agent v0.21.6 agent/secret_scope.py:324-348; changes: bytes in, no cache.
+def secrets(data: bytes, target: str) -> dict:
+    if since(target, "0.23.6"):
+        return {b.name: b.raw for b in envfile.bindings(data, target) if b.raw is not None}
+    data = data.removeprefix(codecs.BOM_UTF8)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        text = data.decode("latin-1")
+    result = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if sep and key:
+            result[key] = _parse_env_value(_strip_inline_comment(value))
+    return result
+
+
 def document(home: HomeView, path: str) -> dict:
     try:
         return block(jsonio.loads(home.read_bytes(path).decode("utf-8-sig"))) if home.is_file(path) else {}
@@ -147,9 +218,33 @@ def listed(state, own, names):
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/left_core_migration/homes.py:123-157; changes:
-# effective lists only.
+# effective lists only. A known matching entry decides even beside an unresolved one (the tag tests
+# `any(str(n) in ...)`, v0.22.6 hermes_cli/left_core_migration.py:152-162); only an unresolved entry
+# without a known match is unknown.
 def plugins(state, key, *names):
-    return any(known(x) in names for x in items(setting(state, "plugins." + key)))
+    unknown = False
+    for x in items(setting(state, "plugins." + key)):
+        if x is effective.UNRESOLVED or x is effective.NOT_REPRODUCIBLE:
+            unknown = True
+        elif x in names:
+            return True
+    if unknown:
+        raise Unknown
+    return False
+
+
+# Original: three-valued OR of independent use tests: a proved positive wins over an unknown sibling.
+def either(*tests):
+    unknown = False
+    for test in tests:
+        try:
+            if test():
+                return True
+        except Unknown:
+            unknown = True
+    if unknown:
+        raise Unknown
+    return False
 
 
 # gateway/config.py:547-576: fold untyped fields under explicit extra. Only use fields consumed below.
@@ -275,10 +370,10 @@ def camofox(state):
 def uses(state, name, exclude_own):
     match name:
         case "homeassistant":
-            return (
-                env(state, "HASS_TOKEN")
-                or on(platform(state, name)[0])
-                or listed(state, name if exclude_own else None, (name, "hermes-homeassistant"))
+            return either(
+                lambda: str(state.extra.secrets.get("HASS_TOKEN") or "").strip(),
+                lambda: on(platform(state, name)[0]),
+                lambda: listed(state, name if exclude_own else None, (name, "hermes-homeassistant")),
             )
         case "spotify":
             auth = block(block(document(state.home, "auth.json").get("providers")).get(name))
@@ -288,12 +383,17 @@ def uses(state, name, exclude_own):
             enabled = (alias,) if name == "google-meet" else (alias, name)
             return plugins(state, "enabled", *enabled) and not plugins(state, "disabled", name, alias)
         case "singularity":
+            # v0.22.5 hermes_cli/left_core_migration.py:174-178 (same through v1.0.2 feature_use.py:
+            # 81-84): `str(backend or env_type or "").strip()`, chosen before trimming, so a blank but
+            # truthy backend wins and falls through to TERMINAL_ENV (SK04).
+            configured = ""
             for k in ("terminal.backend", "terminal.env_type"):
                 if effective.lookup(state.extra.raw, k) is None and k not in state.extra.pins:
                     continue
-                if value := text(setting(state, k)):
-                    return value.lower() == name
-            return env(state, "TERMINAL_ENV").lower() == name
+                if value := setting(state, k):
+                    configured = str(value).strip()
+                    break
+            return (configured or env(state, "TERMINAL_ENV")).lower() == name
         case "agent-importers":
             return state.home.is_file("import-sync.json")
         case "camofox":
@@ -350,7 +450,7 @@ def mark(raw, key, name):
 
 def eligible(state, name, exclude_own, placement=None):
     raw = state.extra.raw
-    if not state.extra.valid or marked(raw, INSTALLED, name):
+    if not state.extra.valid or marked(raw, INSTALLED, name) or name in refused(state):
         return False
     if placement is None and marked(raw, SCOPED, name):
         return False
@@ -365,10 +465,8 @@ def eligible(state, name, exclude_own, placement=None):
                     return False
             except TypeError, ValueError, OverflowError:
                 return False
+    # A new document must also stamp its pre-split use; an unresolved one is reported at save (C55).
     try:
-        if state.extra.original is None and since(state.target, "0.22.6"):
-            # A new document must also stamp its pre-split use; no partial first stamp (C55).
-            camofox(state)
         return bool((placement is None or present(state, name, placement)) and uses(state, name, exclude_own))
     except Unknown:
         return False
@@ -570,13 +668,78 @@ def provider(state, name):
     return any(usable(env(state, k)) for k in ("GOOGLE_API_KEY", "GEMINI_API_KEY"))
 
 
-# Original: preserve insertion order of first change per key across the two logical slots.
+# Original: rows refused in this member's invocation (kept across reopens; see BINDING.invocation).
+def refused(state):
+    return state.invocation if isinstance(state.invocation, set) else state.extra.rejected
+
+
+# Copied from hermes-agent v0.21.6 hermes_cli/config.py:2000-2021; changes: none.
+def omitted(existing, proposed, prefix=()):
+    result = []
+    for key, old_value in existing.items():
+        path = (*prefix, str(key))
+        if key not in proposed:
+            result.append(".".join(path))
+            continue
+        new_value = proposed[key]
+        if isinstance(old_value, dict):
+            if isinstance(new_value, dict):
+                result.extend(omitted(old_value, new_value, path))
+            elif old_value:
+                result.append(".".join(path))
+    return result
+
+
+# Original: preserve insertion order of first change per key across the two logical slots. The
+# release writes each row through atomic_config_write, which refuses a write that would drop
+# existing mapping settings (v0.21.6 hermes_cli/config.py:2023-2048, same through v1.0.2); the row's
+# error is reported and the next row goes on (left_core_migration.py:264-278). Such a row is
+# reverted and reported here, in both of its slots (scope and receipt share one write). A receipt
+# list that is a nonempty mapping refuses the row's whole write, so its scope is not kept either.
 def apply_row(work, state, name, rows=None):
-    before = set(work)
-    if rows is None:
-        preserve(work, name)
+    rejected = refused(state)
+    if name in rejected:
+        return
+    previous = deepcopy(work)
+    installed = work.get(INSTALLED)
+    if rows is None and isinstance(installed, dict) and installed and state.home.is_dir("plugins/" + name):
+        lost = [INSTALLED]
     else:
-        state.extra.order = rows
-        mark(work, INSTALLED, name)
-    for key in work.keys() - before:
+        if rows is None:
+            preserve(work, name)
+        else:
+            state.extra.order = rows
+            mark(work, INSTALLED, name)
+        lost = omitted(previous, work)
+    if lost:
+        work.clear()
+        work.update(previous)
+        rejected.add(name)
+        state.ctx.owe(
+            "damaged",
+            f"left-core: {name}: config.yaml would lose settings omitted by this write "
+            f"({', '.join(lost[:3])}); left unconverted, as the release leaves it.",
+        )
+        return
+    for key in work.keys() - previous.keys():
         state.extra.additions[key] = name
+
+
+# Original: an input the tool cannot read makes every slot of this home report once (variants wrap
+# their predicate and action with these two).
+def unreadable(pending):
+    def check(work, state):
+        return state.extra.error is not None or pending(work, state)
+
+    return check
+
+
+# Original: see unreadable(); the hold vetoes this home's later publications.
+def reported(run):
+    def action(work, state):
+        if state.extra.error is not None:
+            state.hold("left-core", state.extra.error)
+            return
+        run(work, state)
+
+    return action

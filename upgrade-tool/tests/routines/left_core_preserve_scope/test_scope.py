@@ -24,7 +24,8 @@ def apply(target, raw, env=None, files=None, trees=()):
             target,
             home,
             "config.yaml",
-            Memory(b"", before, before, env or {}, frozenset(), True),
+            # HASS_TOKEN is read by the profile tokenizer (secrets), other names by the startup reader.
+            Memory(b"", before, before, env or {}, frozenset(), True, secrets=env or {}),
             Mock(spec=StepContext),
         )
         needed = variant.pending(work, state)

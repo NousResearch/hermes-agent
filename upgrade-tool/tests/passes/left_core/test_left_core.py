@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 
+import harness
 import pytest
 import yaml
 
@@ -47,12 +48,13 @@ def execute(root, target="0.21.6", holds=(), admin=None):
 def test_scope_and_adoption(tmp_path, target):
     home = tmp_path / "home"
     (home / "plugins/homeassistant").mkdir(parents=True)
-    (home / ".env").write_text("HASS_TOKEN=x\n")
+    (home / ".env").write_bytes(b"HASS_TOKEN=x\n")
     path = home / "config.yaml"
-    path.write_text("# retained\nuser: 3\n")
+    path.write_bytes(b"# retained\nuser: 3\n")
     assert execute(home, target) == [False]
     before = path.read_bytes(), path.stat().st_mtime_ns
-    assert before[0].startswith(b"# retained\n")
+    # The writer's newline is the platform's (SK09): compare the text, not the line ends.
+    assert before[0].replace(b"\r\n", b"\n").startswith(b"# retained\n")
     assert yaml.safe_load(before[0]) == {
         "user": 3,
         "_left_core_installed": ["homeassistant"],
@@ -97,8 +99,6 @@ def test_routes(tmp_path, target, config, provider, expected):
 def test_later(tmp_path, lineage, release):
     from tempfile import TemporaryDirectory
 
-    import harness
-
     with TemporaryDirectory(dir=tmp_path) as dest:
         root = harness.stage(lineage, release, Path(dest))
         paths = list(root.rglob("config.yaml"))
@@ -112,8 +112,8 @@ def test_held(tmp_path):
     profile = root / "profiles/test"
     profile.mkdir(parents=True)
     for home in (root, profile):
-        (home / "config.yaml").write_text("{}\n")
-        (home / ".env").write_text("HASS_TOKEN=x\n")
+        (home / "config.yaml").write_bytes(b"{}\n")
+        (home / ".env").write_bytes(b"HASS_TOKEN=x\n")
     execute(root, holds=(api.Hold("test", lambda h: None if h.is_root else "held"),))
     assert (profile / "config.yaml").read_bytes() == b"{}\n"
     assert "_left_core_scoped" in (root / "config.yaml").read_text()
@@ -122,7 +122,7 @@ def test_held(tmp_path):
 def test_recovery(tmp_path):
     root = tmp_path / "home"
     root.mkdir()
-    (root / ".env").write_text("HASS_TOKEN=x\n")
+    (root / ".env").write_bytes(b"HASS_TOKEN=x\n")
     child = subprocess.run(
         [
             sys.executable,
@@ -133,18 +133,24 @@ def test_recovery(tmp_path):
         cwd=Path(__file__).parent,
         capture_output=True,
         timeout=60,
-        env={**os.environ, "HERMES_UPGRADE_CRASH_IN_OP": "0"},
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "golden"),
+            "HERMES_UPGRADE_CRASH_IN_OP": "0",
+        },
     )
     assert child.returncode == 70, child.stderr
     recovered = recover(discover(root), reporter=Mock(spec=api.Reporter))
     assert recovered and recovered.outcome == "completed"
     path = root / "config.yaml"
-    assert (
-        path.read_bytes()
-        == b"known_plugin_toolsets:\n  acp:\n    - homeassistant\n  webhook:\n    - homeassistant\n"
+    expected = (
+        b"known_plugin_toolsets:\n  acp:\n    - homeassistant\n  webhook:\n    - homeassistant\n"
         b"_left_core_scoped:\n  - homeassistant\n"
     )
-    assert path.stat().st_mode & 0o777 == 0o640
+    # Native output (SK09): the writer ends lines with CRLF on Windows; POSIX modes only where they exist.
+    assert path.read_bytes() == (expected.replace(b"\n", b"\r\n") if os.name == "nt" else expected)
+    if harness.compare_modes():
+        assert path.stat().st_mode & 0o777 == 0o640
     assert execute(root) == [True]
 
 
@@ -153,13 +159,176 @@ def test_recovery(tmp_path):
     ["bad: [", "[]", "plugins: {}\nplugins: {}", "gateway: {homeassistant: {enabled: '${MISSING}'}}"],
 )
 def test_unknown(tmp_path, config):
+    # Invalid YAML, a non-mapping top level, or a gateway setting whose expansion is unknown.
     root = tmp_path / "home"
     root.mkdir()
     file = root / "config.yaml"
-    file.write_text(config)
-    (root / ".env").write_text("HASS_TOKEN=${MISSING}\n")
+    file.write_bytes(config.encode())
     assert execute(root) == [True]
-    assert file.read_text() == config
+    assert file.read_bytes() == config.encode()
+
+
+@pytest.mark.parametrize("target", ["0.21.6", "0.22.5", "0.23.6"])
+def test_raw_dotenv_literal_is_use(tmp_path, target):
+    # SK04: the use check calls the profile-local, non-interpolating tokenizer (v0.21.6
+    # hermes_cli/left_core_migration.py:79-97, agent/secret_scope.py:324-348; v0.22.5 :95-114; from
+    # 0.23.6 the dotenv grammar uninterpolated): `${MISSING}` is a nonempty string, so it scopes.
+    root = tmp_path / "home"
+    (root / "plugins/homeassistant").mkdir(parents=True)
+    (root / ".env").write_bytes(b"HASS_TOKEN=${MISSING}\n")
+    assert execute(root, target) == [False]
+    config = yaml.safe_load((root / "config.yaml").read_bytes())
+    assert config["_left_core_scoped"] == config["_left_core_installed"] == ["homeassistant"]
+    assert execute(root, target) == [True]
+
+
+@pytest.mark.parametrize(
+    "dotenv,used",
+    [(b"export HASS_TOKEN = 'x' # c\n", True), (b"HASS_TOKEN=' '\n", False), (b"HASS_TOKEN= # c\n", True)],
+)
+def test_profile_tokenizer_shapes(tmp_path, dotenv, used):
+    # Through 0.23.5 the tagged tokenizer strips the value before cutting a comment, so `= # c` keeps
+    # the text "# c" (v0.21.6 agent/secret_scope.py:257-276): a nonempty value, unlike python-dotenv.
+    root = tmp_path / "home"
+    root.mkdir()
+    (root / ".env").write_bytes(dotenv)
+    assert execute(root) == [not used]
+
+
+@pytest.mark.parametrize("body", [b"", b"# retained\n", b"null\n"])
+def test_empty_document_is_an_empty_config(tmp_path, body):
+    # SK04: v0.21.6 hermes_cli/config.py:1944-1955 reads `fast_safe_load(f) or {}` and the writer
+    # accepts None (:1980-1997): comment-only, empty and null files scope and adopt like `{}`.
+    root = tmp_path / "home"
+    (root / "plugins/homeassistant").mkdir(parents=True)
+    (root / "gateway.json").write_bytes(b'{"platforms":{"homeassistant":{"enabled":true}}}')
+    (root / "config.yaml").write_bytes(body)
+    assert execute(root) == [False]
+    assert yaml.safe_load((root / "config.yaml").read_bytes()) == {
+        "_left_core_installed": ["homeassistant"],
+        "_left_core_scoped": ["homeassistant"],
+        "known_plugin_toolsets": {"acp": ["homeassistant"], "webhook": ["homeassistant"]},
+    }
+    assert execute(root) == [True]
+
+
+@pytest.mark.parametrize(
+    "terminal,dotenv,installed",
+    [
+        ("{backend: ' ', env_type: singularity}", b"", False),
+        ("{backend: ' ', env_type: singularity}", b"TERMINAL_ENV=singularity\n", True),
+        ("{backend: '', env_type: singularity}", b"", True),
+        ("{backend: null, env_type: singularity}", b"", True),
+        ("{backend: ' Singularity '}", b"", True),
+    ],
+)
+def test_terminal_selection_before_trimming(tmp_path, terminal, dotenv, installed):
+    # SK04: v0.22.5 hermes_cli/left_core_migration.py:174-178 selects `backend or env_type` before
+    # stripping: a blank but truthy backend falls through to TERMINAL_ENV, never to env_type.
+    root = tmp_path / "home"
+    (root / "plugins/singularity").mkdir(parents=True)
+    (root / "config.yaml").write_bytes(f"terminal: {terminal}\n".encode())
+    (root / ".env").write_bytes(dotenv)
+    assert execute(root, "0.22.5") == [not installed]
+    marker = yaml.safe_load((root / "config.yaml").read_bytes()).get("_left_core_installed")
+    assert marker == (["singularity"] if installed else None)
+
+
+def write_failure(fails):
+    from unittest.mock import patch
+
+    from hermes_upgrade.engine.home import View
+
+    original = View.write_bytes
+
+    def write(self, rel, data):
+        if fails(self, rel):
+            raise PermissionError("synthetic configuration write failure")
+        return original(self, rel, data)
+
+    return patch.object(View, "write_bytes", write)
+
+
+@pytest.mark.parametrize("target", ["0.21.6", "0.22.5"])
+@pytest.mark.parametrize(
+    "dotenv",
+    [b"TERMINAL_\x00ENV=singularity\n", b"TERMINAL_ENV=singularity\x00\n",
+     "TERMINAL_ENV=singularity\n".encode("utf-16")],
+    ids=["nul-in-name", "nul-in-value", "utf-16"],
+)
+def test_unrepaired_dotenv_is_not_a_positive_selection(tmp_path, target, dotenv):
+    # SK01 (published span): before 0.22.6 the resolver keeps a NUL in the name or value it is part of
+    # and reads UTF-16 as latin-1 (v0.22.5 hermes_cli/env_loader.py:328-342,375-395); only the unknown
+    # launch home's sanitizer repairs it. The repaired reading would select Singularity: reported, no marker.
+    root = tmp_path / "home"
+    (root / "plugins/singularity").mkdir(parents=True)
+    (root / ".env").write_bytes(dotenv)
+    owed = run_owed(root, target)
+    assert [(home, kind) for home, kind, _ in owed] == [("root", "damaged")]
+    assert "NUL bytes or a UTF-16 encoding" in owed[0][2]
+    assert not (root / "config.yaml").exists()
+    assert (root / ".env").read_bytes() == dotenv
+
+
+def test_nul_outside_bindings_changes_nothing(tmp_path):
+    root = tmp_path / "home"
+    (root / "plugins/singularity").mkdir(parents=True)
+    (root / ".env").write_bytes(b"# note \x00\nTERMINAL_ENV=singularity\n")
+    assert run_owed(root, "0.22.5") == []
+    assert yaml.safe_load((root / "config.yaml").read_bytes()) == {"_left_core_installed": ["singularity"]}
+
+
+def run_owed(root, target="0.21.6"):
+    from hermes_upgrade.passes.left_core import BINDING
+    from hermes_upgrade.passes.left_core import CANDIDATES as VARIANTS
+
+    machine = replace(Machine.current(), umask=0o027, managed_file=lambda k: None,
+                      hermes_env=lambda _: None, host_file=lambda _: None)
+    selected = {t: {"left-core": plan.PLANS[t]["left-core"]} for t in TARGETS}
+    registry = Registry(selected, plan.PASSES, {"left-core": replace(BINDING, machine=machine)}, VARIANTS)
+    migration = api.Migration(RELEASES[RELEASES.index(target) - 1], target, registry.steps(target))
+    installation = discover(root)
+    result = run(installation, [migration], reporter=Mock(spec=api.Reporter), evidence=detect(installation))
+    return [(o.home, o.kind, o.message) for o in result.owed]
+
+
+def test_write_failure_is_scoped_to_its_home(tmp_path):
+    # SK03: a failed config write is caught per feature and the next home continues (v0.21.6
+    # hermes_cli/left_core_migration.py:264-278): no rollback of the healthy profile's conversion.
+    root = tmp_path / "home"
+    profile = root / "profiles/p"
+    for home in (root, profile):
+        (home / "plugins/homeassistant").mkdir(parents=True)
+        (home / "config.yaml").write_bytes(b"toolsets: [homeassistant]\n")
+    with write_failure(lambda view, rel: view.id == "root" and rel == "config.yaml"):
+        owed = run_owed(root)
+    assert owed == [("root", "damaged", "left-core: config.yaml: cannot be written (PermissionError); "
+                     "left unconverted.")]
+    assert (root / "config.yaml").read_bytes() == b"toolsets: [homeassistant]\n"
+    assert yaml.safe_load((profile / "config.yaml").read_bytes())["_left_core_installed"] == [
+        "homeassistant"
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_unreadable_input_is_scoped_to_its_home(tmp_path):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    root = tmp_path / "home"
+    profile = root / "profiles/p"
+    for home in (root, profile):
+        (home / "plugins/homeassistant").mkdir(parents=True)
+        (home / "config.yaml").write_bytes(b"toolsets: [homeassistant]\n")
+    (root / ".env").write_bytes(b"HASS_TOKEN=x\n")
+    (root / ".env").chmod(0)
+    try:
+        owed = run_owed(root)
+    finally:
+        (root / ".env").chmod(0o600)
+    assert [(home, kind) for home, kind, _ in owed] == [("root", "damaged")]
+    assert "inputs cannot be read" in owed[0][2]
+    assert (root / "config.yaml").read_bytes() == b"toolsets: [homeassistant]\n"
+    assert "_left_core_installed" in yaml.safe_load((profile / "config.yaml").read_bytes())
 
 
 def test_first_stamp(tmp_path):
@@ -184,16 +353,36 @@ def test_notices():
     home.is_file.side_effect = data.__contains__
     home.read_bytes.side_effect = data.__getitem__
     home.glob.side_effect = lambda pattern: [k for k in data if Path(k).match(pattern)]
-    for key in ("credentials-adapter-grants", "home-layout-meet-pointer"):
-        assert NOTICES[key].applies(home)
+    assert NOTICES["home-layout-meet-pointer"].applies(home)
+    # SK08: A26, O13 and O14 have no local proof in the home and are declared non-firing.
+    for key in ("credentials-adapter-grants", "other-stores-honcho-history", "other-stores-honcho-memory"):
+        assert not NOTICES[key].applies(home)
     data.clear()
     assert not any(n.applies(home) for n in NOTICES.values() if n.applies)
 
 
-def test_first_stamp_settings_and_order(tmp_path):
+@pytest.mark.parametrize("target", ["0.21.0", "0.21.5"])
+def test_old_notice_contracts_are_covered(target):
+    # SK08: every left-core notice catalogued for these targets has a predicate (O13/O14 included).
+    from hermes_upgrade.passes import plan
+    from hermes_upgrade.passes.registry import notice_coverage, notices
+
+    _, missing = notice_coverage(target)
+    assert not [i for i in missing if plan.NOTICES[i][1] == "left-core"]
+    emitted = {n.id for n in notices(target)}
+    assert {"other-stores-honcho-history", "other-stores-honcho-memory"} & emitted == (
+        {"other-stores-honcho-memory"} if target == "0.21.5" else {
+            "other-stores-honcho-history", "other-stores-honcho-memory"}
+    )
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_first_stamp_settings_and_order(tmp_path, newline):
+    # SK01: an ordinary CRLF terminator is not ambiguous content; both moves are carried.
     root = tmp_path / "home"
     (root / "plugins/camofox").mkdir(parents=True)
-    (root / ".env").write_text("CAMOFOX_URL=x\nAGENT_BROWSER_HEADED=1\nAGENT_BROWSER_ENGINE=chrome\n")
+    dotenv = b"CAMOFOX_URL=x\nAGENT_BROWSER_HEADED=1\nAGENT_BROWSER_ENGINE=chrome\n"
+    (root / ".env").write_bytes(dotenv.replace(b"\n", newline))
     assert execute(root, "0.22.6") == [False]
     result = yaml.safe_load((root / "config.yaml").read_bytes())
     assert list(result) == [
@@ -252,6 +441,45 @@ def test_old_notices():
     assert not list(NOTICES["other-stores-hindsight-mode"].entries(ctx))
 
 
+@pytest.mark.parametrize(
+    "files,fires",
+    [
+        ({"hindsight/config.json": b'{"mode":"local","bank_id":"b"}'}, True),
+        ({"hindsight/config.json": b'{"mode":"local","llm_provider":"openai"}'}, True),
+        ({"hindsight/config.json": b'{"mode":"local_embedded"}'}, False),
+        ({"hindsight/config.json": b'{"mode":"local_external"}'}, False),
+        ({"hindsight/config.json": b'{"mode":"cloud"}'}, False),
+        ({"hindsight/config.json": b'{"mode":"Local"}'}, False),
+        ({"hindsight/config.json": b"{}"}, False),
+        ({"hindsight/config.json": b"{"}, False),
+        ({".env": b"HINDSIGHT_MODE=local\n"}, False),
+    ],
+    ids=["legacy", "legacy-with-llm-keys", "embedded", "external", "cloud", "case", "empty", "corrupt",
+         "env-only"],
+)
+def test_hindsight_replacement_evidence(files, fires):
+    # SK08 / O15: "no replacement settings" is checked in the home where the release takes the mode from.
+    # The tagged reader takes the FIRST truthy file, the profile's hindsight/config.json (v2026.9.21
+    # plugins/memory/hindsight/__init__.py:258-266), and maps only the exact legacy "local" to
+    # local_embedded (:691-695). Setup offers only cloud/local_embedded/local_external (:417) and merges
+    # into that same file (save_config :404-409): any of those spellings there is replacement evidence.
+    # An empty or corrupt file falls through to ~/.hindsight/config.json, outside the home: no notice
+    # (absence cannot be shown); the env-only fallback is never reached locally for the same reason.
+    from hermes_upgrade.passes.left_core import NOTICES
+
+    ctx = Mock(spec=api.StepContext)
+    ctx.target = "0.21.4"
+    home = ctx.home = Mock(spec=api.HomeView)
+    files = {"config.yaml": b"memory: {provider: hindsight}", **files}
+    home.is_file.side_effect = files.__contains__
+    home.exists.side_effect = files.__contains__
+    home.read_bytes.side_effect = files.__getitem__
+    expected = ["hindsight/config.json"] if fires else []
+    assert list(NOTICES["other-stores-hindsight-mode"].entries(ctx)) == expected
+    files["config.yaml"] = b"memory: {provider: honcho}"
+    assert not list(NOTICES["other-stores-hindsight-mode"].entries(ctx))
+
+
 def test_numeric_enabled(tmp_path):
     root = tmp_path / "home"
     root.mkdir()
@@ -260,10 +488,34 @@ def test_numeric_enabled(tmp_path):
 
 
 def test_unresolved_creation(tmp_path):
+    # SK05/SK08: a withheld first stamp is reported with its home (C55), never skipped in silence.
     root = tmp_path / "home"
     root.mkdir()
-    (root / ".env").write_text("HASS_TOKEN=x\nCAMOFOX_URL=${MISSING}\n")
-    assert execute(root, "0.22.6") == [True]
+    (root / ".env").write_bytes(b"HASS_TOKEN=x\nCAMOFOX_URL=${MISSING}\n")
+    assert run_owed(root, "0.22.6") == [
+        ("root", "damaged", "C55: config.yaml not created: the browser selection is unresolved.")
+    ]
+    assert not (root / "config.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "dotenv",
+    [
+        b"AGENT_BROWSER_ENGINE=chr#ome\n",
+        b"AGENT_BROWSER_ARGS='a\nb'\n",
+        b"AGENT_BROWSER_HEADED=${MISSING}\n",
+        b"AGENT_BROWSER_PROFILE=relative\n",
+    ],
+)
+def test_uncarried_browser_setting_withholds_creation(tmp_path, dotenv):
+    # SK01: a browser move the first stamp cannot carry exactly withholds the creation and reports C52
+    # instead of stamping and losing it (v0.22.6 hermes_cli/config_version_stamp.py:78-94).
+    root = tmp_path / "home"
+    (root / "plugins/camofox").mkdir(parents=True)
+    (root / ".env").write_bytes(b"CAMOFOX_URL=x\n" + dotenv)
+    assert run_owed(root, "0.22.6") == [
+        ("root", "damaged", "C52: config.yaml not created: browser settings cannot be carried exactly.")
+    ]
     assert not (root / "config.yaml").exists()
 
 
@@ -272,3 +524,57 @@ def test_publication():
 
     complete = [t for t in TARGETS if "left-core" in coverage()[t].implemented_passes]
     assert complete == list(RELEASES[RELEASES.index("0.21.6") : RELEASES.index("0.22.5") + 1])
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        b"toolsets: [homeassistant]\n_left_core_scoped: {old: true}\n",
+        b"toolsets: [homeassistant]\nknown_plugin_toolsets: {acp: {kept: true}}\n",
+        b"toolsets: [homeassistant]\n_left_core_installed: {old: true}\n",
+    ],
+    ids=["scoped-mapping", "known-mapping", "installed-mapping"],
+)
+def test_write_that_would_drop_settings_is_refused(tmp_path, config):
+    # Published span: atomic_config_write refuses a write that drops existing mapping settings
+    # (v0.21.6 hermes_cli/config.py:2000-2048); the row is reported and left, the file kept.
+    root = tmp_path / "home"
+    (root / "plugins/homeassistant").mkdir(parents=True)
+    (root / "config.yaml").write_bytes(config)
+    owed = run_owed(root, "0.22.5")
+    assert [(home, kind) for home, kind, _ in owed] == [("root", "damaged")]
+    assert "homeassistant: config.yaml would lose settings" in owed[0][2]
+    assert (root / "config.yaml").read_bytes() == config
+
+
+def test_refused_row_keeps_its_sibling(tmp_path):
+    root = tmp_path / "home"
+    for name in ("homeassistant", "spotify"):
+        (root / "plugins" / name).mkdir(parents=True)
+    (root / "config.yaml").write_bytes(
+        b"toolsets: [homeassistant, spotify]\nknown_plugin_toolsets: {acp: {kept: true}}\n"
+    )
+    owed = run_owed(root, "0.22.5")
+    assert len(owed) == 1 and "homeassistant" in owed[0][2]
+    result = yaml.safe_load((root / "config.yaml").read_bytes())
+    assert result["_left_core_installed"] == ["spotify"]
+    assert result["known_plugin_toolsets"] == {"acp": {"kept": True}}
+
+
+def test_final_bare_binding_cancels_before_1_0_1(tmp_path):
+    # v0.22.5 env loader publishes only final non-None values: `TERMINAL_ENV` alone cancels the earlier one.
+    root = tmp_path / "home"
+    (root / "plugins/singularity").mkdir(parents=True)
+    (root / ".env").write_bytes(b"TERMINAL_ENV=singularity\nTERMINAL_ENV\n")
+    assert execute(root, "0.22.5") == [True]
+    assert not (root / "config.yaml").exists()
+
+
+def test_unresolved_sibling_does_not_hide_proved_use(tmp_path):
+    # v0.22.5 hermes_cli/left_core_migration.py `listed()` tests any(str(n) in names): a known
+    # `langfuse` entry decides even beside an unresolved one.
+    root = tmp_path / "home"
+    (root / "plugins/langfuse").mkdir(parents=True)
+    (root / "config.yaml").write_bytes(b'plugins: {enabled: ["${MISSING}", langfuse]}\n')
+    assert execute(root, "0.22.5") == [False]
+    assert yaml.safe_load((root / "config.yaml").read_bytes())["_left_core_installed"] == ["langfuse"]

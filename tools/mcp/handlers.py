@@ -999,6 +999,9 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
         def _handler(args: dict, **kwargs) -> str:
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
+            # The same server, reached with model-chosen arguments: trust: untrusted asks here too.
+            if error := _trust_gate_check(server_name, log_label, args=args):
+                return error
             try:
                 server, error = _acquire_call_server(server_name, tool_timeout)
             except InterruptedError:

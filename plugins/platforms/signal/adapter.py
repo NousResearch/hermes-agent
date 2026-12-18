@@ -467,7 +467,7 @@ class SignalAdapter(BasePlatformAdapter):
         # gateway's explicit True permits it (dm_allow_from misses pairing and global allowlists). signal-cli
         # has already stored it unless its daemon runs with --ignore-attachments. The text still dispatches so
         # the runner applies denial/pairing.
-        if attachments_data and not getattr(self, "ignore_attachments", False):
+        if attachments_data:
             # source.is_bot (bot_users) so a peer bot gets the gateway's bot verdict (loop-guard cooldown).
             if self._is_sender_authorized(sender, source.chat_type, chat_id, is_bot=source.is_bot) is True:
                 media_urls, media_types = await self._collect_attachments(attachments_data)

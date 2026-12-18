@@ -536,7 +536,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -547,6 +547,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)

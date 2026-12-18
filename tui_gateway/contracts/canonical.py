@@ -154,14 +154,16 @@ class PromptHistoryAddParams(ProfileParams):
 
 class PromptHistoryAddResult(Result):
     ok: bool
+    remembered: bool  # False: left out (credential shape); the sender drops its cached copy
 
 
 canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
                  doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
-                     "classic CLI and the TUI complete from), for Desktop's composer suggestions.")
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions. "
+                     "A prompt with a credential shape is left out.")
 canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
                  doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
-                     "(skipped when it repeats the newest entry).")
+                     "(skipped when it repeats the newest entry or has a credential shape).")
 
 class CommandObserveParams(Params):
     session_id: str
@@ -414,6 +416,9 @@ class SessionDetachParams(Params):
     session_id: str
     subscription_id: str
     end_reason: str | None = None
+    # Explicit /new only: the replacement this same connection already holds. The owner fires
+    # on_session_reset toward it when this close ends the row; switches and closes omit it.
+    reset_to_session_id: str | None = None
 
 
 class SessionDetachResult(Result):

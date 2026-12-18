@@ -482,6 +482,13 @@
   color: var(--ui-text-secondary);
 }
 
+/* Custom endpoints: the row whose editor is open carries one full-bleed tint under the card's own
+   corners. The tint is the row's single bleed band (portal-row-bleed-hover), so selecting a saved
+   endpoint never stacks a second hover box inside the card. */
+:root[data-shell='portal'] .portal-card > .portal-row-bleed-hover[data-selected='true']::before {
+  background: var(--portal-surface-selected);
+}
+
 /* Gateways & Machines (856:5142) */
 
 .gateway-connection-editor {

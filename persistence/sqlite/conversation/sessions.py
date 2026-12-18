@@ -986,6 +986,7 @@ class SQLiteSessionRepository:
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
+                include_hidden=query.include_hidden,
             ))
 
     def count_at_least(self, minimum: int = 1) -> bool:

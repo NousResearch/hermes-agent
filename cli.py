@@ -50,6 +50,8 @@ from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
 from hermes_cli.cli_init_mixin import CLIInitMixin
 from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
 from hermes_cli.cli_backtrack import CLIBacktrackMixin
+from hermes_cli.gateway_side import connection_for
+from hermes_cli.mcp_picker import load_server_tools, run_mcp_picker
 # Extracted clusters (mechanical split, #116911); re-exported here so `cli.<name>` stays the seam.
 from hermes_cli.cli_shutdown import (
     _CLEANUP_STEPS,
@@ -1079,6 +1081,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             api_key_display = label
         elif isinstance(display_key, str) and len(display_key) > 12:
             api_key_display = f"{display_key[:8]}...{display_key[-4:]}"
+        elif not display_key and self.base_url and self._provider_source is None:
+            api_key_display = "—"
         else:
             api_key_display = _t("cli.config.api_key_not_set")
 
@@ -1152,8 +1156,15 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         run_backup_command(self, cmd)
 
     def _cmd_mcp(self) -> None:
-        from hermes_cli.mcp_picker import run_mcp_picker
-        run_mcp_picker(on_reload=self._reload_mcp)
+        load_tools = load_server_tools
+        if (connection := connection_for(self)) is not None:
+            # Only the gateway can see this chat's live MCP connections.
+            def read_tools(name: str, probe_timeout: float) -> dict:
+                # Allow the gateway to return the result even after a full cold probe.
+                return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
+
+            load_tools = functools.partial(load_server_tools, read_tools=read_tools)
+        run_mcp_picker(on_reload=self._reload_mcp, load_tools_fn=load_tools)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:

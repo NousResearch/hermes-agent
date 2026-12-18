@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from contextlib import closing, suppress
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sqlite3
 import subprocess
 import tomllib
 from urllib.parse import urlsplit
+from zipfile import BadZipFile, ZipFile
 
 from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
 from hermes_cli.bundle_migration.models import DowngradeRisk, SourceGitState
@@ -336,6 +340,198 @@ def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: P
     return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
 
 
+# Comparison only: v0.23.6 predates the snapshot fix in 283116f8d1e. Never publish this loop.
+_V0236_MODULE_EVICTION = """\
+    for name in [n for n in sys.modules if n.split('.')[0] in ('hermes_cli', 'hermes_bootstrap', 'hermes_constants', 'pm')]:
+        del sys.modules[name]
+"""
+
+
+def _generated_launcher(path: Path, root: Path, python: Path) -> bool:
+    from hermes_cli import _launchers
+
+    if _is_link_or_junction(path) or not path.is_file() or path.stem not in _launchers.WINDOWS_BIN_LAUNCHERS:
+        return False
+    # Vary only the trusted bundled template. Never normalize or run the checkout's script.
+    current = _launchers._launcher_script(path.stem, root, None)
+    scripts = (current, current.replace(_launchers._MODULE_EVICTION, _V0236_MODULE_EVICTION))
+    if path.suffix == ".exe":
+        with ZipFile(path) as archive:
+            return (
+                _launchers._launcher_python(path) == python
+                and archive.namelist() == ["__main__.py"]
+                and archive.read("__main__.py") in (script.encode() for script in scripts)
+            )
+    if path.suffix == ".cmd":
+        lines = [line for line in path.read_text(encoding="utf-8-sig").splitlines() if line]
+        return any(lines == _launchers._cmd_launcher_body(python, script).splitlines() for script in scripts)
+    if path.suffix:
+        return False
+    body = path.read_bytes()
+    commands = (shlex.join([str(python), "-I", "-c", script]) for script in scripts)
+    return any(body == f'#!/bin/sh\nexec {command} "$@"\n'.encode() for command in commands)
+
+
+def are_generated_launchers(root: Path, files: tuple[Path, ...]) -> bool:
+    """Verify the publisher's template and interpreter for either copy of the commands."""
+    from hermes_cli import _launchers
+    from pm.environments import store_root
+
+    try:
+        # Read the source store's pin, not an inherited Desktop runtime or the launcher itself.
+        python = _launchers._store_python(store_root(root, honor_runtime_override=False))
+        return python is not None and bool(files) and all(_generated_launcher(path, root, python) for path in files)
+    except (OSError, ValueError, BadZipFile, RuntimeError, TypeError, AttributeError):
+        return False
+
+
+def _regular_output(root: Path, path: Path) -> bool:
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if _is_link_or_junction(current):
+            return False
+    return path.is_file()
+
+
+def _matches_bootstrap_stamp(root: Path, directory: Path, commit: str) -> bool:
+    from hermes_cli.steward import read_install_stamp
+
+    if not _regular_output(root, directory / "install-stamp.json"):
+        return False
+    stamp = read_install_stamp(directory)
+    return (
+        stamp.get("commit") == commit and stamp.get("dirty") is False
+        and stamp.get("source") == ("git" if directory == root else "local")
+        and stamp.get("distribution") == (None if directory == root else "desktop-app")
+        and stamp.get("payload") == "bootstrap" and stamp.get("updateMechanism") == "self"
+    )
+
+
+def _installer_desktop_output(root: Path, release: Path, commit: str) -> bool:
+    # main_desktop promotes one unpacked tree from staging. Other builds or
+    # files alongside it are not explained by the source installer.
+    if _is_link_or_junction(release):
+        return False
+    app, = release.iterdir()
+    if app.name in {"mac", "mac-arm64"}:
+        contents = app / "Hermes.app" / "Contents"
+        binaries = (contents / "MacOS" / "Hermes",)
+        resources = contents / "Resources"
+    elif app.name in {"win-unpacked", "win-ia32-unpacked", "win-arm64-unpacked"}:
+        binaries = (app / "Hermes.exe",)
+        resources = app / "resources"
+    elif app.name in {"linux-unpacked", "linux-arm64-unpacked"}:
+        binaries = (app / "hermes", app / "Hermes")
+        resources = app / "resources"
+    else:
+        return False
+    return any(_regular_output(root, path) for path in binaries) and _matches_bootstrap_stamp(root, resources, commit)
+
+
+def _intact_frontend(root: Path, output: Path, product: str) -> bool:
+    """Check the compiler receipt without executing scripts from the source checkout."""
+    marker = output / ".hermes-product"
+    receipt = output / "hermes-build.json"
+    if not all(_regular_output(root, path) for path in (marker, receipt, output / "index.html")):
+        return False
+    if marker.read_bytes() != b"hermes-frontend-product-v1\n":
+        return False
+    saved = json.loads(receipt.read_text(encoding="utf-8-sig"))
+    if not isinstance(saved, dict) or saved.get("schema") != 1 or saved.get("product") != product:
+        return False
+
+    # scripts/build/freshness.mjs outputHash: sorted pre-order, NUL-delimited.
+    # Browser outputs have no native binaries; require intact bytes throughout.
+    def children(directory: Path) -> list[Path]:
+        # Array.sort() on the publisher's side orders UTF-16 code units.
+        return sorted(directory.iterdir(), key=lambda p: p.name.encode("utf-16-be"), reverse=True)
+
+    digest = hashlib.sha256()
+    pending = children(output)
+    while pending:
+        path = pending.pop()
+        if path in (marker, receipt) or path.name.startswith("._"):
+            continue
+        if path.name in {".DS_Store", ".localized", "Thumbs.db", "Desktop.ini"}:
+            continue
+        if _is_link_or_junction(path):
+            return False
+        digest.update(path.relative_to(output).as_posix().encode() + b"\0")
+        if path.is_dir():
+            digest.update(b"directory\0")
+            pending.extend(children(path))
+        elif path.is_file():
+            with path.open("rb") as stream:
+                hashlib.file_digest(stream, lambda: digest)
+            digest.update(b"\0")
+        else:
+            return False
+    return digest.hexdigest() == saved.get("outputHash")
+
+
+def _idle_web_build_lock(root: Path) -> bool:
+    """Both web builders leave an empty lock in place between builds."""
+    from pm.filesystem import lock_path
+
+    path = root / ".web_ui_build.lock"
+    if not _regular_output(root, path):
+        return False
+    fd = lock_path(path, timeout=0, read_only=True)
+    if fd is None:
+        return False
+    try:
+        return os.fstat(fd).st_size == 0
+    finally:
+        os.close(fd)
+
+
+def _only_installer_outputs(root: Path, status: str, commit: str | None, branch: str | None) -> bool:
+    """Allow verified installer artifacts for handoff only, never for deletion."""
+    from hermes_cli.source_stamp import BOOTSTRAP_RECEIPT
+
+    ignored = {
+        _unquote_git_path(line[3:]).rstrip("/") for line in status.splitlines()
+        if line.startswith("!! ") and not _is_disposable_ignored_path(line[3:])
+    }
+    release = "apps/desktop/release"
+    frontends = {"hermes_cli/web_dist": "web", "apps/desktop/dist-webapp": "webapp"}
+    known = {".hermes", release, "install-stamp.json", ".bytecode-fingerprint", ".web_ui_build.lock", *frontends}
+    if ".hermes" not in ignored or ignored - known:
+        return False
+    local = root / ".hermes"
+    commands = local / "bin"
+    try:
+        if _is_link_or_junction(local) or _is_link_or_junction(commands) or set(local.iterdir()) != {commands}:
+            return False
+        if not are_generated_launchers(root, tuple(commands.iterdir())):
+            return False
+        if ignored == {".hermes"}:
+            return True
+        receipt = root / BOOTSTRAP_RECEIPT
+        if not commit or not _regular_output(root, receipt):
+            return False
+        marker = json.loads(receipt.read_text(encoding="utf-8-sig"))
+        if not isinstance(marker, dict) or marker.get("schemaVersion") != 1 or marker.get("pinnedCommit") != commit:
+            return False
+        if "install-stamp.json" in ignored and not _matches_bootstrap_stamp(root, root, commit):
+            return False
+        if ".bytecode-fingerprint" in ignored:
+            fingerprint = root / ".bytecode-fingerprint"
+            ref = f"refs/heads/{branch}" if branch else "HEAD"
+            if not _regular_output(root, fingerprint):
+                return False
+            if fingerprint.read_text(encoding="utf-8-sig") != f"git:{ref}:{commit}":
+                return False
+        if release in ignored and not _installer_desktop_output(root, root / release, commit):
+            return False
+        if ".web_ui_build.lock" in ignored and not _idle_web_build_lock(root):
+            return False
+        return all(_intact_frontend(root, root / path, frontends[path]) for path in ignored.intersection(frontends))
+    except (OSError, ValueError):
+        return False
+
+
 def inspect_git_state(
     source_root: Path,
     *,
@@ -449,19 +645,26 @@ def inspect_git_state(
         version=version,
         is_default_managed_path=default_managed,
         safe_to_delete=safe_to_delete,
+        safe_to_switch=safe_to_delete or (
+            deduped_reasons == ("ignored_local_files",)
+            and _only_installer_outputs(source_root, status_out, commit, branch)
+        ),
         keep_reasons=deduped_reasons,
     )
 
 
 def _read_state_db_schema_version(db_path: Path) -> int | None:
-    if not db_path.is_file():
-        return None
+    # Only a missing file is safe to skip. A locked, broken or unreadable database
+    # may belong to a newer release, including in a non-default profile.
     try:
-        with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
-            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
-            return int(row[0]) if row and row[0] is not None else None
-    except (sqlite3.Error, OSError, TypeError, ValueError):
+        db_path.lstat()
+    except FileNotFoundError:
         return None
+    with closing(sqlite3.connect(f"{db_path.absolute().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
+        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        if not row or not isinstance(row[0], int):
+            raise ValueError("Missing or invalid schema version")
+        return row[0]
 
 
 def _bundle_schema_version() -> int | None:
@@ -522,10 +725,16 @@ def assess_downgrade_risk(
     bundle_schema = _bundle_schema_version()
     max_db_schema: int | None = None
     for _, home in _profile_homes(hermes_home):
-        ver = _read_state_db_schema_version(home / "state.db")
+        try:
+            ver = _read_state_db_schema_version(home / "state.db")
+        except (sqlite3.Error, OSError, ValueError):
+            reasons.append("state_db_schema_unavailable")
+            continue
         if ver is not None and (max_db_schema is None or ver > max_db_schema):
             max_db_schema = ver
 
+    if max_db_schema is not None and bundle_schema is None:
+        reasons.append("state_db_schema_unavailable")
     schema_newer = bundle_schema is not None and max_db_schema is not None and max_db_schema > bundle_schema
     if schema_newer:
         reasons.append("state_db_schema_newer")

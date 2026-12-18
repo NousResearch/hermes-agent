@@ -290,10 +290,11 @@ def test_gateway_relays_through_the_mailbox_message_agent_uses(tmp_path, monkeyp
     from types import SimpleNamespace
 
     from bots.roster_probe import _hermes_root
-    from persistence_assembly import profile_scope
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
     from tools.message_agent_tool import message_agent_tool
 
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / ".hermes" / subdir
     home.mkdir(parents=True, exist_ok=True)
     managed = _hermes_root(home) / "profiles" / "researcher"  # a Bot-Mode-managed teammate gates message_agent
@@ -303,13 +304,14 @@ def test_gateway_relays_through_the_mailbox_message_agent_uses(tmp_path, monkeyp
     waiters = []
     monkeypatch.setattr("bots.dm_delivery._spawn_delivery",
                         lambda command, *a, **k: waiters.append(command) or json.dumps({"status": "queued"}))
-    agent = SimpleNamespace(session_id="s1", _session_title_hint="Bot Chat", _turn_author=None,
-                            persistence=SimpleNamespace(scope=profile_scope()))
 
     target = {"profile": "scout", "handle": "scout", "connection_id": "cloud-1",
               "connection_label": "", "title": "", "description": ""}
     assert _result(srv._methods["bot_relay.roster.sync"](1, {"agents": [target]})) == {"count": 1}
-    assert json.loads(message_agent_tool(target="scout", message="m", agent=agent)) == {"status": "queued"}
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "s1", "desktop", title="Bot Chat", hidden=True)
+        agent = SimpleNamespace(session_id="s1", _turn_author=None, persistence=store)
+        assert json.loads(message_agent_tool(target="scout", message="m", agent=agent)) == {"status": "queued"}
     drained = _result(srv._methods["bot_relay.outbox.drain"](2, {}))
     assert [e["target_profile"] for e in drained["envelopes"]] == ["scout"]
     env_id = drained["envelopes"][0]["id"]

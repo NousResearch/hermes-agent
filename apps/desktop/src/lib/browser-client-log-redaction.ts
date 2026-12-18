@@ -238,10 +238,16 @@ export function isSensitiveObjectKey(key: string): boolean {
 
 /** Force-redact credentials, session tokens, `/api/` queries, vendor keys, and emails. */
 export function redactBrowserLogText(input: string): string {
-  if (!input) {
-    return ''
-  }
+  return input ? redactShapes(input, true) : ''
+}
 
+/** Whether `text` holds a credential shape (a vendor key, a bearer token, `password=…`, URL
+ *  userinfo…). Emails and `/api/` query strings alone are not credentials. Fails closed. */
+export function hasCredentialShape(text: string): boolean {
+  return Boolean(text) && redactShapes(text, false) !== text
+}
+
+function redactShapes(input: string, logOnly: boolean): string {
   try {
     let text = input
 
@@ -253,7 +259,10 @@ export function redactBrowserLogText(input: string): string {
       text = text.replace(SSH_PASSWORD_TARGET_RE, `$1:${BROWSER_LOG_REDACTED}`)
     }
 
-    text = redactApiQueryStrings(text)
+    if (logOnly) {
+      text = redactApiQueryStrings(text)
+    }
+
     text = redactUrlParams(text)
     text = text.replace(QUOTED_HEADER_RE, replaceQuotedSecret)
     text = text.replace(COOKIE_HEADER_PAIRS_RE, `$1${BROWSER_LOG_REDACTED}`)
@@ -263,7 +272,7 @@ export function redactBrowserLogText(input: string): string {
     text = text.replace(BARE_ASSIGNMENT_RE, `$1${BROWSER_LOG_REDACTED}`)
     text = text.replace(VENDOR_TOKEN_RE, BROWSER_LOG_REDACTED)
 
-    if (text.includes('@')) {
+    if (logOnly && text.includes('@')) {
       text = text.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL)
     }
 

@@ -38,6 +38,7 @@ import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -207,6 +208,7 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
+  _resetUserSessionOpenForTests()
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -500,13 +502,15 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
       }
     ])
 
-  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+  it('takes the main chat and marks it user-opened for a folder-backed project when main is empty', () => {
     projectWithPath()
     renderProjectList({})
+    const previousRevision = $userSessionOpenRevision.get()
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
 
     expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+    expect($userSessionOpenRevision.get()).toBeGreaterThan(previousRevision)
   })
 
   it('opens the project New chat as a tab once main already holds a chat', () => {

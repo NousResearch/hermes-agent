@@ -180,11 +180,29 @@ test('a gateway-saved row dials with the pass from its account token route', asy
     { path: '/api/cloud/agents/m1/token?account=u1%3Aorg1', request: { method: 'POST', body: {}, timeoutMs: 20_000 } }
   ])
   expect(h.portalExchanges).toEqual([])
+  expect(h.store.get(URL_A)?.machinePassSource).toEqual({ accountId: ROW_A.accountId, machineId: 'm1' })
 
   // Cached while valid; re-minted before expiry.
   await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-1')
   h.clock.ms += 560_000
   await expect(h.coordinator.ensure(URL_A)).resolves.toBe('PASS-2')
+})
+
+test.each(['detach', 'switch'])('a gateway mint finishing after %s is not saved', async change => {
+  const h = harness({
+    tokenError: () => {
+      if (change === 'detach') {
+        h.rows.delete(URL_A)
+      } else {
+        h.rows.set(URL_A, { ...ROW_A, accountId: 'another' })
+      }
+
+      return null
+    }
+  })
+
+  await expect(h.coordinator.ensure(URL_A)).rejects.toThrow(/Authentication changed/)
+  expect(h.store.has(URL_A)).toBe(false)
 })
 
 test('a 401 re-mints once', async () => {

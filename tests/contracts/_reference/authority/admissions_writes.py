@@ -7,7 +7,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Literal, Mapping
 
-from persistence.authority.admissions import ANY_HEAD, AdmissionRecord, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, raise_gate, steer_replayed
+from persistence.authority.admissions import (
+    ANY_HEAD, AdmissionRecord, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, check_batch, check_return_batch, raise_gate, steer_replayed)
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -24,7 +25,9 @@ SETTLE_FAILPOINT = "admissions.between-retire-and-terminal"
 class AdmissionWritesMixin:
     """The lifecycle writes; mixed into ``InMemoryAdmissionRepository``."""
 
-    def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None, head: Any = ANY_HEAD) -> ClaimedAdmission | Literal[False] | None:
+    def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None, head: Any = ANY_HEAD,
+              batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:
+        batch = check_batch(None if head is ANY_HEAD else head, batch)
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
@@ -40,19 +43,28 @@ class AdmissionWritesMixin:
                 raise rows.unknown("worker_execution", session_id)
             if blocked or workers:
                 return None
-            first = next((row for row in session_rows if row["status"] == "queued"), None)
+            first = min((row for row in session_rows if row["status"] == "queued"),
+                        key=lambda row: row["intent"] != "redirect", default=None)
             if head is not ANY_HEAD and (first["admission_id"] if first is not None else None) != head:
                 return False
             if first is None:
                 return None
+            queued = [row for row in session_rows if row["status"] == "queued" and row["seq"] > first["seq"]]
+            siblings = queued[:len(batch)]
+            if tuple(row["admission_id"] for row in siblings) != batch:
+                return False
             entry = session_runtime(authority, rows._bound_id(session_id))
-            queued_owner_epoch = first["owner_epoch"]
+            queued_epochs = [row["owner_epoch"] for row in (first, *siblings)]
             entry["generation"] += 1
             state.failpoints.hit(CLAIM_FAILPOINT)
-            first.update(status="started", owner_epoch=epoch, generation=entry["generation"])
-            return rows.claimed(first, rows.max_message_id(staged.scope), queued_owner_epoch)
+            mark = rows.max_message_id(staged.scope)
+            for row in (first, *siblings):
+                row.update(status="started", owner_epoch=epoch, generation=entry["generation"])
+            claimed_siblings = tuple(rows.claimed(row, mark, queued_epoch) for row, queued_epoch in zip(siblings, queued_epochs[1:]))
+            return rows.claimed(first, mark, queued_epochs[0], claimed_siblings)
 
-    def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None) -> AdmissionRecord:
+    def return_claim(self, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch: int | None,
+                     batch: Mapping[str, int | None] | None = None) -> AdmissionRecord:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority
@@ -68,6 +80,12 @@ class AdmissionWritesMixin:
             if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
                     or session_runtime(authority, target)["generation"] != generation or bound_worker or bound_steer):
                 raise rows.stale("admission", admission_id)
+            others = [member for member in rows.execution_rows(authority, row) if member["admission_id"] != row["admission_id"]]
+            if any(member["status"] != "started" for member in others):
+                raise rows.stale("admission", admission_id)
+            check_return_batch((member["admission_id"] for member in others), batch)
+            for member in others:
+                member.update(status="queued", owner_epoch=batch[member["admission_id"]], generation=None)  # type: ignore[index]
             row.update(status="queued", owner_epoch=queued_owner_epoch, generation=None)
             session_runtime(authority, target)["generation"] = generation - 1
             return rows.record(row)
@@ -86,14 +104,16 @@ class AdmissionWritesMixin:
             if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
                     or session_runtime(authority, target)["generation"] != generation):
                 raise rows.stale("admission", admission_id)
+            members = rows.execution_rows(authority, row)
             rows.retire_workers(authority, row, epoch)
             state.failpoints.hit(SETTLE_FAILPOINT)
             if boundary is not None:
                 close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), boundary.notice,
                                      replace_after=boundary.replace_after, display_metadata=boundary.display_metadata)
-            if result is not None:
-                self._store_result(authority, row, result)
-            row.update(status="terminal", outcome=str(outcome))
+            for member in members:
+                if result is not None:
+                    self._store_result(authority, member, result)
+                member.update(status="terminal", outcome=str(outcome))
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome=outcome)
             rows.bump_revision(authority, target)
             return rows.record(row)
@@ -152,7 +172,9 @@ class AdmissionWritesMixin:
                 return row["status"]
             if row["status"] != "started":
                 raise rows.stale("admission", admission_id)
-            row["status"] = "unknown"
+            for member in rows.execution_rows(authority, row):
+                if member["status"] == "started":
+                    member["status"] = "unknown"
             rows.settle_transfers(authority, epoch=epoch, generation=generation, transfers=transfers, outcome="unknown")
             rows.bump_revision(authority, row["target_session_id"])
             return "unknown"
@@ -241,17 +263,20 @@ class AdmissionWritesMixin:
             if type(generation) is not int or row["status"] != "unknown" or row["generation"] != generation:
                 raise rows.stale("admission", admission_id)
             outcome = "interrupted"
+            members = [member for member in rows.execution_rows(authority, row) if member["status"] == "unknown"]
             committed = captured is not None and row["owner_epoch"] == epoch
             if committed:
                 outcome = captured.outcome
                 if outcome not in ("completed", "interrupted", "failed"):
                     raise AuthorityRefusal("invalid_params")
-                self._store_result(authority, row, dict(captured.result))
+                for member in members:
+                    self._store_result(authority, member, dict(captured.result))
             target = row["target_session_id"]
             close_discarded_turn(staged.scope, self._turn_target(authority, staged.scope, target), None if committed else notice)
             rows.retire_workers(authority, row, row["owner_epoch"])
             state.failpoints.hit(SETTLE_FAILPOINT)
-            row.update(status="terminal", outcome=outcome)
+            for member in members:
+                member.update(status="terminal", outcome=outcome)
             rows.bump_revision(authority, target)
             return rows.record(row)
 

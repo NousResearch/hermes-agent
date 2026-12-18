@@ -311,6 +311,9 @@ def _finish(sess: dict[str, Any]) -> dict[str, Any]:
 
     provider, account = sess["provider"], sess["account"]
     with _profile_scope(sess.get("profile")):
+        # Cancel can run while the waiter is blocked on the profile lock.
+        if sess.get("cancelled"):
+            return {"status": "cancelled"}
         if account == NEW:
             return _add_account(provider, sess["_login_dir"])
         if account != PRIMARY:

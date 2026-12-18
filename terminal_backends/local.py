@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.runtime_cwd import process_cwd
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.turn_lineage import mark_turn_child_env
-from hermes_constants import get_process_hermes_home
+from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -39,6 +41,7 @@ from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -156,7 +159,12 @@ def _msys_to_windows_path(cwd: str) -> str:
     """``/c/Users/x`` / ``/cygdrive/c/..`` / ``/mnt/c/..`` -> native ``C:\\Users\\x`` so
     ``isdir``/``Popen(cwd=)`` find it. No-op off Windows, for empty input and for
     multi-segment POSIX paths like ``/home/x``; idempotent on native paths."""
-    m = _IS_WINDOWS and cwd and re.match(r'^/(?:(?:cygdrive|mnt)/)?([a-zA-Z])(/.*)?$', cwd)
+    return msys_drive_to_windows(cwd) if _IS_WINDOWS else cwd
+
+
+def msys_drive_to_windows(cwd: str) -> str:
+    """Convert an MSYS drive path for a Windows target, independent of the host OS."""
+    m = cwd and re.match(r'^/(?:(?:cygdrive|mnt)/)?([a-zA-Z])(/.*)?$', cwd)
     if not m:
         return cwd
     tail = (m.group(2) or "").replace('/', '\\')
@@ -331,6 +339,8 @@ def _filter_secret_env(
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _per_call_secret_env()
+    # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
+    plugin_secrets = plugin_secret_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -347,7 +357,8 @@ def _filter_secret_env(
         if _is_always_strip(key) and not first_party:
             continue
         passthrough = is_env_passthrough(key)
-        if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
+        if ((_is_provider_env_blocklisted(key, registered) or key.upper() in plugin_secrets)
+                and not (passthrough or first_party)):
             continue
         if passthrough and not first_party:
             value = resolve_passthrough_value(key, value)
@@ -513,6 +524,24 @@ def served_profile_child_env(
                                                      template_env))
 
 
+def served_model_cli_env() -> dict[str, str]:
+    """Env for a child that drives a model for the active profile: an ACP agent, ``codex app-server``.
+    While a routed profile's turn runs (the home override, else the bound scope's stamped home, is
+    not the launch home) it gets that profile's credentials (:func:`served_profile_child_env`), never
+    the launch profile's, with the Tier-1 secrets the overlay carried (bot tokens, a vault bootstrap
+    token) stripped again. The launch profile's own child is built as before."""
+    override = get_hermes_home_override()
+    target = override or current_secret_scope_home()
+    if not (target and _is_routed_home(target)):
+        return hermes_subprocess_env(inherit_credentials=True)
+    # The scrub reads the active home's policy (a renamed vault token): a scope stamped for the
+    # target with no override is scrubbed under the target's home, its bound secrets kept.
+    with contextlib.nullcontext() if override else bind_state(
+            scope_for_profile(target), secrets=current_secret_scope(), terminal=False):
+        return hermes_subprocess_env(inherit_credentials=True,
+                                     base_env=served_profile_child_env(target_home=target, inherit_credentials=True))
+
+
 def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:
     """Remove ``DEPLOYMENT_STAMP_ENV`` from *env* in place, any casing (a Windows env block is not
     case-sensitive), for a child built from an unscrubbed base that is not a gateway."""
@@ -642,7 +671,8 @@ def _is_routed_home(target_home: str | Path) -> bool:
     return not is_process_home(Path(target_home))
 
 
-def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None) -> dict:
+def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None,
+                             bridged_terminal: bool = True) -> dict:
     """Drop the LAUNCH profile's residue from a child env built for another served profile.
     ``os.environ`` holds the default profile's ``.env`` and its bridged ``TERMINAL_*`` settings;
     the secret scrub removes credentials but not settings (``HERMES_MODEL``, ``TERMINAL_ENV``,
@@ -652,7 +682,9 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     launch profile. The authority test is "does this task serve a routed home", not "is the
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
     installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
-    decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
+    decided it by another rule (``served_profile_child_env``'s *own_profile*). ``bridged_terminal=False``
+    keeps a ``TERMINAL_*`` setting the launch ``.env`` and sources did not supply, for a caller that
+    drops the launch config's own bridged settings itself (the dashboard chat)."""
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
     if not target or not (_is_routed_home(target) if routed is None else routed):
@@ -679,7 +711,7 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     residue_names = {
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
-        | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
+        | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
@@ -1475,7 +1507,7 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders, secret-source bootstrap tokens and plugin strip keys: a key the
+        config-declared key holders, secret-source bootstrap tokens, plugin strip keys and plugin secrets: a key the
         snapshot captured before its declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
         # These names match in any case, and the declared ones and the tokens with a numbered
@@ -1483,7 +1515,7 @@ class LocalEnvironment(BaseEnvironment):
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
         registered = _home_declared_key_env() | _bootstrap_token_env_now()
-        folded = _plugin_terminal_env_strip_folded() | registered
+        folded = _plugin_terminal_env_strip_folded() | registered | plugin_secret_env()
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))

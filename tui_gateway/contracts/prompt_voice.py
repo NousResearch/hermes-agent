@@ -275,8 +275,22 @@ method("input.detect_drop", params=InputDetectDropParams, result=InputDetectDrop
 # ── side agents ───────────────────────────────────────────────────────────────────────────────
 
 
+class SideAttachment(Params):
+    """One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image
+    (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as
+    ``@file:`` refs."""
+
+    path: str  # shared owner: an image.attach_bytes upload (captured like /steer); sidecar: a queued attach path
+    mime: str
+
+
 class SideAgentParams(SessionParams):
+    """``attachments`` names exactly the files this side agent sees (never the staged queue
+    implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather
+    than dropping the files."""
+
     text: str
+    attachments: list[SideAttachment] | None = None
 
 
 class TaskIdResult(Result):

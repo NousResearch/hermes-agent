@@ -24,9 +24,11 @@ Every adapter extends `BasePlatformAdapter` from `gateway/platforms/base.py` and
 - **`disconnect()`** — Clean shutdown *(abstract)*
 - **`send()`** — Send a text message to a chat *(abstract)*
 - **`send_typing()`** — Show typing indicator (optional override)
-- **`get_chat_info()`** — Return chat metadata (optional override)
+- **`get_chat_info()`** — Return chat metadata *(abstract)*
 
 Inbound messages are received by the adapter and forwarded via `self.handle_message(event)`, which the base class routes to the gateway runner.
+
+The gateway always calls `connect(is_reconnect=...)` with the keyword, so every adapter must accept it: `False` on a cold first boot, `True` when the reconnect watcher re-establishes a dropped adapter. An adapter that buffers a server-side update queue should keep that queue on reconnect so messages sent during the outage are still delivered; other adapters can ignore the flag.
 
 ## Plugin Path (Recommended)
 
@@ -227,7 +229,7 @@ When you call `ctx.register_platform()`, the following integration points are ha
 | `hermes status` | Lists plugin platforms alongside built-ins, one row each, using the gateway's own configured check |
 | `hermes gateway setup` | Plugin platforms appear in setup menu |
 | `hermes tools` / `hermes skills` | Plugin platforms in per-platform config |
-| Token lock (multi-agent) | Use `acquire_scoped_lock()` in your `connect()` |
+| Token lock (multi-agent) | Call `self._acquire_platform_lock()` in `connect()` and `self._release_platform_lock()` in `disconnect()` (see [Token Locks](#token-locks)) |
 | Orphaned config warning | Descriptive log when plugin is missing |
 | Service-event authorization | `trusted_inbound=True` skips user allowlists/pairing (see below) |
 | Display defaults | `display_tier` picks the built-in tool-progress/streaming tier |
@@ -317,7 +319,7 @@ lists each import of it.
 ```python
 from gateway.platforms.helpers import platform_http_client
 
-async def connect(self) -> bool:
+async def connect(self, *, is_reconnect: bool = False) -> bool:
     # timeout=30.0 and follow_redirects=True by default; any other httpx.AsyncClient kwarg passes through.
     self._http = platform_http_client(headers={"User-Agent": "my-chat-bot/1.0"})
     ...
@@ -954,9 +956,10 @@ Repeat for `.md` and `.ts` files. Investigate each gap — is it a platform enum
 If your adapter uses long-polling (like Telegram or Weixin), use a polling loop task:
 
 ```python
-async def connect(self):
+async def connect(self, *, is_reconnect: bool = False) -> bool:
     self._poll_task = asyncio.create_task(self._poll_loop())
     self._mark_connected()
+    return True
 
 async def _poll_loop(self):
     while self._running:
@@ -970,11 +973,12 @@ async def _poll_loop(self):
 If the platform pushes messages to your endpoint (like WeCom Callback), run an HTTP server:
 
 ```python
-async def connect(self):
+async def connect(self, *, is_reconnect: bool = False) -> bool:
     self._app = web.Application()
     self._app.router.add_post("/callback", self._handle_callback)
     # ... start aiohttp server
     self._mark_connected()
+    return True
 
 async def _handle_callback(self, request):
     event = self._build_event(await request.text())
@@ -1001,20 +1005,18 @@ When the gateway's reconnect watcher replaces a failed adapter with a new instan
 
 ### Token Locks
 
-If the adapter holds a persistent connection with a unique credential, add a scoped lock to prevent two agents from using the same credential:
+If the adapter holds a persistent connection with a unique credential, take a scoped lock so two profiles cannot use the same credential at once. `BasePlatformAdapter` provides the helpers: `_acquire_platform_lock(scope, identity, resource_desc)` returns `False` when another gateway already holds the credential, and records a retryable fatal error naming the conflict, so `connect()` only has to return. `_release_platform_lock()` releases whatever lock the adapter took.
 
 ```python
-from gateway.status import acquire_scoped_lock, release_scoped_lock
-
-async def connect(self, *, is_reconnect: bool = False):
-    acquired, _existing = acquire_scoped_lock("newplat", self._token)
-    if not acquired:
-        logger.error("Token already in use by another profile")
+async def connect(self, *, is_reconnect: bool = False) -> bool:
+    if not self._acquire_platform_lock("newplat", self._token, "NewPlat bot token"):
         return False
     # ... connect
+    return True
 
-async def disconnect(self):
-    release_scoped_lock("newplat", self._token)
+async def disconnect(self) -> None:
+    self._release_platform_lock()
+    # ... close the connection
 ```
 
 ## Reference Implementations

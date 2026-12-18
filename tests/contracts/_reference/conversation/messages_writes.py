@@ -311,6 +311,41 @@ class MessageWritesMixin(MessageBase):
             self._deactivate(scope, session_id, row)
         return len(matched)
 
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        owners = {(row.message.display_metadata['pending_silence_turn'], row.message.display_metadata['silence_admission_id'])
+                  for row in transcript.rows if row.visibility is not RowVisibility.REWOUND
+                  and row.message.role == 'assistant' and row.message.display_kind == 'hidden'
+                  and row.message.display_metadata
+                  and isinstance(row.message.display_metadata.get('pending_silence_turn'), str)
+                  and isinstance(row.message.display_metadata.get('silence_admission_id'), str)} if transcript else set()
+        return tuple(sorted(owners))
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        scope = self._backend.scope
+        transcript = self._transcript(scope, session_id)
+        rows = [row for row in transcript.rows if row.visibility is not RowVisibility.REWOUND
+                and row.message.role == 'assistant' and (message_id is None or row.id == message_id)
+                and turn_id in ((row.message.display_metadata or {}).get('pending_silence_turn'),
+                                (row.message.display_metadata or {}).get('settled_silence_turn'))] if transcript else []
+        kind = 'hidden' if hidden else None
+        if not rows or not turn_id:
+            return False
+        for row in rows:
+            metadata = row.message.display_metadata or {}
+            if metadata.get('pending_silence_turn') == turn_id:
+                if row.message.display_kind != 'hidden':
+                    return False
+            elif metadata.get('settled_silence_turn') != turn_id or row.message.display_kind != kind:
+                return False
+        for row in rows:
+            metadata = dict(row.message.display_metadata or {})
+            metadata.pop('pending_silence_turn', None)
+            metadata['settled_silence_turn'] = turn_id
+            row.message = replace(row.message, display_kind=kind, display_metadata=metadata)
+        self._bump_transcript_revision(scope, session_id)
+        return True
+
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str,
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         scope = self._backend.scope

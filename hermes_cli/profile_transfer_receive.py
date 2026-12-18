@@ -82,12 +82,26 @@ def _taken(canon: str) -> NameTaken:
     return NameTaken(f"This machine already has an agent called {canon}; nothing was written for it.")
 
 
-def _plugin_bots_off(home: Path, cfg: dict[str, Any]) -> list[str]:
-    """Switch off, in *cfg*, every platform plugin the profile carries in its own ``plugins/`` and
-    enables. Such a platform's id and token names live only in its code, which is never run here,
-    so its ``platforms.<id>`` switch cannot be written: the plugin itself is listed in
-    ``plugins.disabled`` (and dropped from ``plugins.enabled``), so it does not load and its bot
-    cannot start until it is enabled again there. Manifests are read, nothing is imported."""
+def _env_set(env: bytes) -> set[str]:
+    """The names *env* (a ``.env``'s bytes) sets to a value, never read against this process's env."""
+    from hermes_cli.dotenv_parser import parse_dotenv_text, resolve_dotenv_assignments
+    from hermes_cli.env_loader import dotenv_text_for_load
+    values = resolve_dotenv_assignments(parse_dotenv_text(dotenv_text_for_load(env)), lookup_env={})
+    return {name for name, value in values.items() if value}
+
+
+def _manifest_env(manifest: Any) -> set[str]:
+    return {str(item.get("name") if isinstance(item, dict) else item)
+            for item in manifest.requires_env or [] if item}
+
+
+def _plugin_bots_off(home: Path, cfg: dict[str, Any], env: bytes) -> list[str]:
+    """Switch off, in *cfg*, each platform plugin the profile carries in its own ``plugins/``, enables,
+    AND has set up: its credentials (the manifest's ``requires_env``) are in the profile's ``.env``.
+    A default plugin that was only installed (no credentials) runs no bot and is left alone. Such a
+    platform's id lives only in its code, which is never run here, so its ``platforms.<id>`` switch
+    cannot be written: the plugin is listed in ``plugins.disabled`` (and dropped from
+    ``plugins.enabled``), so its bot cannot start until it is enabled again there."""
     from hermes_cli.plugin_identity import keyed_identity, plugin_listed
     from hermes_cli.plugins_discovery import scan_directory
     from hermes_cli.plugins_manifest import manifest_key
@@ -98,10 +112,12 @@ def _plugin_bots_off(home: Path, cfg: dict[str, Any]) -> list[str]:
     disabled = list(denied) if isinstance(denied, list) else []
     manifests = scan_directory(home / "plugins", "user")
     keys = frozenset(manifest_key(m) for m in manifests)
+    configured = _env_set(env)
     off: list[str] = []
     for manifest in manifests:
         names = keyed_identity(manifest_key(manifest), manifest.name, keys)
-        if manifest.kind != "platform" or not plugin_listed(names, enabled):
+        if manifest.kind != "platform" or not plugin_listed(names, enabled) \
+                or not _manifest_env(manifest) & configured:
             continue
         enabled = [entry for entry in enabled if entry not in names]
         if not plugin_listed(names, disabled):
@@ -127,8 +143,10 @@ def _bots_off(home: Path) -> list[str]:
     env = (home / ".env").read_bytes() if (home / ".env").is_file() else b""
     legacy = (home / "gateway.json").read_bytes() if (home / "gateway.json").is_file() else b""
     out, off = messaging_off(cfg, env, legacy=_legacy_flags(legacy) if legacy else None)
-    plugins_off = _plugin_bots_off(home, out)
-    off = [*off, *(name for name in plugins_off if name not in off)]
+    plugins_off = _plugin_bots_off(home, out, env)
+    # A plugin platform the keep-host policy already switched off (by its label) is not listed twice.
+    seen = {label.casefold().replace(" ", "") for label in off}
+    off = [*off, *(name for name in plugins_off if name.casefold().replace(" ", "") not in seen)]
     if off:
         atomic_config_replace(config, out)
     return off

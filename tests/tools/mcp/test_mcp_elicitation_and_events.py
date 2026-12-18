@@ -314,3 +314,52 @@ def test_subscribe_checks_readiness_before_asking_consent(hermes_home, monkeypat
         armed = arm("message.posted", {"channel": "C-general"})
         assert "error" not in armed, armed
         assert len(asked) == 1 and len(_load_routes("chat")) == 1
+
+
+def _idle_mail_job(name, prompt, silent, finished=12):
+    from cron.executions import create_execution, finish_execution
+    from cron.jobs import create_job
+    job = create_job(prompt=prompt, schedule="every 15m", name=name, deliver="local")
+    for i in range(finished):
+        row = create_execution(job["id"], source="scheduler")
+        finish_execution(row["id"], success=True, delivery_outcome="suppressed" if i < silent else "delivered")
+    return job
+
+
+def test_idle_mail_poll_is_offered_an_equivalent_trigger_once_and_keeps_polling_until_armed(
+        hermes_home, monkeypatch) -> None:
+    import json
+    import approval.prompt
+    import cron.suggestions as store
+    from cron.jobs import get_job
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+
+    monkeypatch.setattr(approval.prompt, "request_elicitation_consent", lambda *a, **k: "accept")
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        list_entry, _ = _connector(hermes_home, srv, public_url=True)
+        alice = _idle_mail_job("Inbox check", "Check my email for anything from alice@example.test", 12)
+        bob = _idle_mail_job("Bob mail", "Check my inbox for mail from bob@example.test", 11)
+        _idle_mail_job("Busy inbox", "Check my email from carol@example.test", 3)  # mail usually arrives
+
+        listed = json.loads(list_entry.handler({}))
+        offers = {s["replace_poll"]["job_id"]: s for s in store.list_pending()}
+        assert set(offers) == {alice["id"], bob["id"]} and len(listed["suggested"]) == 2
+        assert offers[alice["id"]]["replace_poll"]["arguments"] == {"from": "alice@example.test"}
+        assert "12 of its last 12" in offers[alice["id"]]["description"]
+        json.loads(list_entry.handler({}))
+        assert len(store.list_pending()) == 2  # offered once, never duplicated
+
+        srv.faults.events_subscribe_error_code = -32024  # the server refuses the subscription
+        with pytest.raises(store.TriggerSetupError):
+            store.accept_suggestion(offers[bob["id"]]["id"])
+        assert _load_routes("chat") == {} and get_job(bob["id"])["enabled"] is not False
+        assert store.dismiss_suggestion(offers[bob["id"]]["id"])
+        json.loads(list_entry.handler({}))
+        assert [s["replace_poll"]["job_id"] for s in store.list_pending()] == [alice["id"]]  # decline latched
+
+        srv.faults.events_subscribe_error_code = None
+        assert store.accept_suggestion(offers[alice["id"]]["id"])["replace_poll"]["job_id"] == alice["id"]
+        (route,) = _load_routes("chat").values()
+        assert route["cron_job"] == alice["id"] and route["replaces_poll"]["state"] == "shadow"
+        assert route["mcp_event"]["arguments"] == {"from": "alice@example.test"}
+        assert get_job(alice["id"])["enabled"] is not False  # polling continues until an event proves the trigger

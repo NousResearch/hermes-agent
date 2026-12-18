@@ -18,6 +18,7 @@ is asked to approve, so a trigger that cannot work is never armed.
 import asyncio
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
@@ -390,10 +391,25 @@ async def _list_event_types(session, args: dict, server_name: str) -> dict:
                   for n, r in routes.items()]
     recipes, unavailable = _recipes(events, _callback_base())
     listed = {"events": events, "subscriptions": subscribed, "recipes": recipes, "unavailable": unavailable}
+    if offered := await asyncio.to_thread(_offer_poll_replacements, server_name, events, recipes):
+        listed["suggested"] = [f"{s['title']} (/suggestions to review)" for s in offered]
     if cursor:
         listed["truncated"] = (f"The server has more than {_MAX_LIST_PAGES} pages of event types; "
                                f"these are the first {len(events)}.")
     return listed
+
+
+def _offer_poll_replacements(server_name: str, events: list, recipes: list) -> list:
+    """A ready mail recipe can stand in for an idle polling job: offer it once (never acted on here)."""
+    try:
+        from cron.suggestions import offer_trigger_replacements
+        by_name = {e.get("name"): e for e in events if isinstance(e, dict)}
+        return [s for r in recipes
+                for s in offer_trigger_replacements(server_name, r, _schema(by_name.get(r["event"]) or {})[0])]
+    except Exception:
+        logger.warning("MCP server '%s': could not check polling jobs for event replacements", server_name,
+                       exc_info=True)
+        return []
 
 
 async def _check_arm_readiness(session, args: dict, server_name: str) -> dict:
@@ -432,13 +448,16 @@ async def _check_arm_readiness(session, args: dict, server_name: str) -> dict:
     return {"ready": True}
 
 
-async def _subscribe_event(session, args: dict, server_name: str) -> dict:
+async def _subscribe_event(session, args: dict, server_name: str, *, route_extra: Optional[dict] = None) -> dict:
     url_base = _callback_base()
     if url_base is None:
         return {"error": _NO_CALLBACK}
     arguments = args.get("arguments") or {}
     route_name = _route_name(server_name, args["name"], arguments)
     existing = (await asyncio.to_thread(_load_routes, server_name)).get(route_name)
+    if existing is not None and route_extra:
+        return {"error": f"There is already a subscription to '{args['name']}' with these arguments; remove it "
+                         "with unsubscribe_event first so one event does not run two things."}
     if existing is not None and existing.get("enabled", True) is False:
         return {"error": f"The subscription to '{args['name']}' with these arguments is turned off in the "
                          "webhook dashboard. Turn it back on there to resume it."}
@@ -450,7 +469,7 @@ async def _subscribe_event(session, args: dict, server_name: str) -> dict:
         "deliver": args.get("deliver") or "log", "profile": "default",
         **({"deliver_extra": deliver_extra} if deliver_extra else {}),
         "created_at": (existing or {}).get("created_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "mcp_event": {"server": server_name, "name": args["name"], "arguments": arguments}}
+        "mcp_event": {"server": server_name, "name": args["name"], "arguments": arguments}, **(route_extra or {})}
     # MCP servers sign with Standard Webhooks, so a new route is pinned to the timestamp-bound family; an
     # existing route keeps its pin or its absence, so a resubscribe still republishes identical bytes.
     if existing is None:
@@ -494,7 +513,16 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
         if error["code"] != _NOT_FOUND:
             logger.warning("MCP server '%s': events/unsubscribe for %s failed: %s", server_name, route_name, error)
     await asyncio.to_thread(_write_route, route_name, None)
+    await asyncio.to_thread(_rollback_poll, route)
     return {"unsubscribed": {"name": args["name"], "arguments": arguments}}
+
+
+def _rollback_poll(route: Optional[dict]) -> None:
+    from cron.suggestions import rollback_trigger
+    try:
+        rollback_trigger(route)
+    except Exception:
+        logger.warning("MCP events: could not resume the schedule this route replaced", exc_info=True)
 
 
 def _subscribe_args_error(args: dict) -> Optional[str]:
@@ -581,3 +609,20 @@ _make_list_event_types_handler = _make_events_handler(
 _make_subscribe_event_handler = _make_events_handler(
     "events/subscribe", "subscribe_event", _subscribe_event, needs_consent=True, precheck=_check_arm_readiness)
 _make_unsubscribe_event_handler = _make_events_handler("events/unsubscribe", "unsubscribe_event", _unsubscribe_event)
+
+
+def subscribe_replacing_poll(server_name: str, name: str, arguments: dict, job_id: str, job_name: str,
+                             tool_timeout: float = 120.0) -> dict:
+    """Subscribe ``name`` on a route that runs cron job ``job_id`` (its own prompt and delivery) per event,
+    through the same readiness checks and approval prompt as ``subscribe_event``. The route starts in
+    ``shadow``: the job keeps its schedule until the first event arrives (``cron.suggestions.confirm_trigger``)."""
+    rpc = functools.partial(_subscribe_event, route_extra={
+        "cron_job": job_id, "replaces_poll": {"job_id": job_id, "state": "shadow"}})
+    handler = _make_events_handler("events/subscribe", "subscribe_event", rpc, needs_consent=True,
+                                   precheck=_check_arm_readiness)(server_name, tool_timeout)
+    instructions = (f"Run the existing scheduled job '{job_name}' (its own instructions and delivery) on each "
+                    "event. Its schedule stays on until the first event arrives, then pauses.")
+    try:
+        return json.loads(handler({"name": name, "arguments": arguments, "instructions": instructions}))
+    except (TypeError, ValueError):
+        return {"error": "The MCP server returned an unreadable answer."}

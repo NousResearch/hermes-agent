@@ -1001,6 +1001,19 @@ The server then gets three more utility tools:
   trigger that fails a check is explained and never armed.
 - `unsubscribe_event`: cancel a subscription
 
+**Replacing an idle mail check with a trigger.** When `list_event_types` finds a ready "new email"
+recipe and you have a scheduled job that checks mail and almost never finds anything (at least 12
+recent runs, 90% or more of them silent), Hermes adds one suggestion to `/suggestions`, with the
+before and after (for example "runs every 15m; 12 of its last 12 runs found nothing new" → "runs
+when a new email from the address the job names arrives"). Nothing changes unless you accept it,
+and `dismiss` means it is never offered again for that job. Accepting subscribes through the same
+checks and approval prompt as `subscribe_event` (no new account access), on a route that runs your
+existing job with its own instructions and delivery. The job keeps its schedule until the first
+email arrives; that event pauses the schedule and runs the job, so the schedule and the trigger
+never both run it. If the server refuses the subscription, the job is left exactly as it was. If
+the server later ends the subscription, or you remove it with `unsubscribe_event`, the schedule
+resumes.
+
 Each subscription is stored as a dynamic webhook route (`hermes webhook list` shows it) with its own
 `whsec_` signing secret; the grant and the replay cursor are kept beside it in
 `mcp_event_subscriptions.json`, so the route itself only changes when you resubscribe with different

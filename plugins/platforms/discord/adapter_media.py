@@ -248,7 +248,7 @@ class DiscordMediaMixin:
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         CHUNK = 10
         chunks = [images[i:i + CHUNK] for i in range(0, len(images), CHUNK)]
-        delivered = False
+        delivered = told = False  # told: a skip notice or link reached the chat (no second notice)
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -329,6 +329,7 @@ class DiscordMediaMixin:
                     if skip_notices and shown and not self._is_forum_parent(channel):
                         try:
                             await channel.send(content="\n".join(skip_notices))
+                            told = True
                         except Exception:
                             logger.debug(
                                 "[%s] Failed to send oversized-image notices",
@@ -356,14 +357,15 @@ class DiscordMediaMixin:
                     self.name, chunk_idx + 1, len(chunks), e, exc_info=True,
                 )
                 fallback = await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
+                delivered, told = delivered or fallback.success, told or fallback.link_fallback
             finally:
                 if aiohttp_session is not None:
                     try:
                         await aiohttp_session.close()
                     except Exception:
                         pass
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=told and not delivered)
 
 
     async def send_voice(

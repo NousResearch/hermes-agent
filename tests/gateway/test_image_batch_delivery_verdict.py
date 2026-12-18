@@ -104,3 +104,32 @@ async def test_telegram_linked_photo_is_not_delivered_but_keeps_its_footer(monke
 
     assert result.success is False
     assert caption_landed(result, images) is True  # the link text carried the footer: no second footer
+
+
+class _RecordingAdapter(_NativeAdapter):
+    """Records chat text; its native upload fails (a CDN 500)."""
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.texts.append(content)
+        return SendResult(success=True, message_id="text")
+
+    async def send_image_file(self, chat_id, image_path, caption=None, reply_to=None, metadata=None, **kwargs):
+        return SendResult(success=False, error="upload failed: HTTP 500")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("image_url, link_shown", [("file:///srv/cat.png", False), ("https://example.com/cat.png", True)])
+async def test_failed_image_batch_tells_the_user_once(image_url, link_shown):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session import SessionSource
+
+    adapter = _RecordingAdapter(PlatformConfig(enabled=True, token="t"), Platform.SIGNAL)
+    adapter.texts = []
+    event = MessageEvent(text="", source=SessionSource(platform=Platform.SIGNAL, chat_id="chat"))
+
+    await adapter._send_image_batch(event, [(image_url, "")], {}, 0.0, lambda _result: None)
+
+    # Upload refused: one notice. Native send refused but the URL went out as text: no second notice.
+    notices = [t for t in adapter.texts if "Couldn't deliver the image" in t]
+    assert (adapter.texts == [image_url]) is link_shown
+    assert len(notices) == (0 if link_shown else 1)

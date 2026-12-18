@@ -411,6 +411,9 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
     sync_flushed_message_markers(batch_msgs, batch_rows)
     issued, pending = _db_flush_uid_sets(agent)
     for msg in batch_msgs:
+        # Only the first acknowledged write may bypass the history guard. A later
+        # repair can fold a separately stored follow-up into this live row.
+        msg.pop(_PERSIST_AFTER_ADMISSION_INTERRUPT, None)
         if (uid := message_uid_or_none(msg)) is not None:
             issued.add(uid)
             pending.discard(uid)

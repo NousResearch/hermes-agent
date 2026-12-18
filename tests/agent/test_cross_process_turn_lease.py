@@ -426,6 +426,15 @@ def test_pre_admission_user_row_in_history_is_flushed_once():
     ]
     assert db.append_messages_batch.call_count == 1
 
+    # Pre-call repair joins the two inputs in memory. A later flush must not
+    # rewrite the first stored row with the follow-up that already has its own row.
+    from session_rules.turns import repair_message_sequence
+
+    repair_message_sequence(agent, messages)
+    assert messages[-1]["content"] == "original\n\nfollow-up"
+    agent._flush_messages_to_session_db(messages, conversation_history=history)
+    assert db.append_messages_batch.call_count == 1
+
 
 def test_run_conversation_second_turn_after_lease_wait_abort(monkeypatch):
     db = _DB()

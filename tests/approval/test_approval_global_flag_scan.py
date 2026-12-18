@@ -45,6 +45,14 @@ for prefix in ("rclone lsf $HOME/.hermes --recursive --files-only", "hermes", "d
 ''')
 
 
+def test_hermes_path_flags_do_not_nest_backtracking():
+    # A flag loop between each word of a `hermes <group> <verb>` path made this cubic (~30 s); now ~0.2 s.
+    _run('''
+from approval.detection.patterns import detect_dangerous_command
+assert detect_dangerous_command("hermes " + "-x skills -x tap " * 1000 + "; true")[0] is False
+''')
+
+
 def test_value_whitespace_runs_reach_the_container_verb():
     # docker/podman values may follow a whitespace run, like hermes values always could: the shell
     # collapses the run before docker sees the command, so a value behind two spaces used to end the

@@ -252,6 +252,11 @@ describe the same fact: the newest dated one is listed first, and the rest move 
 undated item never outranks a dated one. Return `None` (the default) to keep using `prefetch()`,
 or `[]` when nothing was recalled.
 
+Typed items also honour the user's `hermes memory irrelevant` marks: an item whose `topic` equals a
+mark, or whose text contains it, is left out when the query falls in the marked context. Your
+provider's stored fact and any trust or confidence score are untouched, so give items a stable
+`topic` if users should be able to hide them by name.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the

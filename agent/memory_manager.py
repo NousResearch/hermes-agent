@@ -23,6 +23,7 @@ from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance,
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
 from agent.memory_context import StreamingContextScrubber, build_memory_context_block, render_recall_evidence
+from agent.memory_context import drop_irrelevant_recall
 from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
@@ -42,7 +43,8 @@ def _provider_recall(provider: MemoryProvider, query: str, session_id: str) -> s
     items = typed(query, session_id=session_id) if callable(typed) else None
     if not isinstance(items, list):
         return provider.prefetch(query, session_id=session_id)
-    return render_recall_evidence(items, default_source=provider.name)
+    # Typed items can be hidden per context ("not relevant for work") without changing the fact.
+    return render_recall_evidence(drop_irrelevant_recall(items, query), default_source=provider.name)
 
 
 # Providers that predate the checkpoint-API attribute are on the best-effort v1 contract.

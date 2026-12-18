@@ -562,3 +562,20 @@ hermes memory status     # check what's active
 ```
 
 See the [Memory Providers](./memory-providers.md) guide for full details on each provider, setup instructions, and comparison.
+
+### Hiding a recalled fact in one context
+
+Some recalled facts are true but out of place: your home address in a work question, say. Mark the
+fact not relevant for that context instead of editing or deleting it:
+
+```bash
+hermes memory irrelevant "home address" --context work --also office,meeting
+hermes memory irrelevant --list
+hermes memory irrelevant "home address" --context work --undo   # recall it for work again
+```
+
+A message containing any of the context words (`work`, `office`, `meeting` above) leaves matching
+recall out; every other message still recalls the fact unchanged. A mark matches a recalled item by
+topic or by text. Marks are stored per profile in `memories/recall_irrelevant.json`, never with
+your messages. This applies to providers that return typed recall (`prefetch_evidence`); plain-text
+recall is passed through unchanged.

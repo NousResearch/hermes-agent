@@ -477,9 +477,37 @@ def cmd_status(args) -> None:
     print()
 
 
+def cmd_irrelevant(args) -> None:
+    """``hermes memory irrelevant``: mark (or ``--undo``) a recalled fact as not relevant in a context."""
+    from agent.memory_context import load_irrelevant_marks, set_irrelevant_mark
+
+    if args.list or not args.match:
+        marks = load_irrelevant_marks()
+        if not marks:
+            print("  No recalled facts are marked not relevant.")
+        for mark in marks:
+            print(f"  • {mark['match']!r} hidden for {mark['context']} "
+                  f"(messages with: {', '.join(mark.get('terms') or [mark['context']])})")
+        return
+    if not (args.context or "").strip():
+        print("  --context is required, e.g. --context work", file=sys.stderr)
+        raise SystemExit(2)
+    also = tuple(w.strip() for w in (args.also or "").split(",") if w.strip())
+    if not set_irrelevant_mark(args.match, args.context, also, undo=args.undo):
+        print(f"  {args.match!r} was not marked for {args.context}; nothing to undo.")
+    elif args.undo:
+        print(f"  ✓ {args.match!r} is recalled for {args.context} again.")
+    else:
+        print(f"  ✓ {args.match!r} will be left out of recall for {args.context}. "
+              "The fact is unchanged and still recalled elsewhere.")
+        print(f"    Undo: hermes memory irrelevant {args.match!r} --context {args.context} --undo")
+
+
 def memory_command(args) -> None:
     """Route memory subcommands."""
-    if getattr(args, "memory_command", None) == "setup":
+    if getattr(args, "memory_command", None) == "irrelevant":
+        cmd_irrelevant(args)
+    elif getattr(args, "memory_command", None) == "setup":
         from pm.package import InstallError
 
         provider = getattr(args, "provider", None)

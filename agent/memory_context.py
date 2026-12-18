@@ -11,6 +11,10 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
+
+from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write, read_json_or_empty
 
 from session_rules.turns import sanitize_context
 
@@ -225,6 +229,56 @@ def render_recall_evidence(items: list[RecallEvidence], *, default_source: str) 
     if superseded:
         latest += ["", "Superseded (historical; do not act on without checking):", *superseded]
     return "\n".join(latest)
+
+
+_IRRELEVANT_FILE = "recall_irrelevant.json"
+
+
+def _irrelevant_path() -> Path:
+    # Profile-scoped: each profile (and multiplexed home) keeps its own marks.
+    return get_hermes_home() / "memories" / _IRRELEVANT_FILE
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"\w+", text.casefold()))
+
+
+def load_irrelevant_marks() -> list[dict]:
+    """Saved "not relevant here" marks: ``{"match", "context", "terms"}`` each. No queries are kept."""
+    marks = read_json_or_empty(_irrelevant_path()).get("marks")
+    return [m for m in marks if isinstance(m, dict) and m.get("match") and m.get("context")] \
+        if isinstance(marks, list) else []
+
+
+def set_irrelevant_mark(match: str, context: str, terms: tuple[str, ...] = (), *, undo: bool = False) -> bool:
+    """Add (or with ``undo`` remove) one mark; returns whether anything changed. The recalled fact
+    itself is never touched, only whether it is shown when a query falls in ``context``."""
+    key = (match.strip().casefold(), context.strip().casefold())
+    marks = load_irrelevant_marks()
+    kept = [m for m in marks if (m["match"].casefold(), m["context"].casefold()) != key]
+    if not undo:
+        words = sorted(_words(" ".join((context, *terms))))
+        kept.append({"match": match.strip(), "context": context.strip(), "terms": words})
+    elif len(kept) == len(marks):
+        return False
+    path = _irrelevant_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json_write(path, {"marks": kept}, mode=0o600)
+    return True
+
+
+def drop_irrelevant_recall(items: list[RecallEvidence], query: str) -> list[RecallEvidence]:
+    """Hide items marked not relevant for a context this query falls in (any of its words).
+
+    An item matches a mark by topic, or by the mark's text appearing in it. The query is only
+    compared in memory, never stored."""
+    query_words = _words(query)
+    active = [m["match"].casefold() for m in load_irrelevant_marks()
+              if query_words & set(m.get("terms") or _words(m["context"]))]
+    if not active:
+        return items
+    return [item for item in items
+            if not any(m == (item.topic or "").casefold() or m in item.text.casefold() for m in active)]
 
 
 def build_memory_context_block(raw_context: str) -> str:

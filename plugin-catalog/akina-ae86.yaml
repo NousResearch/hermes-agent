@@ -1,0 +1,23 @@
+name: akina-ae86
+title: Akina AE86
+repo: https://github.com/pswong661-eng/initialdfanclub
+sha: "f6a44ca0d38c7ae0c73302be41e469bc5464f03c"
+subdir: akina-ae86
+version: "0.1.0"
+description: "Animated Mt. Akina downhill theme for Hermes Desktop with custom dark and light backdrops, Panda AE86 composer animation, interactive tofu water-cup balance meter, 11,000 RPM tachometer, Gutter Run Drift, and Blind Attack mode. Disclosure: pure client-side Hermes Desktop theme scoped to its own theme ID; uses custom HTML5 Canvas animations and embedded offline WebP backdrops only while selected, with zero network calls, zero file reads, and zero agent tools, hooks, middleware, or env vars. Unofficial non-commercial fan tribute."
+maintainer: pswong661-eng
+tier: community
+category: desktop
+docs_url: https://github.com/pswong661-eng/initialdfanclub/blob/f6a44ca0d38c7ae0c73302be41e469bc5464f03c/akina-ae86/README.md
+image: https://raw.githubusercontent.com/pswong661-eng/initialdfanclub/f6a44ca0d38c7ae0c73302be41e469bc5464f03c/akina-ae86/assets/preview-dark.jpg
+screenshots:
+  - https://raw.githubusercontent.com/pswong661-eng/initialdfanclub/f6a44ca0d38c7ae0c73302be41e469bc5464f03c/akina-ae86/assets/preview-dark.jpg
+  - https://raw.githubusercontent.com/pswong661-eng/initialdfanclub/f6a44ca0d38c7ae0c73302be41e469bc5464f03c/akina-ae86/assets/preview-light.jpg
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.22.2"

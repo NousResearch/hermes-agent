@@ -16,7 +16,7 @@ _dist_source = shared._dist_source
 _write_source = shared._write_source
 
 
-_COMMON = ("ambiguous", "croncopy", "invalidcron", "cronfile", "manifest", "badsrc", "badlocal")
+_COMMON = ("ambiguous", "croncopy", "invalidcron", "cronfile", "manifest", "dump", "badsrc", "badlocal")
 _REPLACING = (*_COMMON, "copied", "staged", "readback")
 _FAILURES = {"normal": _COMMON, "force": _REPLACING, "reinstall": (*_REPLACING, "exists", "bootstrap")}
 
@@ -35,6 +35,15 @@ def _break_step(mp, failure):
     def stop(*args, **kwargs):
         raise OSError(f"stop {failure}")
 
+    if failure == "dump":
+        dump = dist.yaml.safe_dump
+
+        def serialize(data, *args, **kwargs):
+            if isinstance(data, dict) and data.get("name") == "shared":
+                raise ValueError("cannot serialize manifest")
+            return dump(data, *args, **kwargs)
+
+        mp.setattr(dist.yaml, "safe_dump", serialize)
     if failure in ("staged", "readback"):
         mp.setattr(config, "atomic_config_replace", stop if failure == "staged" else lambda *args: None)
     copy = shutil.copyfile

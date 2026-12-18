@@ -241,10 +241,11 @@ class InMemoryWorkerExecutionRepository(
                 and admission["status"] in ("started", "unknown")
                 and (admission["target_session_id"] == session_id or session_id in (admission.get("lineage") or ()))
             ]
-            if len(linked) > 1:
+            # A grouped claim's members share one target and move together; rows of two targets conflict.
+            if len({admission["target_session_id"] for admission in linked}) > 1:
                 refuse("admission_conflict")
-            if linked:
-                linked[0].update(owner_epoch=epoch, status="started")
+            for admission in linked:
+                admission.update(owner_epoch=epoch, status="started")
             row.update(owner_epoch=epoch, status="running")
             return record(row)
 

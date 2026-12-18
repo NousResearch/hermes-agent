@@ -3,6 +3,7 @@ timeout/failure handling, result-entry assembly and cleanup (``_ChildRun``)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import contextvars
 import json
@@ -14,8 +15,9 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
 from agent.interrupt_compat import request_hard_interrupt
+from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
-from tools import file_state
+from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
@@ -40,6 +42,20 @@ _HEARTBEAT_STALE_CYCLES_IN_TOOL = 40  # 1200s stuck on same tool → stale
 # result (#113222): a child that already wrote its final answer often finishes unwinding a
 # moment later, and that recorded result must be collected instead of a synthesized timeout.
 _STALE_RESULT_GRACE_SECONDS = 2.0
+
+
+def _kernel_owner_session_id(child: Any) -> str:
+    """The child's session id when this delegation first entered it: its execute_code kernels are keyed
+    by it. Compression rotates ``child.session_id`` mid-run, so reading it again at a retry turn or at
+    teardown would miss the live kernels (the child loses its state; the old kernel stays pinned)."""
+    # _delegation_id identifies the entire batch, not this child.
+    recorded = getattr(child, "_kernel_owner_session_id", None)
+    if not isinstance(recorded, str):
+        recorded = str(getattr(child, "session_id", "") or "")
+        with contextlib.suppress(Exception):
+            child._kernel_owner_session_id = recorded
+    return recorded
+
 
 def _reserve_child_transcript(child: Any) -> None:
     """Make a queued child readable without completing its first-turn persistence."""
@@ -411,9 +427,10 @@ class _Heartbeat:
                 self.settled.set()
                 return False
             if child_tool:
-                desc = f"delegate_task: subagent running {child_tool} (iteration {child_iter}/{child_max})"
+                desc = f"delegate_task: subagent running {child_tool} ({format_iteration_progress(child_iter, child_max)})"
             elif child_summary.get("last_activity_desc", ""):
-                desc = f"delegate_task: subagent {child_summary.get('last_activity_desc', '')} (iteration {child_iter}/{child_max})"
+                desc = (f"delegate_task: subagent {child_summary.get('last_activity_desc', '')} "
+                        f"({format_iteration_progress(child_iter, child_max)})")
         except Exception:
             pass
         with _quiet(None):
@@ -533,8 +550,8 @@ def _create_isolated_worktree(parent_agent: Any, parent_task_id: Any, subagent_i
             return None
         _parent_cwd = None
         with _quiet(None):
-            from tools.terminal_tool import get_session_cwd as _gsc
-            _parent_cwd = _gsc(parent_task_id)
+            from tools.terminal_tool import tool_session_cwd
+            _parent_cwd = tool_session_cwd(parent_task_id)
         return subagent_worktree.create_subagent_worktree(
             _parent_cwd or _resolve_workspace_hint(parent_agent), subagent_id=subagent_id,
         )
@@ -642,7 +659,9 @@ def _validate_child_output_schema(
         # unmarked turn is misread as the dispatcher-owned worker by every HERMES_KANBAN_* gate.
         from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
-        with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+        with child_profile_scope(child), delegated_child_context(
+            str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+        ):
             _retry_result = child.run_conversation(
                 user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
                 task_id=child_task_id,
@@ -955,8 +974,8 @@ class _ChildRun:
         resumed = getattr(self.child, "_delegate_continue_workspace", None)
         resumed = resumed if isinstance(resumed, dict) else None
         with _quiet("Child cwd seed failed: %s"):
-            from tools.terminal_tool import get_session_cwd, record_session_cwd, register_container_alias
-            parent_cwd = get_session_cwd(self.parent_task_id)
+            from tools.terminal_tool import record_session_cwd, register_container_alias, tool_session_cwd
+            parent_cwd = tool_session_cwd(self.parent_task_id)  # where the parent's own terminal is
             with child_profile_scope(self.child):
                 record_session_cwd(self.child_task_id, resumed["cwd"] if resumed else parent_cwd)
             register_container_alias(self.child_task_id, self.parent_task_id)
@@ -1075,7 +1094,9 @@ class _ChildRun:
             from agent.delegation_context import delegated_child_context
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
-            with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+            with child_profile_scope(child), delegated_child_context(
+                str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+            ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )
@@ -1317,7 +1338,7 @@ class _ChildRun:
         # cap while it runs); dispose them here so they never squat the cap after the child is gone.
         with _quiet("Failed to dispose child execute_code kernels: %s"):
             from tools.code_kernel import shutdown_kernels_for_delegated_child
-            shutdown_kernels_for_delegated_child(str(getattr(child, "session_id", "") or ""))
+            shutdown_kernels_for_delegated_child(_kernel_owner_session_id(child))
 
         # The AIAgent turn boundary normally closes the child scope itself. This fallback covers failures before that
         # boundary starts, but must not pop a scope while a timed-out child worker is still unwinding.

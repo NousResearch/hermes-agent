@@ -1,0 +1,388 @@
+"""How the account of an installed system unit is read (``gateway_systemd_unit_text.unit_service_user``):
+systemd's line rules, the fail-closed cases, and the keys Hermes itself writes."""
+
+from __future__ import annotations
+
+import shlex
+from pathlib import Path
+
+import pytest
+
+from hermes_cli import gateway as gw
+from hermes_cli import gateway_service_owner as gso
+from hermes_cli import gateway_service_writes
+from hermes_cli import gateway_systemd_unit_text as unit_text
+
+pytestmark = pytest.mark.platforms("linux")  # system units are Linux-only
+
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("User=nobody\n", (True, "nobody")),
+    ("  User = nobody\n", (True, "nobody")),
+    ("User\t=nobody\n", (True, "nobody")),
+    ("User=other\nUser=nobody\n", (True, "nobody")),
+    ("User=nobody\nUser=\n", (True, None)),
+    ("# User=nobody\n; User=nobody\n", (True, None)),
+    ("Environment=A=1 \\\n  B=2\nUser=nobody\n", (True, "nobody")),
+    ("", (True, None)),
+    ("user=nobody\n", (False, "nobody")),
+    ("User nobody\n", (False, None)),
+    ('User="nobody"\n', (False, "nobody")),
+    ("User=%i\n", (False, "%i")),
+], ids=["canonical", "spaced-key-and-equals", "tab", "last-wins", "empty-resets", "comments", "continuation",
+        "absent", "other-case", "no-equals", "quoted", "specifier"])
+def test_unit_service_user_reads_the_service_section_as_systemd_does(tmp_path, service_lines, expected):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nUser=unit-section-ignored\n[Service]\n" + service_lines
+                    + "[Install]\nUser=install-section-ignored\n", encoding="utf-8")
+
+    assert unit_text.unit_service_user(unit) == expected
+    assert unit_text.installed_unit_account(unit) == (expected[1] or "root" if expected[0] else None)
+    # every other reader of the installed User= (linger, display, unit home) gets no account when unknown
+    assert gw._read_systemd_user_from_unit(unit) == (expected[1] if expected[0] else None)
+
+
+def test_an_unreadable_unit_has_no_known_account(tmp_path, monkeypatch):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nUser=nobody\n", encoding="utf-8")
+    real_read = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "denied"))
+                        if self == unit else real_read(self, *a, **k))
+
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
+
+
+@pytest.mark.parametrize("spelling", ["User=nobody", "  User = nobody"], ids=["canonical", "spaced"])
+def test_status_compares_the_installed_unit_for_the_account_its_user_line_names(tmp_path, monkeypatch, spelling):
+    """A valid systemd spelling of ``User=`` is that account, not an absent ``User=`` (root)."""
+    unit = tmp_path / "parsed.service"
+    unit.write_text("[Service]\n" + spelling + "\nExecStart=/usr/bin/true\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda **k: unit)
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda **k: None)
+    monkeypatch.setenv("SUDO_USER", "nobody")
+    chosen = []
+    monkeypatch.setattr(gw, "generate_systemd_unit",
+                        lambda system, run_as_user: chosen.append(run_as_user) or unit.read_text())
+
+    assert gw.systemd_unit_is_current(system=True)
+    assert chosen == ["nobody"]
+
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("# a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
+    ("; a note ending in a backslash \\\nUser=nobody\n", (True, "nobody")),
+    ("  # indented note \\\n# second note\nUser=nobody\n", (True, "nobody")),
+    ("Environment=A=1 \\\nUser=nobody\n", (False, None)),
+    ("Environment=A=1 \\\n# inside the continuation\n  B=2\nUser=nobody\n", (True, "nobody")),
+    ("User=nobody \\\n  # inside\nExecStart=/usr/bin/true\n", (False, None)),
+    ("User=nobody\nnot an assignment\n", (False, None)),
+    ("U ser=nobody\n", (False, "nobody")),
+], ids=["hash-comment-backslash", "semicolon-comment-backslash", "comment-runs", "continued-assignment",
+        "comment-inside-continuation", "continued-user-value", "line-without-equals", "split-key"])
+def test_unit_lines_follow_systemds_comment_and_continuation_order(tmp_path, service_lines, expected):
+    """Cross-checked with ``systemd-analyze verify`` (systemd 262) using an invalid name in place of
+    nobody: it parsed User= in rows 1, 2, 3 and 5, absorbed it into Environment= in row 4, and read
+    the continued value of row 6 as ``nobody  ExecStart=...``."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    readable, user = unit_text.unit_service_user(unit)
+
+    assert readable == expected[0]
+    if readable:
+        assert user == expected[1]
+        assert unit_text.installed_unit_account(unit) == (expected[1] or "root")
+    else:
+        assert unit_text.installed_unit_account(unit) is None
+
+
+@pytest.mark.parametrize(("environment_end", "expected"), [
+    ("", (True, "nobody")),
+    ("\\\\", (True, "nobody")),
+    ("\\ ", (True, "nobody")),
+    ("\\\t", (True, "nobody")),
+    ("\\\\\\", (False, None)),
+    ("\\", (False, None)),
+], ids=["control", "escaped-backslash", "backslash-space", "backslash-tab", "odd-backslashes", "backslash"])
+def test_only_an_odd_final_backslash_continues_and_a_continuation_never_yields_root(tmp_path, environment_end, expected):
+    """``systemd-analyze verify`` (systemd 262, an invalid name in place of nobody) parsed the following
+    ``User=`` after ``\\\\``, ``\\ `` and ``\\<tab>`` and swallowed it into Environment= after one or three
+    backslashes. A swallowed ``User=`` leaves no account read, and a continuation could hide one: unknown."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(f"[Service]\nEnvironment=A=1 {environment_end}\nUser=nobody\nExecStart=/usr/bin/true\n",
+                    encoding="utf-8")
+
+    assert unit_text.unit_service_user(unit) == expected
+    assert unit_text.installed_unit_account(unit) == (expected[1] if expected[0] else None)
+
+
+@pytest.mark.parametrize("service_lines", [
+    "Environment=A=1 \\\n  B=2\n",
+    "Environment=A=1 \\ \n",
+    "Environment=A=1 \\\\\n",
+], ids=["continued", "backslash-space", "escaped-backslash"])
+def test_a_service_section_with_a_backslash_ended_line_and_no_user_is_not_roots(tmp_path, service_lines):
+    """No ``User=`` is root only in a cleanly parsed ``[Service]``; one with any line ending in a backslash
+    is unknown, so a disagreement with systemd's continuation rules can never select root."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n",
+                    encoding="utf-8")
+
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
+
+
+def test_a_continuation_outside_the_service_section_keeps_the_root_default(tmp_path):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Unit]\nDescription=x \\\n  y\n[Service]\nExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    assert unit_text.installed_unit_account(unit) == "root"
+
+
+
+@pytest.mark.parametrize("text", [
+    "[Service]\nExecStart=/usr/bin/true\nEnvironment=A=1 \\",
+    "[Service]\nUser=nobody \\\n\nExecStart=/usr/bin/true\n",
+    "[Service]\nExecStart=/usr/bin/true\nUser=nobody\\",
+], ids=["dangling-continuation", "continued-user-line", "dangling-user-line"])
+def test_a_continued_or_dangling_service_line_leaves_the_account_unknown(tmp_path, text):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(text, encoding="utf-8")
+
+    assert unit_text.installed_unit_account(unit) is None
+
+
+@pytest.mark.parametrize(("service_lines", "expected"), [
+    ("DynamicUser=yes\n", None),
+    ("DynamicUser=true\n", None),
+    ("DynamicUser=1\n", None),
+    ("DynamicUser=ON\n", None),
+    ("DynamicUser=maybe\n", None),
+    ("DynamicUser=\n", None),
+    ("dynamicuser=no\n", None),
+    ("DynamicUser=yes\nUser=nobody\n", None),
+    ("DynamicUser=yes\nDynamicUser=no\n", "root"),
+    ("DynamicUser=no\n", "root"),
+    ("DynamicUser=Off\nUser=nobody\n", "nobody"),
+], ids=["yes", "true", "1", "on", "unparseable", "empty", "other-case-key", "yes-with-user", "last-wins-no",
+        "no", "off-with-user"])
+def test_a_dynamic_user_is_not_a_static_account(tmp_path, service_lines, expected):
+    """``DynamicUser=`` other than a clean false: systemd 262's ``systemd-analyze verify`` reports
+    ``User: <unit name>`` (or the ``User=`` name) with ``DynamicUser: yes``. That account is allocated at
+    start, or a static one of that name is used if it exists then, so neither root nor the named
+    account is known to be the one the service runs as: unknown, never regenerated as static."""
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\n" + service_lines + "ExecStart=/usr/bin/true\n", encoding="utf-8")
+
+    assert unit_text.installed_unit_account(unit) == expected
+    if expected is None:
+        assert unit_text.unit_service_user(unit) == (False, None)
+
+
+def _generated_root_unit(tmp_path, monkeypatch, extra: str = "") -> Path:
+    """A system unit from the current generator, with ``User=``/``Group=`` removed (systemd: root)."""
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: ("svc", "svc", str(tmp_path), 4242))
+    monkeypatch.setattr(gw, "_systemd_watchdog_seconds", lambda home, uid: 30)
+    text = gw.generate_systemd_unit(system=True, run_as_user="svc")
+    text = text.replace("User=svc\nGroup=svc\n", "").replace("[Service]\n", "[Service]\n" + extra)
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(text, encoding="utf-8")
+    return unit
+
+
+# The last f98b5d00a49-era template (RestartMaxDelaySec=/RestartSteps=, no ExecStop=), without User=/Group=.
+_OLD_GENERATED_ROOT_UNIT = """[Unit]
+Description=Hermes Agent Gateway - Messaging Platform Integration
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/opt/venv/bin/python -m hermes_cli.main gateway run --replace
+WorkingDirectory=/root/.hermes
+Environment="HOME=/root"
+Environment="USER=root"
+Environment="LOGNAME=root"
+Environment="PATH=/usr/bin:/bin"
+Environment="VIRTUAL_ENV=/opt/venv"
+Environment="HERMES_HOME=/root/.hermes"
+Restart=always
+RestartSec=60
+RestartMaxDelaySec=300
+RestartSteps=5
+RestartForceExitStatus=75
+KillMode=mixed
+KillSignal=SIGTERM
+ExecReload=/bin/kill -USR1 $MAINPID
+TimeoutStopSec=60
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def test_units_hermes_generates_without_user_keep_the_root_default(tmp_path, monkeypatch):
+    """Upgrades keep working: a current generated unit (watchdog, bundled environment) and an old one
+    (RestartMaxDelaySec=/RestartSteps=) carry only keys Hermes writes, so no ``User=`` is still root."""
+    assert unit_text.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch)) == "root"
+    old = tmp_path / "old.service"
+    old.write_text(_OLD_GENERATED_ROOT_UNIT, encoding="utf-8")
+    assert unit_text.installed_unit_account(old) == "root"
+    assert unit_text.installed_unit_account(_generated_root_unit(tmp_path, monkeypatch, "DynamicUser=no\nPrivateUsers=off\n")) == "root"
+
+
+@pytest.mark.parametrize("extra", ["PrivateUsers=managed\n", "PrivateUsers=yes\n", "PrivateUsers=self\n",
+                                   "PrivateUsers=identity\n", "PrivateUsers=\n", "ProtectSystem=strict\n",
+                                   "SupplementaryGroups=wheel\n"],
+                         ids=["private-managed", "private-yes", "private-self", "private-identity", "private-empty",
+                              "hand-added-protect-system", "hand-added-groups"])
+def test_a_unit_without_user_carrying_keys_hermes_does_not_write_is_unknown(tmp_path, monkeypatch, extra):
+    """systemd.exec(5): ``PrivateUsers=managed`` maps the unit's uid 0 to an allocated non-root host uid;
+    any key Hermes does not generate may change the identity in ways not modelled here: unknown."""
+    unit = _generated_root_unit(tmp_path, monkeypatch, extra)
+
+    assert unit_text.unit_service_user(unit) == (False, None)
+    assert unit_text.installed_unit_account(unit) is None
+
+
+def test_a_static_user_is_kept_whatever_else_the_unit_carries(tmp_path):
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nUser=nobody\nPrivateUsers=managed\nProtectSystem=strict\nExecStart=/usr/bin/true\n",
+                    encoding="utf-8")
+
+    assert unit_text.installed_unit_account(unit) == "nobody"
+
+
+def test_the_allowlist_is_what_the_generator_writes():
+    """The keys come from rendering a reference unit (plus the older releases' directives)."""
+    from hermes_cli.gateway_systemd_unit_text import generated_service_keys
+
+    keys = generated_service_keys()
+    assert {"User", "Group", "WatchdogSec", "NotifyAccess", "ExecStop", "RestartSteps", "RestartMaxDelaySec"} <= keys
+    assert not keys & {"DynamicUser", "PrivateUsers", "ProtectSystem", "Description", "WantedBy"}
+
+
+def test_a_default_named_unit_that_is_not_the_selected_one_gets_no_repair_command(tmp_path, monkeypatch, capsys):
+    """The exact unit path is checked before either repair form: a ``hermes-gateway.service`` elsewhere
+    than the one this process selects would be another unit after ``sudo``, so no command is printed."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "custom home"))
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path / "selected")
+    other = tmp_path / "elsewhere" / "hermes-gateway.service"
+    other.parent.mkdir()
+    other.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
+    assert gw.get_systemd_unit_path(system=True) != other
+
+    assert gateway_service_writes.refuse_unknown_unit_account(other)
+
+    out = capsys.readouterr().out
+    assert "sudo" not in out and "Select this unit's original home" in out
+
+
+def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path, monkeypatch, capsys):
+    selected = tmp_path / "custom home"
+    monkeypatch.setenv("HERMES_HOME", str(selected))
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path)
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
+    assert gateway_service_writes.refuse_unknown_unit_account(unit)
+    command = shlex.split(capsys.readouterr().out.split("\n  sudo ", 1)[1])
+
+    monkeypatch.delenv("HERMES_HOME")  # default sudo environment, before applying any explicit assignment
+    if command[0] == "env":
+        key, value = command[1].split("=", 1)
+        monkeypatch.setenv(key, value)
+        command = command[2:]
+    assert command == ["hermes", "gateway", "install", "--system", "--force", "--run-as-user", "daemon"]
+    assert gw.get_systemd_unit_path(system=True) == unit
+
+
+def _nss(monkeypatch, tmp_path, forward_uid: int) -> None:
+    """NSS whose reverse lookup of uid 31415 gives ``shared-name``, whose forward lookup gives *forward_uid*."""
+    import os
+    import pwd
+
+    by_uid, by_name = pwd.getpwuid, pwd.getpwnam
+
+    def entry(name, uid):
+        return pwd.struct_passwd((name, "x", uid, os.getgid(), "", str(tmp_path), "/bin/false"))
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry("shared-name", uid) if uid == 31415 else by_uid(uid))
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: entry(name, forward_uid) if name == "shared-name" else by_name(name))
+
+
+@pytest.mark.parametrize("forward_uid", [31415, 27182], ids=["consistent", "reverse-name-is-another-uid"])
+def test_a_numeric_user_line_stays_that_uid(tmp_path, monkeypatch, forward_uid):
+    """systemd runs ``User=31415`` as uid 31415. Its identity, comparison, regeneration and the migration
+    guard keep that uid, never the uid of the name NSS gives it."""
+    from types import SimpleNamespace as NS
+
+    from hermes_cli import gateway_migrate_guards as guards
+
+    _nss(monkeypatch, tmp_path, forward_uid)
+    monkeypatch.setattr(gw, "_systemd_watchdog_seconds", lambda home, uid: 30)
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text(gw.generate_systemd_unit(system=True, run_as_user="31415"), encoding="utf-8")
+
+    assert "User=31415\n" in unit.read_text(encoding="utf-8")
+    assert unit_text.resolved_unit_account(unit) == ("31415", 31415)
+    assert gw._system_service_identity("31415")[::3] == ("31415", 31415)
+    assert guards._system_unit_uid(unit) == 31415
+    plan = NS(default=NS(uid=27182, has_system_unit=True))
+    assert guards._guard_unix_user(plan, NS(name="secondary", uid=guards._system_unit_uid(unit), has_system_unit=True))
+    plan.default.uid = 31415
+    assert guards._guard_unix_user(plan, NS(name="secondary", uid=guards._system_unit_uid(unit), has_system_unit=True)) is None
+    # Refresh compares it as uid 31415 too: the unit it generated is current and stays byte-identical.
+    before = unit.read_bytes()
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+    monkeypatch.setattr(gw, "_sync_hermes_home_from_systemd_unit", lambda **k: None)
+    monkeypatch.setattr(gso, "unit_belongs_to_caller", lambda *a, **k: True)
+    monkeypatch.setattr(gw, "_retire_hermes_replace_dropin", lambda **k: False)
+    import pwd
+    lookups = []
+    by_uid = pwd.getpwuid
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: lookups.append(uid) or by_uid(uid))
+    with gso.service_operation():
+        assert gw.refresh_systemd_unit_if_needed(system=True) is False
+    assert unit.read_bytes() == before
+    assert lookups == [31415]  # one lookup feeds the comparison and anything the refresh generates
+
+
+@pytest.mark.parametrize("mapped", [True, False], ids=["uid-with-entry", "uid-without-entry"])
+def test_migration_preflight_reads_a_recorded_numeric_user_as_a_uid(tmp_path, monkeypatch, mapped):
+    """The recorded ``User=31415`` exists when uid 31415 has an entry; the digits are never a name."""
+    from types import SimpleNamespace as NS
+
+    from hermes_cli import gateway_migrate
+
+    if mapped:
+        _nss(monkeypatch, tmp_path, forward_uid=27182)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)
+    (tmp_path / "config.yaml").write_text("model: {default: x}\n", encoding="utf-8")
+    plan = NS(default_home=tmp_path, default=NS(service=None), standalone_secondaries=[])
+
+    verdict = gateway_migrate._preflight_apply(plan, ("systemd", True), "31415")
+
+    assert verdict == (None if mapped else "default: the recorded service user '31415' does not exist on this host")
+
+
+def test_the_installed_unit_uid_needs_no_group_entry(tmp_path, monkeypatch):
+    """The owner's installed-unit uid (the config-read decision) comes from the passwd entry alone: a
+    primary gid with no group entry does not raise."""
+    import grp
+    import pwd
+
+    by_name, by_gid = pwd.getpwnam, grp.getgrgid
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nUser=grpless-svc\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+
+    assert gso._installed_unit_uid() == 31415

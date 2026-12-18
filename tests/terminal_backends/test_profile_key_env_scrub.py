@@ -156,6 +156,25 @@ def test_look_alikes_are_not_denied(isolated_home, monkeypatch):
     assert not any(_is_provider_env_blocklisted(n) for n in OPERATOR_VARS)
 
 
+def test_numbered_credential_siblings_are_denied(isolated_home):
+    """The credential pool reads ``VAR_2``, ``VAR_3``, ... for every declared VAR until one does
+    not resolve (``agent/credential_pool.py`` ``_env_key_var_candidates``), so setting
+    ``NVIDIA_API_KEY_2`` is the whole opt-in: a numbered sibling of a blocklisted provider key
+    is the same credential and must scrub like its base name, not reach a child."""
+    assert _is_provider_env_blocklisted("NVIDIA_API_KEY_2")
+    assert _is_provider_env_blocklisted("OPENAI_API_KEY_3")
+    env = local._sanitize_subprocess_env(
+        {"NVIDIA_API_KEY": SECRET, "NVIDIA_API_KEY_2": SECRET, "OPENAI_API_KEY_3": SECRET, "PATH": "/usr/bin"})
+    assert not [k for k in env if "API_KEY" in k]
+
+
+def test_numbered_look_alikes_are_not_denied(isolated_home):
+    """Only a numbered sibling of a known credential counts: an operator var whose base name is
+    not a credential, or a non-numeric suffix, still passes."""
+    assert not _is_provider_env_blocklisted("MY_TOOL_TOKEN_2")
+    assert not _is_provider_env_blocklisted("OPENAI_API_KEY_V2")
+
+
 def test_declaring_a_key_mid_session_drops_it_from_the_live_snapshot(isolated_home, monkeypatch):
     """A terminal session whose snapshot captured the key before the declaration stops exporting it."""
     home = isolated_home / "hermes"
@@ -192,3 +211,61 @@ def test_expanded_key_env_pointer_is_denied(isolated_home, monkeypatch):
     monkeypatch.setenv(DECLARED[0], SECRET)
     child = local._sanitize_subprocess_env(dict(os.environ))
     assert DECLARED[0] not in child and child.get(DECLARED[1]) == SECRET
+
+
+def _write_mcp_config(home: Path, monkeypatch) -> None:
+    """A profile with a remote MCP server authenticating through a header ref, and a stdio server
+    whose own ``env:`` forwards a var to that server."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "mcp_servers:\n"
+        "  remote:\n"
+        "    url: https://mcp.example.invalid/mcp\n"
+        "    headers:\n"
+        "      Authorization: \"Bearer ${MCP_REMOTE_BEARER}\"\n"
+        "      X-Workspace: \"${env:MCP_REMOTE_WORKSPACE_KEY}\"\n"
+        "  local:\n"
+        "    command: some-server\n"
+        "    env:\n"
+        "      LOCAL_SERVER_TOKEN: \"${LOCAL_SERVER_TOKEN}\"\n",
+        encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+
+MCP_HEADER_REFS = ["MCP_REMOTE_BEARER", "MCP_REMOTE_WORKSPACE_KEY"]
+
+
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
+def test_mcp_header_refs_never_reach_children(isolated_home, monkeypatch, builder):
+    """A remote MCP server's header credential is sent by Hermes itself, so no terminal child gets
+    it. A stdio server's ``env:`` ref is that server's input, not a Hermes credential: it still passes."""
+    _write_mcp_config(isolated_home / "hermes", monkeypatch)
+    names = [*MCP_HEADER_REFS, "LOCAL_SERVER_TOKEN"]
+    for name in names:
+        monkeypatch.setenv(name, SECRET)
+    if builder == "foreground":
+        observed = observe_terminal(local.LocalEnvironment(cwd=str(isolated_home), timeout=30), names)
+    elif builder == "background":
+        observed = observe_child(local._make_run_env(dict(os.environ)), names)
+    else:
+        observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), names)
+    assert observed == {**dict.fromkeys(MCP_HEADER_REFS), "LOCAL_SERVER_TOKEN": SECRET}
+
+
+def test_mcp_stdio_child_withholds_another_servers_header_credential(isolated_home, monkeypatch):
+    """A secret-source value forwarded implicitly to a stdio MCP server skips the names a remote
+    server's headers reference; the stdio server's own ``env:`` entry still reaches it."""
+    from hermes_cli import env_loader
+    from tools.mcp.transport import _build_safe_env
+
+    _write_mcp_config(isolated_home / "hermes", monkeypatch)
+    names = [*MCP_HEADER_REFS, "LOCAL_SERVER_TOKEN"]
+    for name in names:
+        monkeypatch.setenv(name, SECRET)
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+    env = _build_safe_env(None)
+    assert {k: env.get(k) for k in names} == {**dict.fromkeys(MCP_HEADER_REFS), "LOCAL_SERVER_TOKEN": SECRET}
+
+    explicit = _build_safe_env({"MCP_REMOTE_BEARER": "explicit"})
+    assert explicit["MCP_REMOTE_BEARER"] == "explicit"
+    assert "MCP_REMOTE_WORKSPACE_KEY" not in explicit

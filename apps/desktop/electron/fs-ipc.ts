@@ -10,8 +10,10 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
+import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
 import {
+  adoptDesktopHalf,
   DESKTOP_PLUGINS_DIR,
   ensureDir,
   migrateProfileScopedDesktopPlugins,
@@ -54,6 +56,10 @@ export function registerFsIpc({
     // App windows only: preview guests and webviews never hear about grants.
     broadcastChange: change => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:pluginFiles:changed', change)
       }
     },
@@ -166,6 +172,20 @@ export function registerFsIpc({
     return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
   })
 
+  // "Use vX in the app": make the app's one copy of a package the desktop half from that agent's
+  // installed package. The user's explicit pick; later reconciles keep following it.
+  ipcMain.handle('hermes:fs:adoptDesktopHalf', async (_event, payload) => {
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return adoptDesktopHalf(
+      hermesHome,
+      root,
+      String(payload?.profile ?? ''),
+      String(payload?.name ?? ''),
+      isLaunchedProfile
+    )
+  })
+
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error
   // card's "Open Logs" action reveals agent.log/gateway.log without the user
   // knowing where HERMES_HOME lives. Same Electron-local resolution as the
@@ -254,7 +274,7 @@ export function registerFsIpc({
 
     const text = String(content ?? '')
 
-    if (text.length > 1_000_000) {
+    if (Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) {
       throw new Error('Content too large')
     }
 
@@ -264,7 +284,17 @@ export function registerFsIpc({
       throw new Error('Parent directory does not exist')
     }
 
-    await fs.promises.writeFile(resolved, text, 'utf8')
+    // Staged in a temp file first, so a save onto a full disk keeps the old text
+    // instead of emptying the file; then written in place, so hard links, ACLs
+    // and xattrs survive. A symlink keeps its link; the real file is written.
+    const target = await realSaveTarget(resolved)
+    const existing = await fs.promises.stat(target).catch(() => null)
+
+    if (existing && !existing.isFile()) {
+      throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')
+    }
+
+    await writeTextFileSafe(target, text)
 
     return { path: resolved }
   })

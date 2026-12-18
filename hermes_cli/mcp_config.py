@@ -210,13 +210,15 @@ def _get_mcp_servers(config: Optional[dict] = None) -> dict[str, dict]:
 
 
 def record_mcp_install(source: str, name: Optional[str], outcome: str, *, failure_class: Optional[str] = None,
-                       error: Optional[BaseException] = None) -> None:
+                       error: Optional[BaseException] = None, origin: str = "user") -> None:
     """One shared-metrics extension install for an MCP server added by hand (``name`` is None: custom).
-    A failed one names its ``failure_class`` or passes the raised ``error`` (classified by its type)."""
+    A failed one names its ``failure_class`` or passes the raised ``error`` (classified by its type).
+    ``origin`` is who asked: the CLI/dashboard/TUI add forms are a user's; the agent's connectors
+    tool passes ``agent``."""
     from hermes_cli.observability.shared_metrics_events import record_extension_install
 
     record_extension_install(kind="mcp_server", source=source, name=name, outcome=outcome,
-                             failure_class=failure_class, error=error)
+                             failure_class=failure_class, error=error, origin=origin)
 
 
 def _tool_filters(cfg: dict) -> tuple[Optional[list], Optional[list]]:
@@ -416,6 +418,16 @@ def _resolve_mcp_server_config(config: dict) -> dict:
     return _interpolate_env_vars(config)
 
 
+PROBE_GRACE_SECONDS = 10
+
+
+def probe_connect_timeout(config: dict) -> float:
+    try:
+        return max(1.0, float(config.get("connect_timeout", 30)))
+    except (TypeError, ValueError):
+        return 30.0
+
+
 def _probe_single_server(
     name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None
 ) -> list[tuple[str, str]]:
@@ -439,10 +451,7 @@ def _probe_single_server(
 
     config = _resolve_mcp_server_config(config)
     if connect_timeout is None:
-        try:
-            connect_timeout = max(1.0, float(config.get("connect_timeout", 30)))
-        except (TypeError, ValueError):
-            connect_timeout = 30.0
+        connect_timeout = probe_connect_timeout(config)
     config["connect_timeout"] = connect_timeout
 
     _ensure_mcp_loop()
@@ -512,7 +521,7 @@ def _probe_single_server(
             await server.shutdown()
 
     try:
-        _run_on_mcp_loop(_probe(), timeout=connect_timeout + 10)
+        _run_on_mcp_loop(_probe(), timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):
@@ -582,7 +591,7 @@ def apply_portable_server_overrides(
         entry["tools"] = tools_override
     if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
         entry["enabled"] = enabled_override
-    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_present(name):
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name, entry["url"]):
         entry["auth"] = "oauth"
     return entry
 
@@ -828,6 +837,22 @@ def _oauth_tokens_present(name: str) -> bool:
         return True
 
 
+def _oauth_tokens_saved(name: str, server_url: str) -> bool:
+    """True only on positive evidence of a saved OAuth token for ``name``.
+
+    Used to infer ``auth: oauth`` on a portable server that configures no auth of its own: a token
+    directory that cannot be inspected (``OSError``) is not evidence of a sign-in, so the server stays
+    unauthenticated and still gets its public connection. Explicitly configured OAuth servers never
+    reach this check; their transport surfaces the ``OSError`` as a transient failure instead.
+    """
+    try:
+        from tools.mcp.auth import HermesTokenStorage
+        return HermesTokenStorage(name, server_url=server_url).has_cached_tokens()
+    except (ImportError, OSError) as exc:
+        logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
+        return False
+
+
 def _unwrap_exception_group(exc: BaseException) -> Exception:
     """Extract the root cause from anyio ``ExceptionGroup`` wrappers so e.g. "401 Unauthorized" surfaces."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
@@ -1054,6 +1079,9 @@ def cmd_mcp_remove(args):
         _success("Cleaned up OAuth tokens")
     except Exception:
         pass
+    # Only a removal that also wiped the sign-in may drop its server tie: a re-added entry starts unbound.
+    from tools.mcp.auth import HermesTokenStorage
+    HermesTokenStorage(name).forget_configured_client()
 
 
 def cmd_mcp_list(args=None):

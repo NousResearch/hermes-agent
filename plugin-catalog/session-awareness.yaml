@@ -1,0 +1,27 @@
+name: session-awareness
+title: Session awareness
+repo: https://github.com/jojo2a/hermes-session-awareness
+sha: "53688d3e35d38231ad609c66993518cf4c4ba080"
+version: "1.1.0"
+description: >-
+  Tells the agent what its other local conversations just did. For private, single-user profiles: on
+  eligible turns, adds the last exchange of each other local conversation of the same profile (CLI,
+  TUI, desktop) and, optionally, new entries of a shared changelog. Disclosure — For private,
+  single-user profiles; takes the profile's single external memory-provider slot (replaces Honcho,
+  Mem0 and similar); reads the profile's state.db read-only and adds bounded, redacted excerpts (at
+  most 3,500 characters) of the profile's other local conversations, plus headings from an optional
+  changelog file you configure, into later requests to the configured model provider, including a
+  remote one; messaging platforms and shared profiles are not supported; stores ids and counters, no
+  text, under the profile's plugin-data directory.
+maintainer: jojo2a
+tier: community
+category: memory
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/jojo2a/hermes-session-awareness/blob/53688d3e35d38231ad609c66993518cf4c4ba080/README.md
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

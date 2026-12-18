@@ -16,11 +16,12 @@
  * itself here as the delegate so tile UI stays dependency-light.
  */
 
-import { backendScopeKey, type GatewayEvent, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
+import { backendScopeKey, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { ambientOwnerConnectionId, setSessionOwnerResolver } from '@/api/client'
 import { routeSessionId } from '@/app/routes'
+import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { ClientSessionState } from '@/app/types'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
@@ -45,7 +46,9 @@ import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } f
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
 import { dropDesktopMetricsForProfile, migrateDesktopMetricsForProfile, recordDislike } from './desktop-metrics'
+import { clearDurableStatusState } from './durable-status-holds'
 import { dialedGatewayModeFor } from './gateway'
+import { primaryConnectionForProfile } from './gateway-shared-route'
 import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-projects'
 import {
   adoptPendingRuntimeTabs,
@@ -58,8 +61,9 @@ import { forgetPendingRuntimeTabs } from './preview-ownership'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
-import { $projectTree } from './project-tree'
+import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
+import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import {
   $activeSessionId,
   $connection,
@@ -88,8 +92,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { secondaryProfileOwnerForEvent } from './session-event-provenance'
-import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
@@ -99,6 +102,15 @@ import {
   type SessionOwnerScope,
   type SessionProfileRoute
 } from './session-request-router'
+import {
+  clearRuntimeSessionOwners,
+  deleteRuntimeSessionOwner,
+  forgetProfileOnlyRuntimeOwners,
+  getRuntimeSessionOwner,
+  recordRuntimeSessionEventScope,
+  runtimeSessionOwner,
+  sessionEventScopeFor
+} from './session-runtime-owners'
 import {
   mergeSessionTile,
   ownerProfileKey,
@@ -110,8 +122,10 @@ import {
   toStoredTile
 } from './session-tile-identity'
 import { nextWorkspaceSession, orderTilesByTree } from './session-tile-order'
-import { ackStoredSessionId, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
+import { flushSettledTranscriptTail } from './session-transcript-tail-flush'
+import { ackSessionWithOwnerHints, isMessagingCompletion, markSessionUnreadFinished } from './session-unread'
 import { $sessionListSpansProfiles } from './shell-policy'
+import { $portalShell } from './shell-variant'
 import { migrateTranscriptTailsForProfile } from './transcript-tail-cache'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
@@ -132,84 +146,13 @@ export const $sessionStates = atom<Record<string, ClientSessionState>>({})
 // or secondary marker and record nothing, so single-source behavior is untouched.
 // ---------------------------------------------------------------------------
 
-const sessionScopeByRuntimeId = new Map<string, string>()
-
-// Structured twin of the scope ledger: inbound events can carry either an
-// exact (connectionId, profile) owner or a producer-proven profile-only pool
-// owner. Consumed as the LAST rung of knownOwnerForSession so a runtime whose
-// event source already proved its owner can still route session-scoped RPCs
-// (approval.respond) when every durable binding (tile / hint / row) is absent
-// — while durable stored identity keeps outranking it (#97511).
-const sessionOwnerByRuntimeId = new Map<string, SessionOwnerScope>()
+export { frontMainIfSelected } from './session-focus'
+export { forgetProfileOnlyRuntimeOwners, runtimeSessionOwner, sessionEventScopeFor }
 
 export function recordSessionEventScope(event: { connectionId?: string; profile?: string; session_id?: string }): void {
-  if (!event.session_id) {
-    return
-  }
-
-  if (event.connectionId) {
-    sessionScopeByRuntimeId.set(event.session_id, registryBackendScopeKey(event.connectionId, event.profile))
-    sessionOwnerByRuntimeId.set(event.session_id, {
-      connectionId: event.connectionId,
-      profile: String(event.profile ?? '').trim() || 'default'
-    })
-
-    // An owner resolved after the focus moved must still re-home the rail.
+  // An owner resolved after the focus moved must still re-home the rail.
+  if (event.session_id && recordRuntimeSessionEventScope(event)) {
     syncPreviewScope()
-
-    return
-  }
-
-  // Only gateway.ts's secondary closure can add this non-serializable marker.
-  // A profile field from a primary or arbitrary inbound event is descriptive,
-  // not an owner route, and must keep failing closed in multi-profile installs.
-  const profile = secondaryProfileOwnerForEvent(event as GatewayEvent)
-
-  if (profile) {
-    const profileKey = normalizeProfileKey(profile)
-    sessionOwnerByRuntimeId.set(event.session_id, profileKey)
-    sessionScopeByRuntimeId.set(event.session_id, profileKey)
-  }
-
-  syncPreviewScope()
-}
-
-/** The owner an inbound runtime EVENT proved for `sessionId` (#97511): the
- *  exact (connectionId, profile) of the socket that delivered its events, or
- *  the bare profile of a legacy profile-only pool. Exported so the session-scoped
- *  RPC ladder can consult it WITHOUT the connection-blind profile rung
- *  preempting it (see knownOwnerForSession). */
-export function runtimeSessionOwner(sessionId: null | string | undefined): SessionOwnerScope {
-  const id = String(sessionId ?? '').trim()
-
-  return id ? sessionOwnerByRuntimeId.get(id) : undefined
-}
-
-/** The composite source scope (connection + profile) a runtime's own events
- *  proved — `registryBackendScopeKey` of the socket that delivered them.
- *  Undefined for a runtime whose events arrived untagged (the local legacy
- *  primary), whose source is then whatever gateway is actively serving this
- *  window. Reaction-overlay reads key the displayed session's scope with
- *  this, so an overlay recorded on one source never paints another
- *  source's same-numbered row. */
-export function sessionEventScopeFor(runtimeId: null | string | undefined): string | undefined {
-  const id = String(runtimeId ?? '').trim()
-
-  return id ? sessionScopeByRuntimeId.get(id) : undefined
-}
-
-/** Forget only profile-pool runtime owners during permanent LOCAL profile
- * teardown. These string routes came exclusively from the legacy secondary
- * producer; exact connection descriptors must survive a same-named remote
- * profile's local delete/rename. */
-export function forgetProfileOnlyRuntimeOwners(profile: string): void {
-  const retired = normalizeProfileKey(profile)
-
-  for (const [runtimeId, owner] of sessionOwnerByRuntimeId) {
-    if (typeof owner === 'string' && normalizeProfileKey(owner) === retired) {
-      sessionOwnerByRuntimeId.delete(runtimeId)
-      sessionScopeByRuntimeId.delete(runtimeId)
-    }
   }
 }
 
@@ -224,7 +167,7 @@ export function liveSessionScopes(): Set<string> {
       continue
     }
 
-    const scope = sessionScopeByRuntimeId.get(runtimeId)
+    const scope = sessionEventScopeFor(runtimeId)
 
     if (scope) {
       scopes.add(scope)
@@ -296,7 +239,7 @@ export function foregroundSessionScopes(): Set<string> {
       return
     }
 
-    const scope = sessionScopeByRuntimeId.get(runtimeId)
+    const scope = sessionEventScopeFor(runtimeId)
 
     if (scope) {
       scopes.add(scope)
@@ -973,11 +916,12 @@ export function releaseSessionTranscript(runtimeId: string, state?: ClientSessio
   if (!retained) {
     return
   }
-
-  const lightweight =
-    Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
-
-  $sessionStates.set({ ...current, [runtimeId]: lightweight })
+  flushSettledTranscriptTail(retained, runtimeSessionOwner(runtimeId), sessionNeedsInput(retained, runtimeId))
+  $sessionStates.set({
+    ...current,
+    [runtimeId]:
+      Array.isArray(retained.messages) && retained.messages.length === 0 ? retained : { ...retained, messages: [] }
+  })
 }
 
 export function dropSessionState(runtimeId: string) {
@@ -988,8 +932,7 @@ export function dropSessionState(runtimeId: string) {
   clearWatchdog(runtimeId)
   clearEventSilence(runtimeId)
   clearSessionProviderWait(runtimeId)
-  sessionScopeByRuntimeId.delete(runtimeId)
-  sessionOwnerByRuntimeId.delete(runtimeId)
+  deleteRuntimeSessionOwner(runtimeId)
   // A runtime that never bound a stored id never will now (#73890).
   forgetPendingRuntimeTabs(runtimeId)
 
@@ -1025,11 +968,11 @@ export function clearAllSessionStates() {
   settledExpiry.clear()
   unconfirmedReconnectSettles.clear()
   clearAllProviderWaits()
-  sessionScopeByRuntimeId.clear()
-  sessionOwnerByRuntimeId.clear()
+  clearRuntimeSessionOwners()
   forgetPendingRuntimeTabs()
   $stalledSessionIds.set([])
   $sessionStates.set({})
+  clearDurableStatusState()
 }
 
 /** Downgrade cached busy/awaiting states after a gateway reconnect.
@@ -1070,15 +1013,12 @@ export function clearAllSessionStates() {
  *  wiring mounted). A PRIMARY reconcile also clears the focused draft
  *  latches, which outlive the state they mirrored; a scoped one leaves them
  *  alone — a background socket says nothing about the primary composer. */
-export function reconcileBusyStatesOnReconnect(scope?: string) {
+export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectScope) {
   const states = $sessionStates.get()
   const focusedRuntimeId = $activeSessionId.get()
   let retiredFocusedTurn = false
-
-  // Only the primary socket has a confirm producer for a parked completion
-  // (the active profile's `session.active_list` poll); a scoped reconcile
-  // lights the dot immediately — see handleTransition.
-  deferringReconcileUnread = scope === undefined
+  const isPrimary = scope === undefined || typeof scope !== 'string'
+  deferringReconcileUnread = isPrimary
 
   try {
     for (const [runtimeId, state] of Object.entries(states)) {
@@ -1086,9 +1026,7 @@ export function reconcileBusyStatesOnReconnect(scope?: string) {
         continue
       }
 
-      const recorded = sessionScopeByRuntimeId.get(runtimeId)
-
-      if (scope === undefined ? recorded !== undefined : recorded !== scope) {
+      if (!matchesReconnectScope(sessionEventScopeFor(runtimeId), scope, runtimeId === focusedRuntimeId)) {
         continue
       }
 
@@ -1097,11 +1035,12 @@ export function reconcileBusyStatesOnReconnect(scope?: string) {
       }
 
       sessionTileDelegate()?.retireBusyClaim?.(runtimeId)
-
-      // Re-read — the write path may have republished (and released) this entry.
       const published = $sessionStates.get()[runtimeId]
 
-      if (published?.busy || published?.awaitingResponse) {
+      if (
+        published &&
+        (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)
+      ) {
         publishSessionState(runtimeId, {
           ...published,
           awaitingResponse: false,
@@ -1115,13 +1054,11 @@ export function reconcileBusyStatesOnReconnect(scope?: string) {
     deferringReconcileUnread = false
   }
 
-  if (scope === undefined) {
+  if (isPrimary) {
     setBusy(false)
     setAwaitingResponse(false)
   }
 
-  // The global clock mirrors the focused session, whichever socket owns it.
-  // A reconnect for a different backend must not reset that session's timer.
   if (retiredFocusedTurn) {
     setTurnStartedAt(null)
   }
@@ -1677,7 +1614,7 @@ export function knownOwnerForSession(sessionId: null | string | undefined, rows 
     return durable
   }
 
-  return sessionOwnerByRuntimeId.get(sessionId) ?? durable
+  return getRuntimeSessionOwner(sessionId) ?? durable
 }
 
 // Session-scoped REST reads (detail / messages / timeline) resolve their
@@ -1917,17 +1854,14 @@ export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionPro
     }
   }
 
-  // A bare profile can retain the native-primary compatibility route, but it
-  // is not proof that a newly selected remote gateway owns this open surface.
-  const route =
+  // A bare profile follows the primary's profile door, never a newly selected
+  // remote. Keep the native local fallback for profiles without a registry id.
+  const connectionId =
     typeof current === 'string'
-      ? { connectionId: ambientOwnerConnectionId() === 'local' ? 'local' : undefined, profile: current }
-      : current
+      ? (primaryConnectionForProfile(current) ?? (ambientOwnerConnectionId() === 'local' ? 'local' : undefined))
+      : current?.connectionId
 
-  return (
-    route?.connectionId === owner.connectionId &&
-    normalizeProfileKey(route.profile) === normalizeProfileKey(owner.profile)
-  )
+  return connectionId === owner.connectionId && ownerProfileKey(current) === normalizeProfileKey(owner.profile)
 }
 
 export function setSessionTileWorkspaceScope(storedSessionId: string, scope: SessionTileWorkspaceScope): boolean {
@@ -2121,12 +2055,11 @@ export interface SessionTileDelegate {
   archiveSession(storedSessionId: string): Promise<void>
   /** Branch a stored session into a new chat (the sidebar's branch). */
   branchSession(storedSessionId: string): Promise<void>
-  /** Branch a tile's live transcript through the clicked message. */
-  branchSessionAtMessage(storedSessionId: string, runtimeId: string, messageId: string): Promise<boolean>
+  /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
+  branchSessionAtMessage(storedId: string, runtimeId: string, messageId: string, row?: null | number): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
   deleteSession(storedSessionId: string): Promise<void>
-  /** Run a slash command against a tile's session (app-level effects, e.g. branch/handoff, act on the main surface). */
-  executeSlash(rawCommand: string, sessionId: string, options?: { typed?: boolean }): Promise<void>
+  executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>
   /** Interrupt a tile's running turn. */
   interruptSession(runtimeId: string): Promise<void>
   switchSessionModel?(runtimeId: string, model: string, provider: string): Promise<boolean>
@@ -2240,17 +2173,23 @@ export function openSessionTile(
   const workspaceScope: SessionTileWorkspaceScope = explicitScope ??
     rememberedBotScope ?? { workspaceMode: existing?.workspaceMode ?? 'sessions' }
 
-  // Opening a session in a tab/tile is "reading" it — clear its unread dot
-  // exactly like main-thread resume does. Previously only
-  // setSelectedStoredSessionId cleared unread, so tile-opened sessions kept
-  // their green dot even while the user was reading them. Acks the persisted
-  // watermark/marker too so a later list refresh doesn't repaint it.
+  // Opening/moving a tile clears unread under its explicit or existing owner.
   markSessionRead(storedSessionId)
-  ackStoredSessionId(storedSessionId)
+  ackSessionWithOwnerHints(storedSessionId, explicitScope ?? existing ?? rememberedBotScope)
 
   const aliases = lineageAliases(storedSessionId, $sessions.get())
+  const tileOfLineage = tiles.some(t => aliases.includes(t.storedSessionId))
 
   if (workspaceScope.workspaceMode === 'sessions' && aliases.includes($selectedStoredSessionId.get() ?? '')) {
+    return
+  }
+
+  // Portal puts the workspace chat and its tiles on ONE canvas, so a Bot Chat MAIN already
+  // shows must front its pane instead of opening beside it as a second copy (except an unscoped
+  // anchored workspace drop, where session-drag vacates main once the destination tile exists).
+  if (portalMainCopyIsOpen(aliases, tileOfLineage, { anchor, rememberedBot: Boolean(rememberedBotScope), storedSessionId })) {
+    frontMainIfSelected(storedSessionId)
+
     return
   }
 
@@ -2258,7 +2197,7 @@ export function openSessionTile(
 
   const workspaceOwnerKey = workspaceScope.workspaceMode === 'bots' ? workspaceScope.workspaceOwnerKey : undefined
 
-  if (!tiles.some(t => aliases.includes(t.storedSessionId))) {
+  if (!tileOfLineage) {
     saveTiles([
       ...tiles,
       {
@@ -2350,39 +2289,18 @@ export function focusOpenSession(
     return 'tile'
   }
 
-  // Already the main session: front the workspace tab and drop tile focus so
-  // the readouts + sidebar highlight come home (a no-op when main is focused).
-  // Bot scopes never claim main here — a Bot tab for the same stored id must
-  // stay mintable — they front through frontMainIfSelected at their own door.
-  if (workspaceScope.workspaceMode === 'sessions' && frontMainIfSelected(storedSessionId)) {
+  // Already the main session: front the workspace tab and drop tile focus so the readouts +
+  // sidebar highlight come home. Portal shares the workspace chat and its tiles on ONE canvas,
+  // so a Bot Chat MAIN shows is open too — fronting it stops a second copy from opening.
+  // Classic never claims main for Bot scopes: there a Bot tab must stay mintable.
+  if (
+    (workspaceScope.workspaceMode === 'sessions' || $portalShell.get()) &&
+    frontMainIfSelected(storedSessionId)
+  ) {
     return 'main'
   }
 
   return null
-}
-
-/** Front the workspace pane when `storedSessionId` names the chat MAIN already
- *  holds (through any compression-lineage alias). False when main holds
- *  another chat or nothing — the caller then owns the open.
- *
- *  The door for a Bot Mode roster click whose owner lost its tile: closing the
- *  main tab promotes a neighbouring tile INTO the workspace pane (dropping its
- *  tile, close-tab.ts), so the canonical Bot Chat lives in main with no tile
- *  left. The route already points at that session, so navigating is a no-op,
- *  and focusOpenSession won't claim the 'main' hit for a Bot scope — a Bot tab
- *  for the same stored id must stay mintable. Without this front, a zone
- *  parked on another bot's tile left the row click looking dead (#125899). */
-export function frontMainIfSelected(storedSessionId: string): boolean {
-  const aliases = lineageAliases(storedSessionId, $sessions.get())
-
-  if (!aliases.includes($selectedStoredSessionId.get() ?? '')) {
-    return false
-  }
-
-  revealTreePane('workspace')
-  noteActiveTreeGroup(null)
-
-  return true
 }
 
 /** Front the tab a Bot Mode owner already has open and report its stored id:
@@ -2862,17 +2780,17 @@ export const $focusedSessionState = computed([$focusedRuntimeId, $sessionStates]
  *  unlisted-draft/hidden stubs) and the project tree (a tile's session is
  *  often older than the paginated recents page, so the tree is the only
  *  loaded copy). Never a by-id fetch — a computed must stay synchronous. */
-function focusedSessionRow(storedSessionId: string): SessionInfo | undefined {
+export function loadedSessionRow(storedSessionId: string): SessionInfo | undefined {
   return (
     ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId)) ??
-    $projectTree
-      .get()
-      .flatMap(project => [
-        ...(project.previewSessions ?? []),
-        ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
-      ])
-      .find(s => sessionMatchesStoredId(s, storedSessionId))
+    allProjectTreeSessions().find(s => sessionMatchesStoredId(s, storedSessionId))
   )
+}
+
+/** A chat's workspace folder: `liveCwd` (its runtime state's), else its loaded row's; '' when
+ *  neither knows it. Review's per-chat origin and `$focusedWorkspaceCwd` share this lookup. */
+export function storedSessionCwd(storedSessionId: string, liveCwd: string | undefined): string {
+  return (liveCwd || loadedSessionRow(storedSessionId)?.cwd || '').trim()
 }
 
 /** The workspace CWD of the currently focused session (the focused tile's cwd,
@@ -2887,7 +2805,7 @@ export const $focusedWorkspaceCwd = computed(
     $workspaceCwdOwner,
     $unlistedSessionOwnerRows,
     $projectTree,
-    // focusedSessionRow reads the cron/messaging slices through the owner
+    // loadedSessionRow reads the cron/messaging slices through the owner
     // lookup; listing them keeps a cron/messaging row landing reactive without
     // reading them eagerly in the computed body.
     $cronSessions,
@@ -2897,21 +2815,14 @@ export const $focusedWorkspaceCwd = computed(
     focusedStoredId,
     selectedStoredId,
     focusedSessionState,
-    sessions: readonly SessionInfo[],
+    _sessions: readonly SessionInfo[],
     currentCwd,
     workspaceCwdOwner
   ) => {
     const isTile = Boolean(focusedStoredId && focusedStoredId !== selectedStoredId)
 
     if (isTile && focusedStoredId) {
-      const tileCwd = (
-        focusedSessionState?.cwd ||
-        sessions.find(s => sessionMatchesStoredId(s, focusedStoredId))?.cwd ||
-        focusedSessionRow(focusedStoredId)?.cwd ||
-        ''
-      ).trim()
-
-      return tileCwd
+      return storedSessionCwd(focusedStoredId, focusedSessionState?.cwd)
     }
 
     const hasPrimaryWorkspace = Boolean(currentCwd) && (workspaceCwdOwner ?? null) === (selectedStoredId ?? null)
@@ -2920,20 +2831,7 @@ export const $focusedWorkspaceCwd = computed(
       return currentCwd.trim()
     }
 
-    if (selectedStoredId) {
-      const fallbackCwd = (
-        focusedSessionState?.cwd ||
-        sessions.find(s => sessionMatchesStoredId(s, selectedStoredId))?.cwd ||
-        focusedSessionRow(selectedStoredId)?.cwd ||
-        ''
-      ).trim()
-
-      if (fallbackCwd) {
-        return fallbackCwd
-      }
-    }
-
-    return ''
+    return selectedStoredId ? storedSessionCwd(selectedStoredId, focusedSessionState?.cwd) : ''
   }
 )
 
@@ -2955,17 +2853,14 @@ function stampTileSessionFocus(focused: null | string) {
   }
 }
 
-// Bringing a finished session to the front clears its green dot. Keyed on the
-// FOCUSED session, not the selected one: a tile is never $selectedStoredSessionId,
-// and a tile tab click goes through activateTreePane rather than focusOpenSession,
-// so this is the one hook that catches every way a tile reaches the front.
-// Clears the whole conversation family (markSessionRead) AND acks the
-// persisted watermark/marker (ackStoredSessionId) so the next list refresh
-// doesn't repaint the dot the user just cleared by looking at it.
+// Focusing a tile/session clears unread under its known tile/session owner.
 $focusedStoredSessionId.listen(focused => {
   if (focused) {
     markSessionRead(focused)
-    ackStoredSessionId(focused)
+    ackSessionWithOwnerHints(
+      focused,
+      $sessionTiles.get().find(item => item.storedSessionId === focused)
+    )
   }
 
   stampTileSessionFocus(focused)
@@ -2980,19 +2875,18 @@ stampTileSessionFocus($focusedStoredSessionId.get())
 // (⌘R always landing on main). use-route-resume arms this one-shot right
 // before dispatching the boot resume; the very next selection change skips
 // homing and the restored layout tree keeps its say.
-let selectionRestoreInFlight = false
+let selectionRestoreInFlight: boolean | string = false
 
-export function markSelectionRestore() {
-  selectionRestoreInFlight = true
+export function markSelectionRestore(forSessionId?: string) {
+  selectionRestoreInFlight = forSessionId ?? true
 }
 
 // Homing also FRONTS the workspace tab: the resumed chat loads in the workspace
 // pane, so a zone parked on a tile tab must switch back or the click looks dead.
 $selectedStoredSessionId.listen(selected => {
-  const restoring = selectionRestoreInFlight
+  const restore = selectionRestoreInFlight
   selectionRestoreInFlight = false
-
-  if (restoring || !selectionHomesToWorkspace(selected, $sessionTiles.get())) {
+  if (restore === true || restore === selected || !selectionHomesToWorkspace(selected, $sessionTiles.get())) {
     return
   }
 

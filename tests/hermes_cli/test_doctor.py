@@ -317,6 +317,143 @@ def test_doctor_reports_vercel_backend_diagnostics(monkeypatch, tmp_path):
     assert "super-secret-value" not in out  # never echoes the token value
 
 
+_VERCEL_TRIPLE = {"VERCEL_TOKEN": "token-secret-value", "VERCEL_PROJECT_ID": "prj_x", "VERCEL_TEAM_ID": "team_x"}
+_VERCEL_TRIPLE_DOTENV = "".join(f"{k}={v}\n" for k, v in _VERCEL_TRIPLE.items())
+_MUX = "gateway:\n  multiplex_profiles: true\n"
+
+
+@pytest.mark.parametrize(("default_cfg", "profile_cfg", "dotenv", "env", "expect", "absent"), [
+    # Single-profile: the SDK's own resolution, so OIDC is fine.
+    ("{}\n", None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, ["OIDC token via VERCEL_OIDC_TOKEN"],
+     ["Vercel auth refused"]),
+    # The multiplexer routes every profile's sandboxes and never uses OIDC for them.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth refused by the multi-profile gateway", "VERCEL_PROJECT_ID"], ["oidc-secret-value"]),
+    # OIDC beside the profile's own triple: the gateway uses the triple.
+    (_MUX, "{}\n", _VERCEL_TRIPLE_DOTENV, {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
+    # A shell-only triple never reaches a named profile's routed scope.
+    (_MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["Vercel auth refused by the multi-profile gateway", "missing VERCEL_TOKEN, VERCEL_PROJECT_ID"], []),
+    # The default profile's gateway scope includes that gateway's own launch env, so an exported triple counts.
+    (_MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value", **_VERCEL_TRIPLE},
+     ["the multi-profile gateway uses"], ["Vercel auth refused", "token-secret-value"]),
+    # A quoted-blank token is stripped by the routed create, which refuses it (access-token branch too).
+    (_MUX, "{}\n", 'VERCEL_TOKEN="  "\nVERCEL_PROJECT_ID=prj_x\nVERCEL_TEAM_ID=team_x\n',
+     {**_VERCEL_TRIPLE, "VERCEL_TOKEN": "  "}, ["Vercel auth refused by the multi-profile gateway (",
+                                               "missing VERCEL_TOKEN in"], []),
+    # A standalone profile is not served by the multiplexer; its own gateway uses OIDC.
+    (_MUX, "gateway:\n  standalone: true\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["OIDC token via VERCEL_OIDC_TOKEN"], ["Vercel auth refused"]),
+    # An unparseable default config.yaml is reported, not a traceback.
+    ("gateway: [multiplex_profiles: true\n", "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"},
+     ["Vercel auth under the multi-profile gateway unknown", "ParserError"], []),
+], ids=["single", "mux-oidc-only", "mux-oidc+triple", "mux-shell-triple", "mux-default-launch-env",
+        "mux-blank-token", "standalone",
+        "bad-default-config"])
+def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
+        monkeypatch, default_cfg, profile_cfg, dotenv, env, expect, absent):
+    """Doctor's Vercel verdict is the backend's own routed-credential verdict for this profile: the
+    multiplexing gateway reads the profile's own secret scope (stripped) and never OIDC, a standalone
+    profile keeps its own single-profile resolution, and a broken default config is reported.
+    ``profile_cfg`` None runs as the default profile, else as named profile ``work``; ``env`` is the
+    process env doctor sees (shell exports plus the profile's loaded ``.env``)."""
+    out = _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env)
+    for text in expect:
+        assert text in out
+    for text in absent:
+        assert text not in out
+
+
+@pytest.mark.parametrize("leave_out", ["parked", "run-elsewhere"])
+def test_doctor_keeps_the_session_verdict_for_a_profile_the_multi_profile_gateway_leaves_out(monkeypatch, leave_out):
+    """A parked profile, or one a plugin runs elsewhere, is not served by the multiplexer
+    (``profiles_to_serve``), so its OIDC session verdict stands instead of a gateway refusal."""
+    def mark(root, home):
+        from hermes_cli.profiles import parked_marker_path
+        from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+        if leave_out == "parked":
+            parked_marker_path(home).write_text("", encoding="utf-8")
+        else:
+            mark_profile_run_elsewhere("work", "elsewhere-plugin", root=root)
+
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, mark=mark)
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
+@pytest.mark.parametrize("recorded, refused", [(["default", "other"], False), (["default", "work"], True)])
+def test_doctor_follows_the_live_gateways_served_record(monkeypatch, recorded, refused):
+    """When the default gateway is live, its recorded served set decides, not the roster it could serve: an
+    eligible profile the gateway failed to serve (another gateway owns it, its store won't open) is not refused."""
+    monkeypatch.setattr("hermes_cli.gateway_multiplex_served.recorded_served_profiles", lambda *a, **kw: recorded)
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: recorded)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert ("Vercel auth refused by the multi-profile gateway" in out) is refused
+    assert ("OIDC token via VERCEL_OIDC_TOKEN" in out) is not refused
+
+
+def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_profile(monkeypatch):
+    """``profile_name_for_home`` is None for a home that is neither the default root nor a named profile of it;
+    a live record naming ``default`` must not make that home look served."""
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: ["default"])
+    monkeypatch.setattr("hermes_cli.vercel_auth.profile_name_for_home", lambda home: None)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
+@pytest.mark.platforms("any")  # skips itself on case-sensitive filesystems; the macOS/Windows lanes run it
+def test_doctor_reads_the_default_home_under_any_spelling_the_same_way(monkeypatch):
+    """A context-bound path to the default home that differs only by case (case-insensitive volume) is the
+    default profile in all three places the verdict compares homes: the live record, the roster fallback and
+    the credential resolver, which must be handed the default root, not the variant."""
+    import hermes_cli.vercel_auth as va
+    root = hermes_constants.get_default_hermes_root()
+    root.mkdir(parents=True, exist_ok=True)
+    variant = root.parent / root.name.swapcase()
+    if variant == root or not variant.exists():
+        pytest.skip("case-sensitive filesystem: a case variant is a different directory")
+    seen = []
+    monkeypatch.setattr(va, "get_hermes_home", lambda: variant)
+    monkeypatch.setattr(va, "multiplexed_gateway_credentials", lambda home: seen.append(home) or {})
+    monkeypatch.setattr(va, "default_gateway_multiplexes", lambda *a, **kw: True)
+    monkeypatch.setattr(va, "profiles_to_serve", lambda multiplex: [("default", root)])
+    for recorded in (["default"], None):
+        monkeypatch.setattr(va, "recorded_served_profiles", lambda *a, _r=recorded, **kw: _r)
+        seen.clear()
+        assert va._gateway_missing_token_vars() == ()
+        assert seen == [root]
+
+
+def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
+    """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
+    profile is written."""
+    monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")
+    for name in ("VERCEL_OIDC_TOKEN", *_VERCEL_TRIPLE, "GATEWAY_MULTIPLEX_PROFILES"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
+    monkeypatch.setitem(sys.modules, "tools.schemas", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
+    root = hermes_constants.get_default_hermes_root()
+    (root / "config.yaml").write_text(default_cfg, encoding="utf-8")
+    home = root
+    if profile_cfg is not None:
+        home = root / "profiles" / "work"
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text(profile_cfg, encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / ".env").write_text(dotenv, encoding="utf-8")
+    if mark is not None:
+        mark(root, home)
+
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        doctor_mod.run_doctor(Namespace(fix=False))
+    return buf.getvalue()
+
+
 # ── Memory provider section (doctor should only check the *active* provider) ──
 
 
@@ -1750,8 +1887,8 @@ _INLINE_KEY_CONFIG = (
         (_INLINE_KEY_CONFIG, "TERMINAL_TIMEOUT=60\n", False, True),
         ('{"model": {"provider": "nous"}}', "TELEGRAM_BOT_TOKEN=1:a\n", True, True),
         ('{"model": {"provider": "openrouter"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, True),
-        ('{"model": {"provider": "gemini"}}', "GEMINI_API_KEY=AIza-real\n", False, True),
-        ('{"model": {"provider": "gemini"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
+        ('{"model": {"provider": "xai"}}', "XAI_API_KEY=xai-real\n", False, True),
+        ('{"model": {"provider": "xai"}}', "OPENROUTER_API_KEY=sk-or-x\n", False, False),
         ('{"model": {"provider": "openrouter"}}', _TEMPLATE_ENV, False, "pool"),
         ('{"model": {"provider": "custom", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
         ('{"model": {"provider": "ollama", "base_url": "http://localhost:11434/v1"}}', _TEMPLATE_ENV, False, True),
@@ -1783,7 +1920,7 @@ def test_env_check_reports_a_credential_exactly_where_a_turn_finds_one(
              "access_token": "sk-or-v1-" + "a" * 40}]}}), encoding="utf-8")
         configured = True
     monkeypatch.setenv("HERMES_HOME", str(home))
-    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+    for name in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "XAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     for line in env_text.splitlines():  # `hermes doctor` loads the .env into the process at import
         if line and not line.startswith("#"):

@@ -28,7 +28,7 @@ import {
   wrapHandoffForDetachedConsole
 } from '../updater-process'
 
-import { type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
+import { type SourceChannelName, type SourceUpdate, sourceUpdateEnvironment } from './checkout-source'
 import { type MarkerHelperOp, type MarkerHelperVerdict, readHandoffProtocol, runMarkerHelper } from './marker-helper'
 
 import type { UpdaterApplyResultWire, UpdaterMechanism, UpdaterStatusWire, UpdaterStrategy } from './index'
@@ -45,7 +45,7 @@ export interface CheckoutStrategyDeps {
   resolveUpdateRoot: () => string
   readSourceUpdate: (
     root: string,
-    opts: { force?: boolean; setChannel?: 'main' | 'stable' }
+    opts: { force?: boolean; setChannel?: SourceChannelName }
   ) => Promise<SourceUpdate | null>
   hermesHome: string
   isWindows: boolean
@@ -139,7 +139,7 @@ export function readStampedCommit(root: string): string | null {
  * every result the way the wire contract expects.
  */
 export interface CheckoutStrategy extends UpdaterStrategy {
-  check(opts?: { force?: boolean; setChannel?: 'main' | 'stable' }): Promise<UpdaterStatusWire>
+  check(opts?: { force?: boolean; setChannel?: SourceChannelName }): Promise<UpdaterStatusWire>
 }
 
 /**
@@ -326,14 +326,14 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
     // MINOR-3: and stop the script tree we spawned, so nothing the UI just
     // reported as "did not start" can go on to run.
-    killHandoffTree(child)
+    await killHandoffTree(child)
 
     return failure
   }
 
   const mechanism: UpdaterMechanism = deps.isWindows ? 'windows-handoff' : 'posix-handoff'
 
-  async function check(opts: { force?: boolean; setChannel?: 'main' | 'stable' } = {}): Promise<UpdaterStatusWire> {
+  async function check(opts: { force?: boolean; setChannel?: SourceChannelName } = {}): Promise<UpdaterStatusWire> {
     const root: string = deps.resolveUpdateRoot()
 
     // A checkout without the source probe predates source channels, so it can
@@ -589,41 +589,26 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       plan = planned.plan
       bindReleaseHolderConsent(updateRoot, plan.runId, deps.rememberLog)
 
-      // A bare detached+hidden powershell spawn silently dies before -File
-      // processing (console-subsystem init failure — see
-      // wrapHandoffForDetachedConsole). Spawn the cmd wrapper non-detached
-      // so windowsHide gives it a hidden console that `start /b` shares with
-      // PowerShell; the script still outlives us. The wrapper exits at once,
-      // so its pid means nothing: the bridge marker above names THIS process,
-      // and the script takes it over (adopting -DesktopPid) as its first act.
-      const wrappedArgs: string[] = [
-        '-InstallRoot',
-        updateRoot,
-        ...(status.channel ? ['-Channel', status.channel] : ['-Branch', branch]),
-        '-DesktopPid',
-        String(process.pid),
-        '-RelaunchExe',
-        process.execPath
-      ]
-
-      // Same remote-ownership rule as the posix hand-off (#117529): a
-      // remote-served Desktop owns no local messaging gateway.
-      if (deps.remoteGatewayActive()) {
-        wrappedArgs.push('-NoGateway')
-      }
-
-      if (plan.runId) {
-        wrappedArgs.push('-HandoffRun', plan.runId)
-      }
-
-      const wrapped = wrapHandoffForDetachedConsole(scriptHandoff, wrappedArgs)
+      // Legacy scripts have no bridge to withdraw. Keep cmd waiting as the cancellation root.
+      const wrapped = wrapHandoffForDetachedConsole(
+        scriptHandoff.scriptPath,
+        {
+          InstallRoot: updateRoot,
+          ...(status.channel ? { Channel: status.channel } : { Branch: branch }),
+          DesktopPid: process.pid,
+          RelaunchExe: process.execPath,
+          // A remote-served Desktop owns no local messaging gateway (#117529).
+          ...(deps.remoteGatewayActive() ? { NoGateway: true } : {}),
+          ...(plan.runId ? { HandoffRun: plan.runId } : {})
+        },
+        deps.hermesHome,
+        await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId)
+      )
 
       child = spawnUpdaterProcess(wrapped.command, wrapped.args, {
-        cwd: deps.hermesHome,
-        env: await windowsHandoffEnvironment(updateRoot, deps.hermesHome, updateStartedAt, plan.runId),
-        // Never `true` here: DETACHED_PROCESS leaves the wrapper console-less, so
-        // `start /b` hands PowerShell a new VISIBLE console whose QuickEdit
-        // selection can freeze the hand-off before relaunch (#103222).
+        cwd: wrapped.cwd,
+        env: wrapped.env,
+        // Keep the hidden console PowerShell inherits (#103222).
         detached: wrapped.detached,
         stdio: 'ignore'
       })

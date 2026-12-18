@@ -7,9 +7,22 @@ import {
   createRegistryGatewayWsUrlHandler,
   createRemoteWsHeaderStore,
   oauthLoginLoadUrlOptions,
+  refuseAutomaticDialWhileAsleep,
   type RegistryGatewayWsConnection,
   resolveRemoteRequestHeaders
 } from './remote-ws-headers'
+
+it('refuses only an automatic dial of a Cloud machine the listing does not confirm awake', async () => {
+  const rows = [{ id: 'owl' }, { id: 'box' }]
+  const asleep = vi.fn(async (row: { id: string }) => row.id === 'owl')
+
+  // The store's redial after the local gateway restarted: no probe or ws-ticket reaches the machine.
+  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: false }, rows, asleep)).rejects.toThrow(/asleep/)
+  // The user's open, an awake row, and callers that name no intent dial as before.
+  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl', wake: true }, rows, asleep)).resolves.toBeUndefined()
+  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'box', wake: false }, rows, asleep)).resolves.toBeUndefined()
+  await expect(refuseAutomaticDialWhileAsleep({ connectionId: 'owl' }, rows, asleep)).resolves.toBeUndefined()
+})
 
 const accessHeaders = {
   'CF-Access-Client-Id': 'client-id',
@@ -145,7 +158,10 @@ describe('registry gateway WebSocket headers', () => {
 
     expect(result).toBe(expectedUrl)
     expect(mintTicket).toHaveBeenCalledOnce()
-    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders)
+    expect(mintTicket).toHaveBeenCalledWith('https://gateway.example', accessHeaders, false)
+    // The user's own open of a Cloud machine asks its mint to wait out the cold start.
+    await handler({ connectionId: 'cloud-one', profile: 'research', wake: true })
+    expect(mintTicket).toHaveBeenLastCalledWith('https://gateway.example', accessHeaders, true)
     expect(store.headersFor(result)).toEqual(accessHeaders)
     expectRequestHeaders(store, result, accessHeaders)
     expectNoHeadersForNearbyUrls(store, result)

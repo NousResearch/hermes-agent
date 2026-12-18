@@ -192,7 +192,7 @@ def test_unbuildable_repository_environment_refuses_reads_without_spawning_git(t
         spawned.append(list(argv))
         return real_run(argv, *args, **kwargs)
 
-    monkeypatch.setattr(web_git, "noninteractive_repo_git_env", lambda cwd, base=None: None, raising=False)
+    monkeypatch.setattr(web_git, "workspace_git", lambda cwd, base=None: None)
     monkeypatch.setattr(web_git.subprocess, "run", counting_run)
     cwd = str(repo)
 

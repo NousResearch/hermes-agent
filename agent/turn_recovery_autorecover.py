@@ -75,7 +75,7 @@ def auto_recover_after_exhaustion(
     when the wait completed (caller zeroes ``retry_count`` and re-enters the retry loop),
     ``{"action": "break"}`` when a steering correction arrived mid-wait, ``{"action": "return",
     "result": …}`` when the user interrupted, and ``None`` when the ladder does not apply or is spent."""
-    from agent.turn_recovery import interruptible_backoff_sleep
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     if not ladder_eligible(agent, classified):
         return None

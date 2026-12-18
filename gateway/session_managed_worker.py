@@ -76,7 +76,12 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
     # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
     card = policy.kanban_json is not None
+    automation = row['payload'].get('local_automation_v1')
+    from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS
+    kind = (automation.get('display_kind') if automation else None)
+    automation_kind = kind if kind in MACHINERY_DISPLAY_KINDS else INTERNAL_NOTIFICATION_DISPLAY_KIND
     request = dict(json.loads(policy.request_json), turn_v1={
+        **({'automation_kind': automation_kind} if automation else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
@@ -88,8 +93,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     config = _worker_config(authority, policy)
-    hydrated = replace(policy, config_json=json.dumps(config), request_json=json.dumps(request),
-                       terminal_json=json.dumps(terminal), credential_ref=None, config_secret_ref=None)
+    hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
+                       request_json=json.dumps(request), terminal_json=json.dumps(terminal),
+                       credential_ref=None, config_secret_ref=None)
     return {'version': 1, 'home': authority.profile_id, 'scope': scope,
             'policy': asdict(hydrated), 'api_key': route_launch_key(authority, policy, config),
             'text': row['payload']['text'] if text is None else text, 'route': live.route,
@@ -141,7 +147,11 @@ def worker_turn_scope(frame):
     if turn is None:
         yield
         return
-    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1')} if isinstance(turn, dict) else None
+    from gateway.response_filters import MACHINERY_DISPLAY_KINDS
+    flags = {k: v for k, v in turn.items() if k not in ('surface_v1', 'display_v1', 'automation_kind')} if isinstance(turn, dict) else None
+    if (isinstance(turn, dict) and 'automation_kind' in turn
+            and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
+        raise ValueError('invalid_managed_worker_bootstrap')
     if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
             or flags.get('hermes_launched') is False):
@@ -157,7 +167,12 @@ def worker_turn_scope(frame):
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
-        yield
+        from agent.reply_delivery import reply_admission
+        token = reply_admission.set(frame['scope']['execution_id'].removeprefix('admission-worker:'))
+        try:
+            yield
+        finally:
+            reply_admission.reset(token)
 
 
 class ManagedWorker:
@@ -641,8 +656,9 @@ async def admit_managed(authority, ref, row, policy):
     """The ingress route into a managed worker. A removed folder is refused before a worker exists,
     like the in-process runner: a worker failing in its policy scope reads as a LOST execution
     (``unknown``) and parks every follower behind it."""
-    from gateway.session_policy import workspace_ready, workspace_unavailable_result
-    if not workspace_ready(policy):
+    from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
+    if not workspace_ready(policy) and await asyncio.to_thread(
+            recover_workspace, authority, ref.session_id, policy) is None:
         result = workspace_unavailable_result(policy)
         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
         return result['final_response']
@@ -734,6 +750,7 @@ async def execute_managed(authority, ref, row, policy):
         # The child reads nothing else until the exact reservation has committed.
         frame = await asyncio.to_thread(_bootstrap, authority, ref, row, policy, scope, text)
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
+        bootstrap = frame
         await asyncio.to_thread(worker.send, frame)
         worker.writer.start()
         while True:
@@ -769,11 +786,14 @@ async def execute_managed(authority, ref, row, policy):
                     await asyncio.to_thread(process.wait, 10)
                 accepted = _with_stop_cause(accepted, worker)
                 await _finalize_managed_refusal(authority, scope['session_id'], accepted)
+                from gateway.reply_delivery import settle_managed_reply
+                response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, bootstrap,
+                                                   session_id=authority.physical_target(ref))
                 # Like in-process execution, settlement belongs to the drain's stream lock.
                 authority.pending_results[row['admission_id']] = {
                     'result': {**accepted, 'local_viewer': True}, 'usage': usage,
                     **await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])}
-                return accepted['final_response']
+                return response
             raise AuthorityRefusal('invalid_worker_frame')
     except (Exception, asyncio.CancelledError) as exc:
         import logging
@@ -790,9 +810,9 @@ async def execute_managed(authority, ref, row, policy):
             raise
         await _settle_lost(authority, row, scope, _record_lost_attempt(authority, policy, exc, reason, scope))
         live = authority.sessions[ref.session_id]
+        authority._publish_pending(ref)  # reads storage: before the lock (persistence.core.io_guard)
         with live.event_stream.lock:
             live.controls.snapshot(ref.session_id, None)
-            authority._publish_pending(ref)
             live.event_stream.publish(ref.session_id, {'text': 'Worker execution is unknown.',
                 'content': 'Worker execution is unknown.', 'admission_id': row['admission_id'], 'outcome': 'unknown',
                 'status': 'error'})  # the message.complete TurnStatus: never painted as a normal finish

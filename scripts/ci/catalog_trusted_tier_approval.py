@@ -4,8 +4,12 @@
 ``tier: official`` and ``tier: verified`` are a trust claim Hermes shows at install time (and the
 only tiers that may set ``default: true``, which installs an entry in every home), so only Nous
 may grant them. A PR needs an approval from one of ``APPROVERS`` when it grants that trust: adds
-an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. Pin bumps
-and other edits of an entry already at its tier do not. A rename counts as a new entry. An entry
+an entry at a trusted tier, moves an entry onto one, or newly sets ``default: true``. The same holds
+for ``reviewed_scan_findings`` (scanner findings a maintainer read and let through at the pin): a PR
+that leaves an entry carrying the list and changes anything in it beyond display-only keys (the
+list itself, repo, sha, subdir, ...) is a maintainer's review statement about that content, so a
+named approver makes it. Pin bumps and other edits of an
+entry already at its tier do not. A rename counts as a new entry. An entry
 that cannot be read, or a PR file list GitHub truncated, is gated (fail closed).
 
 The verdict is a commit status (``CONTEXT``) on the head commit, so it is shared by every open PR
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -54,13 +59,24 @@ def github_fetch(token: str) -> Fetch:
             f"https://api.github.com{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return 404, None
-            raise
+        # Reposting this exact commit/status/context has the same verdict; do not rerun
+        # the policy evaluation or retry permission errors and missing objects.
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return 404, None
+                if exc.code not in (502, 503, 504) or attempt == 2:
+                    raise
+                exc.close()
+            except http.client.RemoteDisconnected:
+                if attempt == 2:
+                    raise
+            time.sleep(2**attempt)
+            attempt += 1
     return fetch
 
 
@@ -108,7 +124,23 @@ def _grant(old: dict | str | None, new: dict | str) -> str | None:
         return f"{old_tier if before else 'new entry'} -> {tier}"
     if new.get("default") is True and before.get("default") is not True:
         return "default: true newly set"
+    if new.get("reviewed_scan_findings") and _beyond_display(before, new):
+        return "reviewed_scan_findings applied at this pin"
     return None
+
+
+# Keys that only change how an entry is shown, never what is cloned, scanned, installed or loaded.
+# An allowlist rather than a list of locating keys: a key added to the schema later (or one this
+# gate has not heard of) changes a reviewed entry only with a named approval, so it fails closed.
+DISPLAY_ONLY_KEYS = frozenset(
+    {"description", "title", "category", "docs_url", "image", "screenshots", "readme", "known_issues"})
+
+
+def _beyond_display(before: dict, new: dict) -> bool:
+    """Whether ``new`` differs from ``before`` in any key outside ``DISPLAY_ONLY_KEYS``: a
+    reviewed exemption is a statement about one plugin's content (repo, sha and subdir together),
+    so moving any of them points it at content no maintainer read."""
+    return any(before.get(key) != new.get(key) for key in (set(before) | set(new)) - DISPLAY_ONLY_KEYS)
 
 
 def _is_entry(path: str) -> bool:
@@ -172,7 +204,7 @@ def verdict(fetch: Fetch, repo: str, prs: list[dict]) -> tuple[str, str]:
         # Paths are PR-controlled; printed plainly, never inside a workflow command.
         print(f"{judged[0]['head']['sha']} trusted tier: {line}")
     if not gated:
-        return "success", "No catalog entry moves onto a trusted tier or default: true"
+        return "success", "No catalog entry moves onto a trusted tier, default: true or reviewed scan findings"
     approvers = sorted({name for pr in judged for name in
                         approved_by(_pages(fetch, f"/repos/{repo}/pulls/{pr['number']}/reviews"),
                                     pr["head"]["sha"])})
@@ -224,13 +256,34 @@ def find_prs(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -
             query = urllib.parse.urlencode({"state": "open", "head": f"{owner}:{named['head']['ref']}"})
             candidates += _pages(fetch, f"/repos/{repo}/pulls?{query}")
     def judged(pr: dict) -> bool:
-        return pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
+        # The commit lookup also returns PRs filed in OTHER repos (a fork's own PR whose head is
+        # this branch); they are not ours to judge and `/repos/{repo}/pulls/<n>` 404s on them.
+        into_repo = (pr["base"].get("repo") or {}).get("full_name") == repo
+        return into_repo and pr["state"] == "open" and pr["head"]["sha"] == sha and pr["base"]["ref"] == base
 
     # The single-PR read carries changed_files (the lists omit it) and is the authoritative
     # state: a PR retargeted or pushed between the two reads drops out here.
     numbers = sorted({pr["number"] for pr in candidates if judged(pr)})
     fresh = [_get(fetch, f"/repos/{repo}/pulls/{n}") for n in numbers]
     return [pr for pr in fresh if judged(pr)]
+
+
+def _relayed_into_another_branch(fetch: Fetch, repo: str, sha: str, base: str, number: int | None) -> bool:
+    """Whether the relayed PR is open at ``sha`` into a branch other than ``base`` (a stacked PR).
+
+    Its run can only judge a PR into ``base`` that happens to share the head, and that PR's own
+    runs post for it. Anything unread (no number, a 404, another head, a failed request) answers
+    False, so the run posts pending first as before: skipping it on an error would keep an older
+    green after a maintainer withdrew the approval.
+    """
+    if number is None:
+        return False
+    try:
+        status, pr = fetch("GET", f"/repos/{repo}/pulls/{number}", None)
+    except (OSError, http.client.HTTPException):
+        return False
+    return (status == 200 and pr["state"] == "open" and pr["head"]["sha"] == sha
+            and (pr["base"].get("repo") or {}).get("full_name") == repo and pr["base"]["ref"] != base)
 
 
 def _post(fetch: Fetch, repo: str, sha: str, state: str, description: str) -> None:
@@ -251,14 +304,21 @@ def main(argv: list[str] | None = None, fetch: Fetch | None = None) -> int:
     repo = os.environ["GITHUB_REPOSITORY"]
     fetch = fetch or github_fetch(os.environ["GH_TOKEN"])
 
-    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
-    # naming a missing PR) must leave the head blocked, never keep an older green.
-    _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     named = re.fullmatch(r"Relay PR (\d+)", args.relay_title)
-    prs = find_prs(fetch, repo, args.sha, args.base, int(named[1]) if named else None)
+    number = int(named[1]) if named else None
+    side = _relayed_into_another_branch(fetch, repo, args.sha, args.base, number)
+    # Pending first, before any lookup: a run that dies mid-way (an API error, a relay title
+    # naming a missing PR) must leave the head blocked, never keep an older green. A run relayed
+    # for a PR into another branch posts nothing until it finds a PR into the base: it has no
+    # verdict to give, and a pending it never settles would hang that PR's checks forever.
+    if not side:
+        _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
+    prs = find_prs(fetch, repo, args.sha, args.base, number)
     if not prs:
         print("No open PR into the default branch has that head; a newer head's run sets its status.")
         return 0
+    if side:
+        _post(fetch, repo, args.sha, "pending", "Checking trusted-tier changes")
     state, description = verdict(fetch, repo, prs)
     print(f"{args.sha}: {state}: {description}")
     _post(fetch, repo, args.sha, state, description)

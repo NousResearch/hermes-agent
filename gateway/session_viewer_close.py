@@ -40,9 +40,10 @@ def _busy(authority, session_id, target):
     return authority_persistence(authority).admissions.ledger_busy(session_id, target)
 
 
-# The viewer's /new: the classic CLI's ``new_session``; Ink's ``tui_close`` (/new or a resume switch,
-# both of which main's TUI followed with on_session_reset for the session it opened next).
-_RESET_REASONS = frozenset({'new_session', 'tui_close'})
+# The viewer's /new: the classic CLI's ``new_session``. Ink stamps ``tui_close`` on /new, a resume
+# switch and the switcher's close alike, so only a close carrying its validated replacement
+# (``reset_to``, sent by Ink's /new alone) is a reset; a bare ``tui_close`` only ends the row.
+_RESET_REASONS = frozenset({'new_session'})
 # Ends nobody asked for (#143547 LC-35/LC-37): the last viewer vanished without closing (a killed
 # terminal, a dropped socket), or the previous gateway stopped under it. Both stay resumable.
 ORPHAN_REASONS = frozenset({'ws_orphan_reap', 'startup_orphan_reap'})
@@ -53,26 +54,25 @@ STARTUP_IDLE_S = 6 * 3600.0
 class _PendingClose:
     """One viewer close; identity, not the reason, tells a settler its close is still the pending one.
     ``record`` is its ``state_meta`` value: a unique operation id plus the reason."""
-    __slots__ = ('reason', 'record')
+    __slots__ = ('reason', 'record', 'reset_to')
 
-    def __init__(self, reason, record=None):
-        self.reason = reason
-        self.record = record or json.dumps({'op': uuid.uuid4().hex, 'reason': reason}, sort_keys=True)
+    def __init__(self, reason, record=None, reset_to=None):
+        self.reason, self.reset_to = reason, reset_to
+        fields = {'op': uuid.uuid4().hex, 'reason': reason, **({'reset_to': reset_to} if reset_to else {})}
+        self.record = record or json.dumps(fields, sort_keys=True)
 
     @classmethod
     def from_record(cls, record):
         try:
-            reason = json.loads(record)['reason']
-        except (ValueError, TypeError, KeyError):
-            reason = record  # a bare-reason record from before operation ids
-        return cls(reason, record)
+            fields = json.loads(record)
+            reason, reset_to = fields['reason'], fields.get('reset_to')
+        except (ValueError, TypeError, KeyError, AttributeError):
+            reason, reset_to = record, None  # a bare-reason record from before operation ids
+        return cls(reason, record, reset_to)
 
 
-async def close_viewer_session(authority, session_id, reason):
-    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle.
-    Its own async delegations end now, mid-turn too, as main's CLI exit and TUI close ended them
-    (#134889 LC-7); each returns as an interrupted completion, and ones its still-running turn starts
-    later are refused until a viewer attaches again. Other sessions' work is untouched."""
+async def close_viewer_session(authority, session_id, reason, *, reset_to=None):
+    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle."""
     live = authority.sessions[session_id]
     if live.subscribers:
         return  # a viewer attached while the detach was off the loop: nothing closes or ends
@@ -84,7 +84,7 @@ async def close_viewer_session(authority, session_id, reason):
     refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
     for parent in parents:
         interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'viewer_close:{reason}')
-    authority.pending_closes[session_id] = close = _PendingClose(reason)
+    authority.pending_closes[session_id] = close = _PendingClose(reason, reset_to=reset_to)
     await _store_and_settle(authority, session_id, live, close)
 
 
@@ -134,8 +134,9 @@ def persisted_closes(authority):
 
 def rearm_persisted_closes(authority):
     """Boot/serve recovery, after the local sessions are restored: every stored close whose session
-    is mounted with no viewer goes back to ``pending_closes``. The caller schedules the drain, whose
-    idle point (after any queued turn; never past an ``unknown`` one) completes it. Returns the ids."""
+    is mounted with no viewer goes back to ``pending_closes``. The caller settles each one through
+    ``resume_stored_close``: the close worker when nothing is queued, otherwise the drain's idle point
+    (after any queued turn; never past an ``unknown`` one). Returns the ids."""
     stored = persisted_closes(authority)
     armed = []
     for session_id, record in stored.items():
@@ -214,16 +215,20 @@ def _call_later(loop, delay, callback):
     return loop.call_later(delay, callback)
 
 
-def _stopping(authority):
-    return authority.retiring or authority.retired or authority.runner._draining
+def _retired(authority):
+    return authority.retiring or authority.retired
+
+
+_DRAIN_POLL_S = 0.5
 
 
 def arm_orphan_close(authority, session_id, reason, grace):
     """*session_id* has no viewer and nobody closed it: unless one attaches within *grace* seconds,
     close it as a viewer would, without stopping its turn or its async delegations (#106742). A
-    stopping owner arms nothing; the next boot does (``recover_local_sessions``)."""
+    retiring owner arms nothing; the next boot does (``recover_local_sessions``). A draining one
+    still arms, so a stop that is called off closes it."""
     live = authority.sessions.get(session_id)
-    if not grace or live is None or live.subscribers or is_history_mount(live) or _stopping(authority):
+    if not grace or live is None or live.subscribers or is_history_mount(live) or _retired(authority):
         return
     cancel_orphan_close(authority, session_id)
     authority.orphan_closes[session_id] = _call_later(
@@ -269,13 +274,67 @@ def cancel_orphan_close(authority, session_id):
 def _fire_orphan_close(authority, session_id, reason):
     authority.orphan_closes.pop(session_id, None)
     live = authority.sessions.get(session_id)
-    if live is None or live.subscribers or session_id in authority.pending_closes or _stopping(authority):
+    if live is None or live.subscribers or session_id in authority.pending_closes or _retired(authority):
         return
     # The persisted pending close a viewer's own close uses: it completes once the turn settles, and
     # survives a restart. Never ``close_viewer_session``: that would interrupt the delegations.
     authority.pending_closes[session_id] = close = _PendingClose(reason)
+    settle = partial(_store_and_settle, authority, session_id, live, close)
+    if reason == 'startup_orphan_reap':
+        queue_close(authority, session_id, close, settle)
+    else:
+        # A dropped socket's close: one per viewer, and nothing re-arms it if a retiring owner
+        # dropped it from the queue, so it is stored and settled at once.
+        from gateway.session_runtime_workers import track_mutation
+        track_mutation(authority, settle())
+
+
+def queue_close(authority, session_id, close, settle):
+    """Hand *close* to the authority's one close worker, which runs ``settle()`` after the closes
+    queued before it, unless the close was cancelled or replaced meanwhile or the owner retires. A boot can fire or restore tens of thousands of closes at once; with one task
+    each, their writes filled the worker threads and every admission, API request and platform turn
+    waited behind the whole backlog (#160731)."""
+    authority.queued_closes.append((session_id, close, settle))
+    if authority.close_worker is None or authority.close_worker.done():
+        authority.close_worker = asyncio.create_task(_work_queued_closes(authority))
+
+
+def resume_stored_close(authority, session_id, rows):
+    """Boot: settle a stored close the previous owner left (re-armed as pending, #134889 LC-6b).
+    With input left queued (*rows*), the drain's idle point settles it after that input, and an
+    ``unknown`` turn the drain would pause on gets its settle at once; with none, the close worker
+    settles it in turn."""
+    if not rows:
+        queue_close(authority, session_id, authority.pending_closes[session_id],
+                    partial(settle_viewer_close, authority, session_id))
+        return
+    from gateway.session_contract import SessionRef
     from gateway.session_runtime_workers import track_mutation
-    track_mutation(authority, _store_and_settle(authority, session_id, live, close))
+    authority._schedule(SessionRef(authority.profile_id, session_id))
+    if any(row.status == 'unknown' for row in rows):
+        track_mutation(authority, settle_viewer_close(authority, session_id))
+
+
+async def _work_queued_closes(authority):
+    """The close worker. The close it runs is tracked owner work, so of this backlog a stop waits
+    for that one only; while the owner drains, or a restart waits for it to go idle, it takes no new close and
+    the waiting ones are not counted, and a stop that is called off picks them up again. A retiring
+    owner leaves them to the next boot: each queued close is a stored close or a startup orphan
+    close, and the next boot restores or re-arms both."""
+    from gateway.session_runtime_workers import track_mutation
+    queued = authority.queued_closes
+    runner = authority.runner
+    while queued and not _retired(authority):
+        if getattr(runner, '_draining', False) or getattr(runner, '_restart_requested', False):
+            await asyncio.sleep(_DRAIN_POLL_S)
+            continue
+        session_id, close, settle = queued.popleft()
+        if authority.pending_closes.get(session_id) is not close:
+            continue  # cancelled by a returning viewer, settled by a drain, or replaced
+        try:
+            await asyncio.shield(track_mutation(authority, settle()))
+        except Exception:
+            logger.exception('Viewer close of %s failed', session_id)
 
 
 async def settle_viewer_close(authority, session_id):
@@ -314,7 +373,7 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
-    await _run_close_lifecycle(authority, live, target, platform, close.reason)
+    await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()
     from gateway.session_retirement import retire_closed
@@ -370,7 +429,7 @@ async def _requeue_if_busy(authority, session_id, live, target, close):
     await settle_viewer_close(authority, session_id)
 
 
-async def _run_close_lifecycle(authority, live, target, platform, reason):
+async def _run_close_lifecycle(authority, live, target, platform, reason, reset_to=None):
     """What main's client ran at exit and ``/new``, in the process that owns the session: the
     memory providers' end-of-session commit (the cached agent is evicted at a boundary, as a
     gateway ``/new`` does) and the finalize hooks under the owning profile's scope."""
@@ -378,6 +437,18 @@ async def _run_close_lifecycle(authority, live, target, platform, reason):
     evict = getattr(runner, '_evict_cached_agent_at_boundary', None)
     if evict is not None:
         evict(live.route)
+    # Cache eviction is soft because a message session can resume. A viewer's explicit close is
+    # different: its finished, unobserved session must release the cua-driver immediately, not
+    # keep a process pair alive for the default 30-minute idle window (#146772). It runs under
+    # the profile that owns the session, as the turns that cached the driver did.
+    release_in_scope = getattr(runner, '_run_release_in_profile_scope', None)
+    if release_in_scope is not None:
+        from tools.computer_use.tool import release_computer_use_session  # health: allow PLC0415 -- gateway import stays free of the computer_use chain
+
+        try:
+            await asyncio.to_thread(release_in_scope, release_computer_use_session, (target,), live.route)
+        except Exception:
+            logger.warning('Failed to release computer_use for closed session %s', target, exc_info=True)
     finalize = getattr(runner, '_finalize_session_off_loop', None)
     if finalize is None:
         return
@@ -386,8 +457,10 @@ async def _run_close_lifecycle(authority, live, target, platform, reason):
         # No viewer is left to show them (session.detach carries no messages yet).
         logger.info('Session-end plugin message(s) for %s dropped: no viewer', target)
     reset = getattr(runner, '_reset_session_off_loop', None)
-    if reason in _RESET_REASONS and reset is not None:
-        # The gateway's own /new arguments. The viewer opens its next session only after this
-        # detach, so the new id is not known here.
-        await reset(session_key=live.route, session_id=None, reason='new_session', platform=platform,
-                    old_session_id=target, new_session_id=None)
+    if reset is None or not (reason in _RESET_REASONS or reset_to):
+        return
+    # The gateway's own /new arguments. The classic CLI opens its next session only after this
+    # detach (new id unknown); Ink's /new opened its replacement first and named it.
+    new_id = _physical_target(authority, reset_to) if reset_to in authority.sessions else reset_to
+    await reset(session_key=live.route, session_id=new_id, reason='new_session', platform=platform,
+                old_session_id=target, new_session_id=new_id)

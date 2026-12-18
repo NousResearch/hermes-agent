@@ -280,7 +280,7 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     def fake_status():
         observed_homes.append(get_hermes_home())
-        return {"logged_in": False, "source": None}
+        return {"logged_in": False, "source": None, "expired": True, "email": "test@gmail.com"}
 
     fake_catalog = ({
         "id": "fake-oauth",
@@ -296,6 +296,8 @@ def test_oauth_provider_status_uses_profile_query(tmp_path, monkeypatch):
 
     assert resp.status_code == 200, resp.text
     assert observed_homes == [profile_home]
+    card = next(p for p in resp.json()["providers"] if p["id"] == "fake-oauth")
+    assert card["status"]["expired"] is True and card["status"]["email"] == "test@gmail.com"
 
 
 def test_oauth_start_stores_profile_for_background_completion(tmp_path, monkeypatch):
@@ -380,7 +382,7 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
 @pytest.mark.parametrize("existing_model", [None, {"provider": "openrouter", "default": "anthropic/claude-test"}])
 def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch, existing_model):
     import hermes_cli.web_routers.oauth as ws
-    from hermes_cli.auth import get_active_provider
+    from hermes_cli.auth import get_active_provider, mark_provider_active_if_unset
     from hermes_cli.config import atomic_config_write, get_config_path, load_config
     from hermes_cli.models import get_default_model_for_provider
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -430,6 +432,7 @@ def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch,
         for profile in (None, "coder"):
             with ws._profile_scope(profile):
                 atomic_config_write(get_config_path(), {"model": existing_model})
+                mark_provider_active_if_unset(existing_model["provider"])
 
     # A -> B -> A exercises the real profile scope and detects leaked config/auth caches.
     for profile in (None, "coder", None):
@@ -438,7 +441,7 @@ def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch,
             ws._codex_full_login_worker(sid)
             assert ws._oauth_sessions[sid]["status"] == "approved"
             with ws._profile_scope(profile):
-                assert get_active_provider() == "openai-codex"
+                assert get_active_provider() == (existing_model["provider"] if existing_model else "openai-codex")
                 config = load_config()
                 if existing_model:
                     assert config["model"] == existing_model
@@ -540,7 +543,7 @@ def test_codex_dashboard_worker_stops_polling_after_cancel(tmp_path, monkeypatch
     saved = []
     _make_profile_home(tmp_path, monkeypatch, profile="coder")
     monkeypatch.setattr(httpx, "Client", _Client)
-    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens: saved.append(tokens))
+    monkeypatch.setattr(auth_mod, "_save_codex_tokens", lambda tokens, **_kw: saved.append(tokens))
 
     sid, _ = _rt_oauth._new_oauth_session("openai-codex", "device_code", profile="coder")
 
@@ -624,7 +627,7 @@ def test_codex_worker_final_save_is_atomic_with_cancel_delete(tmp_path, monkeypa
     delete_started = threading.Event()
     delete_finished = threading.Event()
 
-    def fake_save(tokens):
+    def fake_save(tokens, **_kw):
         # We are inside the worker's critical section right now (holding
         # _oauth_sessions_lock). Fire a real DELETE from another thread and
         # prove it cannot complete until this section releases the lock.

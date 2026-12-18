@@ -141,7 +141,7 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
-def _call_cost(model: str, usage: Any, **route: Any) -> CostResult:
+def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
     """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
     try:
         return estimate_usage_cost(model, usage, **route)
@@ -313,7 +313,7 @@ def record_response_usage(
     _cache_event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
         api_mode=agent.api_mode, upstream=response_upstream(response)))
-    cost_result = _call_cost(
+    cost_result = usage_cost_or_unknown(
         _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
         base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
     )

@@ -55,16 +55,16 @@ def _verify_on_stop_nudge(agent) -> Optional[str]:
 def _pre_finish_allowed(agent, api_call_count: Optional[int]) -> bool:
     """``pre_finish`` passes stay inside the turn: at most ``agent.max_finish_nudges`` per turn, never
     after an interrupt, and never when the next model call would need the iteration budget's grace call."""
+    from agent.turn_interrupt_exit import is_interrupt_requested
     from agent.verify_hooks import max_finish_nudges
 
-    if getattr(agent, "_interrupt_requested", False):
-        return False
-    if getattr(agent, "_pre_finish_nudges", 0) >= max_finish_nudges():
+    # ``_pre_finish_nudges`` and ``iteration_budget`` are per-turn fields set at turn start
+    # (``agent.turn_context``), so they are read directly.
+    if is_interrupt_requested(agent) or agent._pre_finish_nudges >= max_finish_nudges():
         return False
     if api_call_count is None:
         return True
-    budget = getattr(agent, "iteration_budget", None)
-    return api_call_count < agent.max_iterations and (budget is None or budget.remaining > 0)
+    return api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0
 
 
 def _pre_verify_nudge(
@@ -238,7 +238,7 @@ def apply_stop_gates(
         if _hook == "pre_finish":
             from agent.verify_hooks import max_finish_nudges
 
-            agent._pre_finish_nudges = getattr(agent, "_pre_finish_nudges", 0) + 1
+            agent._pre_finish_nudges += 1
             # Every pass is visible: the user sees the draft (interim row below) and why it went back.
             reason = " ".join(_verify_nudge2.split())
             agent._emit_status(

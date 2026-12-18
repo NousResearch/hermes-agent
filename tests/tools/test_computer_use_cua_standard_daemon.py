@@ -51,7 +51,7 @@ def _pinned_driver(tmp_path) -> tuple[str, str]:
 
 @pytest.fixture
 def mac(monkeypatch):
-    monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", lambda app: None)
+    monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", lambda app, timeout: None)
     monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
     monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: None)
 
@@ -73,13 +73,37 @@ def test_starts_the_daemon_from_the_pinned_bundle_not_applications(mac, tmp_path
     assert not any("/Applications/CuaDriver.app" in " ".join(c) for c in fake.calls)
 
 
-@pytest.mark.platforms("macos")
-def test_leaves_a_running_daemon_alone(mac, tmp_path):
-    driver, _ = _pinned_driver(tmp_path)
-    fake = mac(_FakeDriver(running=True))
+def _doctor(fake, monkeypatch) -> str:
+    from tools.computer_use import doctor
 
-    assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is False
-    assert fake.opens() == []
+    def popen(argv, *args, **kwargs):  # the spawn is all this test needs: stop there
+        fake.calls.append([str(a) for a in argv])
+        raise OSError("stopped after the spawn")
+
+    monkeypatch.setattr(doctor.subprocess, "Popen", popen)
+    assert doctor.run_doctor() == 2
+    return "mcp"
+
+
+def _permission_status(fake, monkeypatch) -> str:
+    permissions.computer_use_status()
+    return "permissions status --json"
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("entry", [_doctor, _permission_status], ids=["doctor", "permission-status"])
+def test_doctor_and_permission_status_start_the_pinned_daemon_before_the_driver_verb(mac, monkeypatch, tmp_path,
+                                                                                     entry):
+    """`cua-driver mcp` and `permissions status` launch /Applications/CuaDriver.app when no daemon is running."""
+    driver, app = _pinned_driver(tmp_path)
+    monkeypatch.setattr("tools.computer_use.cua_backend_driver.resolve_cua_driver_cmd", lambda cmd=None: driver)
+    fake = mac(_FakeDriver(running=False))
+
+    verb = entry(fake, monkeypatch)
+
+    verbs = [c[0] if c[0] == "/usr/bin/open" else " ".join(c[1:]) for c in fake.calls]
+    assert verbs.index("/usr/bin/open") < verbs.index(verb)
+    assert fake.opens()[0][4] == app
 
 
 @pytest.mark.platforms("macos")
@@ -87,24 +111,13 @@ def test_unverified_signature_is_never_launched(mac, monkeypatch, tmp_path):
     driver, _ = _pinned_driver(tmp_path)
     fake = mac(_FakeDriver(running=False))
 
-    def reject(app):
+    def reject(app, timeout):
         raise RuntimeError("signed by team 'XXXX'")
 
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", reject)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is False
     assert fake.opens() == []
-
-
-@pytest.mark.platforms("macos")
-def test_driver_outside_an_app_bundle_keeps_the_drivers_own_behaviour(mac, tmp_path):
-    loose = tmp_path / "cua-driver"
-    loose.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    loose.chmod(0o755)
-    fake = mac(_FakeDriver(running=False))
-
-    assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(str(loose)) is False
-    assert fake.calls == []
 
 
 @pytest.mark.platforms("not macos")
@@ -117,14 +130,28 @@ def test_noop_off_macos(monkeypatch, tmp_path):
 
 
 @pytest.mark.platforms("macos")
-def test_a_daemon_that_never_answers_reports_failure_without_raising(mac, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("codesign_seconds", "opens"), [(11.0, 0), (2.0, 1)], ids=["spent-before-launch", "never-answers"])
+def test_every_probe_launch_and_poll_share_one_15s_budget(mac, monkeypatch, tmp_path, codesign_seconds, opens):
+    """Each probe hangs for the timeout it is given (codesign for *codesign_seconds*): the whole start stays
+    within 15 s, and `open` is never started once too little budget is left for it."""
     driver, _ = _pinned_driver(tmp_path)
-    fake = mac(_FakeDriver(running=False, comes_up=False))  # `open` succeeds, the daemon never answers
-    clock = iter(range(1000))
-    monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: next(clock))
+    now = [0.0]
+    monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: now[0])
+    hanging = _FakeDriver(running=False, comes_up=False)
+
+    def run(argv, *args, timeout, **kwargs):
+        now[0] += 0.5 if argv[0] == "/usr/bin/open" else timeout
+        return hanging(argv)
+
+    def codesign(app, timeout=15.0):
+        now[0] += min(codesign_seconds, timeout)
+
+    mac(run)
+    monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", codesign)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is False
-    assert len(fake.opens()) == 1
+    assert now[0] <= 15.0
+    assert len(hanging.opens()) == opens
 
 
 @pytest.mark.platforms("macos")

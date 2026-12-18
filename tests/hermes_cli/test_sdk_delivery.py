@@ -1,6 +1,7 @@
 """Behavior at the native tool and response boundaries with mixed SDK subscribers."""
 
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
@@ -40,6 +41,32 @@ def install(request, tmp_path, monkeypatch):
 
     yield load
     plugins.get_plugin_manager().unload()
+
+
+def test_optional_edit_preserves_normal_refusals_and_wire_repairs(install: Callable[..., plugins.PluginManager]) -> None:
+    manager = install("""
+from hermes_sdk import Plugin, tool
+from hermes_sdk.hooks import ModifyArgs
+plugin = Plugin()
+
+@plugin.tool
+def mixed_input(count: int, items: list[str]):
+    return [count, items]
+
+@plugin.on(tool.edit_args)
+def edit(ctx, event):
+    if event.tool_name == "mixed_input" and event.args.get("count") == 99:
+        return ModifyArgs({"count": 8})
+""")
+    assert json.loads(handle_function_call("mixed_input", {"count": "7", "items": '["a","b"]'})) == [7, ["a", "b"]]
+    assert json.loads(handle_function_call("mixed_input", {"count": 2, "items": "path"})) == [2, ["path"]]
+    assert json.loads(handle_function_call("mixed_input", {"count": 99, "items": ["a"]})) == [8, ["a"]]
+    bad = {"items": ["a"]}
+    normal = handle_function_call("mixed_input", bad, skip_pre_tool_call_hook=True)
+    assert "count" in json.loads(normal)["error"]
+    assert handle_function_call("mixed_input", bad) == normal
+    for value in (float("nan"), float("inf"), json.loads("[" * 70 + "0" + "]" * 70)):
+        assert manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value}) == []
 
 
 _VOICE = """
@@ -200,6 +227,8 @@ def test_decisions_see_validated_final_arguments_and_no_late_changes(
         )
 
     assert "too many" in send("blocked", 3)["error"]
+    denied = plugins.get_plugin_manager().invoke_hook("pre_tool_call", tool_name="unrelated", args={"value": float("nan")})
+    assert any(item.get("action") == "block" for item in denied)
     assert "count" in send("invalid")["error"]
     assert not prompts
     assert send("valid") == ["valid", 6, ["a"]]

@@ -76,6 +76,12 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
 - In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource. Hermes also accepts a returned cleanup function. Use `ctx.services.settings`, `ctx.services.secrets.get(name)` for declared names, `ctx.services.redaction`, `ctx.services.llm`, `ctx.services.data_dir` and `ctx.services.media_dir("audio")`. Files in a media directory reach the user when a reply includes `MEDIA:<path>`. A setup context has no chat. A tool or hook can read `ctx.session.cwd` and `ctx.session.surface`. `ctx.task_id` on a `ToolCall` identifies the current task within a chat. It is `None` when no task was assigned. Use `services.llm.complete(messages, task="label_vision", purpose="read_label", temperature=0.25, timeout=30)` to route through a task declared with `plugin.auxiliary_task`.
 - `@plugin.command("voice-login")` receives `(ctx, raw_args)`. `@plugin.cli_command("voice-info", arguments=(CliArgument("user"),))` receives `(ctx, args)` with only declared values. Arguments can declare `kind=float`, `choices`, a `default`, `optional=True` for a positional and `repeat=True` for an option; repeated values arrive as a tuple. Return `CliResult(text, status)` to exit with a nonzero status. `plugin.skill("listen", "guide/SKILL.md")` publishes a package-relative file as `reply-note:listen`. RPC methods registered with `@plugin.rpc("voice.name")` are served as `plugin.reply-note.voice.name`.
 
+For model calls, Hermes repairs string-encoded integers and arrays when the schema
+requires those types. Strict field validation still runs. An optional argument editor
+skips a call whose arguments cannot fit the JSON event format. A decision hook
+still refuses an unrepresentable call. An editor that returns no change leaves the
+normal tool refusal and status intact.
+
 ## Choose the right point to change a call
 
 | Goal | Declaration | Result |
@@ -96,6 +102,18 @@ For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the
 Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes only `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
 
 `plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. A dashboard backend or Desktop component keeps its own entry point.
+
+For a model profile that stores a listing, use `plugin.model_provider(factory)`.
+The factory takes `ModelServices` and returns a `ProviderProfile`. Read
+`services.data_dir` inside each provider call so a profile switch selects the
+right directory. Native plugins keep existing `plugin-data/<id>` directories.
+
+After registration, `services.settings.provider("image_gen", "paint", "model")`
+reads one setting from your own provider. Supported families are `image_gen`,
+`video_gen`, `tts` and `transcription`. Public keys are `model`, `api` and
+`key_env`. A configured environment name still requires a manifest declaration.
+`services.policy.download_image(url)` returns a local cache path after the host
+checks each redirect and enforces its download size limit.
 
 ## Outside the v1 SDK
 

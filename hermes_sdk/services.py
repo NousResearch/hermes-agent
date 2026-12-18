@@ -15,6 +15,10 @@ class SettingsService(Protocol):
     def get(self, key: str, default: object = None) -> object: ...
     def set(self, key: str, value: object) -> None: ...
 
+    def provider(self, family: str, name: str, key: str, default: object = None) -> object:
+        """Read one public setting of a media provider registered by this plugin."""
+        ...
+
 
 class SecretsService(Protocol):
     """Only names in requires_env or optional_env are available."""
@@ -89,6 +93,10 @@ class PolicyService(Protocol):
 
         This does not authorize server-side fetching or check redirect targets.
         """
+        ...
+
+    def download_image(self, url: str) -> str:
+        """Cache a generated image using the host's redirect checks and 25 MiB limit."""
         ...
 
     def cache_path(self, path: str) -> str:
@@ -195,6 +203,18 @@ class SessionService:
     def surface(self) -> str:
         """The calling client or messaging platform, empty outside a session."""
         return self._surface()
+
+
+@dataclass(frozen=True, slots=True)
+class ModelServices:
+    """Storage for a model package. Resolve the directory inside each provider call."""
+
+    _directory: Callable[[], Path] = field(repr=False)
+
+    @property
+    def data_dir(self) -> Path:
+        """The package's data directory under the active profile."""
+        return self._directory()
 
 
 @dataclass(frozen=True, slots=True)

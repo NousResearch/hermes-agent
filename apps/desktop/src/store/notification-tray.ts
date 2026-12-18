@@ -107,10 +107,17 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
       return news ? [{ id: item.id, token: trayToken(item.id, news) }] : []
     })
 
-  const $unseen = computed([$states, $traySeen], (states, seen) => {
+  // Clearing is an answer to the news: a dismissed item leaves the bell at once rather than
+  // keeping its dot lit until its action runs.
+  const $unseen = computed([$states, $traySeen, $trayCleared], (states, seen, cleared) => {
     const known = new Set(seen)
+    const dismissed = new Set(cleared)
 
-    return new Set(currentTokens(states).flatMap(({ id, token }) => (known.has(token) ? [] : [id])))
+    return new Set(
+      currentTokens(states).flatMap(({ id, token }) =>
+        known.has(token) || dismissed.has(token) ? [] : [id]
+      )
+    )
   })
 
   return {

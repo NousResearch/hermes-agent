@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentType, createContext, use } from 'react'
+import { type ComponentType, createContext, use, useId } from 'react'
 import { useNavigate } from 'react-router'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
@@ -72,6 +72,16 @@ export const TrayItemClearContext = createContext<(() => void) | null>(null)
 
 /** Marks the row's current announcement read (the tray provides it per row). */
 export const TrayItemReadContext = createContext<(() => void) | null>(null)
+
+/** The one tooltip open in the tray at a time. The tray owns it so Escape closes a tip (the
+ *  header's × or any card's ×) before it closes the tray. A card rendered outside the tray keeps
+ *  its tip uncontrolled. */
+export interface TrayTipState {
+  openId: null | string
+  setOpenId: (id: null | string) => void
+}
+
+export const TrayTipContext = createContext<TrayTipState | null>(null)
 
 export type TrayCtaEmphasis = 'primary' | 'secondary' | 'tertiary'
 
@@ -183,9 +193,14 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
   const clearItem = use(TrayItemClearContext)
   const readFromContext = use(TrayItemReadContext)
   const read = onRead ?? readFromContext
+  const tip = use(TrayTipContext)
+  const tipId = useId()
   const { locale } = useI18n()
   const dismiss = resolveDismiss(data, clearItem, copy.tray.dismissNotification)
-  const sent = data.publishedAt ? relativeTime(new Date(data.publishedAt).valueOf(), Date.now(), locale) : ''
+  const publishedMs = data.publishedAt ? new Date(data.publishedAt).valueOf() : Number.NaN
+  // A timestamp the card's own copy carries may not parse (a hand-authored delivery): show no
+  // date rather than let `Intl.RelativeTimeFormat` throw on the NaN.
+  const sent = Number.isFinite(publishedMs) ? relativeTime(publishedMs, Date.now(), locale) : ''
 
   return (
     <article
@@ -213,7 +228,12 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
         />
       </div>
       {dismiss && (
-        <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} label={dismiss.label}>
+        <Tip
+          delayDuration={HOVERABLE_TIP_DELAY_MS}
+          label={dismiss.label}
+          onOpenChange={tip ? next => tip.setOpenId(next ? tipId : null) : undefined}
+          open={tip ? tip.openId === tipId : undefined}
+        >
           <Button
             aria-label={copy.tray.dismissNamed(data.headline)}
             className="discovery-tray-card-clear"

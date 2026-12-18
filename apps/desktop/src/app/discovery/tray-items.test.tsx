@@ -13,7 +13,7 @@ import type { CronJob } from '@/types/cron'
 
 import { discoveryCopy } from './discovery-copy'
 import { NotificationBell } from './notification-tray'
-import { notificationTray } from './tray-items'
+import { EditorialTrayCard, notificationTray } from './tray-items'
 
 const copy = discoveryCopy('en')
 
@@ -385,5 +385,21 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     const row = noticeRow('Cloud Agent paused')
     expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Cloud Agent paused') })).toBeNull()
     expect(row.querySelector('button.discovery-tray-card-cta')?.getAttribute('data-emphasis')).toBe('primary')
+  })
+})
+
+describe('an editorial card with a broken sent date', () => {
+  it('drops the date instead of throwing on an unparseable timestamp', () => {
+    render(
+      <MemoryRouter>
+        <EditorialTrayCard
+          notice={{ category: 'article', headline: 'Undated note', id: 'undated', publishedAt: 'the other day' }}
+          unseen
+        />
+      </MemoryRouter>
+    )
+
+    const card = screen.getByText('Undated note').closest('article')!
+    expect(card.querySelector('time')).toBeNull()
   })
 })

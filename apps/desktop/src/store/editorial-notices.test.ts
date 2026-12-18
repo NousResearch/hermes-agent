@@ -55,6 +55,9 @@ describe('editorial links', () => {
     'https://nousresearch.com.evil.example/blog',
     'https://github.com.evil.example/NousResearch',
     'https://evil.example/hermes',
+    'https://constructor/x',
+    'https://__proto__/x',
+    'https://nousresearch.com:8443/',
     '//hermesagent.com/blog',
     'not a url'
   ])('refuses %s', url => {

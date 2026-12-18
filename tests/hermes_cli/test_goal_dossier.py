@@ -142,6 +142,10 @@ def test_briefing_falls_back_past_a_missing_report_and_permission_failure_marks_
     finally:
         os.chmod(fallback, 0o600)
 
+    # Reading for a viewer marks nothing until the viewer confirms it showed the text.
+    _ref, text = dossier.read_briefing(goal.id, f"report:{preferred}")
+    assert text == "week two" and all(r.opened_at is None for r in dossier.refs(goal.id))
+
     ref, text = dossier.open_briefing(goal.id, f"report:{preferred}")
     assert (ref.ref, text) == (str(fallback), "week two")
     opened = {r.ref: r.opened_at for r in dossier.refs(goal.id)}

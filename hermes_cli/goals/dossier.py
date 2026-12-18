@@ -16,7 +16,8 @@ link or restore from another process waits for it instead of landing between the
 Progress is not activity: done milestones and confirmed outcomes (keyed, so a replayed record
 counts once, and retractable) are counted apart from the turns linked ``/goal`` loops spent.
 Reports double as briefings: ``open_briefing`` reads the requested report or the next readable
-one and marks only that one opened, only after the read succeeded.
+one and marks only that one opened, only after the read succeeded. A viewer that must show the
+text first calls ``read_briefing`` and then ``mark_opened`` once it is on screen.
 """
 
 from __future__ import annotations
@@ -481,9 +482,22 @@ def _set_ref(goal_id: str, ref: GoalRef, **fields) -> None:
 
 
 def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRef, str]:
-    """Read a linked report: ``preferred`` first, then unopened reports newest-linked first, then
-    the least recently opened. A missing report is skipped; any other read failure stops with
-    :class:`BriefingError`. Only the report actually read is marked opened, after the read."""
+    """Read a briefing (see :func:`read_briefing`) and mark that report opened, after the read."""
+    ref, text = read_briefing(goal_id, preferred)
+    return mark_opened(ref), text
+
+
+def mark_opened(ref: GoalRef) -> GoalRef:
+    """Mark one linked report opened now: call it once the reader has actually seen the text."""
+    now = time.time()
+    _set_ref(ref.goal_id, ref, opened_at=now)
+    return replace(ref, opened_at=now)
+
+
+def read_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRef, str]:
+    """Read a linked report without marking it: ``preferred`` first, then unopened reports
+    newest-linked first, then the least recently opened. A missing report is skipped; any other
+    read failure stops with :class:`BriefingError`."""
     reports = [r for r in refs(goal_id) if r.kind == "report"]
     order = sorted(reports, key=lambda r: (r.opened_at is not None, r.opened_at or 0.0, -r.linked_at))
     if preferred:
@@ -503,9 +517,7 @@ def open_briefing(goal_id: str, preferred: Optional[str] = None) -> tuple[GoalRe
         except OSError as exc:
             raise BriefingError(f"Could not open {ref.label or ref.ref}: {exc.strerror or exc}. "
                                 "Nothing was marked as read.") from exc
-        now = time.time()
-        _set_ref(ref.goal_id, ref, opened_at=now)
-        return replace(ref, opened_at=now), text
+        return ref, text
     raise BriefingError(f"No linked report is readable (missing: {', '.join(skipped)}).")
 
 

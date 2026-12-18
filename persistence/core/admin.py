@@ -115,10 +115,6 @@ class StoreAdmin(Protocol):
         """Every problem the integrity check reports, up to ``limit``: ``("ok",)`` for a sound file, else one entry per problem, or the single answer ``integrity_check`` gives when the check could not run or finish. ``quick=False`` also compares every index with its table."""
         ...
 
-    def rebuild_fts_index(self, name: str, *, budget_s: float) -> float:
-        """Rebuild the search index ``name`` in place from its stored text in one write transaction; returns the seconds it took. Rolled back with ``TimeoutError`` when it would take longer than ``budget_s``. ``StoreContention`` when another process holds the rebuild authority or the write lock, or when the store's own search index recovery is pending; ``CorruptStoreError`` when the store is latched corrupt; ``ValueError`` when ``name`` is not a search index of the file."""
-        ...
-
     def journal_mode(self) -> Optional[str]:
         """The store's journal mode on disk."""
         ...
@@ -149,6 +145,14 @@ class StoreAdmin(Protocol):
 
     def optimize_fts_storage(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None, vacuum: bool = True) -> dict[str, Any]:
         """Rebuild the search index storage; ``progress_cb`` is called between its transactions, never inside one."""
+        ...
+
+    def fts_rebuild_interrupted(self) -> bool:
+        """Whether a rebuild started by ``rebuild_fts_indexes`` has not finished."""
+        ...
+
+    def rebuild_fts_indexes(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+        """Rebuild every search index from the stored messages in short transactions while the store stays in use (an older layout moves to the current one on the way), or resume an interrupted rebuild; returns ``optimize_fts_storage``'s answer."""
         ...
 
     def fts_layout_drift(self) -> list[str]:

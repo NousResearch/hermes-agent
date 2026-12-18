@@ -38,6 +38,9 @@ from ._base import AdminFile
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
 
+# Set while a rebuild started by ``rebuild_fts_indexes`` has not finished, so the next start resumes it.
+FTS_SELF_REPAIR_KEY = "fts_self_repair"
+
 
 def _optimize_fts(holder: StoreHolder) -> int:
     """Merge fragmented FTS5 segments into one per index (``'optimize'``). Pure
@@ -716,6 +719,33 @@ class MaintenanceAdmin(AdminFile):
     ) -> dict[str, Any]:
         with self._reader() as holder:
             return _FtsStorageOptimizer(holder).optimize_fts_storage(progress_cb=progress_cb, vacuum=vacuum)
+
+    def fts_rebuild_interrupted(self) -> bool:
+        """Whether a rebuild started by :meth:`rebuild_fts_indexes` has not finished."""
+        with self._reader() as holder, holder._read_ctx() as conn:
+            return _meta_row(conn, FTS_SELF_REPAIR_KEY) is not None
+
+    def rebuild_fts_indexes(self, *, progress_cb: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
+        """Rebuild every search index from the messages through the storage optimizer, so the store stays in use and
+        the write lock is only held a chunk at a time: an older layout is demoted and rebuilt in the current one, a
+        current one is emptied (FTS5 ``'delete-all'``) and refilled. Resumes an interrupted run. Returns
+        :meth:`optimize_fts_storage`'s answer; a run that did not finish stays marked for the next call."""
+        with self._writer("rebuild_fts_indexes") as holder:
+            holder._raise_if_db_corrupt(storage=True)
+            optimizer = _FtsStorageOptimizer(holder)
+
+            def _start(conn) -> None:
+                holder.set_meta(FTS_SELF_REPAIR_KEY, str(int(time.time())), cursor=conn)
+                pending = _meta_row(conn, "fts_rebuild_high_water") is not None or _has_fts_trash(holder, conn)
+                if not pending and not _db_needs_fts_storage_upgrade(conn.cursor()):
+                    optimizer._reset_fts_index_to_empty(conn)
+                    optimizer._seed_fts_rebuild_markers(conn, force=True)
+
+            holder._execute_write(_start)
+            result = optimizer.optimize_fts_storage(progress_cb=progress_cb, vacuum=False)
+            if result.get("ok"):
+                holder._execute_write(lambda conn: _delete_meta(conn, FTS_SELF_REPAIR_KEY))
+            return result
 
     def fts_layout_drift(self) -> list[str]:
         """FTS tables on an older release's definition that only ``optimize_fts_storage`` replaces, read on a

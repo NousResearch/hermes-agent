@@ -1,25 +1,30 @@
 """The deferred startup check rebuilds a damaged search index by itself when that is the only damage it finds.
 
 The July 2026 stores kept failing the check on ``messages_fts_trigram`` after every restart, and a hand rebuild of
-that one index (FTS5's own ``'rebuild'``) fixed one in 6 seconds. Any other finding, a store too large to rebuild
-inside the writers' lock patience, or a rebuild that runs past its budget leaves the file as it was.
+that one index fixed one. The agent now rebuilds the search indexes from the messages through the storage optimizer,
+a short transaction at a time, and resumes an interrupted rebuild at the next start. Any other finding, too little
+free disk, or a process that may hold an older copy of the file leaves the store as it was.
 """
 from __future__ import annotations
 
 import logging
 import os
 import sqlite3
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
 
 import gateway.lifecycle_ledger as ledger
+import persistence.sqlite._holder as holder_module
 import persistence.sqlite.admin._doctor as doctor
+import persistence.sqlite.admin._maintenance as maintenance
 from gateway.lifecycle_ledger import check_state_db_integrity, run_deferred_integrity_check
 from storage_errors import fts_index_in_finding
 from tests.gateway.test_lifecycle_state_db_check import _DEAD_PID, _exit_diag_records
 from tests.persistence_sqlite.admin.test_fts_index_rebuild import (
-    LEGACY_FINDING, _store, connect, damage_index_blob, damage_legacy_trigram, legacy_store, quick_check,
+    LEGACY_FINDING, _store, connect, damage_index_blob, damage_legacy_trigram, hits, leftovers, legacy_store,
+    quick_check,
 )
 
 _LOGGER = "gateway.lifecycle_ledger"
@@ -33,6 +38,7 @@ def _no_other_holders(monkeypatch):
     """Nothing else holds these temporary stores; the real scan would walk this host's processes."""
     monkeypatch.setattr(doctor, "foreign_state_db_holders", lambda path: [])
     monkeypatch.setattr(doctor, "iter_deleted_sqlite_sidecar_holders", lambda path: [])
+    monkeypatch.setattr(holder_module, "_foreign_state_db_holders", lambda path: [])
 
 
 def _run(home: Path) -> str:
@@ -55,24 +61,27 @@ def _tear_an_ordinary_index(path: Path) -> None:
 
 
 def test_an_index_that_keeps_its_own_text_is_rebuilt_after_the_check(tmp_path, caplog):
-    damage_legacy_trigram(legacy_store(tmp_path / "state.db"))
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
 
     with caplog.at_level(logging.WARNING, logger=_LOGGER):
         verdict = _run(tmp_path)
 
     assert verdict == LEGACY_FINDING
     assert any(m.startswith("state.db FAILED integrity check after an unclean gateway exit") for m in caplog.messages)
-    assert ("state.db search index messages_fts_trigram is damaged and nothing else is; rebuilding it in place"
-            in caplog.messages)
-    assert any(m.startswith("state.db search index messages_fts_trigram rebuilt in ")
+    assert ("state.db search index messages_fts_trigram is damaged and nothing else is; rebuilding the search "
+            "indexes from the messages in short steps" in caplog.messages)
+    assert any(m.startswith("state.db search indexes rebuilt from the messages in ")
                and m.endswith("; integrity check now: ok") for m in caplog.messages)
     [record] = _rebuild_records(tmp_path)
     assert (record["indexes"], record["result"], record["state_db_integrity"]) == (
         ["messages_fts_trigram"], "rebuilt", "ok")
     assert check_state_db_integrity(home=tmp_path) == "ok"
+    assert hits(path, "zebra") == (29, 29)
+    assert leftovers(path) == []
 
 
-def test_an_external_content_index_is_rebuilt_from_its_source(tmp_path):
+def test_an_external_content_index_is_rebuilt(tmp_path):
     path = _store(tmp_path / "state.db")
     damage_index_blob(path)
 
@@ -90,7 +99,7 @@ def test_both_damaged_indexes_are_rebuilt(tmp_path):
     _run(tmp_path)
 
     [record] = _rebuild_records(tmp_path)
-    assert record["indexes"] == ["messages_fts", "messages_fts_trigram"]
+    assert (record["indexes"], record["result"]) == (["messages_fts", "messages_fts_trigram"], "rebuilt")
     assert quick_check(path) == ["ok"]
 
 
@@ -104,7 +113,7 @@ def test_damage_outside_the_search_indexes_is_reported_as_today(tmp_path, caplog
         verdict = _run(tmp_path)
 
     assert verdict != "ok" and fts_index_in_finding(verdict) is None
-    assert not any(m.startswith("state.db search index") for m in caplog.messages)
+    assert not any(m.startswith("state.db search ind") for m in caplog.messages)
     assert _rebuild_records(tmp_path) == []
     assert path.read_bytes() == before
 
@@ -125,31 +134,15 @@ def test_a_search_index_finding_beside_other_damage_is_not_rebuilt(tmp_path, cap
     assert path.read_bytes() == before
 
 
-def test_a_store_too_large_to_rebuild_in_time_is_left_as_it_was(tmp_path, monkeypatch):
-    monkeypatch.setattr(ledger, "FTS_SELF_REPAIR_MAX_BYTES", 1024)
+def test_too_little_free_disk_leaves_the_store_as_it_was(tmp_path, monkeypatch):
     path = legacy_store(tmp_path / "state.db")
     damage_legacy_trigram(path)
+    monkeypatch.setattr(ledger.shutil, "disk_usage", lambda _: SimpleNamespace(total=1, used=1, free=0))
 
     _run(tmp_path)
 
     [record] = _rebuild_records(tmp_path)
-    assert record["result"].startswith("not rebuilt: ") and "too large to rebuild while Hermes runs" in record["result"]
-    assert quick_check(path) == [LEGACY_FINDING]
-
-
-def test_a_rebuild_past_its_budget_is_rolled_back_and_logged(tmp_path, monkeypatch, caplog):
-    monkeypatch.setattr(ledger, "FTS_SELF_REPAIR_BUDGET_S", 0.0)
-    monkeypatch.setattr(doctor, "_FTS_INDEX_REBUILD_PROGRESS_OPS", 1)
-    path = legacy_store(tmp_path / "state.db")
-    damage_legacy_trigram(path)
-
-    with caplog.at_level(logging.WARNING, logger=_LOGGER):
-        _run(tmp_path)
-
-    [record] = _rebuild_records(tmp_path)
-    assert record["result"].startswith("not rebuilt: rebuilding messages_fts_trigram needs more than")
-    assert any(r.levelno == logging.ERROR and r.getMessage().startswith(
-        "state.db search index messages_fts_trigram not rebuilt after ") for r in caplog.records)
+    assert record["result"].startswith("not rebuilt: the disk has less free space than the store's")
     assert quick_check(path) == [LEGACY_FINDING]
 
 
@@ -176,3 +169,30 @@ def test_another_process_holding_the_current_file_does_not_stop_the_rebuild(tmp_
 
     assert [r["result"] for r in _rebuild_records(tmp_path)] == ["rebuilt"]
     assert quick_check(path) == ["ok"]
+
+
+def test_a_rebuild_cut_off_by_a_restart_resumes_at_the_next_start(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_FTS_REBUILD_CHUNK_ROWS", 5)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "_next_chunk_rows", lambda self, rows, cost, target: 5)
+    path = legacy_store(tmp_path / "state.db", rows=60)
+    damage_legacy_trigram(path)
+    step = maintenance._FtsStorageOptimizer.fts_rebuild_step
+    calls = iter(range(10**6))
+
+    def dies_after_two_chunks(self, progress=None):
+        if next(calls) == 2:
+            raise RuntimeError("process killed")
+        return step(self, progress)
+
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", dies_after_two_chunks)
+    _run(tmp_path)
+    monkeypatch.setattr(maintenance._FtsStorageOptimizer, "fts_rebuild_step", step)
+
+    with caplog.at_level(logging.WARNING, logger=_LOGGER):
+        assert _run(tmp_path) == "ok"
+
+    assert [r["result"] for r in _rebuild_records(tmp_path)] == ["not rebuilt: process killed", "rebuilt"]
+    assert "state.db search index rebuild did not finish in an earlier run; resuming it" in caplog.messages
+    assert quick_check(path) == ["ok"]
+    assert hits(path, "zebra") == (59, 59)
+    assert leftovers(path) == []

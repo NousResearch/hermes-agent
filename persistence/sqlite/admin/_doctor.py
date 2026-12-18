@@ -6,12 +6,10 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any, Generator, Optional
 
-from persistence.sqlite._schema_ddl import FTS_STALE_KEY
-from persistence.sqlite._state.common import fts_rebuild_admission
 from persistence.sqlite._state.dbfile import collect_state_db_stats, count_db_holders, iter_deleted_sqlite_sidecar_holders
 from persistence.sqlite._state.holders import describe_holder_pid, foreign_state_db_holders, held_store_refusal, read_only_db_uri
 from persistence.sqlite._state.repair import (
@@ -34,11 +32,6 @@ _WRITE_PROBE_SNAPSHOT_MAX_BYTES = 1 << 30
 
 # The integrity check holds this phase's startup-watchdog lease (``_install_integrity_check_lease``).
 _INTEGRITY_CHECK_LEASE_PHASE = "state_db_unclean_integrity_check"
-
-# How long a search index rebuild waits for another process's write to finish before it gives up.
-_FTS_INDEX_REBUILD_BUSY_S = 1.0
-# SQLite instructions between two checks of the rebuild's time budget.
-_FTS_INDEX_REBUILD_PROGRESS_OPS = 100
 
 # SQLite file header: bytes 18 (write version) / 19 (read version) are 1 for rollback-journal, 2 for WAL.
 _HEADER_VERSION_BYTES = {"delete": (1, 1), "wal": (2, 2)}
@@ -77,59 +70,6 @@ def _watcher_mtime_ns(path: Path):
 def _newest_mtime_ns(paths) -> int | None:
     """Max ``st_mtime_ns`` across ``paths`` (unstat-able ignored); None when none stat'ed."""
     return max((m for m in map(_watcher_mtime_ns, paths) if m is not None), default=None)
-
-
-def _check_rebuild_target(conn: sqlite3.Connection, name: str) -> None:
-    """Refuse a name that is not one of the store's search indexes, and an index the store's own recovery owns."""
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? AND sql LIKE 'CREATE VIRTUAL TABLE%fts5%'",
-                    (name,)).fetchone() is None:
-        raise ValueError(f"{name} is not a search index of this store")
-    has_meta = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_meta'").fetchone()
-    if has_meta and conn.execute("SELECT 1 FROM state_meta WHERE key IN (?, 'fts_rebuild_high_water', 'fts_rebuild_progress')",
-                                 (FTS_STALE_KEY,)).fetchone():
-        raise StoreContention("the store's own search index recovery is pending")
-    # The older layout rebuilds from the index's own copy of the text: trust it only with one row per message.
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (f"{name}_content",)).fetchone():
-        missing = conn.execute(f"SELECT count(*) FROM messages m WHERE NOT EXISTS "
-                               f"(SELECT 1 FROM {name}_content c WHERE c.id = m.id)").fetchone()[0]
-        orphaned = conn.execute(f"SELECT count(*) FROM {name}_content c WHERE NOT EXISTS "
-                                f"(SELECT 1 FROM messages m WHERE m.id = c.id)").fetchone()[0]
-        if missing or orphaned:
-            raise ValueError(f"{name}'s own copy of the text misses {missing} messages and has {orphaned} rows "
-                             "with no message")
-
-
-def _rebuild_fts_index_locked(conn: sqlite3.Connection, name: str, budget_s: float) -> float:
-    """The body of :meth:`DoctorAdmin.rebuild_fts_index`; the caller holds the writer's lock and the rebuild authority.
-    The budget starts here and covers the wait for the write lock, the rebuild and the commit."""
-    budget_s = max(0.0, budget_s)
-    started = time.monotonic()
-    deadline = started + budget_s
-    busy_ms = conn.execute("PRAGMA busy_timeout").fetchone()[0]
-    conn.execute(f"PRAGMA busy_timeout={int(min(_FTS_INDEX_REBUILD_BUSY_S, budget_s) * 1000)}")
-    conn.set_progress_handler(lambda: time.monotonic() >= deadline, _FTS_INDEX_REBUILD_PROGRESS_OPS)
-    too_slow = TimeoutError(f"rebuilding {name} needs more than {budget_s:g}s; rolled back")
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            _check_rebuild_target(conn, name)  # inside the write transaction, so no other writer can change it first
-            conn.execute(f"INSERT INTO {name}({name}) VALUES('rebuild')")
-            if time.monotonic() >= deadline:
-                raise too_slow
-            conn.commit()
-        except BaseException:
-            conn.set_progress_handler(None, 0)
-            conn.rollback()
-            raise
-    except sqlite3.OperationalError as exc:
-        if time.monotonic() >= deadline and "interrupt" in str(exc).lower():
-            raise too_slow from exc
-        raise
-    finally:
-        conn.set_progress_handler(None, 0)
-        with suppress(sqlite3.Error):
-            conn.execute(f"PRAGMA busy_timeout={int(busy_ms)}")
-    return time.monotonic() - started
 
 
 class SQLiteRepairGuard(RepairGuard):
@@ -260,28 +200,6 @@ class DoctorAdmin(AdminFile):
                 return (f"check-incomplete: exceeded {limit_s:g}s",)
             return (f"check-failed: {exc}",)
         return tuple(str(row[0]) for row in rows if row and row[0] is not None) or ("check-failed: no result",)
-
-    def rebuild_fts_index(self, name: str, *, budget_s: float) -> float:
-        """FTS5's own ``'rebuild'`` of one search index on the registry's writer for the file. The statement serves
-        both layouts: an index that keeps its own copy of the text rebuilds from that copy, an external-content one
-        from its source. Admitted like every full rebuild (``fts_rebuild_admission``), and refused while the store's
-        own recovery owns the index: the stale breadcrumb, or the deferred backfill's markers."""
-        from hermes_cli.sqlite_safe_read import connect_tracked
-
-        # Checked read only first: opening a writer the registry does not hold yet runs the store's own recovery.
-        with translated(), closing(connect_tracked(read_only_db_uri(self.db_path), uri=True, timeout=1.0,
-                                                   tracking_path=self.db_path)) as conn:
-            _check_rebuild_target(conn, name)
-        with self._writer("rebuild_fts_index") as holder:
-            holder._raise_if_db_corrupt(storage=True)
-            with fts_rebuild_admission(holder.db_path) as admitted:
-                if not admitted:
-                    raise StoreContention(f"another process holds the search index rebuild authority for {self.db_path}")
-                with holder._lock:
-                    holder._raise_if_db_corrupt(storage=True)
-                    holder._raise_if_db_replaced()
-                    conn = holder._conn if holder._conn is not None else holder._reopen_after_close_locked(context="write")
-                    return _rebuild_fts_index_locked(conn, name, budget_s)
 
     def journal_mode(self) -> Optional[str]:
         """On-disk journal mode via one ``PRAGMA journal_mode`` read on a short-lived

@@ -4,6 +4,12 @@ Before the model sees the history, sequence repair (``session_rules.turns._prune
 drops a tool call with no recorded result, name and id included. The resume note tells the model to
 inspect such a call before retrying it, so the note itself names each one; without it the model cannot
 tell "never attempted" from "possibly done" (an order submitted, a message sent).
+
+``resume_evidence_history`` supplies the rows that still hold those calls: the stored transcript read
+before alternation repair. ``unanswered_tool_calls_record`` names the interrupted turn's calls in them that
+have no result of their own there, and those the replay history does not show with a result (for an id
+several calls share, only when the replay keeps every one those rows answer), up to 8, then a count; or
+says it cannot list them when that read failed.
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ def _last_user_uid(history: Sequence[dict]) -> str | None:
     for row in reversed(history):
         if row.get('role') == 'user':
             uid = message_uid_or_none(row)
+            # A repaired snapshot merges user;user into one row; the raw read's last user is its last absorbed uid.
             absorbed = uid_list(row.get(ABSORBED_MESSAGE_UIDS))
             return absorbed[-1] if uid and absorbed else uid
     return None
@@ -47,6 +54,9 @@ class _UnreadTranscript(list):
 
 
 def resume_evidence_history(store, entry, ctx, agent_history, *, separate_observed: bool):
+    """The stored transcript before alternation repair, for the resume note. Falls back to ``agent_history``
+    when the rows cannot be matched to the loaded snapshot's turn (no message uid, other session, other last
+    user or addressed message), and marks the fallback when the read itself fails."""
     snapshot = ctx.history or ()
     uid = _last_user_uid(snapshot)
     if not uid or not ctx.session_id or getattr(entry, 'session_id', None) != ctx.session_id:

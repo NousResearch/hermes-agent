@@ -662,7 +662,10 @@ class SessionTranscriptMixin(SessionStoreHost):
     def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
-        otherwise the transcript "vanishes" while every message sits under the child."""
+        otherwise the transcript "vanishes" while every message sits under the child.
+
+        ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
+        resume note passes False: that repair prunes the unanswered tool calls the note has to name."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)

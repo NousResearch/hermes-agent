@@ -4,6 +4,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
@@ -38,6 +39,7 @@ import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
+import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
 
@@ -92,7 +94,10 @@ interface UseComposerQueueArgs {
   backendSwitching?: boolean
   busy: boolean
   clearDraft: () => void
+  composingRef?: RefObject<boolean>
+  editorRevisionRef?: RefObject<number>
   draftRef: RefObject<string>
+  editorRef?: RefObject<HTMLDivElement | null>
   focusInput: () => void
   loadIntoComposer: (text: string, attachments: ComposerAttachment[]) => void
   onCancel: ChatBarProps['onCancel']
@@ -131,7 +136,10 @@ export function useComposerQueue({
   backendSwitching = false,
   busy,
   clearDraft,
+  composingRef,
+  editorRevisionRef,
   draftRef,
+  editorRef,
   focusInput,
   loadIntoComposer,
   onCancel,
@@ -468,6 +476,7 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      const submittedRevision = editorRevisionRef?.current
       const sentText = frozen.frozenTransport ?? frozen.text
       // A queued slash command can hand back files (and, for an unsent side send, its words) before
       // this admission resolves. Held until the draft is cleared below, so the clear cannot remove them.
@@ -477,7 +486,10 @@ export function useComposerQueue({
         () => activeQueueSessionKey,
         () => currentQueueKeyRef.current,
         t.desktop,
-        { get: () => draftRef.current, set: next => loadIntoComposer(next, scope.attachments.$attachments.get()) }
+        {
+          get: () => (editorRef?.current ? composerPlainText(editorRef.current) : draftRef.current),
+          set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+        }
       )
 
       return Promise.resolve(
@@ -501,7 +513,15 @@ export function useComposerQueue({
             return false
           }
 
-          if (currentQueueKeyRef.current === activeQueueSessionKey && draftRef.current === draft) {
+          // Input is mirrored on the next frame. An ACK can arrive between the
+          // edit and that flush, so only clear the draft that is still in the editor.
+          if (
+            currentQueueKeyRef.current === activeQueueSessionKey &&
+            editorRevisionRef?.current === submittedRevision &&
+            draftRef.current === draft &&
+            !composingRef?.current &&
+            (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === draft)
+          ) {
             clearDraft()
             scope.attachments.removeOccurrences(attachments)
           }
@@ -538,7 +558,7 @@ export function useComposerQueue({
     }
 
     return true
-  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the

@@ -1424,7 +1424,7 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec"])
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user", "pre_exec", "deferred", "staged"])
 def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
@@ -1450,6 +1450,12 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         # The request is written before its tool runs; the result follows in a later flush.
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         messages = [user, request]
+    if batch == "deferred":
+        messages = [{"role": "user", "content": "read", "_persist_after_admission_interrupt": True}]
+    if batch == "staged":
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        messages = [user]
+    history = messages if batch == "deferred" else None
     if batch == "pending_user":
         user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
         with monkeypatch.context() as scoped:
@@ -1458,12 +1464,15 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         messages.insert(0, user)
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
-        assert agent._flush_messages_to_session_db(messages) is False
+        assert agent._flush_messages_to_session_db(messages, history) is False
     assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
     if batch == "pre_exec":
         messages.append(result())
-    assert agent._flush_messages_to_session_db(messages)
+    assert agent._flush_messages_to_session_db(messages, history)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
+    if batch in ("deferred", "staged"):
+        assert transcript_rows(db, sid)[0]["message_uid"] == messages[0]["message_uid"]
+        return
     if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
         saved_request = next(msg for msg in saved if msg.get("tool_calls"))

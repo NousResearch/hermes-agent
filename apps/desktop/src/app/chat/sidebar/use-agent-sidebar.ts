@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { mutateSessionHttp } from '@/api/sessions'
-import { type SessionInfo, type SessionSearchMatch } from '@/hermes'
+import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
@@ -53,10 +53,17 @@ import { fullWindowConnections, messagingPageOwners } from './portal/agent-pagin
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter, narrowingStatusFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
+import { withSearchMatch } from './search-match-excerpt'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import {
+  agentKey,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents,
+  useSimplifiedOwner
+} from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -69,13 +76,6 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
   return reported !== undefined && reported > (row.last_active || row.started_at)
     ? { ...row, last_active: reported }
     : row
-}
-
-// A loaded row replaces its search hit but keeps why the gateway matched it (the excerpt under it).
-function withSearchMatch(row: SessionInfo, matches: ReadonlyMap<string, SessionSearchMatch>): SessionInfo {
-  const match = matches.get(sessionRowKey(row))
-
-  return match && !row.search_match ? { ...row, search_match: match } : row
 }
 
 /** Session ownership and writes for the normal agent sidebar. */
@@ -251,6 +251,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   )
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
+
+  const searchMatches = useMemo(
+    () =>
+      new Map(
+        search.rows.flatMap(row =>
+          row.search_match ? [[sessionOwnerKey(row, row.id, ambientOwner), row.search_match] as const] : []
+        )
+      ),
+    [ambientOwner, search.rows]
+  )
   const restingPool = showArchived ? archivedCandidates : all
   const searchRows = useMemo(
     () =>
@@ -261,7 +271,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 ...search.rows,
                 ...(showArchived ? archivedCandidates : allCandidates)
                   .filter(matches)
-                  .map(row => withSearchMatch(withReportedActivity(row, search.reportedActivity), search.matches))
+                  .map(row =>
+                    withSearchMatch(withReportedActivity(row, search.reportedActivity), searchMatches, ambientOwner)
+                  )
               ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
             ).values()
           ]
@@ -273,7 +285,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       isSearching,
       matches,
       restingPool,
-      search.matches,
+      searchMatches,
       search.reportedActivity,
       search.rows,
       showArchived
@@ -345,10 +357,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
-    [all, ambientOwner, rows]
-  )
+  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows], ambientOwner), [all, ambientOwner, rows])
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),
@@ -520,9 +529,22 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         gateway,
         owner
       ).map(row =>
-        isSearching ? withSearchMatch(withReportedActivity(row, search.reportedActivity), search.matches) : row
+        isSearching
+          ? withSearchMatch(withReportedActivity(row, search.reportedActivity), searchMatches, ambientOwner)
+          : row
       ),
-    [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.matches, search.reportedActivity]
+    [
+      ambientOwner,
+      gateway,
+      hiddenAgents,
+      isSearching,
+      matches,
+      owner,
+      pinnedBase,
+      query,
+      searchMatches,
+      search.reportedActivity
+    ]
   )
 
   return {

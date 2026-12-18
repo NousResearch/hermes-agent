@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
-import type { SessionInfo, SessionSearchMatch, SessionSearchResponse } from '@/hermes'
+import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
@@ -29,8 +29,6 @@ interface SearchHits {
   rows: SessionInfo[]
   // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
   reportedActivity: Map<string, number>
-  // Why the gateway matched each hit, by row key: a loaded row that replaces the hit keeps it.
-  matches: Map<string, SessionSearchMatch>
 }
 
 interface SearchState extends SearchHits {
@@ -43,13 +41,12 @@ interface SearchState extends SearchHits {
   token: object
 }
 
-const emptyHits = (): SearchHits => ({ matches: new Map(), reportedActivity: new Map(), rows: [] })
+const emptyHits = (): SearchHits => ({ reportedActivity: new Map(), rows: [] })
 
 /** Adds each hit not already listed; the first answer for a chat wins, as within one search. */
 function mergeHits(into: SearchHits, hits: readonly ScopedHit[]): SearchHits {
   const rows = new Map(into.rows.map(row => [sessionRowKey(row), row]))
   const reportedActivity = new Map(into.reportedActivity)
-  const matches = new Map(into.matches)
 
   for (const { connectionId, profile, row, reported } of hits) {
     const owned: SessionInfo = { ...row, connection_id: connectionId, profile }
@@ -64,13 +61,9 @@ function mergeHits(into: SearchHits, hits: readonly ScopedHit[]): SearchHits {
     if (typeof reported === 'number' && Number.isFinite(reported)) {
       reportedActivity.set(key, reported)
     }
-
-    if (owned.search_match) {
-      matches.set(key, owned.search_match)
-    }
   }
 
-  return { matches, reportedActivity, rows: [...rows.values()] }
+  return { reportedActivity, rows: [...rows.values()] }
 }
 
 /** Only v2 searches the union of agents; classic keeps its existing search contract. */
@@ -90,8 +83,7 @@ export function useSimplifiedSessionSearch(query: string) {
   // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
   // be the same chats, and the duplicate rows then shared one stored id across two owner tags
   // (HADESK-608). One canonical owner per (machine, profile).
-  const ambientConnection =
-    useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
+  const ambientConnection = useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
   const scopes = new Map<string, SearchScope>()
 
   const addScope = (connectionId: string | undefined, profile: string, label: string) => {
@@ -129,7 +121,8 @@ export function useSimplifiedSessionSearch(query: string) {
           // search hit for an already-loaded chat collapses onto that row instead of appearing as a
           // second, owner-conflicting twin. The backend's own `profile` wins over the requested one:
           // gateways that resolve a profile alias report the profile that actually served the hit.
-          const sameMachine = ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
+          const sameMachine =
+            ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
           const connectionId = sameMachine ? ambientStamp : scope.connectionId
 
           // Canonical chats have their own row and opening flow; never expose ordinary session actions.
@@ -170,7 +163,13 @@ export function useSimplifiedSessionSearch(query: string) {
       const { failedScopes, hits } = await searchTargets(JSON.parse(scopeKey), ambientStamp)
 
       if (!cancelled) {
-        setState({ ...mergeHits(emptyHits(), hits), failed: failedScopes.length > 0, failedScopes, pending: false, token })
+        setState({
+          ...mergeHits(emptyHits(), hits),
+          failed: failedScopes.length > 0,
+          failedScopes,
+          pending: false,
+          token
+        })
       }
     }, 200)
 

@@ -2,6 +2,8 @@ import type { ReactNode } from 'react'
 
 import type { SessionInfo, SessionSearchMatch } from '@/hermes'
 
+import { sessionOwnerKey } from './simplified-session-identity'
+
 /** Splits a message excerpt into plain-text runs and `<mark>` runs. Everything stays a React text
  *  node, so literal markers or HTML inside a message are shown as written, never parsed. Spans are
  *  sorted and an overlapping or out-of-range one is skipped. */
@@ -27,6 +29,23 @@ export function excerptParts(text: string, spans: readonly (readonly [number, nu
   }
 
   return parts
+}
+
+// Why a row matched comes from the current search only: a loaded row that replaces its hit takes the
+// hit's match (keyed like the row merge, so `local` and an untagged hit are one chat), and a cached row
+// (a pin write, the loaded list) never keeps one from an earlier query.
+export function withSearchMatch(
+  row: SessionInfo,
+  matches: ReadonlyMap<string, SessionSearchMatch>,
+  ambientOwner: string | undefined
+): SessionInfo {
+  const match = matches.get(sessionOwnerKey(row, row.id, ambientOwner))
+
+  if (match) {
+    return row.search_match === match ? row : { ...row, search_match: match }
+  }
+
+  return row.search_match ? { ...row, search_match: undefined } : row
 }
 
 /** Only a search list explains why a chat matched, and only a message hit needs an excerpt. */

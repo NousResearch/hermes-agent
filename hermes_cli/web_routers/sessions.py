@@ -399,32 +399,50 @@ def _is_compression_edge(child, parent) -> bool:
         and started_at >= parent_ended_at)
 
 
-# sqlite snippet() wraps each matched token in these; a message can also contain them as text.
-_SNIPPET_MARK = re.compile(r">>>((?:(?!>>>|<<<).)+?)<<<", re.DOTALL)
+_EXCERPT_BEFORE, _EXCERPT_LEN = 60, 220
 
 
-def _snippet_spans(snippet: str, query: str) -> tuple[str, list[list[int]]]:
-    """The snippet as plain text and the [start, end) offsets of its matched words.
+def _query_terms(query: str) -> list[str]:
+    """The words (and quoted phrases) a search query looks for, without FTS operators or
+    punctuation: ``zephyr:`` looks for ``zephyr``."""
+    terms = []
+    for tok in re.findall(r'"[^"]*"|\S+', query):
+        word = tok.strip('"').strip("*()^:{}[]+-.,;!?'")
+        if word and word.upper() not in ("AND", "OR", "NOT"):
+            terms.append(word)
+    return terms
 
-    A marker pair counts as a match only when its text contains a query word (the FTS
-    match is a prefix or substring of one), so ``>>>`` / ``<<<`` typed in a message stays
-    text instead of turning into emphasis."""
-    words = [w.lower() for w in re.findall(r"[^\s\"*()]+", query) if w.upper() not in ("AND", "OR", "NOT")]
-    text, spans, cursor = [], [], 0
-    length = 0
-    for mark in _SNIPPET_MARK.finditer(snippet):
-        inner = mark.group(1)
-        if not any(w in inner.lower() for w in words):
-            continue
-        before = snippet[cursor:mark.start()]
-        text.append(before)
-        length += len(before)
-        spans.append([length, length + len(inner)])
-        text.append(inner)
-        length += len(inner)
-        cursor = mark.end()
-    text.append(snippet[cursor:])
-    return "".join(text), spans
+
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _message_excerpt(content: str, query: str) -> Optional[tuple[str, list[list[int]]]]:
+    """An excerpt of the matched message and the ``[start, end)`` offsets of the query's words
+    in it, or ``None`` when no query word occurs in *content*.
+
+    The text is the stored message itself, never the FTS snippet: a message can contain the
+    snippet's ``>>>``/``<<<`` markers as text, and the LIKE routes return no markers at all, so
+    only the query says which words matched. Offsets count UTF-16 code units, the unit the
+    desktop's string slicing uses (an emoji before the match is two)."""
+    terms = sorted(_query_terms(query), key=len, reverse=True)
+    if not terms or not content:
+        return None
+    # Words match at a word start (the FTS query is prefix-wildcarded); CJK has no word breaks.
+    pattern = re.compile("|".join(
+        re.escape(t) if any(ord(ch) > 0x2E80 for ch in t) else rf"(?<!\w){re.escape(t)}" for t in terms),
+        re.IGNORECASE)
+    first = pattern.search(content)
+    if first is None:
+        return None
+    start = max(0, first.start() - _EXCERPT_BEFORE)
+    end = min(len(content), start + _EXCERPT_LEN)
+    window = content[start:end]
+    lead = "..." if start else ""
+    text = lead + window + ("..." if end < len(content) else "")
+    spans = [[_utf16_len(lead + window[:m.start()]), _utf16_len(lead + window[:m.end()])]
+             for m in pattern.finditer(window)]
+    return text, spans
 
 
 @search_router.get("/api/sessions/search")
@@ -555,9 +573,21 @@ async def search_sessions(
                     "snippet": snippet, "role": role, "source": source,
                     "model": model, "session_started": session_started,
                     "last_active": last_active, "match": match}
-                if match == "message":
-                    payload["snippet_text"], payload["snippet_spans"] = _snippet_spans(snippet or "", q)
                 return payload
+
+            def message_excerpt(hit) -> dict:
+                # Plain excerpt + word offsets rebuilt from the stored message (see _message_excerpt).
+                try:
+                    rows = store.messages.read_around(hit.session_id, hit.message_id, window=0).window
+                except Exception:  # health: allow BLE001 -- an unreadable row keeps the snippet, unhighlighted
+                    rows = ()
+                record = next((r for r in rows if r.id == hit.message_id), None)
+                content = record.content if record is not None else None
+                if isinstance(content, list):
+                    content = " ".join(p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+                excerpt = _message_excerpt(content if isinstance(content, str) else "", q)
+                text, spans = excerpt or (hit.snippet or "", [])
+                return {"snippet_text": text, "snippet_spans": spans}
 
             # Direct ID matches first (pasted ids never appear in message text).
             for entry in store.sessions.search_by_id(
@@ -580,13 +610,16 @@ async def search_sessions(
             matches = store.search.search_messages(
                 prefix_query, source_filter=include_sources,
                 exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
+                fields=("id", "session_id", "role", "snippet", "source", "model", "session_started"))
             for m in matches:
                 if len(seen) >= safe_limit:
                     break
+                if not m.session_id or compression_root(m.session_id) in seen:
+                    continue  # a later hit of a chat already listed; skip its message read
                 add_lineage_result(
                     m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started, match="message"))
+                    {**hit_payload(m.snippet, m.role, m.source, m.model, m.session_started, match="message"),
+                     **message_excerpt(m)})
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a

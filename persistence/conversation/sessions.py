@@ -35,6 +35,7 @@ __all__ = [
     "LOCAL_CHAT_PREFIX",
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
+    "PREVIEW_MAX_CHARS",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -83,6 +84,7 @@ __all__ = [
     "SessionRecencyEntry",
     "SessionRecord",
     "SessionRepository",
+    "SessionTitleRef",
     "SessionWindow",
     "SkillScaffoldedSession",
     "TitleConflict",
@@ -178,6 +180,9 @@ ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "conte
 #: Heads of a first user turn that was a ``/skill`` expansion or a gateway skill auto-load.
 SKILL_SCAFFOLD_PREFIX = "[IMPORTANT: The user has invoked the "
 AUTO_LOAD_SCAFFOLD_PREFIX = '[IMPORTANT: The "'
+
+#: Maximum character length of a browse preview before the trailing ``...`` ellipsis.
+PREVIEW_MAX_CHARS = 60
 
 #: Ceilings of the bounded recent browse.
 RECENT_BROWSE_CANDIDATE_CAP = 2048
@@ -468,6 +473,8 @@ class SessionRecord:
     prompt_cache_clock: Optional[str] = None
     #: Explicit tri-state project membership: ``None`` (folder-infer), ``""`` (explicitly detached), or a project id.
     project_id: Optional[str] = None
+    #: Durable message row id of the last inherited message copied when this branch was created (0 if empty).
+    fork_after_row_id: Optional[int] = None
 
     def as_session_row(self) -> dict[str, JsonValue]:
         return {**self._row_cells(), **self._marker_cells()}
@@ -493,7 +500,15 @@ class SessionRecord:
         }
 
     def _marker_cells(self) -> dict[str, JsonValue]:
-        return {key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from)) if value}
+        markers: dict[str, JsonValue] = {
+            key: value for key, value in (("_reset_from", self.reset_from), ("_branched_from", self.branched_from)) if value
+        }
+        if self.fork_after_row_id is not None:
+            markers["fork_after_row_id"] = self.fork_after_row_id
+        # A voice-only chat lists with no message (the listing floor admits it); clients keep it on the same rule.
+        if isinstance(self.model_config, Mapping) and self.model_config.get("_voice_chat") is True:
+            markers["_voice_chat"] = True
+        return markers
 
 
 @dataclass(frozen=True, slots=True)
@@ -522,7 +537,7 @@ class SessionQuery:
 
 @dataclass(frozen=True, slots=True)
 class SessionCountQuery:
-    """Filters of ``count_sessions``; children are counted unless ``exclude_children``."""
+    """Counts include children and hidden sessions by default, unlike listings."""
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
@@ -533,6 +548,7 @@ class SessionCountQuery:
     exclude_children: bool = False
     include_subagents: bool = False
     local_created_sources: Optional[tuple[str, ...]] = None
+    include_hidden: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,6 +578,7 @@ class SessionListEntry:
     lineage_ids: tuple[SessionId, ...] = ()
     continuation_kind: Optional[str] = None
     compact: bool = False
+    first_branch_message: Optional[str] = None
 
     def as_list_row(self) -> dict[str, JsonValue]:
         row = self._head_cells()
@@ -576,10 +593,13 @@ class SessionListEntry:
 
     def _head_cells(self, *extra: tuple[str, JsonValue]) -> dict[str, JsonValue]:
         """The cells, any ``extra`` cells, ``last_active``, the markers and ``preview``: the shape every listing read shares."""
-        return {
+        row = {
             **self.session._row_cells(compact=self.compact), **dict(extra), "last_active": self.last_active,
             **self.session._marker_cells(), "preview": self.preview,
         }
+        if self.first_branch_message:
+            row["first_branch_message"] = self.first_branch_message
+        return row
 
 
 @dataclass(frozen=True, slots=True)
@@ -631,6 +651,14 @@ class DeclaredScopeIdentity:
 
     is_fork_child: bool
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTitleRef:
+    """A session's id and its stored title (``None`` when untitled)."""
+
+    session_id: SessionId
+    title: Optional[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1062,7 +1090,7 @@ class SessionRepository(Protocol):
         include_compression_chain: bool = False,
         media_root: str,
     ) -> DeleteManyOutcome:
-        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
+        """Delete every existing id like ``delete``, in one transaction; unknown ids are skipped. ``skip_guarded`` keeps a root whose lineage or delegate cascade holds a live lease or live (queued, started or unknown) ledger work; ``include_compression_chain`` expands each id to its compression chain; ``media_root`` as for ``delete``."""
         ...
 
     def delete_if_empty(self, session_id: SessionId, *, media_root: str) -> tuple[SessionId, ...]:
@@ -1070,7 +1098,7 @@ class SessionRepository(Protocol):
         ...
 
     def delete_empty(self, *, media_root: str) -> tuple[SessionId, ...]:
-        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; returns the removed ids; ``media_root`` as for ``delete``."""
+        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; a pinned row and the continuations its pinned segment covers are kept (pinned is the durable keep flag every bulk sweep honours); returns the removed ids; ``media_root`` as for ``delete``."""
         ...
 
     def backfill_repo_roots(self, cwd_to_root: Mapping[str, str]) -> None:
@@ -1154,6 +1182,11 @@ class SessionRepository(Protocol):
         """Another session holding exactly ``title``."""
         ...
 
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        """The row with ``session_id`` (titled or not), else the row carrying ``session_key`` with the newest ``last_activity_at`` (``started_at`` when unstamped), ties in no set order; an empty argument is not looked up. ``None`` when neither matches."""
+        ...
+
     def get_model_config_value(self, session_id: SessionId, key: str, default: JsonValue = None) -> JsonValue:
         """One ``model_config`` key, else ``default``."""
         ...
@@ -1197,8 +1230,13 @@ class SessionRepository(Protocol):
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
-        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out."""
+        """One window of the listing, ordered by ``started_at`` or by the chain's last activity, then the missed pins (archived pins included), then each compression root projected to its tip. Earlier segments of a local reset lineage are left out. Setting ``include_preview=False`` skips per-row message preview subqueries for bulk membership scans."""
+        ...
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        """Return ``{session_id: preview}`` for the requested ids only (one batched read, empty string when none)."""
         ...
 
     def search_sessions(

@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Required, TypedDict
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Mapping, Protocol, Required, TypedDict
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
@@ -57,6 +57,36 @@ class PKCEStartResult(TypedDict, total=False):
 
     session: Required[PKCESession]
     on_complete: Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
+
+
+class AccountUsagePolicy(TypedDict, total=False):
+    """Optional ``account_usage_policy()`` return value: how surfaces fetch and show account usage.
+
+    Every field is optional and normalized defensively (``agent.account_usage.account_usage_policy``):
+    an unknown or malformed value falls back to its default and never raises. A plugin returns a
+    plain ``dict``, so it never needs to import this class.
+
+    ``fetch_mode``: ``"background"`` (default; catalog reads refresh the cache) or ``"on_demand"``
+    (only an explicit picker/``/usage``/``/status`` read fetches; catalog reads never poll).
+    ``display_mode``: ``"low_only"`` (default; a chip only when nearly spent) or ``"persistent"``
+    (one pooled allowance, always shown). ``show_in_status``: include the usage block in
+    ``/status`` (default False). These three are orthogonal and honored for any declared policy.
+
+    Persistent display only (a ``low_only`` chip ignores them and its rows never carry them):
+    ``precision``: decimal places, 0 or 1 (default 1). ``warn_used_percent``/``danger_used_percent``:
+    threshold colors (defaults 80/95). ``show_unavailable``: say ``Usage temporarily unavailable``
+    instead of hiding a failed read (default True). ``summary_label``: heading of the pooled
+    allowance in ``/usage`` and ``/status`` (fallback: the snapshot title).
+    """
+
+    fetch_mode: str
+    display_mode: str
+    precision: int
+    warn_used_percent: float
+    danger_used_percent: float
+    show_in_status: bool
+    show_unavailable: bool
+    summary_label: str
 
 
 def _profile_user_agent() -> str:
@@ -253,6 +283,14 @@ class ProviderProfile:
     # Read from the catalog Hermes already fetches; when it is unreachable the built-in policy applies.
     prompt_cache_markers_from_catalog: bool = field(default=False, kw_only=True)
 
+    # The prompt-cache spec ("anthropic_spec" | "openai_spec") of a route whose own runtime places the
+    # cache markers, so Hermes' payload carries none: Claude Code behind an external-process provider
+    # asks Anthropic for its own 5m/1h tiers. The prompt-cache clock applies that spec to the route's
+    # marker-less requests, and keeps it on that spec's clock although a ``process://<name>`` base URL
+    # reads as a local host. None: markers on the wire mean Anthropic spec, none OpenAI spec, and a
+    # local URL has no clock expiry. Declare it from the upstream's cache contract, not the model name.
+    prompt_cache_spec: str | None = field(default=None, kw_only=True)
+
     # Private replay carriers use a namespaced '<provider>.native_assistant' type
     # in reasoning_details. Only this profile may receive its matching carrier;
     # other providers (including an unregistered fallback) get ordinary details only.
@@ -273,6 +311,14 @@ class ProviderProfile:
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.
     # Keyword-only so a plugin subclass's own positional option keeps its slot.
     login_args: tuple = field(default=(), kw_only=True)
+    # The env var naming a separate directory the CLI keeps one login in (e.g. "CLAUDE_CONFIG_DIR"). Declaring
+    # it lets the app add accounts: the login runs against a fresh directory under the profile's home, and the
+    # profile's ``auth_handler("add")`` gets that directory as the typed value (the `hermes auth add` row).
+    login_dir_env_var: str = field(default="", kw_only=True)
+    # CLI logins this provider serves itself, by credential-source id (``"claude_code"``). While it is
+    # registered, built-in providers stop borrowing that login, so it neither shows them as signed in
+    # nor bills a second route through it (agent.credential_sources.cli_login_served_by).
+    serves_cli_logins: tuple = field(default=(), kw_only=True)
 
     # ── Model catalog ─────────────────────────────────────────
     # fallback_models: curated list shown in /model picker when live fetch fails.
@@ -350,6 +396,10 @@ class ProviderProfile:
 
     # ── Hooks (override in subclass for complex providers) ───
 
+    # String-only hooks must not coerce a command-backed key or fall back to
+    # another login. Only hooks accepting the callable itself may opt in.
+    supports_callable_usage_key: ClassVar[bool] = False
+
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
     ) -> AccountUsageSnapshot | None:
@@ -359,6 +409,14 @@ class ProviderProfile:
         usage fetcher owns the provider. Implementations may make their
         provider-specific request and must return an ``AccountUsageSnapshot``
         or ``None``; exceptions fail open at the dispatch boundary.
+        """
+        return None
+
+    def account_usage_policy(self) -> Mapping[str, Any] | None:
+        """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
+
+        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
+        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 
@@ -577,7 +635,7 @@ class ProviderProfile:
         This is the hook that lets a provider ship *outside* this tree: with it,
         a profile registered from ``~/.hermes/plugins/model-providers/`` or a
         pip entry point can supply its own transport without any core edit. See
-        ``website/docs/developer-guide/model-provider-plugin.md``.
+        ``apps/docs/content/en/developer-guide/model-provider-plugin.md``.
         """
         return None
 
@@ -743,6 +801,16 @@ class ProviderProfile:
         Desktop readiness), e.g. the provider's own sign-in command; None = the generic message alone."""
         return None
 
+    def missing_command_hint(self) -> str | None:
+        """External-process providers: the next step when ``process_command`` resolves nowhere, e.g. the
+        CLI's install command (pure, no subprocess); None = the generic "Install it" sentence."""
+        return None
+
+    def login_env(self) -> dict[str, str]:
+        """External-process providers: env assignments the CLI's own sign-in needs for THIS profile's login
+        (e.g. its config directory), shown before the binary in sign-in hints. Pure, no subprocess."""
+        return {}
+
     # ── Lane L3: Responses-route quirks and message-level reasoning carriers ───
     # Every field and hook below applies only on hosts the profile declares in ``hostnames``;
     # the defaults are the generic wire. Hot path: answers must be pure and cheap (no I/O). A hook that
@@ -784,6 +852,11 @@ class ProviderProfile:
     static_models: tuple = field(default=(), kw_only=True)
     # Credential files (``~`` allowed) whose mtime is folded into every cached catalog's fingerprint.
     catalog_credential_files: tuple = field(default=(), kw_only=True)
+    # True: the catalog source (``picker_catalog``, else ``fetch_models``) runs even when ``model.base_url``
+    # differs from ``base_url`` (a plan/regional host), instead of core's relay probe. The source then owns
+    # the relay rule: list what that endpoint serves, and for a host the provider does not run, return its
+    # curated list or None without sending the credential to the vendor's own host.
+    relay_aware_catalog: bool = field(default=False, kw_only=True)
 
     def probe_models(
         self, *, base_url: str, api_key: str | None = None, timeout: float = 5.0,

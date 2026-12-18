@@ -142,8 +142,9 @@ def _claim(sid: str, parent_agent: Any, auto: bool = False,
     if spec is None and record is not None:
         spec, err = _durable_spec(sid, record, parent_agent)
         if spec is None:
-            from agent.subagents.resumable import release
-            release(parent_agent, sid, record)
+            if not auto:  # the scheduler settles an automatic refusal against its original claim
+                from agent.subagents.resumable import release
+                release(parent_agent, sid, record)
             return None, None, err
     return (spec, record, None) if spec else (None, None, err)
 
@@ -164,7 +165,7 @@ def _start(
     """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
     it was refused before anything ran."""
     from agent.subagents.spawn import (
-        DEFAULT_MAX_ITERATIONS, _build_children, _oneshot_spawn_budget, _parent_live_home,
+        _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
     from agent.subagents.batch import _Batch, _capture_origin, _run_batch
     from agent.subagents.live_log import create_live_transcripts
@@ -191,7 +192,7 @@ def _start(
         origin = _capture_origin()  # before the build: child construction clobbers the session-id binding
         children, err = _build_children(
             [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
-            max_iterations=delegate_tool_config._load_config().get("max_iterations", DEFAULT_MAX_ITERATIONS), parent_agent=parent_agent,
+            max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],
                       "subagent_id": sid, "session_id": session_id, "expect_endpoint": spec.get("endpoint")}],
@@ -250,7 +251,7 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
         result, err = None, f"Could not continue subagent '{sid}': {exc}"
     if result is None:
         _release_resume(sid, spec)
-        if record is not None:
+        if record is not None and not auto:
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
         return tool_error(err)

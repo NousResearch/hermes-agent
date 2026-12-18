@@ -1,5 +1,6 @@
 """Provider wordings that name a cause without the generic phrases the classifier keys on:
-invalid keys sent as HTTP 400, and context overflows phrased as input-length validation errors."""
+invalid keys sent as HTTP 400, context overflows phrased as input-length validation errors, and a
+missing model whose id sits between "model" and "not found"."""
 
 import pytest
 
@@ -39,16 +40,12 @@ class TestInvalidKeyAs400:
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.format_error, False)
 
     def test_native_gemini_list_body_key_rejection_rotates(self):
-        """The Interactions builder unwraps Google's one-element-list body only into its message; the
-        exception keeps the raw list response, so the parsed ErrorInfo reason is the only key signal."""
-        import importlib
-        import httpx
-        interactions = importlib.import_module("plugins.model_providers.google.interactions")
+        """A list-wrapped JSON error body never reaches ``c.body``; the classifier must pick up the
+        parsed ``error.details["reason"]`` attached by a native Gemini client and rotate."""
         body = [{"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT", "details": [
             {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
-        response = httpx.Response(400, json=body, request=httpx.Request("POST", "https://example.invalid/v1beta"))
-        error = interactions.http_error(response, body_text=None, api_key="AQ." + "B" * 48,
-                                        base_url="https://example.invalid/v1beta")
+        error = MockAPIError("Gemini HTTP 400 (INVALID_ARGUMENT): Bad Request", status_code=400, body=body)
+        error.details = {"reason": "API_KEY_INVALID"}
         result = classify_api_error(error, provider="gemini")
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
 
@@ -97,3 +94,44 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+@pytest.mark.parametrize("code", ["invalid_type", "integer_below_min_value"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_bad_max_tokens_is_not_a_prompt_overflow(code, wrapped):
+    payload = {"message": "Invalid max_tokens", "code": code, "param": "max_tokens"}
+    error = MockAPIError(payload["message"], status_code=400, body={"error": payload} if wrapped else payload)
+    result = classify_api_error(error, provider="custom", approx_tokens=90000)
+    assert (result.reason, result.should_compress, result.retryable) == (FailoverReason.format_error, False, False)
+
+
+class TestOverflowByErrorCode:
+    """A gateway that hides the provider's wording still names the overflow in ``error.code``."""
+
+    @pytest.mark.parametrize("status", [400, None])
+    @pytest.mark.parametrize("code", ["context_length_exceeded", "context_window_exceeded"])
+    @pytest.mark.parametrize("message", ["request was rejected by the upstream gateway",
+                                         "INVALID_REQUEST_BODY: request rejected by upstream"])
+    def test_overflow_code_compresses_under_generic_message(self, status, code, message):
+        body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+        error = MockAPIError(message, status_code=status, body=body)
+        result = classify_api_error(error, provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.context_overflow, True)
+
+    def test_overflow_code_on_429_stays_a_rate_limit(self):
+        body = {"error": {"message": "slow down", "code": "context_length_exceeded"}}
+        result = classify_api_error(MockAPIError("slow down", status_code=429, body=body), provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.rate_limit, False)
+
+
+class TestModelIdBetweenTheWords:
+    """A server that names the missing model between "model" and "not found" matches no fixed phrase.
+    llama-server's 400 is a row in ``test_error_classifier_observed.py``; this is Ollama's 404, which
+    was retried as an unknown error."""
+
+    def test_ollama_404_for_a_model_it_does_not_have_is_model_not_found(self):
+        body = {"error": {"message": 'model "llama3.1-8b" not found, try pulling it first', "type": "api_error",
+                          "param": None, "code": None}}
+        error = MockAPIError(f"Error code: 404 - {body}", status_code=404, body=body)
+        result = classify_api_error(error, provider="custom")
+        assert (result.reason, result.retryable, result.should_fallback) == (FailoverReason.model_not_found, False, True)

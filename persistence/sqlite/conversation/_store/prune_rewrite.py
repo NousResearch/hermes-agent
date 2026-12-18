@@ -251,7 +251,7 @@ def rewrite_pruned_rows(holder: StoreHolder, session_id: str, changes: list[tupl
                               for peer_id, peer_order in peers])
             live = conn.execute(
                 "SELECT role, content, timestamp, tool_call_id, tool_calls, tool_name, display_kind, "
-                "display_metadata FROM messages WHERE id = ?", (row_id,)).fetchone()
+                "display_metadata, api_content FROM messages WHERE id = ?", (row_id,)).fetchone()
             conn.execute("UPDATE messages SET display_identity = ?, display_order = ? WHERE id = ?",
                          (_display_identity(_display_dedupe_key(holder, live)), order, row_id))
             # Stamp the replacement with the stored row's new CAS digest (read back, not the bind values):

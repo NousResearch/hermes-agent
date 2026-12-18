@@ -13,6 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from tools.user_device.routes import current_machine_shell
+
 logger = logging.getLogger("tools.terminal_tool")
 
 
@@ -89,14 +91,19 @@ _ENV_RECREATED_NOTE = (
 )
 
 
-def _cwd_fallback_note(fallback: Any) -> str | None:
-    """Model-facing notice that the working directory was gone and the command ran elsewhere."""
+def _cwd_fallback_note(fallback: Any, ran: str = "command") -> str | None:
+    """Model-facing notice that the working directory was gone and the command (or whatever *ran*
+    names: ``execute_code`` passes ``script``) ran elsewhere."""
     if not isinstance(fallback, dict) or not fallback.get("used"):
         return None
+    # A script is told what moves the next script on every surface: its kernel keeps an
+    # os.chdir(), while a terminal `cd` does not reach scripts in every kind of session.
+    remedy = ("use absolute paths, or `os.chdir()` to the intended directory in the script" if ran == "script"
+              else "`cd` to the intended directory explicitly")
     return (
         f"Working directory {fallback.get('requested')} no longer exists or is not accessible; "
-        f"this command ran in {fallback['used']} instead, so relative paths resolved there. "
-        "Check where you are before anything destructive and `cd` to the intended directory explicitly."
+        f"this {ran} ran in {fallback['used']} instead, so relative paths resolved there. "
+        f"Check where you are before anything destructive and {remedy}."
     )
 
 
@@ -235,7 +242,11 @@ def finalize_foreground_result(
     if (result or {}).get("cwd_observed"):
         observed_cwd = (result or {}).get("cwd") or getattr(env, "cwd", None)
     if not workdir and observed_cwd:
-        record_session_cwd(session_key, observed_cwd)
+        shell = current_machine_shell.get()
+        if shell and shell.env_task == task_id:
+            shell.record_cwd(session_key, observed_cwd)
+        else:
+            record_session_cwd(session_key, observed_cwd)
 
     output = result.get("output", "")
     returncode = result.get("returncode", 0)

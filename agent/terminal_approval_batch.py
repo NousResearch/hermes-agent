@@ -86,6 +86,7 @@ class _TerminalSlot:
                     batch.agent, **ref.middleware_kwargs(), execute=dispatch.execute,
                     scope_block=pc.scope_block, display_index=self.index + 1,
                     authorization_gate=batch.authorization_gate,
+                    emit_tool_start=dispatch.emit_tool_start,
                 )
         finally:
             self.ready.set()
@@ -276,6 +277,11 @@ def validate_prepared_terminal(args):
             raise RuntimeError("Terminal arguments changed after approval preparation; command was not started")
 
 
+def _is_non_agent_device(args) -> bool:
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    return remote_device_name(args) is not None
+
+
 def terminal_approval_runs(agent, calls):
     """Keep nonterminal barriers, but batch adjacent terminals in mixed segments."""
     from itertools import groupby
@@ -283,7 +289,7 @@ def terminal_approval_runs(agent, calls):
 
     def is_terminal(call):
         pc = _parse_tool_call(agent, call, flatten_probe=True)
-        return pc.name == "terminal" and pc.parse_error is None
+        return pc.name == "terminal" and pc.parse_error is None and not _is_non_agent_device(getattr(pc, "args", None))
 
     for _, run in groupby(calls, key=is_terminal):
         yield list(run)
@@ -299,10 +305,11 @@ def terminal_approval_batch(agent, calls, messages, task_id):
         yield
         return
     parsed = [_parse_tool_call(agent, call, flatten_probe=True) for call in calls]
-    # Never prepare across a nonterminal barrier; leave mixed segments and
-    # malformed calls with the established sequential path.
+    # Never prepare across a nonterminal barrier; leave mixed segments, non-agent
+    # device calls (whose env_type and [machine: ...] approval label are resolved in
+    # device_dispatch), and malformed calls with the established sequential path.
     ids = [pc.ref(task_id).call_id for pc in parsed]
-    if (any(pc.name != "terminal" or pc.parse_error is not None for pc in parsed)
+    if (any(pc.name != "terminal" or pc.parse_error is not None or _is_non_agent_device(getattr(pc, "args", None)) for pc in parsed)
             or not all(ids) or len(set(ids)) != len(ids)):
         yield
         return

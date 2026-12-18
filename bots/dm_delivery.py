@@ -217,8 +217,8 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
     try:
         from bots.roster_probe import _handle, _hermes_root, _roster, local_taken_forms
         from bots.relay import (
-            EnvelopeRefusedError, _target_aliases, enqueue_envelope, read_remote_roster, remote_target_forms,
-            resolve_remote_target, waiter_command,
+            EnvelopeRefusedError, enqueue_envelope, read_remote_roster, remote_target_forms,
+            remote_target_matches, resolve_remote_target, waiter_command,
         )
 
         roster = read_remote_roster(root)
@@ -226,10 +226,20 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
         if match is None:
             return None
         if match == "ambiguous":
-            want = raw_target.strip().lstrip("@").partition("@")[0].lower()
-            forms = ", ".join(form for r, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
-                              if want in _target_aliases(r))
-            return _err(f"'{raw_target}' exists on several connected machines — disambiguate with one of: {forms}.")
+            matched = remote_target_matches(raw_target, roster)
+            forms = dict(zip(map(id, roster), remote_target_forms(roster, local_taken_forms(root))))
+            # Offered only if it reaches its own row: a form two Desktops' rows share resolves to neither.
+            usable = [form for form, row in ((forms[id(row)], row) for row in matched)
+                      if resolve_remote_target(form, roster) is row]
+            if len(usable) < len(matched):
+                # Two Desktops publish one (connection, profile) and their names do not tell the rows
+                # apart: connection ids are fixed per Desktop, so only a bot's own name can.
+                offer = f" Others it matches: {', '.join(usable)}." if usable else ""
+                return _err(f"'{raw_target}' matches bots that more than one Desktop publishes under the same "
+                            "connection, with no name that tells them apart. Give one of them a different name "
+                            f"in Bot Mode and address it by that name.{offer}")
+            return _err(f"'{raw_target}' exists on several connected machines — disambiguate with one of: "
+                        f"{', '.join(usable)}.")
         try:
             envelope = enqueue_envelope(root, target=match, message=content, sender_profile=me,
                                        sender_handle=_handle(me, [n for n, _d in _roster(_hermes_root(root))]))
@@ -344,14 +354,57 @@ class LiveTargetHeldError(LiveTargetUnavailableError):
     """The owner refused because another session writer holds the Bot Chat, and settled this
     delivery id as never sent (``bot_relay.settle``): every later attempt under the id gets that
     disposition, so this is a definite no-send too. A refusal without that settlement stays the
-    ambiguous outcome."""
+    ambiguous outcome.
 
-    resend = "after that session closes"
+    ``refusal`` is the owner's ``error.data`` when this attempt received it. Only a named holder
+    earns "after that session closes": an orphaned or deferred lease has no session to close."""
+
+    def __init__(self, refusal: dict | None = None):
+        refusal = refusal or {}
+        surface = refusal.get("holder_surface")
+        self.surface = surface if isinstance(surface, str) and surface else None
+        super().__init__(self._describe(refusal))
+
+    def _describe(self, refusal: dict) -> str:
+        if not self.surface:
+            return "Bot Chat is held by another session writer"
+        pid, age = refusal.get("holder_pid"), refusal.get("holder_age_minutes")
+        named = ", ".join(part for part in (
+            f"a {self.surface} session",
+            f"pid {pid}" if type(pid) is int and pid > 0 else "",
+            f"open {age} min" if type(age) is int else "") if part)
+        return f"Bot Chat is held by another session writer ({named})"
+
+    @property
+    def resend(self) -> str:
+        return f"after that {self.surface} session closes" if self.surface else "later"
 
     @property
     def reason(self) -> str:
         from bots.failure_reasons import HELD_NOT_SENT
         return HELD_NOT_SENT
+
+
+class LiveTargetRegistryUnprovableError(LiveTargetHeldError):
+    """The same settled no-send when the owner could not read its active-session registry: closed,
+    because no writer could be ruled out, but there is no holder session to wait for."""
+
+    resend = "once that registry (runtime/active_sessions.json) is repaired"
+
+    def _describe(self, refusal: dict) -> str:
+        self.surface = None
+        return "Hermes could not read its active-session registry, so it cannot rule out another writer on Bot Chat"
+
+    @property
+    def reason(self) -> str:
+        # health: allow PLC0415 -- this module runs directly as the DM runner; top-level imports stay stdlib-only
+        from bots.failure_reasons import COORDINATION_UNAVAILABLE
+        return COORDINATION_UNAVAILABLE
+
+
+def _held_error(refusal: dict | None) -> LiveTargetHeldError:
+    unprovable = (refusal or {}).get("field") == "session_registry"
+    return (LiveTargetRegistryUnprovableError if unprovable else LiveTargetHeldError)(refusal)
 
 
 def _unavailable_payload(dm_file: str, exc: LiveTargetUnavailableError) -> str:
@@ -416,6 +469,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
             pinned_now = True
     home = intent["owner"]["profile_home"]
     record = read_delivery_result(home, intent["delivery_id"])
+    refusal = None
     if record is None or intent["owner"].get("canonical"):
         from hermes_cli.gateway_client import GatewayRPCError
         from bots.failure_reasons import HELD_NOT_SENT
@@ -427,6 +481,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         except GatewayRPCError as exc:
             if str(exc) != HELD_NOT_SENT or exc.data.get("admitted") is not False:
                 raise
+            refusal = exc.data
             # Nothing was admitted while that refusal held the owner's lock, but a same-id attempt
             # may have admitted since: only the owner's settle decides, under that same lock.
             record = settle_held_delivery(home, intent["owner"], intent["message"], **identity)
@@ -439,7 +494,7 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
             raise LiveTargetUnavailableError(f"live authority dial failed before admission ({exc})") from exc
     if _held_disposition(record):
         # The callers remove the intent and payload (``_settled_no_send``).
-        raise LiveTargetHeldError("Bot Chat is held by another session writer")
+        raise _held_error(refusal)
     return record
 
 

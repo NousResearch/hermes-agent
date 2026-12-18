@@ -11,7 +11,7 @@ import functools
 import logging
 import threading
 
-from agent.session_activity import ActivityProvenance
+from agent.session_activity import ActivityProvenance, compaction_persists_session_activity
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -47,7 +47,7 @@ def _timeout_fallback_prompt(agent, system_message: str) -> str:
 
 def _report_compression_timeout(
     agent, *, idle: float, waited: float, since_progress: float, total_ceiling: float, total_exhausted: bool,
-    progress_observed: bool,
+    progress_observed: bool, persist_activity: bool = True,
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.conversation_compression import mark_context_compression_timed_out
@@ -65,7 +65,10 @@ def _report_compression_timeout(
     touch = getattr(agent, "_touch_activity", None)
     if callable(touch):
         try:
-            touch("context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT)
+            touch(
+                "context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
+                **({} if persist_activity else {"persist": False}),
+            )
         except Exception:
             logger.debug("compress_context timeout activity touch failed", exc_info=True)
     # Same timeout cooldown ladder as summary-LLM timeouts: avoid re-burning the full idle budget every turn.
@@ -122,7 +125,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
 
 def _run_under_progress_timeout(
     agent, run, messages, system_message, *, active_fence, registration, fence_registration_lock,
-    idle_timeout, total_ceiling, approx_tokens=None,
+    idle_timeout, total_ceiling, approx_tokens=None, persist_activity: bool = True,
 ):
     """Run ``run(fence, target_messages=snapshot)`` on the pool under the progress-aware timeout.
     The pooled worker must NEVER share the caller's live transcript — a late engine after a host timeout could
@@ -160,7 +163,8 @@ def _run_under_progress_timeout(
 
     def _on_timeout(idle, waited, since_progress):
         _report_compression_timeout(
-            agent, idle=idle, waited=waited, since_progress=since_progress, total_ceiling=total_ceiling, **timeout_cause
+            agent, idle=idle, waited=waited, since_progress=since_progress, total_ceiling=total_ceiling,
+            persist_activity=persist_activity, **timeout_cause,
         )
 
     def _publish_new_fence():
@@ -276,6 +280,8 @@ class CompressionFacadeMixin:
         active_fence = commit_fence or CompressionCommitFence()
         fence_registration_lock = vars(self).setdefault("_compression_commit_fence_lock", threading.RLock())
         registration = _CommitFenceRegistration(active_fence)
+        from agent.message_metadata import data_use_requirement
+        from tools.connectors.data_use import bind_session_data_use
         try:
             with fence_registration_lock:
                 fence_stack = vars(self).setdefault("_compression_commit_fence_stack", [])
@@ -283,14 +289,17 @@ class CompressionFacadeMixin:
                 self._active_compression_commit_fence = active_fence
 
             def _run(fence=None, target_messages=None, same_turn_fallback_recovery=False):
-                return compress_context(
-                    self, target_messages if target_messages is not None else messages, system_message,
-                    approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
-                    bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
-                    defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
-                    verbatim_tail=verbatim_tail, trigger=trigger, snapshot_is_current=snapshot_is_current,
-                    overflow_reason=overflow_reason,
-                )
+                target = target_messages if target_messages is not None else messages
+                # Out-of-turn compaction (/compress, gateway hygiene) has no turn floor; its summary call needs one.
+                with bind_session_data_use(data_use_requirement(target)):
+                    return compress_context(
+                        self, target, system_message,
+                        approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
+                        bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
+                        defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
+                        verbatim_tail=verbatim_tail, trigger=trigger, snapshot_is_current=snapshot_is_current,
+                        overflow_reason=overflow_reason,
+                    )
 
             # Callers that already own a progress-aware wait (gateway session
             # hygiene) pass commit_fence and must not be double-wrapped.
@@ -306,6 +315,7 @@ class CompressionFacadeMixin:
                     active_fence=active_fence, registration=registration,
                     fence_registration_lock=fence_registration_lock,
                     idle_timeout=idle_timeout, total_ceiling=total_ceiling, approx_tokens=approx_tokens,
+                    persist_activity=compaction_persists_session_activity(self, trigger),
                 )
             _mirror_result_onto_live_lists(self, result, messages, direct_path=direct_path)
             _rebind_caller_session_context(self)

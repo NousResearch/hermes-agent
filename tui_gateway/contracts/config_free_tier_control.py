@@ -340,7 +340,7 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     """One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
-    download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall
+    download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
     time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
 
     outcome: str
@@ -392,9 +392,13 @@ class SharedMetricsDesktopOnboardingParams(ProfileParams):
     event: str
 
 
+class SharedMetricsDesktopOnboardingResult(OkResult):
+    recorded: bool
+
+
 method("shared_metrics.desktop_onboarding", params=SharedMetricsDesktopOnboardingParams,
-       result=OkResult,
-       doc="Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).")
+       result=SharedMetricsDesktopOnboardingResult,
+       doc="Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.")
 
 
 class SharedMetricsDesktopDislikeParams(ProfileParams):
@@ -458,11 +462,55 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
     day: str
     frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
     visible_ms: float = 0
+    # The OS the window runs on, read in the renderer (the backend may run elsewhere); absent when unknown.
+    desktop_os: Literal["linux", "macos", "windows"] | None = None
 
 
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
        result=SharedMetricsDesktopDailyResult,
        doc="Record one finished Desktop day's long-frame histogram (uncapped); recorded=false keeps it for a retry.")
+
+
+_ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
+
+
+class SharedMetricsDesktopConnectionInventory(Params):
+    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+
+    saved_ssh: int = 0
+    saved_remote: int = 0
+    saved_cloud: int = 0
+    distinct_backends: int = 0
+    primary_kind: Literal["cloud", "local", "remote", "ssh", "unknown"] = "unknown"
+    launch_mode: Literal["last_used", "primary", "unknown"] = "unknown"
+    token_auth: int = 0
+    oauth_auth: int = 0
+    cloud_synced: int = 0
+    cloud_manual: int = 0
+    access_headers: int = 0
+
+
+class SharedMetricsDesktopConnectionSwitch(Params):
+    kind: _ConnectionKind
+    trigger: Literal["launch", "switch"]
+    outcome: Literal["failed_activate", "failed_dial", "failed_sign_in", "ok", "timed_out"]
+    count: int
+
+
+class SharedMetricsDesktopConnectionsParams(ProfileParams):
+    """One finished UTC day of machine connections, aggregated on the client. ``day`` (YYYY-MM-DD)
+    only latches a resend and is never recorded; the backend buckets every count."""
+
+    day: str
+    inventory: SharedMetricsDesktopConnectionInventory = Field(default_factory=SharedMetricsDesktopConnectionInventory)
+    used_kinds: list[_ConnectionKind] = Field(default_factory=list)
+    used_count: int = 0
+    switches: list[SharedMetricsDesktopConnectionSwitch] = Field(default_factory=list)
+
+
+method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnectionsParams,
+       result=SharedMetricsDesktopDailyResult,
+       doc="Record one finished Desktop day of saved connections and connect outcomes; recorded=false keeps it.")
 # ---- end v5 desktop ----
 
 
@@ -470,6 +518,7 @@ method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFram
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only the on-demand providers' usage rows; builds no catalog.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -498,8 +547,15 @@ class ModelCapabilities(Result):
     ultrafast: bool = False
     # This account's Codex catalog lists ``daybreak_blue`` for the model (``agent/codex_service_tiers.py``).
     daybreak: bool = False
+    # A ``-900k`` variant's budget on this account's Codex catalog (``codex_service_tiers.extended_context_window``).
+    context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # Route/model supports Persistent reasoning mode (``gpt-6.3-astra`` on OpenAI Responses / Codex OAuth).
+    persistent_reasoning: bool = False
+    # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
+    # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
+    reasoning_efforts: list[str] | None = None
 
 
 class ProviderLimit(Result):
@@ -525,6 +581,20 @@ class ProviderUsageWindow(Result):
     scope: Literal["account", "model"] = "account"
 
 
+class ProviderUsageLastKnown(Result):
+    """``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last
+    good reading after a refresh that started later failed: a dated reference, never a live gauge.
+    ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;
+    ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the
+    reading reaches its bounded age and must no longer be shown, even if no new catalog arrives."""
+
+    windows: list[ProviderUsageWindow]
+    as_of: str
+    expires_at: str
+    reason: Literal["throttled", "failed"]
+    retry_at: str
+
+
 class ProviderUsageAccount(Result):
     """One account of a provider's credential pool (``hermes_cli/inventory.py::_pool_usage_accounts``).
     ``id`` is a stable non-secret account identity (never a key or URL); ``label`` may be empty (UI
@@ -547,6 +617,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of the usage so far: a proportion of one allowance, not a per-model cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -556,6 +633,19 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Set only after a failed refresh (``windows`` is then empty): the last reading, dated.
+    last_known: ProviderUsageLastKnown | None = None
+    # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
+    # the open picker's ``picker_usage`` request; the rest is display config for that heading.
+    on_demand: bool | None = None
+    unavailable: bool | None = None
+    model_shares: list[ProviderUsageShare] | None = None
+    display_mode: Literal["low_only", "persistent"] | None = None
+    precision: int | None = None
+    warn_used_percent: float | None = None
+    danger_used_percent: float | None = None
+    show_unavailable: bool | None = None
+    summary_label: str | None = None
 
 
 class ModelOptionProvider(OpenModel):
@@ -665,7 +755,7 @@ method("image.render", params=ImageRenderParams, result=ImageRenderResult,
 
 
 class GoalContractSnapshot(Result):
-    """``hermes_cli/goals.py::GoalContract.to_dict``."""
+    """``hermes_cli/goals/manager.py::GoalContract.to_dict``."""
 
     outcome: str = ""
     verification: str = ""

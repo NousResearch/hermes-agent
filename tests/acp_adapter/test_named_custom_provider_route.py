@@ -149,6 +149,41 @@ def test_restore_recovers_a_bare_kind_row_from_its_recorded_endpoint(monkeypatch
     db.close()
 
 
+def test_restore_on_a_shared_url_builds_the_agent_for_the_healed_entry(monkeypatch, tmp_path):
+    """Two entries on one relay URL (#143568): the row heals to the entry serving its model, and the
+    agent is built for that entry: its key, its pool and its extra_headers, not the URL's first entry's."""
+    from hermes_constants import get_hermes_home
+    relay = "https://relay.example.test/v1"
+    entries = {name: {"api": relay, "api_key": key, "discover_models": False, "models": {model: {}},
+                      "extra_headers": {"X-Account": name}}
+               for name, key, model in (("77-api", "glm-key", "glm-5.3"),
+                                        ("77-api-deepseek", "ds-key", "DeepSeek-V4.1-Flash"))}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(
+        {"model": {"provider": "custom:77-api", "default": "glm-5.3"}, "providers": entries}))
+    agent = SessionManager(db=None, agent_factory=None)._make_agent(
+        session_id="s-shared", cwd=str(tmp_path), model="DeepSeek-V4.1-Flash", requested_provider="custom",
+        base_url=relay)
+    assert agent.api_key == "ds-key"
+    assert getattr(agent._credential_pool, "provider", None) == "custom:77-api-deepseek"
+    assert agent._client_kwargs["default_headers"]["X-Account"] == "77-api-deepseek"
+
+
+def test_restore_of_a_bare_row_both_entries_serve_keeps_the_bare_blocks_account(tmp_path):
+    """Both same-URL entries serve the row's model: the one holding the bare block's key is the
+    account the session ran on, not the first in config order."""
+    from hermes_constants import get_hermes_home
+    relay = "https://relay.example.test/v1"
+    entries = {name: {"api": relay, "api_key": f"{name}-key", "discover_models": False, "models": {"m": {}}}
+               for name in ("first", "second")}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(
+        {"model": {"provider": "custom", "base_url": relay, "default": "m", "api_key": "second-key"},
+         "providers": entries}))
+    agent = SessionManager(db=None, agent_factory=None)._make_agent(
+        session_id="s-tie", cwd=str(tmp_path), model="m", requested_provider="custom", base_url=relay)
+    assert agent.api_key == "second-key"
+    assert agent.provider_route == "custom:second"
+
+
 def test_switch_model_never_pins_the_endpoint_for_an_unknown_provider(monkeypatch):
     from acp_adapter.server import HermesACPAgent
     from hermes_cli.model_switch import ModelSwitchResult
@@ -256,3 +291,34 @@ def test_switch_model_compares_an_alias_session_by_its_resolved_provider(monkeyp
     with pytest.raises(RuntimeError, match="stop after seeding"):
         HermesACPAgent(session_manager=manager)._switch_model(state, "other-model", keep_endpoint=True)
     assert seen["current_provider"] == "anthropic"
+
+
+def test_restore_keeps_a_withheld_bare_custom_row_off_the_same_url_sibling_entry(monkeypatch, tmp_path):
+    """A bare ``custom`` model block with its own key beside another account's entry on the same URL
+    restores as bare ``custom``, never as that sibling entry (and its key)."""
+    _patch_resolution(monkeypatch)
+    url = "https://relay.test/v1"
+    config = {"model": {"default": "some-model", "provider": "custom", "base_url": url, "api_key": "own-key-1111"},
+              "providers": {"second": {"name": "Second", "base_url": url, "api_key": "second-key-2222"}},
+              "agent": {}}
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: config)
+    home = tmp_path / "hh"
+    home.mkdir()
+    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    requested: list[str] = []
+
+    def _resolve(**kwargs):
+        requested.append(str(kwargs.get("requested")))
+        return {"provider": "custom", "api_mode": "chat_completions", "base_url": url,
+                "api_key": "own-key-1111", "credential_pool": None, "command": None, "args": []}
+
+    monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", _resolve)
+    db = open_persistence(profile_scope(home=tmp_path))
+    seed_session(db, "withheld", "acp", model="some-model",
+                 model_config={"cwd": str(tmp_path), "provider": "custom", "base_url": url,
+                               "api_mode": "chat_completions"}, cwd=str(tmp_path))
+    seed_messages(db, "withheld", {"role": "user", "content": "turn 1"})
+    assert SessionManager(db=db, agent_factory=None)._restore("withheld") is not None
+    assert requested == ["custom"]
+    db.close()

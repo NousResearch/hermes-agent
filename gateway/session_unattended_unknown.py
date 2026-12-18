@@ -36,18 +36,35 @@ def is_unattended(row) -> bool:
 
 def _unattended_unknown(records):
     from gateway.session_authority import admission_row
-    return [row for row in map(admission_row, records) if row['status'] == 'unknown' and is_unattended(row)]
+    # Resolution settles the whole execution. Even a single human message in a
+    # batch requires an explicit decision, regardless of which item came first.
+    groups = {}
+    for record in records:
+        if record.status == 'unknown':
+            key = record.target_session_id, record.owner_epoch, record.generation
+            groups.setdefault(key, []).append(admission_row(record))
+    return [group[0] for group in groups.values() if all(map(is_unattended, group))]
 
 
 def settle_recovered_unattended(store, epoch) -> int:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before
-    any FIFO is scheduled: settle every unattended one. Synchronous; runs off the owner loop.
-    *store* is the profile's storage interface handle."""
+    any FIFO is scheduled: settle every unattended one and warn about each person's lost turn,
+    which stays a barrier even when no route or adapter recovers to show its pause notice.
+    Synchronous; runs off the owner loop. *store* is the profile's storage interface handle."""
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
+    records = store.admissions.list_unknown()
+    unattended = _unattended_unknown(records)
+    executions = {(row['target_session_id'], row['owner_epoch'], row['generation']) for row in unattended}
+    for record in records:
+        if (record.target_session_id, record.owner_epoch, record.generation) not in executions:
+            logger.warning('Session %s admission %s (profile=%s) remains unknown_execution; queued input is '
+                           'blocked, not replayed. Use /discard (Slack: /hermes discard) to acknowledge the '
+                           'lost turn, or /reset', record.target_session_id, record.admission_id,
+                           store.scope.hermes_home_key)
     settled = 0
-    for row in _unattended_unknown(store.admissions.list_unknown()):
+    for row in unattended:
         try:
             store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
                                              generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)

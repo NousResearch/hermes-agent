@@ -27,6 +27,24 @@ _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 _DISCORD_REPLY_FILE_MAX_BYTES = 7 * 1024 * 1024
 
 
+def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, replied_files: list) -> list:
+    """Attachments that are not the sender's text: a file on someone else's replied-to message, or on a
+    forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
+    replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
+    return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
+def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:
+    """The replied-to message's files this turn takes in, and whether this bot sent that message.
+    The bot's own audio (its voice note) is what it already said: never the user's speech and never
+    the reply's type, or a typed reply to it is transcribed back as the user's words (#150824)."""
+    files = list(getattr(replied_to, "attachments", None) or [])
+    own_id = getattr(getattr(client, "user", None), "id", None)
+    if own_id is None or getattr(getattr(replied_to, "author", None), "id", None) != own_id:
+        return files, False
+    return [f for f in files if not (f.content_type or "").startswith("audio/")], True
+
+
 _OPUS_GRANULE_RATE = 48000  # Ogg/Opus granule positions always count 48 kHz samples (RFC 7845 §4)
 
 
@@ -68,12 +86,15 @@ class DiscordMediaMixin:
         self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
-        """Upload a long reply file (#152012). Unlike ``send_document``, a message Discord accepted
-        without the attachment is deleted again, so a failed upload leaves nothing in the channel and
-        the caller can send the reply as messages instead."""
+        """Remove a bare caption unless the commentary fallback needs the forum starter."""
         result = await self._send_local_file(chat_id, file_path, caption, file_name=file_name,
                                              not_found="File not found", kind="reply file", metadata=metadata)
         if not result.success and result.message_id:  # accepted without the attachment (#66797)
+            thread_id = (result.raw_response or {}).get("thread_id")
+            if thread_id and metadata and metadata.get("_interim_send"):
+                # Commentary reuses this per-send copy, not the next message's metadata.
+                metadata["thread_id"] = thread_id
+                return result
             await self.delete_message(chat_id, str(result.message_id))
             result.message_id = None
         return result
@@ -227,7 +248,7 @@ class DiscordMediaMixin:
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         CHUNK = 10
         chunks = [images[i:i + CHUNK] for i in range(0, len(images), CHUNK)]
-        delivered = False
+        delivered = told = False  # told: a skip notice or link reached the chat (no second notice)
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -308,6 +329,7 @@ class DiscordMediaMixin:
                     if skip_notices and shown and not self._is_forum_parent(channel):
                         try:
                             await channel.send(content="\n".join(skip_notices))
+                            told = True
                         except Exception:
                             logger.debug(
                                 "[%s] Failed to send oversized-image notices",
@@ -335,14 +357,15 @@ class DiscordMediaMixin:
                     self.name, chunk_idx + 1, len(chunks), e, exc_info=True,
                 )
                 fallback = await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
+                delivered, told = delivered or fallback.success, told or fallback.link_fallback
             finally:
                 if aiohttp_session is not None:
                     try:
                         await aiohttp_session.close()
                     except Exception:
                         pass
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=told and not delivered)
 
 
     async def send_voice(

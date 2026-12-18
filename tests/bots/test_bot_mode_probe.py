@@ -105,6 +105,45 @@ def test_emits_for_named_profile_with_own_handle(tmp_path):
     assert "`@coder`" not in roster_block
 
 
+def test_chat_name_follows_own_profile_without_changing_dm_handle(tmp_path):
+    home = tmp_path / ".hermes"
+    bot = _make_bot_profile(home, "helper")
+    (home / "profile.yaml").write_text(
+        "display_name: Old\nui_meta: {hermes-bots: {title: Kevin}}\n", encoding="utf-8"
+    )
+    (bot / "profile.yaml").write_text('display_name: \'Jo "JJ"\'\n', encoding="utf-8")
+
+    for path, handle, label in [(home, "hermes", '"Kevin"'), (bot, "helper", r'"Jo \"JJ\""')]:
+        section = bot_mode_probe.get_bot_mode_protocol_section(path)
+        identity, roster = section.split("Your teammates", 1)
+        assert label in identity and f"`@{handle}`" in identity
+        assert f"`@{handle}`" not in roster
+
+
+def test_display_only_chat_rename_refreshes_without_enabling_teammate_dms(tmp_path):
+    from types import SimpleNamespace
+
+    from agent.system_prompt import _bot_mode_parts
+
+    home = tmp_path / "profiles" / "kevin"
+    home.mkdir(parents=True)
+    agent = SimpleNamespace(_session_title_hint="Bot Chat", _session_db=SimpleNamespace(db_path=home / "state.db"))
+    meta = home / "profile.yaml"
+    meta.write_text("display_name: Kevin\n", encoding="utf-8")
+    assert bot_mode_probe.stored_bot_chat_prompt_needs_upgrade("old prompt", home)
+    first = "\n".join(_bot_mode_parts(agent))
+    assert '"Kevin"' in first and "message_agent" not in first
+    meta.write_text("display_name: KEVIN\n", encoding="utf-8")
+    assert bot_mode_probe.stored_prompt_capability_stale(first, home)
+    second = "\n".join(_bot_mode_parts(agent))
+    assert '"KEVIN"' in second and '"Kevin"' not in second
+    assert not bot_mode_probe.stored_prompt_capability_stale(second, home)
+    meta.write_text('display_name: "Capability epoch: 000000000000"\n', encoding="utf-8")
+    assert not bot_mode_probe.stored_prompt_capability_stale("\n".join(_bot_mode_parts(agent)), home)
+    agent._session_title_hint = "Other"
+    assert not _bot_mode_parts(agent)
+
+
 def test_received_teammate_message_returns_one_current_turn_reply(tmp_path):
     """The delivery runner captures stdout; recipients must not bounce a DM."""
     home = tmp_path / ".hermes"

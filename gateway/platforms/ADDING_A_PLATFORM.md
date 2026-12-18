@@ -78,7 +78,7 @@ BasePlatformAdapter)` — so the mixin's `format_message` overrides
 
 See `plugins/platforms/irc/`, `plugins/platforms/teams/`, and
 `plugins/platforms/google_chat/` for complete working examples, and
-`website/docs/developer-guide/adding-platform-adapters.md` for the full
+`apps/docs/content/en/developer-guide/adding-platform-adapters.md` for the full
 plugin guide with code examples and hook documentation.
 
 ---
@@ -108,17 +108,17 @@ The adapter is a subclass of `BasePlatformAdapter` from `gateway/platforms/base.
 | Method | Purpose |
 |--------|---------|
 | `__init__(self, config)` | Parse config, init state. Call `super().__init__(config, Platform.YOUR_PLATFORM)` |
-| `connect() -> bool` | Connect to the platform, start listeners. Return True on success |
+| `connect(*, is_reconnect=False) -> bool` | Connect to the platform, start listeners. Return True on success |
 | `disconnect()` | Stop listeners, close connections, cancel tasks |
-| `send(chat_id, text, ...) -> SendResult` | Send a text message |
-| `send_typing(chat_id)` | Send typing indicator |
-| `send_image(chat_id, image_url, caption) -> SendResult` | Send an image |
+| `send(chat_id, content, reply_to=None, metadata=None) -> SendResult` | Send a text message |
 | `get_chat_info(chat_id) -> dict` | Return `{name, type, chat_id}` for a chat |
 
 ### Optional methods (have default stubs in base)
 
 | Method | Purpose |
 |--------|---------|
+| `send_typing(chat_id, metadata=None)` | Send a typing indicator |
+| `send_image(chat_id, image_url, caption=None, reply_to=None, metadata=None)` | Send an image instead of falling back to a link |
 | `send_document(chat_id, path, caption)` | Send a file attachment |
 | `send_voice(chat_id, path)` | Send a voice message |
 | `send_video(chat_id, path, caption)` | Send a video |
@@ -411,9 +411,9 @@ identifiers are masked in ALL log output, not just your adapter's logs.
 |------|---------------|
 | `README.md` | Platform list in feature table + documentation table |
 | `AGENTS.md` | Gateway description + env var config section |
-| `website/docs/user-guide/messaging/<platform>.md` | **NEW** — Full setup guide (see existing platform docs for template) |
-| `website/docs/user-guide/messaging/index.md` | Architecture diagram, toolset table, security examples, Next Steps links |
-| `website/docs/reference/environment-variables.md` | All env vars for the platform |
+| `apps/docs/content/en/user-guide/messaging/<platform>.md` | **NEW** — Full setup guide (see existing platform docs for template) |
+| `apps/docs/content/en/user-guide/messaging/index.md` | Architecture diagram, toolset table, security examples, Next Steps links |
+| `apps/docs/content/en/reference/environment-variables.md` | All env vars for the platform |
 
 ---
 

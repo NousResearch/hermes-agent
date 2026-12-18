@@ -116,4 +116,15 @@ describe('mergeSearchResults', () => {
 
     expect(merged[0].last_active).toBe(900)
   })
+
+  it('does not let a loaded default row stand in for a hit served by another profile', () => {
+    // An omitted loaded profile means `default`, never "any profile": the hit's own owner wins.
+    const defaultTwin = makeSessionInfo({ id: TARGET_ID, title: 'Default twin' })
+    const researchHit: SessionSearchResult = { ...idHit, profile: 'research' }
+    const merged = mergeSearchResults([defaultTwin], TARGET_ID, [researchHit], indexByAnyId([defaultTwin]), false)
+
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).not.toBe(defaultTwin)
+    expect(merged[0]).toMatchObject({ id: TARGET_ID, profile: 'research' })
+  })
 })

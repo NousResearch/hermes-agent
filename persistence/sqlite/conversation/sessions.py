@@ -21,7 +21,7 @@ from persistence.conversation.sessions import (
     RecentSessionEntry, ReplaceSessionConfig, RosterSession, RosterSessions, RosterWorker, RuntimeLock,
     SessionCountQuery, SessionCwdUsage, SessionEdge, SessionExists, SessionFacetEntry, SessionLifecycleStatus,
     SessionLineageKind, SessionListEntry, SessionListRow, SessionOrder, SessionQuery, SessionRecencyEntry,
-    SessionRecord, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
+    SessionRecord, SessionTitleRef, SessionWindow, SkillScaffoldedSession, TitleConflict, TitleSource, is_corrupt_model_config,
 )
 from session_rules import onboarding_flow
 from session_rules.legacy_local import same_owner
@@ -225,6 +225,16 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_names=row.get("tool_names"),
         prompt_cache_clock=row.get("prompt_cache_clock"),
         project_id=row.get("project_id"),
+        fork_after_row_id=(
+            fid
+            if isinstance(
+                fid := (config.get("_fork_after_row_id") if "_fork_after_row_id" in config else row.get("fork_after_row_id")),
+                int,
+            )
+            and not isinstance(fid, bool)
+            and fid >= 0
+            else None
+        ),
     )
 
 
@@ -268,6 +278,7 @@ def _list_entry(holder: StoreHolder, row: Mapping[str, Any], *, compact: bool = 
         lineage_ids=_ids(row.get("_lineage_ids") or ()),
         continuation_kind=row.get("continuation_kind"),
         compact=compact,
+        first_branch_message=row.get("first_branch_message") or None,
     )
 
 
@@ -774,6 +785,23 @@ class SQLiteSessionRepository:
             row = conn.execute("SELECT id FROM sessions WHERE title = ? AND id != ?", (title, excluding)).fetchone()
         return SessionId(row[0]) if row else None
 
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        holder = self._store.holder()
+        if not session_id and not session_key:
+            return None
+        with refusals(holder), holder._read_ctx() as conn:
+            row = None
+            if session_id:
+                row = conn.execute("SELECT id, title FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone()
+            if row is None and session_key:
+                row = conn.execute(
+                    "SELECT id, title FROM sessions WHERE session_key = ? "
+                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
+                    (session_key,),
+                ).fetchone()
+        return SessionTitleRef(session_id=SessionId(row[0]), title=row[1]) if row else None
+
     def get_model_config_value(self, session_id: SessionId, key: str, default: Any = None) -> Any:
         holder = self._store.holder()
         with refusals(holder, session_id):
@@ -888,6 +916,7 @@ class SQLiteSessionRepository:
         window: SessionWindow = SessionWindow(limit=20),
         *,
         compact_rows: bool = False,
+        include_preview: bool = True,
     ) -> tuple[SessionListEntry, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -901,8 +930,17 @@ class SQLiteSessionRepository:
                 compact_rows=compact_rows, include_pinned=query.include_pinned, session_key=query.session_key,
                 include_hidden=query.include_hidden, include_subagents=query.include_subagents,
                 local_created_sources=_optional_list(query.local_created_sources), workspace_key=query.workspace_key,
+                include_preview=include_preview,
             )
         return tuple(_list_entry(holder, row, compact=compact_rows) for row in rows)
+
+    def previews_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.sessions import session_previews_batch
+
+        holder = self._store.holder()
+        with refusals(holder):
+            raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
+        return {SessionId(sid): preview for sid, preview in raw.items()}
 
     def search_sessions(
         self,
@@ -965,6 +1003,7 @@ class SQLiteSessionRepository:
                 include_archived=query.include_archived, archived_only=query.archived_only,
                 exclude_children=query.exclude_children, exclude_sources=_listed(query.exclude_sources),
                 include_subagents=query.include_subagents, local_created_sources=_optional_list(query.local_created_sources),
+                include_hidden=query.include_hidden,
             ))
 
     def count_at_least(self, minimum: int = 1) -> bool:

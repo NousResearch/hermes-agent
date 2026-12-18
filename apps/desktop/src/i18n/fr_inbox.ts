@@ -6,7 +6,8 @@ export const frInbox: InboxCopy = {
   loading: 'Chargement de la boîte de réception…',
   loadFailed: 'Impossible de charger la boîte de réception',
   emptyTitle: 'Aucun résultat pour l’instant',
-  emptyDesc: 'Quand une tâche planifiée se termine, son résultat arrive ici.',
+  emptyDesc:
+    "Cette boîte de réception affiche les résultats que les tâches planifiées de ce profil envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une tâche dans Tâches planifiées.",
   running: 'En cours',
   unread: 'Non lu',
   noPreview: 'Terminée sans réponse.',

@@ -15,8 +15,8 @@ from persistence.conversation.messages import (
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
-    RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry, TranscriptRead, TranscriptRow,
-    TranscriptView,
+    RewindPlan, RowDisposition, RowOutcome, RowStamp, RowUids, SegmentPage, SessionTimeline, TimelineEntry,
+    TranscriptPage, TranscriptRead, TranscriptRow, TranscriptView,
     UnseenReaction, UserTurnRewind, Watermark,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
@@ -43,6 +43,7 @@ from ._store.messages import (
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
 )
+from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
@@ -50,6 +51,7 @@ from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FI
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
+from ._store.transcript_paging import get_messages_page
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
 from ._errors import refusals
 from ._store import stored_reads, timeline
@@ -460,6 +462,14 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return deactivate_messages_by_display_kind(holder, session_id, display_kind)
 
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        return pending_reply_holds(self._store.holder(), session_id)
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return settle_reply_visibility(holder, session_id, message_id, turn_id=turn_id, hidden=hidden)
+
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str,
                                                  display_kind: str,
                                                  display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
@@ -522,15 +532,29 @@ class SQLiteMessageRepository:
     # ── reads ──
 
     def read_transcript(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> tuple[TranscriptRow, ...]:
+        return self.read_transcript_page(session_id, request).rows
+
+    def read_transcript_page(self, session_id: SessionId, request: TranscriptRead = TranscriptRead()) -> TranscriptPage:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            rows = get_messages(holder,
-                session_id, include_inactive=request.view is TranscriptView.ALL,
-                include_compacted=request.view is TranscriptView.DISPLAY, limit=request.limit, offset=request.offset,
-                latest=request.latest, after_id=None if request.after_id is None else int(request.after_id),
-                include_ancestors=request.include_lineage, tool_preview_chars=request.tool_preview_chars,
-                extra_whole_tool_names=request.extra_whole_tool_names)
-        return tuple(_transcript_row(row) for row in rows)
+            rows, has_more, next_cursor = get_messages_page(
+                holder,
+                session_id,
+                view=request.view,
+                limit=request.limit,
+                offset=request.offset,
+                latest=request.latest,
+                after_id=None if request.after_id is None else int(request.after_id),
+                before_cursor=request.before_cursor,
+                include_ancestors=request.include_lineage,
+                tool_preview_chars=request.tool_preview_chars,
+                extra_whole_tool_names=request.extra_whole_tool_names,
+            )
+        return TranscriptPage(
+            rows=tuple(_transcript_row(row) for row in rows),
+            has_more=has_more,
+            next_cursor=next_cursor,
+        )
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
         holder = self._store.holder()
@@ -760,31 +784,30 @@ class SQLiteMessageRepository:
             return CooldownSnapshot(present=False)
         return CooldownSnapshot(present=True, until=row["cooldown_until"], error=row["error"])
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
         holder = self._store.holder()
         with _refusals(holder):
             with holder._read_ctx() as conn:
                 cur = conn.execute(
-                    "SELECT tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
+                    "SELECT session_id, tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
                     "AND tool_calls LIKE '%terminal%' AND timestamp >= ?",
                     (since_ts,),
                 )
                 while rows := cur.fetchmany(2000):
-                    for (raw,) in rows:
-                        yield raw
+                    yield from ((session_id, raw) for session_id, raw in rows)
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         holder = self._store.holder()
         with _refusals(holder):
             with holder._read_ctx() as conn:
                 cur = conn.execute(
-                    "SELECT tool_call_id, content FROM messages "
+                    "SELECT session_id, tool_call_id, tool_name, content FROM messages "
                     "WHERE role='tool' AND tool_call_id IS NOT NULL AND timestamp >= ? "
                     "AND (content LIKE '%BLOCKED%' OR content LIKE '%approval%')",
                     (since_ts,),
                 )
                 while rows := cur.fetchmany(2000):
-                    yield from ((tool_call_id, content) for tool_call_id, content in rows)
+                    yield from (tuple(row) for row in rows)
 
     def has_any_message(self) -> bool:
         holder = self._store.holder()

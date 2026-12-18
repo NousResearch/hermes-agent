@@ -35,5 +35,9 @@ export const ruApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'Всегда разрешать этот сайт?',
     alwaysDescription:
       'Сайт добавляется в разрешённые сайты этого профиля. Hermes больше не спросит о нём ни в одном чате.'
+  },
+  device: {
+    badge: 'Ваш компьютер',
+    badgeHint: 'Выполнено на вашем компьютере, а не на машине агента.'
   }
 }

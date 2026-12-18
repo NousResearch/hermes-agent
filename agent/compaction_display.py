@@ -8,18 +8,19 @@ from typing import Any, Dict, Optional
 
 from agent.context_compressor import _LEAN_RECOVERY_HEADING, _LEAN_USER_MESSAGES_HEADING, ContextCompressor
 from session_rules.turns import flatten_message_text, is_compaction_summary_message, shown_without_replay_frame
-from session_rules.turns import _COMPACTION_INTERNAL_FIELDS
+from session_rules.turns import _COMPACTION_INTERNAL_FIELDS, is_compression_continuation_marker
 
 
 def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Return authentic transcript content, or ``None`` for a pure handoff.
+    """Return authentic transcript content, or ``None`` for a row only the model reads (a pure
+    handoff, the continuation marker).
 
     Model-facing recovery history retains the complete carrier. Display
     projections instead remove the handoff, inherited tool state, and internal
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    if not isinstance(message, dict):
+    if not isinstance(message, dict) or is_compression_continuation_marker(message):
         return None
     if not is_compaction_summary_message(message):
         return shown_without_replay_frame(message, message.copy())

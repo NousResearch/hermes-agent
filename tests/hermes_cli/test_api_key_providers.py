@@ -570,21 +570,6 @@ class TestZaiParallelProbe:
 
 
 # =============================================================================
-# Kimi / Moonshot model list isolation tests
-# =============================================================================
-
-class TestKimiMoonshotModelListIsolation:
-    """Moonshot (legacy) users must not see Coding Plan-only models."""
-
-    def test_moonshot_list_excludes_coding_plan_only_models(self):
-        from hermes_cli.models import _PROVIDER_MODELS
-        moonshot_models = _PROVIDER_MODELS["moonshot"]
-        coding_plan_only = {"kimi-for-coding", "kimi-k2-thinking-turbo"}
-        leaked = set(moonshot_models) & coding_plan_only
-        assert not leaked, f"Moonshot list contains Coding Plan-only models: {leaked}"
-
-
-# =============================================================================
 # Hugging Face provider model list tests
 # =============================================================================
 

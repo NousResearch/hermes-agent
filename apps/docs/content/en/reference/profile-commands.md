@@ -549,6 +549,30 @@ Authoring a distribution is just a git push:
 Use git tags for versioned releases — recipients who clone `HEAD` get your
 latest state, and you can always bump `version:` in the manifest.
 
+Or let Hermes do the push and keep track of it:
+
+```bash
+hermes profile publish <name> --to <git-remote-url> [--branch main] [-y]
+hermes profile publish <name>        # later versions: same remote, shows the diff first
+hermes profile withdraw <name> [-y]
+```
+
+`publish` copies only what an installer accepts: `SOUL.md`, `config.yaml`,
+`mcp.json`, `cron/jobs.json`, `distribution.yaml` and your own skills (or the
+paths in `distribution_owned:`). Bundled and Skills Hub skills, `.env`, keys,
+memories, sessions and runtime state are never pushed. Before pushing it lists
+new, changed and removed files against the published commit, every included
+skill file and every scheduled task (recipients get tasks paused). After the
+push it reads the remote back and records a receipt in the profile's
+`local/publication.json`.
+
+People who already installed keep their copy unchanged until they run
+`hermes profile update`. `withdraw` deletes the published branch and checks the
+remote no longer serves it, so new installs from the link fail. If the remote
+refuses (for example a host that protects its default branch), the command
+prints the host's error, exits non-zero and keeps the receipt marked published.
+Withdrawing never removes copies other people already installed.
+
 ## `hermes -p` / `hermes --profile`
 
 ```bash

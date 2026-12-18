@@ -224,7 +224,8 @@ async def test_full_disk_ends_the_turn_for_its_viewers_and_settles_once_space_re
         try:
             resumed = await late.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
             assert head.admission_id not in [p['admission_id'] for p in resumed['result']['pending']], resumed
-            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+            receipt = await late.receipt(REF, {'session_id': REF.session_id, 'admission_id': head.admission_id,
+                                               'include_result': True})
         finally:
             await late.close()
         assert (receipt['status'], receipt['outcome']) == ('terminal', 'completed')
@@ -306,7 +307,8 @@ async def test_a_receipt_read_racing_the_late_settlement_reads_the_turn_its_view
         armed.set()
         late = AuthorityConnection(authority, object(), {'user_id': 'human'})
         try:
-            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+            receipt = await late.receipt(REF, {'session_id': REF.session_id, 'admission_id': head.admission_id,
+                                               'include_result': True})
         finally:
             await late.close()
         assert head.admission_id not in live.shown, 'the settlement must land during the receipt read'
@@ -332,7 +334,8 @@ async def test_a_contended_write_after_the_full_disk_frame_never_revokes_the_sho
         await asyncio.wait_for(authority._drain(REF), 5)
         late = AuthorityConnection(authority, object(), {'user_id': 'human'})
         try:
-            receipt = await late.receipt(REF, {'admission_id': head.admission_id, 'include_result': True})
+            receipt = await late.receipt(REF, {'session_id': REF.session_id, 'admission_id': head.admission_id,
+                                               'include_result': True})
         finally:
             await late.close()
         row = authority.persistence.admissions.get(admission_id=head.admission_id)

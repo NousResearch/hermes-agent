@@ -25,6 +25,7 @@ from pm.package import (
     _absent_reason,
     _missing_reason,
     _probe_reason,
+    probe_base_env,
     unpack_deb,
 )
 from pm.registry import register
@@ -126,10 +127,10 @@ class BinaryPackage(Package):
         """Deps' env composed in: npm's shim is `#!/usr/bin/env node` and
         must find the node it extends on PATH."""
         if not self.deps:
-            return dict(os.environ)
+            return probe_base_env()
         from pm.install import env_for
 
-        return env_for(*self.deps)
+        return env_for(*self.deps, base_env=probe_base_env())
 
 
 @register
@@ -1593,9 +1594,9 @@ class CuaDriver(BinaryPackage):
         try:
             from tools.computer_use.cua_backend import cua_driver_child_env
 
-            return cua_driver_child_env()
+            return cua_driver_child_env(super()._probe_env())
         except Exception:
-            return dict(os.environ, CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
+            return dict(super()._probe_env(), CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
 
 
 @register

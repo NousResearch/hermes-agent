@@ -99,7 +99,7 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
     profile was asked again on every surface. ``config`` (a caller's in-memory copy, e.g. the
     wizard's) gets the same answer so its later save agrees. Sending cannot outlive collection."""
     from hermes_cli.config import (
-        _write_user_config, get_config_path, is_managed, managed_error, require_readable_config_before_write,
+        _write_user_config, get_config_path, is_managed, managed_error, user_config_edit,
     )
     from hermes_cli.setup import _record_send_consent_change
 
@@ -108,9 +108,9 @@ def save_consent(enabled: bool, send: bool, config: dict | None = None) -> None:
         return
     send = enabled and send
     config_path = get_config_path()
-    user_config = require_readable_config_before_write(config_path)
-    set_answer(user_config, enabled, send)
-    _write_user_config(config_path, user_config)
+    with user_config_edit(config_path) as user_config:
+        set_answer(user_config, enabled, send)
+        _write_user_config(config_path, user_config)
     if config is not None:
         set_answer(config, enabled, send)
     # Unconditional: a send key already false may still have an open consent window.

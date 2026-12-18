@@ -497,7 +497,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
 
     async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]:
         """Download an attachment and cache it locally; local path or None on failure."""
-        if not self.client:
+        # quote() keeps "." and "..", which httpx resolves as dot segments: the request
+        # would leave /api/v1/attachment/ and hit another endpoint with the password.
+        if not self.client or att_guid in {".", ".."}:
             return None
         try:
             resp = await self.client.get(self._api_url(f"/api/v1/attachment/{quote(att_guid, safe='')}/download"),

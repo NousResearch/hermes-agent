@@ -912,6 +912,7 @@ export interface ModelCapabilities {
   context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  persistent_reasoning?: boolean
   reasoning_efforts?: string[] | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
@@ -2883,6 +2884,7 @@ export interface ProjectTreeNode {
   icon?: string | null
   isAuto?: boolean
   isNoProject?: boolean
+  folders?: string[] | null
   sessionCount?: number
   lastActive?: number
   totalTokens?: number
@@ -3239,10 +3241,17 @@ export interface InputDetectDropResult {
   count?: number | null
   text?: string | null
 }
+/** ``attachments`` names exactly the files this side agent sees (never the staged queue implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather than dropping the files. */
 export interface SideAgentParams {
   session_id: string
   profile?: string | null
   text: string
+  attachments?: SideAttachment[] | null
+}
+/** One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as ``@file:`` refs. */
+export interface SideAttachment {
+  path: string
+  mime: string
 }
 /** The side agent runs detached; its answer lands on the parent session as an event carrying this ``task_id``. */
 export interface TaskIdResult {
@@ -3784,6 +3793,7 @@ export interface SessionCwdSetResult {
 export interface SessionCloseParams {
   session_id: string
   profile?: string | null
+  reset_to_session_id?: string | null
 }
 export interface SessionCloseResult {
   closed: boolean
@@ -3992,6 +4002,7 @@ export interface SessionCorrectionParams {
   profile?: string | null
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: Record<string, string>[] | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4256,6 +4267,7 @@ export interface SlashExecParams {
   command: string
   profile?: string | null
   ask_owner?: string | null
+  attachments?: SideAttachment[] | null
 }
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
@@ -4268,6 +4280,7 @@ export interface SlashExecResult {
   display?: string | null
   name?: string | null
   status?: string | null
+  attachments_used?: boolean | null
 }
 export interface InsightsGetParams {
   days?: number | null
@@ -5194,6 +5207,7 @@ export interface PromptHistoryAddParams {
 }
 export interface PromptHistoryAddResult {
   ok: boolean
+  remembered: boolean
 }
 export interface CommandObserveParams {
   session_id: string
@@ -5363,6 +5377,7 @@ export interface SessionDetachParams {
   session_id: string
   subscription_id: string
   end_reason?: string | null
+  reset_to_session_id?: string | null
 }
 export interface SessionDetachResult {
   session_id: string
@@ -5753,6 +5768,11 @@ export interface CanonicalCorrectionParams {
   execution_generation: number
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: CanonicalAttachment[] | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5802,6 +5822,7 @@ export interface CanonicalSubmitParams {
   submission_id?: string | null
   input_id?: string | null
   queued?: boolean
+  interrupt_admission_id?: string | null
   attachments?: CanonicalAttachment[] | null
   finite?: boolean
   unattended?: boolean
@@ -5817,10 +5838,6 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
-}
-export interface CanonicalAttachment {
-  path: string
-  mime: string
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -5858,6 +5875,7 @@ export interface CanonicalReplaceQueuedParams {
   admission_id: string
   submission_id: string
   text: string
+  surface?: 'desktop' | 'tui' | 'cli' | null
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
@@ -6401,6 +6419,7 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  reply_surface?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -6715,6 +6734,11 @@ export interface SideAgentCompletePayload {
   task_id: string
   text: string
   question?: string | null
+}
+/** ``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it. */
+export interface PromptSuggestionPayload {
+  text: string
+  turn_id: string
 }
 /** ``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``. */
 export interface PreviewRestartProgressPayload {
@@ -7764,9 +7788,9 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
-  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
@@ -8054,6 +8078,8 @@ export interface BackendGatewayEventMap {
   'preview.restart.progress': PreviewRestartProgressPayload
   /** projects.db moved; names affected profile(s) (empty {} = legacy full refresh). */
   'projects.changed': ProjectsChangedPayload
+  /** Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends. */
+  'prompt.suggestion': PromptSuggestionPayload
   /** Affection reaction detected in the user's message (hearts etc.). */
   reaction: ReactionPayload
   /** A completed reasoning block (non-streaming providers). */
@@ -8174,6 +8200,7 @@ export const GATEWAY_EVENT_TYPES = [
   'preview.restart.complete',
   'preview.restart.progress',
   'projects.changed',
+  'prompt.suggestion',
   'reaction',
   'reasoning.available',
   'reasoning.delta',

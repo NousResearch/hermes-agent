@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
-from persistence.authority.admissions import raise_gate
+from persistence.authority.admissions import check_batch, check_return_batch, raise_gate
 from persistence.core.errors import AuthorityRefusal
 
 from ._admission_owner import authorize_admission, close_discarded_turn
@@ -25,6 +25,7 @@ from ._runtime import (
     _CANCEL_QUEUED,
     _admission,
     _epoch,
+    _execution_rows,
     _json,
     _requeue_transfer,
     _retire_admission_workers,
@@ -162,12 +163,16 @@ def latest_session_admission(holder, *, session_id: str, payload_marker: str) ->
 _ANY_HEAD = object()
 
 
-def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=_ANY_HEAD) -> dict[str, Any] | Literal[False] | None:
+def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=_ANY_HEAD,
+                        batch=()) -> dict[str, Any] | Literal[False] | None:
     """Claim the FIFO head. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every attempt)
     refuses right after the epoch fence. ``head`` is the admission id the caller's preclaim checks validated (None: it saw nothing queued); if
     the head is another row by the time this write runs, nothing is claimed and False tells the caller to re-read and
     validate the row that is now first. The claimed row carries ``queued_owner_epoch``, the ``owner_epoch`` it held
-    while queued."""
+    while queued. ``batch`` is the exact ordered ids of the queued rows right after ``head`` that start with it at
+    the same generation (one execution); a stale prefix claims nothing and answers False. The claimed head carries
+    ``batch``, its siblings' claimed rows."""
+    batch = check_batch(head if isinstance(head, str) else None, batch)
     def write(conn):
         _epoch(conn, epoch)
         raise_gate(gate)
@@ -181,31 +186,48 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             raise AuthorityRefusal('unknown_execution')
         if blocked or workers:
             return None
-        row = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' ORDER BY seq LIMIT 1", (session_id,)).fetchone()
+        row = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' "
+                           "ORDER BY (intent='redirect') DESC, seq LIMIT 1", (session_id,)).fetchone()
         if head is not _ANY_HEAD and (row['admission_id'] if row is not None else None) != head:
             return False
         if row is None:
             return None
+        siblings = []
+        if batch:
+            siblings = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' "
+                                    "AND seq>? ORDER BY seq LIMIT ?", (session_id, row['seq'], len(batch))).fetchall()
+            if tuple(sibling['admission_id'] for sibling in siblings) != batch:
+                return False
         generation = session['runtime_generation'] + 1
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
-        changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=? WHERE admission_id=? AND status='queued'", (epoch, generation, row['admission_id']))
-        if changed.rowcount != 1:
-            raise AuthorityRefusal('stale_generation')
-        claimed = _row(_admission(conn, row['admission_id']))
         # The transcript high-water mark at the claim (``messages.id`` is AUTOINCREMENT across every
         # session): a row above it on this conversation was written by this turn, so settlement can
-        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
-        claimed['transcript_mark'] = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
-        claimed['queued_owner_epoch'] = row['owner_epoch']
-        return claimed
+        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21), and a
+        # branch can stop the child strictly before the running turn's first row.
+        mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
+        started = []
+        for member in (row, *siblings):
+            changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
+                                   "transcript_mark=? WHERE admission_id=? AND status='queued'",
+                                   (epoch, generation, mark, member['admission_id']))
+            if changed.rowcount != 1:
+                raise AuthorityRefusal('stale_generation')
+            claimed = _row(_admission(conn, member['admission_id']))
+            claimed['queued_owner_epoch'] = member['owner_epoch']
+            claimed['batch'] = ()
+            started.append(claimed)
+        started[0]['batch'] = tuple(started[1:])
+        return started[0]
     return holder._execute_write(write)
 
 
-def return_session_claim(holder, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch) -> dict:
+def return_session_claim(holder, *, epoch: int, admission_id: str, generation: int, queued_owner_epoch,
+                         batch=None) -> dict:
     """Undo a claim whose turn never started: the claim's two updates reversed, so the ledger is the one a claim
     refused by its gate leaves. A row already queued with no generation is returned unchanged; otherwise the row
     must still be this owner's started claim at ``generation``, the session at ``generation``, with no worker and
-    no steering transfer bound to the claim."""
+    no steering transfer bound to the claim. Every other member of the execution goes back too, each with its
+    ``batch[admission_id]`` queued owner epoch; ``batch`` must name exactly those members."""
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
@@ -224,8 +246,15 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
                                 "AND outcome=? AND owner_epoch=? AND generation=? LIMIT 1",
                                 (row['target_session_id'], STEERING, epoch, generation)).fetchone()):
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL "
-                     "WHERE admission_id=? AND status='started'", (queued_owner_epoch, admission_id))
+        others = [member for member in _execution_rows(conn, row) if member['admission_id'] != admission_id]
+        if any(member['status'] != 'started' for member in others):
+            raise AuthorityRefusal('stale_generation')
+        check_return_batch((member['admission_id'] for member in others), batch)
+        epochs = {**(batch or {}), admission_id: queued_owner_epoch}
+        for member_id in (admission_id, *(member['admission_id'] for member in others)):
+            member_epoch = epochs[member_id]
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
+                         "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
@@ -245,21 +274,28 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                 or type(generation) is not int or row['generation'] != generation
                 or session['runtime_generation'] != generation):
             raise AuthorityRefusal('stale_generation')
+        members = _execution_rows(conn, row)
         _retire_admission_workers(conn, row, epoch)
         if boundary is not None:
             close_discarded_turn(holder, conn, row, boundary.notice, replace_after=boundary.replace_after,
                                  display_metadata=boundary.display_metadata)
-        if result is not None:
-            from ._runtime import RESULT_PREFIX
-            encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
-            conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
-                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                         (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))
-        conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?", (outcome, admission_id))
+        for member in members:
+            if result is not None:
+                _store_result(conn, member, result)
+            conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
+                         (outcome, member['admission_id']))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
+
+
+def _store_result(conn, row, result) -> None:
+    """``result`` stored for ``row``: compacted against the row's own text, encoded, under its result key."""
+    from ._runtime import RESULT_PREFIX
+    encoded = _json(encode_result(compact_result(result, user_message=json.loads(row['payload_json']).get('text'))))
+    conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                 (RESULT_PREFIX + row['admission_id'], _sqlite_text(encoded)))
 
 
 def cancel_session_input(holder, *, epoch: int, admission_id: str) -> dict:
@@ -433,20 +469,20 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         if type(generation) is not int or row['status'] != 'unknown' or row['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
         outcome = 'interrupted'
+        members = [member for member in _execution_rows(conn, row) if member['status'] == 'unknown']
         if _captured is not None and row['owner_epoch'] == epoch:
             outcome, stored = _captured
             if outcome not in ('completed', 'interrupted', 'failed'):
                 raise AuthorityRefusal('invalid_params')
-            conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) '
-                         'ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                         (RESULT_PREFIX + admission_id, _sqlite_text(_json(encode_result(compact_result(
-                             stored, user_message=json.loads(row['payload_json']).get('text')))))))
+            for member in members:
+                _store_result(conn, member, stored)
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
         close_discarded_turn(holder, conn, row, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)
         _retire_admission_workers(conn, row, row['owner_epoch'])
-        conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
-                     (outcome, admission_id))
+        for member in members:
+            conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
+                         (outcome, member['admission_id']))
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

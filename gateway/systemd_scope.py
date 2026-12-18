@@ -282,9 +282,6 @@ class RestartSafeScopeUnavailable(RuntimeError):
 
 def _warn_scope_degraded_once(detail: str, *, consequence: str) -> None:
     """Warn once per consequence; different callers need their own remedy."""
-    global _scope_degraded_warned
-    if not isinstance(_scope_degraded_warned, set):
-        _scope_degraded_warned = set()
     if consequence in _scope_degraded_warned:
         return
     _scope_degraded_warned.add(consequence)

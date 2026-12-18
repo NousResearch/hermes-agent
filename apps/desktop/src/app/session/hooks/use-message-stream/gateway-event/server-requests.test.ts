@@ -696,6 +696,29 @@ describe('preview requests act for the session that asked (#73890)', () => {
     }
   })
 
+  it("lets a session whose tile holds focus drive its own tabs", async () => {
+    // windowHostsSession already routes preview.act here through its tile leg;
+    // the handler used to compare against the primary runtime only and refused
+    // every action from a chat worked in a focused tile ("only takes actions in
+    // the session the user is looking at"). Ownership scoping still keeps it on
+    // its own tabs.
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const b = $previewTabs.get()[0]!
+    const backB = vi.fn()
+    const unbind = registerPreviewNav(b.id, { back: backB, forward: () => {}, reload: () => {} })
+    focusTileB()
+
+    try {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1), { timeout: 30_000 })
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ acted: 'back', success: true })
+      expect(backB).toHaveBeenCalledTimes(1)
+    } finally {
+      unbind()
+    }
+  })
+
   it("runs a preview tour against the requesting session's tabs", async () => {
     focusTileB()
     vi.mocked(runTour).mockClear()

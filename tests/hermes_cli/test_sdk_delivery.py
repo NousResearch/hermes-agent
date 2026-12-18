@@ -103,6 +103,8 @@ def test_only_native_holder_keeps_first_rewrite_and_drains_queue(install, voice_
     native = """
 def register(ctx):
     def override(response_text):
+        if response_text == 'Broken peer':
+            raise ValueError('native failure')
         return 'Override: ' + response_text if response_text != 'Next' else None
     ctx.register_hook('transform_llm_output', override, hold_stream=True)
 """
@@ -119,6 +121,13 @@ def register(ctx):
             manager.run_held_transforms(held, response_text=raw, session_id="chat")
             == result
         )
+
+    handle_function_call("queue_clip", {"name": "saved"}, session_id="chat")
+    for expected_reply in [("Broken peer [clip:saved]", False), (None, True)]:
+        reply = manager.run_held_transforms(
+            held, response_text="Broken peer", session_id="chat"
+        )
+        assert reply == expected_reply
 
 
 _POLICY = """

@@ -224,8 +224,10 @@ def _read_macos_policy() -> Optional[dict]:
 def _read_windows_policy() -> Optional[dict]:
     """``HKLM\\SOFTWARE\\Policies\\NousResearch\\Hermes`` value ``Config`` (64-bit view), or None.
     ``HKLM\\SOFTWARE\\Policies`` is writable only by administrators and SYSTEM by default."""
-    import winreg  # type: ignore
+    import importlib
+    from typing import Any
 
+    winreg: Any = importlib.import_module("winreg")  # Windows-only: untyped on the other platforms
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, WINDOWS_POLICY_KEY, 0,
                             winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
@@ -281,7 +283,8 @@ def load_native_policy(*, strict: bool = False) -> dict:
 
 def managed_policy_sources() -> list[str]:
     """Human-readable origins of the managed config layer, lowest precedence first."""
-    sources = [str(d)] if (d := get_managed_dir()) is not None and (d / "config.yaml").exists() else []
+    folder = _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config)
+    sources = [str(get_managed_dir())] if folder else []
     label = _NATIVE_POLICY_LABELS.get(_native_policy_platform() or "")
     if label is not None and load_native_policy():
         sources.append(label())
@@ -294,15 +297,23 @@ def managed_key_source(dotted_key: str) -> Optional[str]:
     return label() if label is not None and dotted_key in _flatten_keys(load_native_policy()) else None
 
 
-def native_policy_signature() -> str:
-    """Cache-key fragment for native policy ('' when none): changes when the policy content does."""
+def managed_config_signature() -> tuple:
+    """Cache-key part for the managed config layer, all zeros when there is none: the managed
+    folder's config.yaml file version, its last field suffixed with a digest of native policy
+    (the Windows registry has no file to stat), so editing either invalidates merged configs."""
+    managed_dir = get_managed_dir()
+    try:
+        sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
+    except OSError:
+        sig = (0, 0, 0, 0, "")
     native = load_native_policy()
     if not native:
-        return ""
+        return sig
     import hashlib
     import json
 
-    return hashlib.sha256(json.dumps(native, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    digest = hashlib.sha256(json.dumps(native, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return (*sig[:-1], f"{sig[-1]}|native:{digest}")
 
 
 def _parse_managed_config(path: Path):

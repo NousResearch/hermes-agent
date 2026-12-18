@@ -25,10 +25,10 @@ def _commit(repo: Path, message: str) -> str:
     return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
 
-def _write_version(tree: Path, version: str, kind: str | None, marker: Path) -> None:
+def _write_version(tree: Path, version: str, kind: str | None, marker: Path, name: str = "quiet") -> None:
     tree.mkdir(parents=True, exist_ok=True)
     kind_line = f"kind: {kind}\n" if kind else ""
-    (tree / "plugin.yaml").write_text(f"name: quiet\nversion: {version}\n{kind_line}", encoding="utf-8")
+    (tree / "plugin.yaml").write_text(f"name: {name}\nversion: {version}\n{kind_line}", encoding="utf-8")
     (tree / "__init__.py").write_text(
         f"import pathlib\npathlib.Path({str(marker)!r}).write_text('loaded')\n"
         "def register(ctx):\n    pass\n", encoding="utf-8")
@@ -61,8 +61,8 @@ def world(monkeypatch, request):
     return SimpleNamespace(home=home, origin=origin, tree=tree, target=target, marker=marker)
 
 
-def _push_version(world, version: str, kind: str | None) -> None:
-    _write_version(world.tree, version, kind, world.marker)
+def _push_version(world, version: str, kind: str | None, name: str = "quiet") -> None:
+    _write_version(world.tree, version, kind, world.marker, name)
     _commit(world.origin, version)
 
 
@@ -115,6 +115,52 @@ def test_terminal_update_that_turns_a_plugin_on_asks(world, monkeypatch, answer,
     assert any("[y/N]" in text for text in written), written
     assert (_version(world.target) == "2") is published
     assert plugins_cmd._default_on(world.target, "user") is published
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_unattended_update_never_asks_even_when_a_terminal_is_attached(world, monkeypatch):
+    """The dashboard/Desktop update runs in a server that may have been started from a terminal: it
+    must refuse, not wait on (or take an answer from) that terminal."""
+    from hermes_cli import plugins_cmd
+
+    _push_version(world, "2", "model-provider")
+    written = _terminal(monkeypatch, "y")
+
+    result = plugins_cmd.dashboard_update_user_plugin("quiet")
+
+    assert result["ok"] is False, result
+    assert not any("[y/N]" in text for text in written), written
+    assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)
+def test_named_update_without_a_terminal_is_refused(world):
+    """``hermes plugins update <name>`` with no terminal (piped, cron) refuses rather than reading an
+    answer from redirected input."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_cmd_update import update_one
+
+    _push_version(world, "2", "model-provider")
+
+    with pytest.raises(plugins_cmd.PluginOperationError, match="in a terminal"):
+        update_one("quiet", world.target, plugins_cmd._console(), interactive=True)
+
+    assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["subdir"], indirect=True)
+def test_unattended_reclone_that_renames_into_a_provider_is_refused(world):
+    """A re-cloned version under a new manifest name lands in a new folder: it must not appear there as
+    an active provider the user never enabled."""
+    from hermes_cli import plugins_cmd
+
+    _push_version(world, "2", "model-provider", name="renamed")
+
+    result = plugins_cmd.dashboard_update_user_plugin("quiet")
+
+    assert result["ok"] is False, result
+    assert not (world.target.parent / "renamed").exists()
+    assert _version(world.target) == "1"
 
 
 @pytest.mark.parametrize("world", ["clone", "subdir"], indirect=True)

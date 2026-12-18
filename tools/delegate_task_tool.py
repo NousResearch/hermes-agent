@@ -50,12 +50,13 @@ _DELIVERY_INDEPENDENT = (
     "because each separate result re-enters alone and costs a turn"
 )
 
+_DISPATCH_STATUS = "finish whatever does not depend on them, then give a one-line status and END YOUR TURN."
 _DESCRIPTION_DELIVERY = (
     "Sessions without a later-result consumer (including one-shot CLI and cron) join parallel children "
     "and return results in this tool call. "
     "Otherwise runs in the background: dispatch returns live transcript paths and results re-enter "
     "as a new message when subagents finish{delivery}. Background results are delivered only "
-    "BETWEEN your turns: finish whatever does not depend on them, then give a one-line status and END YOUR TURN. Never "
+    "BETWEEN your turns: " + _DISPATCH_STATUS + " Never "
     "wait or poll on transcripts, artifact files, or CI for a child.\n\n"
 )
 _ONESHOT_DESCRIPTION_DELIVERY = "Parallel children are joined and their results return in this tool call.\n\n"
@@ -227,28 +228,42 @@ def oneshot_delegate_function(function: dict) -> dict:
     return {**function, "description": description, "parameters": {**params, "properties": properties}}
 
 
-def session_joins_delegation(agent: Any) -> bool:
-    """Whether *agent*'s top-level delegations join in the call because the ``delegate_task`` the model sees is the
-    joined variant (a gateway session with ``delegation.gateway_mode`` inline). Dispatch follows the schema bytes,
-    which ride the session's tools[] pin: a config change can never leave the model reading "results return in
-    this tool call" while children detach, or the reverse. One-shot sessions keep their own fallback (and note)."""
-    if getattr(agent, "_oneshot_session", None) is True:
-        return False
+def quiet_delegate_function(function: dict) -> dict:
+    """No request for a status-only final in quiet chats. Live controls and grouping still apply."""
+    description = function["description"].replace(
+        _DISPATCH_STATUS,
+        "a successful standalone dispatch ends this turn silently unless you set continue_turn=true.",
+    )
+    params = function["parameters"]
+    properties = {**params["properties"], "continue_turn": _p(
+        "boolean", "Set true to keep working after dispatch: independent work, an answer, a question, a problem "
+        "to report, or an update the user requested. Omit for a routine handoff.",
+    )}
+    return {**function, "description": description, "parameters": {**params, "properties": properties}}
+
+
+def session_delegation_surface(agent: Any) -> delegate_tool_config.DelegationSurface | None:
+    """Read what the model actually sees, including pins from before quiet dispatch existed."""
     for tool in getattr(agent, "tools", None) or ():
         function = tool.get("function") if isinstance(tool, dict) else None
         if isinstance(function, dict) and function.get("name") == "delegate_task":
-            return _ONESHOT_DESCRIPTION_DELIVERY in (function.get("description") or "")
-    return False
+            if _ONESHOT_DESCRIPTION_DELIVERY in (function.get("description") or ""):
+                return "inline"
+            if "continue_turn" in (function.get("parameters") or {}).get("properties", {}):
+                return "quiet"
+            return "background"
+    return None
+
+
+def session_joins_delegation(agent: Any) -> bool:
+    """One-shot sessions have their own synchronous fallback with an explanatory note."""
+    return getattr(agent, "_oneshot_session", None) is not True and session_delegation_surface(agent) == "inline"
 
 
 def adopt_session_delegation_mode(agent: Any) -> None:
-    """Re-freeze *agent*'s inline decision (``agent_joins_delegation``) from the ``delegate_task`` it carries once a
-    fresh agent has restored its session's tools[] pin, so the pin is authoritative: a later rebuild from fresh
-    definitions (compaction boundary, ``/reload mcp``, Bot Chat refresh) derives the session's variant, not the one
-    the current config would build."""
-    tools = getattr(agent, "tools", None) or ()
-    if any(isinstance(tool, dict) and (tool.get("function") or {}).get("name") == "delegate_task" for tool in tools):
-        agent._delegation_inline = session_joins_delegation(agent)
+    """After a pin restore, keep its variant even on compaction or an explicit tools refresh."""
+    if surface := session_delegation_surface(agent):
+        agent._delegation_surface = surface
 
 
 def _model_background_value(args: dict, parent_agent=None) -> bool:

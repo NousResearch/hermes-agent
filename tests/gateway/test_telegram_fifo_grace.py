@@ -14,6 +14,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from gateway.session_ingress_live_turn import _route
+from gateway.session_state import SessionState, TurnState
 
 
 def _busy_telegram_turn():
@@ -21,9 +22,9 @@ def _busy_telegram_turn():
     event = MessageEvent(text="one more detail", message_type=MessageType.TEXT, source=source)
     key = "telegram:grace-chat"
     runner = object.__new__(GatewayRunner)
-    state = SimpleNamespace(turn=SimpleNamespace(started_ts=100.0, agent=object()))
+    state = SessionState(turn=TurnState(started_ts=100.0, agent=object()))
     runner._draining = False
-    runner._peek_session_state = lambda _key: state
+    runner._peek_session_state = lambda session_key: state
     runner._effective_busy_input_mode = lambda _source: "interrupt"
     runner._effective_busy_text_mode = lambda _source: "interrupt"
     runner._delivery_adapter_for = lambda _source: object()
@@ -50,7 +51,8 @@ async def test_telegram_followup_within_grace_uses_durable_fifo(monkeypatch, ing
         patch("gateway.session_ingress.admit_message", new_callable=AsyncMock, return_value="queued") as admit,
     ):
         if ingress == "durable":
-            assert await runner._hm_admit_to_fifo(object(), event, source, key, True) == (True, "queued")
+            authority = SimpleNamespace(route_epoch=lambda _key: 0)
+            assert await runner._hm_admit_to_fifo(authority, event, source, key, True) == (True, "queued")
             admit.assert_awaited_once()
         else:
             assert await _route(runner, event) is False  # relay caller admits its own FIFO row

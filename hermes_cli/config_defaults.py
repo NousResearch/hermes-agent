@@ -1318,7 +1318,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Background fan-outs return as ONE message when the whole call finishes. true = each task
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
         "independent_completions": False,
-        "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
+        "gateway_mode": "auto",  # auto/background: detach where supported; inline: join in the turn
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
         "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says

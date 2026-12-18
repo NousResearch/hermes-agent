@@ -1,8 +1,7 @@
 """A session's ``delegate_task`` schema decides whether its children join in the call.
 
-The gateway builds a session's agent inside ``gateway_delegation_inline_scope`` when that session resolved
-``delegation.gateway_mode`` to inline (``auto`` + interim assistant messages off, or ``inline``). The tool build
-then carries the joined ``delegate_task`` variant (results return in the call, no live control), and dispatch
+With ``delegation.gateway_mode: inline`` the gateway builds a joined ``delegate_task`` variant
+(results return in the call, no live control), and dispatch
 follows the variant the model actually sees, so schema and behaviour cannot disagree. The variant rides the
 session's tools[] pin like every other schema byte: a config edit applies from the next session (``/new``),
 the rule ``delegation.backend`` already follows, and a cache eviction or restart never flips a live chat.
@@ -36,12 +35,12 @@ def _clean_queue_and_context(monkeypatch):
         process_registry.completion_queue.get_nowait()
 
 
-def _built(inline: bool):
+def _built(inline: bool, *, quiet=False):
     from agent.agent_init import _load_tools
-    from agent.subagents.config import gateway_delegation_inline_scope
+    from agent.subagents.config import gateway_delegation_scope
 
     agent = SimpleNamespace(platform="whatsapp", quiet_mode=True)
-    with gateway_delegation_inline_scope(inline):
+    with gateway_delegation_scope("inline" if inline else "quiet" if quiet else "background"):
         _load_tools(agent, ["hermes-cli"], None)
     return agent
 
@@ -73,7 +72,7 @@ def test_the_build_scope_picks_the_schema_and_the_agent_keeps_it():
 
 
 def test_a_session_keeps_its_mode_until_a_new_session():
-    """Operator flips interim back on mid-session, then the cached agent is evicted: the fresh agent is built
+    """Operator switches from inline to background mid-session, then the cached agent is evicted: the fresh agent is built
     for background, but the session pin restores the joined schema the model has been seeing, and dispatch
     follows the pin. A new session (no pin) takes the new setting."""
     from tools.delegate_task_tool import session_joins_delegation
@@ -86,7 +85,7 @@ def test_a_session_keeps_its_mode_until_a_new_session():
     assert session_joins_delegation(fresh) is True
     assert session_joins_delegation(_built(inline=False)) is False
 
-    # And the other way round: a background session stays background after interim is turned off.
+    # And the other way round: a background session stays background after inline is selected.
     background = _built(inline=False)
     rebuilt = _built(inline=True)
     restore_agent_tool_prefix(rebuilt, {"version": tool_pin_version(), "tools": background.tools})
@@ -113,6 +112,19 @@ def test_a_restored_mode_survives_a_later_tools_refresh(refresh, pinned_inline):
     refresh_agent_mcp_tools(fresh, quiet_mode=True, **refresh)
     assert session_joins_delegation(fresh) is pinned_inline
     assert _delegate(fresh) == _delegate(first)
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+def test_quiet_and_ordinary_background_pins_survive_a_display_change(quiet):
+    from agent.tool_snapshot import refresh_agent_mcp_tools, restore_agent_tool_prefix, tool_pin_version
+    from tools.delegate_task_tool import session_delegation_surface
+
+    original = _built(False, quiet=quiet)
+    fresh = _built(False, quiet=not quiet)
+    restore_agent_tool_prefix(fresh, {"version": tool_pin_version(), "tools": original.tools})
+    refresh_agent_mcp_tools(fresh, quiet_mode=True, content_aware=True)
+    assert _delegate(fresh) == _delegate(original)
+    assert session_delegation_surface(fresh) == ("quiet" if quiet else "background")
 
 
 def _parent(tools, depth=0):

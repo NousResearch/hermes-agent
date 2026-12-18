@@ -16,7 +16,7 @@ import json
 import os
 import re
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 from agent.i18n import t
@@ -37,6 +37,8 @@ from gateway.run_inbound_unauthorized import (
     unauthorized_owner_hint,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
+from gateway.session_automation import relay_stop_gate
+from gateway.session_ingress import QUEUE_FULL_REPLY
 from gateway.turn_lease import TurnLeaseTimeoutError
 from hermes_cli.observability.shared_metrics_busy import (
     note_busy_admitting, note_busy_outcome, settle_busy_arrival, stamp_busy_arrival)
@@ -649,14 +651,15 @@ class GatewayInboundMixin(
             _denied = await self._slash_access_reply(source, _cmd_def_inner.name, event.get_command_args() or "")
             if _denied is not None:
                 return True, _denied
-            if _cmd_def_inner.name == "stop":
+            stopping = _cmd_def_inner.name == "stop"
+            if stopping:
                 self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
-                await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
-            # Any recognized slash command dispatches per its declared busy_policy (dispatch /
-            # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
-            return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
+            async with relay_stop_gate(self, _quick_key, event) if stopping else nullcontext():
+                if stopping:  # /new takes the same gate after confirmation
+                    await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
+                return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
         _handled, _result = await self._hm_busy_plugin_command(event, source, _evt_cmd)
         if _handled:  # a plugin command registered to run mid-turn (register_command busy_policy)
             return True, _result
@@ -682,11 +685,14 @@ class GatewayInboundMixin(
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
         authority = active_authority(self)
-        sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key)) if authority else None
+        if authority is None:
+            if (state := self._peek_session_state(_quick_key)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                state.persistent.stop_epoch += 1
+            return
+        sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key))
         if not sid or sid not in authority.sessions:
-            if authority is not None:
-                # The chat's first input, and a command's turn, not committed yet never commit.
-                authority.fence_route(_quick_key, arrival)
+            # The chat's first input, and a command's turn, not committed yet never commit.
+            authority.fence_route(_quick_key, arrival)
             return
         from gateway.session_contract import SessionActor, SessionRef
         from gateway.session_persistence import authority_persistence
@@ -749,54 +755,15 @@ class GatewayInboundMixin(
     def _hm_busy_telegram_grace_queue(
         self, event: MessageEvent, source: SessionSource, _quick_key: str, effective_busy_input_mode: str
     ) -> bool:
-        """Stage a grace-window Telegram follow-up (``_hm_in_telegram_grace``) as the next turn."""
-        if not self._hm_in_telegram_grace(event, source, _quick_key):
+        """Only interrupt mode needs the grace window. Explicit queue/steer use normal admission."""
+        if effective_busy_input_mode != "interrupt" or not self._hm_in_telegram_grace(event, source, _quick_key):
             return False
-        if effective_busy_input_mode != "queue":
-            self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)
-        else:
-            adapter = self._delivery_adapter_for(source)
-            if adapter:
-                self._enqueue_fifo(_quick_key, event, adapter)
+        self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)
         return True
 
     @staticmethod
     def _hm_text_only(event: MessageEvent) -> bool:
         return event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-
-    def _hm_busy_steer(self, event: MessageEvent, running_agent: Any, _quick_key: str) -> None:
-        """Steer mode: inject text mid-run via ``agent.steer()``, else fall back to queue semantics."""
-        steer_text = (event.text or "").strip()
-        steered = False
-        if self._hm_text_only(event) and steer_text and hasattr(running_agent, "steer"):
-            try:
-                steered = self._steer_running_agent(running_agent, self._steer_text_with_origin(steer_text, event))
-            except Exception as exc:
-                logger.warning("PRIORITY steer failed for session %s: %s", _quick_key, exc)
-        if steered:
-            self._fold_into_running_turn(running_agent, _quick_key, event)
-            logger.debug("PRIORITY steer for session %s", _quick_key)
-            return
-        logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
-        self._queue_or_replace_pending_event(_quick_key, event)
-
-    async def _hm_busy_interrupt(
-        self, event: MessageEvent, source: SessionSource, running_agent: Any, _quick_key: str
-    ) -> None:
-        """Interrupt path: redirect text-only corrections when supported, else ``agent.interrupt()``."""
-        # Text-only corrections redirect the live turn (preserving displayed context) when the
-        # runtime supports it; media/voice and older runtimes use the interrupt path below.
-        _can_redirect = getattr(running_agent, "_supports_active_turn_redirect", False) is True
-        if self._hm_text_only(event) and _can_redirect and hasattr(running_agent, "redirect"):
-            if self._redirect_active_turn(running_agent, (event.text or "").strip(), _quick_key, event):
-                logger.debug("PRIORITY redirect for session %s", _quick_key)
-                return
-        logger.debug("PRIORITY interrupt for session %s", _quick_key)
-        if self._pending_event_audio_paths(event):
-            # Queued like the demoted interrupt below: the follow-up turn transcribes it, so the
-            # interrupt never waits for STT (#143961).
-            self._queue_or_replace_pending_event(_quick_key, event)
-        running_agent.interrupt(self._busy_interrupt_text(event))
 
     def _clarify_takeover(self, event: MessageEvent, _quick_key: str) -> bool:
         """True while the turn whose clarify this message cancelled still owns the session."""
@@ -824,8 +791,14 @@ class GatewayInboundMixin(
                     and self._effective_busy_text_mode(source) == "queue")):
             return False
         outcome = await self._resolve_busy_steer_or_redirect(event, _quick_key, mode, running_agent)
+        if outcome is None:
+            # The command ended this steer, not necessarily the input. Relay admission
+            # checks reader order and remembers stopped deliveries by revision.
+            return getattr(event, '_relay_arrival', None) is None
+        if mode == "steer" and not outcome.steered and not self._is_session_running(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False  # normal admission; no busy receipt on an idle chat
         note_busy_outcome(event, outcome)
-        await self._busy_interrupt_and_ack(event, _quick_key, adapter, state, running_agent, outcome)
+        await self._busy_interrupt_and_ack(event, _quick_key, adapter, state, running_agent, outcome, after_commit=True)
         return bool(outcome.steered or outcome.redirected)
 
     async def _hm_handle_running_session_message(
@@ -834,6 +807,8 @@ class GatewayInboundMixin(
         """Fast-path while this session's agent is running: interrupt by default (minimal latency);
         busy_input_mode queue/steer, subagent and compression protection demote to queue."""
         from gateway.run import _AGENT_PENDING_SENTINEL
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)  # slot, busy routing and delivery live on sibling mixins
         if getattr(event, "internal", False) and not event.get_command():
             # Main's rule (run_busy's busy handler, which the shared runtime's busy dispatch skips):
             # an internal synthetic event never interrupts or steers the running turn.
@@ -860,37 +835,38 @@ class GatewayInboundMixin(
                 from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
                 processes = chat_process_ids({_quick_key})  # no yield since the release: no later turn's
                 return stopped_reply("gateway.stop.force_stopped_pending", await stop_chat_processes(processes))
-            self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)  # picked up after start
+            if effective_busy_input_mode == "queue":
+                if not self._queue_or_replace_pending_event(_quick_key, event):
+                    return QUEUE_FULL_REPLY
+            else:
+                self._hm_merge_pending_for_source(source, _quick_key, event, merge_text=True)
             return pending_setup_busy_notice(self, _quick_key, source)
         if self._draining:
-            queue_during_drain = self._queue_during_drain_enabled(effective_busy_input_mode)
-            if queue_during_drain:
-                self._queue_or_replace_pending_event(_quick_key, event)
-            return (
-                t("gateway.busy.drain_queued", action=self._status_action_gerund())
-                if queue_during_drain
-                else t("gateway.busy.drain_rejected", action=self._status_action_gerund())
-            )
-        if effective_busy_input_mode == "queue":
-            logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
-            self._queue_or_replace_pending_event(_quick_key, event)
-            return None
-        if effective_busy_input_mode == "steer":
-            self._hm_busy_steer(event, running_agent, _quick_key)
-            return None
-        # Subagent protection: an interrupt cascades through ``_active_children`` and aborts
-        # in-flight delegate_task work (/stop reached its handler above — still an escape hatch).
-        # Compression protection: an interrupt would start a new turn on the pre-rotation parent
-        # while compression rotates the id away, forking orphaned siblings.
-        if self._agent_has_active_subagents(running_agent):
-            _demote = "because the running agent has active subagents (#30170)"
-        elif await self._session_has_compression_in_flight(_quick_key):
-            _demote = "because context compression is in flight (#56391)"
+            return self._busy_drain_notice(event, _quick_key, effective_busy_input_mode)
+        if effective_busy_input_mode in {"steer", "queue"}:
+            outcome = await self._resolve_busy_steer_or_redirect(event, _quick_key, effective_busy_input_mode, running_agent)
         else:
-            await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
+            outcome = await self._resolve_after_busy_wait(event, _quick_key, running_agent, steer=False)
+        if outcome is None:
             return None
-        logger.info("PRIORITY interrupt demoted to queue for session %s %s", _quick_key, _demote)
-        self._queue_or_replace_pending_event(_quick_key, event)
+        if outcome.effective_mode == "interrupt":
+            return await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
+        if outcome.effective_mode == "queue" and effective_busy_input_mode != "queue":
+            epoch = self._route_stop_epoch(_quick_key)
+            state = self._peek_session_state(_quick_key)
+            if state is not None and state.turn.ctx is not None and state.turn.ctx.result_holder[0] is not None:
+                # The final pending drain may already have run. A direct caller has no
+                # adapter task to rescue an event queued while stream cleanup is awaiting.
+                await state.turn.wait_for_release()
+                if epoch != self._route_stop_epoch(_quick_key):
+                    return None
+            if not self._is_session_running(_quick_key):
+                return await self._hm_start_idle_turn(event, source, _quick_key, False, stop_epoch=epoch)
+        adapter = self._delivery_adapter_for(source)
+        if outcome.effective_mode == "queue" and not self._queue_or_replace_pending_event(_quick_key, event):
+            return QUEUE_FULL_REPLY
+        if adapter and effective_busy_input_mode != "queue":
+            await self._busy_interrupt_and_ack(event, _quick_key, adapter, _ra_state, running_agent, outcome)
         return None
 
     async def _hm_resolve_command(
@@ -1086,7 +1062,8 @@ class GatewayInboundMixin(
         )
         if plain_handler is not None:
             async with self._async_profile_scope_for_source(source):
-                return True, await plain_handler(event)
+                async with relay_stop_gate(self, _quick_key, event) if canonical == 'stop' else nullcontext():
+                    return True, await plain_handler(event)
         if canonical in self._HM_CANONICAL_COMMANDS:
             return await getattr(self, f"_hm_cmd_{canonical}")(event, source, _quick_key)
         return False, None
@@ -1334,6 +1311,9 @@ class GatewayInboundMixin(
         # A bare "yes"/"no" to a blocking dangerous-command approval answers it (#46866):
         # never an interrupt (read as deny) nor a queued turn (auto-deny deadlock).
         # A turn a slash command produced (``/queue yes``) is never live typing.
+        # A stamped relay delivery carries its own, more precise fence into admit_native.
+        direct = busy and getattr(event, '_relay_arrival', None) is None
+        epoch = authority.route_epoch(_quick_key) if direct else None
         if busy and (await self._route_plaintext_approval_while_busy(event, _quick_key)
                      or await self._hm_busy_preempt(event, source, _quick_key)):
             return True, None
@@ -1348,27 +1328,35 @@ class GatewayInboundMixin(
             # The FIFO turn restores a fresh event: it reuses the transcript and echo paid above.
             from gateway.run_inbound_transcription import hand_prepared_voice_to_turn
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
+        if epoch is not None and epoch != authority.route_epoch(_quick_key):
+            return True, None  # stopped during busy input handling, before native capture's own fence
         burst_epoch = getattr(event, "_burst_stop_epoch", None)
         if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
-        notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
-        if notice is None:
+        if not busy or getattr(event, '_on_commit', None) is not None:
             return True, await admit_message(authority, event)
-        # Enter admission on this task without yielding to the transport: _route_turn
-        # takes the stop fence and FIFO position before its first suspension. The ack
-        # can run while we wait for the turn, but must not outlive it.
-        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        # Only a committed slot earns a receipt or consumes the setup debounce. Never
+        # wait on the transport before admission, or let its task outlive the waiter.
+        ack = None
+
+        def committed():
+            nonlocal ack
+            if notice := pending_setup_busy_notice(self, _quick_key, source):
+                ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+        event._on_commit = committed  # ty: ignore[missing-attribute]  # process-local admission callback
         try:
             return True, await admit_message(authority, event)
         finally:
-            ack.cancel()
-            await asyncio.gather(ack, return_exceptions=True)
+            event._on_commit = None  # ty: ignore[missing-attribute]  # shielded commit may outlive this task
+            if ack is not None:
+                ack.cancel()
+                await asyncio.gather(ack, return_exceptions=True)
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent
         interrupt → get/create session → build context → run agent → return response."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
         _admitted = await self._hm_admit_event(event)
         if _admitted is None:
             return None
@@ -1404,7 +1392,15 @@ class GatewayInboundMixin(
             await evict_reaped_agent_off_loop(self, _quick_key)
         if self._is_session_running(_quick_key):
             return await self._hm_handle_running_session_message(event, source, _quick_key)
+        return await self._hm_start_idle_turn(event, source, _quick_key, is_internal)
 
+    async def _hm_start_idle_turn(
+        self, event: MessageEvent, source: SessionSource, _quick_key: str, is_internal: bool, *, stop_epoch: int | None = None,
+    ) -> Optional[str]:
+        """Claim an admitted input without replaying pre-turn hooks after a busy-to-idle handoff."""
+        from gateway.run import _AGENT_PENDING_SENTINEL
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)  # the claim, turn and lease owners are sibling mixins
         _handled, _result = await self._hm_dispatch_idle_commands(event, source, _quick_key)
         if _handled:
             return _result
@@ -1423,6 +1419,12 @@ class GatewayInboundMixin(
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
                 return t("gateway.busy.draining_maintenance")
+
+        if stop_epoch is not None:
+            if stop_epoch != self._route_stop_epoch(_quick_key):
+                return None
+            if self._is_session_running(_quick_key):  # a successor won the slot during idle checks
+                return None if self._queue_or_replace_pending_event(_quick_key, event) else QUEUE_FULL_REPLY
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them
@@ -1469,7 +1471,7 @@ class GatewayInboundMixin(
                     agent_result=_agent_result, source=source, is_internal=is_internal, event=event, stop_epoch=stop_epoch,
                 )
             except Exception as _goal_exc:
-                logger.debug("post-turn hook failed: %s", _goal_exc)
+                logger.debug("post-turn hook failed: %s", _goal_exc, exc_info=True)
             return _agent_result
         finally:
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,

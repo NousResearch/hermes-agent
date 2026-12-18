@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from contextlib import suppress
 from dataclasses import dataclass
+import json
 import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
 from agent.message_sanitization import normalize_provider_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
+from agent.turn_empty_response import MACHINERY_NO_REPLY_ROW
 from agent.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import validate_tool_calls
 
@@ -45,6 +47,44 @@ class ToolRoundVerdict:
     truncated_tool_call_retries: Any
     current_turn_user_idx: Any
     result: Optional[dict[str, Any]] = None
+
+
+def _quiet_dispatch(agent: Any, emitted: list, assistant: dict, result: dict) -> bool:
+    """Yield only on a bare, admitted handoff. Never classify a model's answer as status text."""
+    if len(emitted) != 1 or emitted[0].function.name != "delegate_task" or assistant.get("content"):
+        return False
+    if result.get("role") != "tool" or result.get("tool_call_id") != coalesce_tool_call_id(emitted[0]):
+        return False  # includes a steer injected after the tool batch
+    from tools.delegate_task_tool import session_delegation_surface
+    if session_delegation_surface(agent) != "quiet" or agent.is_interrupted or agent._has_pending_redirect():
+        return False
+    try:
+        raw = emitted[0].function.arguments
+        args = json.loads(raw) if isinstance(raw, str) else raw
+        payload = json.loads(result["content"])
+    except (TypeError, ValueError, KeyError):
+        return False  # rewritten or truncated output still needs a model turn
+    return (
+        isinstance(args, dict) and args.get("continue_turn", False) is False
+        and isinstance(payload, dict) and payload.get("status") == "dispatched"
+        and payload.get("mode") == "background" and bool(payload.get("delegation_id"))
+        and not payload.keys() & {"refused", "inline_results", "error"}
+    )
+
+
+def _emit_guardrail_halt(agent, messages, decision) -> str:
+    final_response = agent._toolguard_controlled_halt_response(decision)
+    agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
+    append_message(messages, {"role": "assistant", "content": final_response})
+    # Emit the halt so it isn't mistaken for a crash; the stream callback is still
+    # alive, so SSE/TUI clients see the explanation. A held turn shows it as the final only.
+    if final_response:
+        agent._safe_print(f"\n{final_response}\n")
+        if agent.stream_delta_callback and not getattr(agent, "_hold_stream", False):
+            with suppress(Exception):
+                agent.stream_delta_callback(final_response)
+                agent.stream_delta_callback(None)
+    return final_response
 
 
 def run_tool_round(
@@ -195,17 +235,14 @@ def run_tool_round(
     if agent._tool_guardrail_halt_decision is not None:
         decision = agent._tool_guardrail_halt_decision
         _turn_exit_reason = "guardrail_halt"
-        final_response = agent._toolguard_controlled_halt_response(decision)
-        agent._emit_diagnostic_status(f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}")
-        append_message(messages, {"role": "assistant", "content": final_response})
-        # Emit the halt so it isn't mistaken for a crash; the stream callback is still
-        # alive, so SSE/TUI clients see the explanation. A held turn shows it as the final only.
-        if final_response:
-            agent._safe_print(f"\n{final_response}\n")
-            if agent.stream_delta_callback and not getattr(agent, "_hold_stream", False):
-                with suppress(Exception):
-                    agent.stream_delta_callback(final_response)
-                    agent.stream_delta_callback(None)
+        final_response = _emit_guardrail_halt(agent, messages, decision)
+        return _verdict("break")
+
+    if _quiet_dispatch(agent, emitted, assistant_msg, messages[-1]):
+        # Close the transcript like a no-reply notification, not a stranded tool result.
+        append_message(messages, {"role": "assistant", "content": MACHINERY_NO_REPLY_ROW})
+        _turn_exit_reason = "delegation_dispatched"
+        final_response = ""
         return _verdict("break")
 
     # Reset per-turn retry counters so one truncation can't poison the turn.

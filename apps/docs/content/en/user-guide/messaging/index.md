@@ -576,10 +576,12 @@ Send a message while the agent is working to correct the active turn:
 
 ### Queue vs interrupt vs steer (busy-input mode)
 
-By default, messaging a busy agent redirects its active turn (a running foreground terminal command is moved to the background rather than killed, so your message is read immediately). Two other modes are available:
+With the default `/busy interrupt`, a follow-up redirects the active turn when possible. A foreground terminal command can move to the background instead of being killed. If the parent is waiting on attached subagents or compressing context, the message waits for the next turn instead. The receipt explains the exception; your saved mode hasn't changed. Use `/stop` to cancel work.
 
-- `queue` — follow-up messages wait and run as the next turn after the current task finishes. Each follow-up (text, voice note, video, document) gets its own turn in arrival order; only a rapid photo burst is merged into one album turn.
-- `steer` — follow-up messages are injected into the current run via `/steer`, arriving at the agent after the next tool call. No interrupt, no new turn. Falls back to `queue` behavior if the agent hasn't started yet.
+- `/busy queue` — follow-ups run as separate turns in arrival order after the current task finishes. A rapid photo burst can merge into one album turn.
+- `/busy steer` — buffers guidance for the current run, not a separate question. The agent and any attached children that accept it can read it at their next tool checkpoint. If steering isn't available, the message queues for the next turn.
+
+A [background delegation](../features/delegation.md#messaging-chats-without-interim-messages) doesn't by itself make the parent busy. Once the parent ends its turn, a new question can get a reply before the child finishes, even with interim messages off.
 
 A steer carries text only, so a message with an attachment (a photo, file or video, including one captioned `/steer ...`) is queued with its attachment as the next turn instead. With no agent running, `/queue` or `/steer` as an attachment's caption (bare, or with text) sends the attachment as a normal message.
 

@@ -678,32 +678,38 @@ that must survive an owner restart.
 
 ## Messaging chats without interim messages
 
-On a messaging platform, a background delegation tells the parent to send a one-line
-status and end its turn. When `display.interim_assistant_messages` is off for that
-platform, that status is the turn's final answer, so the chat would receive a "working
-on it" message and then the real answer as a second message. `delegation.gateway_mode`
-controls this:
+You can ask a second question while a subagent works. With
+`display.interim_assistant_messages` off (globally, by platform override, or by
+platform default), a successful standalone handoff ends the parent's turn without
+asking the model to write a “working on it” reply. The result arrives later in the
+same chat. By default the tasks in one call return together.
+
+The quiet `delegate_task` tool lets the parent set `continue_turn: true` for independent
+work, a question, an answer, a problem to report, or an update you requested. A mixed
+tool call, a call with assistant text, or a partial or failed dispatch also keeps the
+parent in the turn. Hermes doesn't filter completed replies by their wording.
+Tool progress and long-running notices have separate display settings.
 
 ```yaml
 delegation:
   gateway_mode: auto   # auto (default) | inline | background
 ```
 
-- **`auto`:** a messaging chat whose resolved `display.interim_assistant_messages` is off
-  (global value, `display.platforms.<platform>` override or the platform's default) joins
-  its children inside the turn. The parent waits in the `delegate_task` call, gets the
-  results there, and sends one completed answer. Chats with interim messages on, the API
-  server, local sessions and webhooks keep background delegation.
-- **`inline`:** every gateway session joins its children inside the turn.
-- **`background`** (alias `async`): every gateway session keeps background delegation.
+- **`auto`** (default): run in the background when the session can receive results.
+  The interim-message setting controls the handoff, not whether the parent waits.
+- **`inline`**: wait inside `delegate_task` and answer in the same turn. The tool
+  doesn't offer background controls (`action`, `subagent_id`, `message`).
+- **`background`** (alias `async`): request background execution, including in quiet chats.
 
-An inline session's `delegate_task` says results return in the call and leaves out the
-live-control parameters (`action` list/steer/stop, `subagent_id`, `message`), the same
-schema as a one-shot run. While it waits, the typing indicator stays on and the turn
-behaves like any long tool call. `/stop` stops the children, and so does a follow-up
-message under the default `busy_input_mode: interrupt` (each child returns an interrupted
-result with its partial output); under `queue` the follow-up waits for the turn.
-Nested delegation is unchanged.
+One-shot runs and sessions without a result delivery path still wait for the results.
+If background capacity is full, the call can fall back to running inline. Nested
+work is unchanged. API, local and webhook sessions don't use the quiet handoff.
+
+During an inline wait, even `/busy interrupt` queues a follow-up rather than
+cancelling attached children. `/busy steer` buffers guidance for the current run;
+children that accept it can read it at a tool checkpoint. That doesn't free the
+parent to answer before the call returns. Use `/stop` to cancel work, including
+background delegations in the session.
 
 Inline turns that run past `agent.gateway_notify_interval` (180 seconds by default) still
 get the periodic "still working" notice, which `display.long_running_notifications`
@@ -727,9 +733,9 @@ interim messages only for itself and does not change the chat's mode. One except
 first turn after a Hermes update rebuilds the session's tool definitions from the new
 code, so the chat adopts the current setting at that turn.
 
-Listing `delegate_task` in `tools.tool_search.defer` turns inline off for that session:
-the model loads the regular (background) `delegate_task` schema through `tool_describe`,
-and delegation follows the schema the model sees.
+If you explicitly defer `delegate_task` with `tools.tool_search.defer`, the model
+loads the regular background tool through `tool_describe`. Neither the inline nor
+the quiet variant applies: dispatch follows the schema the model sees.
 
 ## Lifetime and Durability
 

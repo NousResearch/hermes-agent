@@ -300,7 +300,7 @@ class GatewayInboundTranscriptionMixin:
                 shown.add(index)
 
     async def _transcribe_and_echo_pending_voice(
-        self, event, adapter, source, text: str, *, log_context: str, metadata=_UNSET
+        self, event, adapter, source, text: str, *, log_context: str, metadata=_UNSET, echo_allowed=None
     ) -> tuple[str, list[str]]:
         """Transcribe a pending voice event and echo transcripts once → ``(enriched_text,
         transcripts)`` for ``agent.interrupt()`` or the pending-drain flow; ``(text, [])`` when there
@@ -311,6 +311,8 @@ class GatewayInboundTranscriptionMixin:
             return text, []
         try:
             enriched_text, transcripts = await self._transcribe_pending_audio_event_once(event)
+            if echo_allowed is not None and not echo_allowed():
+                return enriched_text or text, transcripts
             if metadata is _UNSET:
                 metadata = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
             await self._echo_pending_stt_transcripts_once(

@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Literal, Optional, Union
+from typing import TYPE_CHECKING, Literal, Optional, Union
 
 from agent.i18n import t
 from agent.prepared_compaction import hand_over
@@ -30,6 +30,9 @@ from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
 )
 from gateway.slash_commands_status import history_unreadable
+
+if TYPE_CHECKING:
+    from gateway.run import GatewayRunner
 
 logger = logging.getLogger("gateway.run")  # log-record parity with gateway/run.py
 
@@ -328,22 +331,21 @@ class GatewaySessionCommandsMixin:
             authority._publish_route(event.source, sid, session_key)
         return await discard_lost_turns(authority, sid)
 
-    async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
-        """Handle /new or /reset command."""
-        event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
-        source = event.source
-        session_key = self._session_key_for_source(source)
+    async def _reset_chat(self, event, session_key, *, busy):
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
+        if busy:
+            from gateway.run import _INTERRUPT_REASON_RESET
+            await self._interrupt_and_clear_session(
+                session_key, event.source, interrupt_reason=_INTERRUPT_REASON_RESET, invalidation_reason="new_command",
+            )
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
         # drops all later messages. Idempotent, so the run's finally calling it again is harmless.
         self._release_running_agent_state(session_key)
         # Snapshot the old entry so on_session_finalize can report the expiring session id.
-        # Evict the running-agent slot now that the generation is bumped. The in-flight run's own guarded
-        # release (run_generation=old) will return False and leave its dead agent behind; clearing here
-        # keeps the slot from becoming a zombie that silently drops all later messages (#28686). Idempotent,
-        # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
         from agent.prepared_compaction import forget_for_agent, forget_saved
@@ -367,11 +369,22 @@ class GatewaySessionCommandsMixin:
         _reset_process_scoped_tool_state()
 
         _old_sid = old_entry.session_id if old_entry else None
-        from gateway.session_automation import move_route_wakes, route_owner_lock
-        async with route_owner_lock(self, _old_sid):
-            new_entry = await self.async_session_store.reset_session(session_key)
+        from gateway.session_automation import move_route_wakes, reset_chat_route
+        async with reset_chat_route(self, session_key, _old_sid, event) as new_entry:
             await move_route_wakes(self, session_key, _old_sid)  # main #114456: a parked wake survives /new
             paused_count = await paused_followers(self, _old_sid)
+        return _old_sid, new_entry, paused_count
+
+    async def _handle_reset_command(self, event: MessageEvent, *, busy_key=None) -> str | EphemeralReply:
+        """Handle /new or /reset command."""
+        from gateway.session_automation import relay_stop_gate
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)
+        event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        source = event.source
+        session_key = busy_key or self._session_key_for_source(source)
+        async with relay_stop_gate(self, session_key, event):
+            _old_sid, new_entry, paused_count = await self._reset_chat(event, session_key, busy=busy_key is not None)
         await self._fire_session_reset_hooks(source, session_key, _old_sid,
                                              new_entry.session_id if new_entry else None)
         # Scoped to the profile serving this source so a multiplexed /new banner reports the
@@ -380,11 +393,9 @@ class GatewaySessionCommandsMixin:
             session_info = await asyncio.to_thread(self._reset_notice_session_info, source)
         except Exception:
             session_info = ""
-        if new_entry:
-            default_header = t("gateway.reset.header_default")
-        else:  # no existing session: create one
+        if not new_entry:
             new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
-            default_header = t("gateway.reset.header_new")
+        default_header = t("gateway.reset.header_default") if _old_sid else t("gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
         _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:

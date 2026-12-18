@@ -5,6 +5,7 @@ was CLEARED: ``turn`` at the end of every turn; ``conversation`` at conversation
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ class TurnState:
     started_ts: float = 0.0  # 0.0 = not running
     lease: Any = None  # cross-process active-session slot lease
     busy_ack_ts: float = 0.0  # debounce; 0.0 = never acked
+    busy_ack_kind: str = ""  # only identical receipts are debounced
     # Ends the turn while it is still in pre-agent setup (``run_turn_setup_guard``); None otherwise.
     setup_stop: Optional[Callable[[], bool]] = None
     # Held turn-lease tokens keyed by acquiring run generation: release/rebind resolve the
@@ -39,6 +41,13 @@ class TurnState:
     # Agents taken out of the cache while this turn still ran them (a one-turn ``model_override``
     # agent): ``_release_running_agent_state`` releases them once the slot clears.
     retired_agents: list[Any] = field(default_factory=list)
+    _released: asyncio.Event | None = None
+
+    async def wait_for_release(self) -> None:
+        """Wait for this slot's cleanup, not the end of a successor using the same agent."""
+        if self._released is None:
+            self._released = asyncio.Event()
+        await self._released.wait()
 
     def running_event(self) -> Any:
         """The event whose input the worker is running now: a drained queued follow-up, else the
@@ -58,8 +67,12 @@ class TurnState:
 
     def clear(self) -> None:
         """Reset the per-turn slot.  The caller pops ``lease`` first to release it."""
+        if self._released is not None:
+            self._released.set()
+            self._released = None
         self.agent = self.lease = self.event = self.ctx = self.follow_up_event = self.setup_stop = None
         self.started_ts = self.busy_ack_ts = 0.0
+        self.busy_ack_kind = ""
 
 
 @dataclass
@@ -95,6 +108,8 @@ class PersistentState:
     # Legacy runner-level pending text (flushed on shutdown); not the adapter-level one.
     pending_command_text: Optional[str] = None
     run_generation: int = 0  # monotonic; NEVER reset (stale-run detection depends on it)
+    stop_epoch: int = 0  # non-authority /stop and /new also fence input still transcribing
+    relay_stops: int = 0  # accepted commands still clearing this route's old turn
     # Consecutive hygiene compression failures (the in-agent ladder is unreachable: hygiene builds
     # a FRESH AIAgent per run).  Reset on success; process-local, mirrored to the DB by run.py.
     # Monotonic run-generation counter (#28686). NEVER reset: clearing it would break stale-run detection.

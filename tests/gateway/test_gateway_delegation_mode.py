@@ -1,11 +1,4 @@
-"""Gateway delegation joins inside the turn when interim assistant messages are off.
-
-Top-level ``delegate_task`` on a messaging gateway runs in the background, and its tool text tells
-the model to "give a one-line status and END YOUR TURN". With ``display.interim_assistant_messages``
-off that status is the turn's FINAL answer, so the chat still receives a "checks are running, no
-findings yet" message and the real answer later, as a second message. ``delegation.gateway_mode``
-(default ``auto``) now joins the children inside the turn on such sessions: the model waits for them
-in the tool call and the chat gets one completed answer. Related: #95522, #141778.
+"""Chat availability and the number of messages sent are independent (#170690, #146072).
 
 Real ``GatewayRunner._run_agent`` + real ``AIAgent`` + real child ``AIAgent`` against a loopback
 model. The model obeys whatever the ``delegate_task`` tool tells it: given a dispatch handle it ends
@@ -17,14 +10,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import queue
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
 
 import hermes_yaml as yaml
-from gateway.config import Platform, PlatformConfig, StreamingConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig, StreamingConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
@@ -34,7 +29,7 @@ from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.test_run_progress_topics import _make_runner
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 
 GOAL = "Audit the billing module for stale invoices"
 FINDING = "BILLING-OK-7731"
@@ -163,9 +158,326 @@ def _interim(value) -> dict:
     return {"display": {"interim_assistant_messages": value}}
 
 
+@asynccontextmanager
+async def _held_billing_audit(monkeypatch, *, max_turns=20, inline=False, busy=None, durable=False, direct=False):
+    """A wired Telegram chat with a real worker paused on its first request."""
+    import gateway.run as gateway_run
+    from terminal_backends.process_registry import process_registry
+
+    started, release = threading.Event(), threading.Event()
+    completions = queue.Queue()
+    monkeypatch.setattr(process_registry, "completion_queue", completions)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "u1")
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "c1")
+    home = Path(os.environ["HERMES_HOME"])
+    chat = _Chat(Platform.TELEGRAM)
+    source = SessionSource(platform=chat.platform, chat_id="c1", chat_type="dm", user_id="u1")
+    config = {"display": {"tool_progress": "off", "interim_assistant_messages": False},
+              "tools": {"tool_search": {"enabled": "off"}}, "platform_toolsets": {"telegram": ["delegation", "todo"]}}
+    if inline:
+        config["delegation"] = {"gateway_mode": "inline"}
+    follow_up = "What is the payroll cutoff?"
+    reply = "Payroll closes Friday."
+    respond, _ = _model(Text("unused"))
+
+    def provider(request):
+        if GOAL in _first_user_text(request):
+            if started.is_set():
+                return Text(FINDING)
+            started.set()
+            assert release.wait(45)
+            if busy == "steer":
+                return ToolCall("todo_list", {})  # a real tool checkpoint for the child
+            return Text(FINDING)
+        messages = request["body"]["messages"]
+        last = messages[-1]
+        if busy == "steer" and not any(m.get("content") == ANSWER for m in messages) and any(
+            FINDING in str(m.get("content")) for m in messages if m["role"] == "tool"
+        ):
+            return Text(ANSWER)
+        if last["role"] == "user":
+            if "What's the weather?" in str(last["content"]):
+                return Text("Forecast: rain.")
+            if FINDING in str(last["content"]):
+                return Text(ANSWER)
+            if follow_up in str(last["content"]):
+                return Text(reply)
+        return respond(request)
+
+    async def send(text, mid):
+        await chat.handle_message(MessageEvent(text=text, source=source, message_id=mid, message_type=MessageType.TEXT))
+
+    opener = None
+
+    async def drain():
+        if opener is not None:
+            await opener
+        await async_wait_until(lambda: not chat._background_tasks, timeout=30)
+
+    with FakeLLMServer(provider, aux=lambda req: Text("Fake summary.")) as srv:
+        write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW + yaml.safe_dump(config))
+        config_file = home / "config.yaml"
+        settings = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+        settings["agent"]["max_turns"] = max_turns
+        settings.setdefault("approvals", {})["destructive_slash_confirm"] = False  # /new takes effect immediately
+        config_file.write_text(yaml.safe_dump(settings), encoding="utf-8")
+        monkeypatch.setattr(gateway_run, "_hermes_home", home)
+        monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {
+            "api_key": "sk-fake-e2e", "base_url": srv.base_url, "provider": "custom", "api_mode": "chat_completions"})
+        runner = gateway_run.GatewayRunner(config=GatewayConfig(platforms={chat.platform: chat.config}))
+        runner.config.streaming = StreamingConfig(enabled=False)
+        runner.adapters[chat.platform] = chat
+        if durable:
+            from gateway.session_authority import initialize_session_authority
+            await initialize_session_authority(runner, profile_id="default", instance_id="voice")
+        runner._wire_adapter_handlers(chat)
+        chat.gateway_runner = runner
+        try:
+            if busy:
+                await send(f"/busy {busy}", "0")
+                await drain()
+                assert busy in chat.sent.pop()  # saved through the slash command
+            if direct:
+                event = MessageEvent(text="How is billing doing?", source=source, message_id="1")
+                opener = asyncio.create_task(runner._handle_message(event))
+            else:
+                await send("How is billing doing?", "1")
+            assert await asyncio.to_thread(started.wait, 20), chat.sent
+            await async_wait_until(lambda: (not direct and not chat._background_tasks) or any(
+                getattr(a, "_active_children", None) for a in runner._running_agents.values()), timeout=10)
+            yield chat, runner, srv, completions, send, drain, release
+        finally:
+            release.set()
+            await drain()
+            runner.session_store.close_all_db_handles()
+
+
 @pytest.mark.asyncio
-async def test_interim_off_joins_the_children_and_the_chat_gets_one_completed_answer(monkeypatch, dispatches):
+@pytest.mark.parametrize("max_turns", [1, 20])
+async def test_quiet_chat_replies_before_child_release_then_delivers_once(monkeypatch, max_turns):
+    async with _held_billing_audit(monkeypatch, max_turns=max_turns) as audit:
+        chat, runner, srv, completions, send, drain, release = audit
+        follow_up = "What is the payroll cutoff?"
+        reply = "Payroll closes Friday."
+        await send(follow_up, "2")
+        await async_wait_until(lambda: bool(chat.sent), timeout=10)
+        assert chat.sent == [reply]
+        await drain()
+        assert any(follow_up in str(r["body"]["messages"][-1]) for r in srv.requests if r["kind"] == "main")
+        release.set()
+        event = await asyncio.to_thread(completions.get, True, 20)
+        assert await runner._deliver_async_delegation_group([event]) is True
+        await drain()
+        await runner._deliver_async_delegation_group([event])  # a replay must not re-admit the result
+        await drain()
+        assert chat.sent == [reply, ANSWER]
+        assert sum(FINDING in str(r["body"]["messages"][-1]) for r in srv.requests if r["kind"] == "main") == 1
+
+
+@pytest.mark.asyncio
+async def test_quiet_chat_stop_reaches_the_detached_child(monkeypatch):
+    from agent.subagents import background
+
+    async with _held_billing_audit(monkeypatch) as audit:
+        chat, _, _, completions, send, drain, release = audit
+        unit, = [row for row in background.list_async_delegations() if row["status"] == "running"]
+        await send("/stop", "2")
+        await drain()
+        assert len(chat.sent) == 1 and "Stopped" in chat.sent[0]
+        release.set()  # even a late provider answer must not turn a stop into success
+        await async_wait_until(lambda: background.active_count() == 0, timeout=15)
+        stopped = background.failed_delegations_for_session(parent_session_id=unit["parent_session_id"])
+        assert [(row["delegation_id"], row["status"]) for row in stopped] == [(unit["delegation_id"], "interrupted")]
+        assert completions.empty()  # a session stop also withdraws the pending notification
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("busy", "voice"), [("interrupt", False), ("steer", False), ("steer", True)])
+async def test_attached_child_survives_follow_up_and_gets_only_steering(monkeypatch, tmp_path, busy, voice):
+    async with _held_billing_audit(monkeypatch, inline=True, busy=busy) as audit:
+        chat, runner, srv, _, send, drain, release = audit
+        follow_up = "What is the payroll cutoff?"
+        if voice:
+            async def transcribe(path, *_):
+                return follow_up, follow_up
+
+            monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+            monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: False)
+            await chat.handle_message(_voice_question(tmp_path, chat))
+        else:
+            await send(follow_up, "2")
+        await async_wait_until(lambda: bool(chat.sent), timeout=10)
+        assert len(chat.sent) == 1
+        receipt = chat.sent[0].lower()
+        if busy == "steer":
+            assert "buffered" in receipt and "checkpoint" in receipt and "queued" not in receipt
+        else:
+            assert "queued" in receipt and "subagent" in receipt and "/busy interrupt" not in receipt
+        release.set()
+        await drain()
+        child_requests = [r["body"]["messages"] for r in srv.requests if r["kind"] == "main" and GOAL in _first_user_text(r)]
+        assert any(follow_up in str(messages[-1]) for messages in child_requests) == (busy == "steer")
+        if busy == "steer":
+            assert any(m["role"] == "tool" and '"todos"' in str(m.get("content")) for m in child_requests[-1])
+        assert chat.sent[1:] == ([ANSWER] if busy == "steer" else [ANSWER, "Payroll closes Friday."])
+
+
+def _voice_question(tmp_path, chat):
+    source = SessionSource(platform=chat.platform, chat_id="c1", chat_type="dm", user_id="u1")
+    voice = tmp_path / "note.ogg"
+    voice.write_bytes(b"OggS")
+    return MessageEvent(text="", source=source, message_id="2", message_type=MessageType.VOICE,
+                        media_urls=[str(voice)], media_types=["audio/ogg"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["runner", "adapter", "durable", "settling", "stop", "new"])
+async def test_voice_steer_outlives_turn(monkeypatch, tmp_path, route):
+    """A settled agent still accepts steer() and would replay it on the next unrelated turn."""
+    from gateway.run_inbound_transcription import transcript_note
+
+    async with _held_billing_audit(monkeypatch, inline=True, busy="steer", durable=route == "durable") as audit:
+        chat, runner, srv, _, send, drain, release = audit
+        event = _voice_question(tmp_path, chat)
+        key = runner._session_key_for_source(event.source)
+        owner = runner._running_agents[key]
+        question = "What is the payroll cutoff?"
+        clips, commands = [], []
+        settled, finish = threading.Event(), threading.Event()
+        if route == "settling":
+            settle = owner._settle_turn_end_steer
+
+            def hold_after_drain():
+                result = settle()
+                settled.set()
+                assert finish.wait(20)
+                return result
+
+            monkeypatch.setattr(owner, "_settle_turn_end_steer", hold_after_drain)
+
+        async def transcribe(path, *_):
+            clips.append(path)
+            release.set()
+            if route == "settling":
+                assert await asyncio.to_thread(settled.wait, 15)
+            else:
+                await async_wait_until(lambda: key not in runner._running_agents, timeout=15)
+            if route in {"stop", "new"}:
+                await drain()
+                await send(f"/{route}", "reset")
+                await drain()
+                commands.extend(chat.sent)
+                chat.sent.clear()
+            return question, transcript_note(question, path)
+
+        monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+        monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: route in {"stop", "new"})
+        deliver = runner._handle_message if route in {"runner", "stop", "new"} else chat.handle_message
+        try:
+            result = await deliver(event)
+        finally:
+            finish.set()
+        await drain()
+        first = chat.sent[:] + ([result] if result else [])
+        chat.sent.clear()
+        boundary = len(srv.requests)
+        await send("What's the weather?", "3")
+        await drain()
+        assert chat.sent == ["Forecast: rain."], (first, chat.sent)
+        weather, = [r for r in srv.requests[boundary:] if r["kind"] == "main"]
+        assert "What's the weather?" in str(weather["body"]["messages"][-1])
+        inputs = [str(r["body"]["messages"][-1]["content"]) for r in srv.requests[:boundary] if r["kind"] == "main"]
+        questions = [text for text in inputs if question in text]
+        assert len(clips) == 1 and runner._queue_depth(key, adapter=chat) == 0
+        if route in {"stop", "new"}:
+            assert len(commands) == 2 and commands[0] == ANSWER, commands
+            assert not questions and not first, (commands, first)
+        else:
+            assert len(questions) == 1 and "[User sent audio:" in questions[0]
+            if route == "settling":
+                assert settled.is_set() and "queued" in first.pop(0).lower()
+            assert first == [ANSWER, "Payroll closes Friday."]
+
+
+@pytest.mark.asyncio
+async def test_voice_steer_after_last_runner_drain(monkeypatch, tmp_path):
+    """A direct caller has no adapter task to drain input received during stream cleanup."""
+    async with _held_billing_audit(monkeypatch, inline=True, busy="steer", direct=True) as audit:
+        chat, runner, _, _, _, drain, release = audit
+        voice = _voice_question(tmp_path, chat)
+        cleanup = runner._run_agent_cleanup_turn_tasks
+        drained, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_cleanup(*args, **kwargs):
+            drained.set()
+            await resume.wait()
+            await cleanup(*args, **kwargs)
+
+        async def transcribe(*_):
+            release.set()
+            await asyncio.wait_for(drained.wait(), 10)
+            asyncio.get_running_loop().call_soon(resume.set)
+            return "What is the payroll cutoff?", "What is the payroll cutoff?"
+
+        monkeypatch.setattr(runner, "_run_agent_cleanup_turn_tasks", hold_cleanup)
+        monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+        monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: False)
+        try:
+            reply = await asyncio.wait_for(runner._handle_message(voice), 20)
+        finally:
+            resume.set()
+        await drain()
+        assert reply == "Payroll closes Friday." and not chat.sent, chat.sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["requested-update", "question", "answer", "failure", "mixed", "with-text"])
+async def test_quiet_dispatch_can_continue_for_real_content(monkeypatch, dispatches, reason):
+    answer = {
+        "requested-update": PAUSE, "mixed": "No open todos.", "with-text": "Which team?",
+        "question": "Which account should I check?", "answer": "Payroll closes Friday.",
+        "failure": "The payroll export failed.",
+    }[reason]
+    respond, aux = _model(Text(FINDING))
+
+    def provider(request):
+        if request["body"]["messages"][-1]["role"] == "tool":
+            return Text(answer)
+        result = respond(request)
+        if isinstance(result, ToolCall):
+            if reason == "mixed":
+                result.parallel.append(("todo_list", {}))
+            elif reason == "with-text":
+                result.text = "The audit requires a team selection."
+            else:
+                result.args["continue_turn"] = True
+        return result
+
+    chat, requests = await _turn(monkeypatch, _interim(False), model=(provider, aux))
+    assert chat.sent == [answer] and len(dispatches) == 1
+    assert "continue_turn" in _delegate_def(requests[0])["parameters"]["properties"]
+    assert "one-line status" not in requests[-1]["messages"][-1]["content"]
+    if reason == "mixed":
+        assert any(m["role"] == "tool" and '"todos"' in str(m.get("content")) for m in requests[-1]["messages"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capacity", [True, False], ids=["capacity", "no-consumer"])
+async def test_quiet_gateway_still_answers_on_inline_fallback(monkeypatch, capacity):
+    if capacity:
+        monkeypatch.setattr("agent.subagents.background.dispatch_async_delegation_batch",
+                            lambda **kw: {"status": "rejected", "error": "full"})
+    else:
+        monkeypatch.setattr("gateway.session_context.async_delivery_supported", lambda: False)
     chat, requests = await _turn(monkeypatch, _interim(False))
+    assert chat.sent == [ANSWER]
+    result = requests[-1]["messages"][-1]["content"]
+    assert FINDING in result and "SYNCHRONOUSLY" in result
+
+
+@pytest.mark.asyncio
+async def test_inline_joins_the_children_and_the_chat_gets_one_completed_answer(monkeypatch, dispatches):
+    chat, requests = await _turn(monkeypatch, {"delegation": {"gateway_mode": "inline"}})
 
     assert chat.sent == [ANSWER]  # one message, written after the child's result
     assert chat.typing  # the typing indicator is what the user sees while the children run
@@ -200,25 +512,25 @@ async def test_interim_on_keeps_the_background_path_and_its_schema_byte_identica
     ({**_interim(True), "delegation": {"gateway_mode": "inline"}}, True),
     ({**_interim(False), "delegation": {"gateway_mode": "background"}}, False),
     ({**_interim(False), "delegation": {"gateway_mode": "async"}}, False),
-    ({**_interim(False), "delegation": {"gateway_mode": "auto"}}, True),
+    ({**_interim(False), "delegation": {"gateway_mode": "auto"}}, False),
 ], ids=["inline-overrides-interim-on", "background-overrides-interim-off", "async-alias", "explicit-auto"])
 async def test_an_explicit_gateway_mode_wins_over_the_interim_setting(monkeypatch, dispatches, config, inline):
     chat, requests = await _turn(monkeypatch, config)
 
-    assert chat.sent == ([ANSWER] if inline else [PAUSE])
-    assert (END_TURN in _delegate_def(requests[0])["description"]) is not inline
+    assert chat.sent == ([ANSWER] if inline else [])
+    assert END_TURN not in _delegate_def(requests[0])["description"]
     assert len(dispatches) == (0 if inline else 1)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("platform", "inline"), [(Platform.WHATSAPP, True), (Platform.TELEGRAM, False)])
-async def test_a_platform_interim_override_decides_for_that_platform_only(monkeypatch, dispatches, platform, inline):
+@pytest.mark.parametrize(("platform", "quiet"), [(Platform.WHATSAPP, True), (Platform.TELEGRAM, False)])
+async def test_a_platform_interim_override_only_changes_noise(monkeypatch, dispatches, platform, quiet):
     config = {"display": {"interim_assistant_messages": True,
                           "platforms": {"whatsapp": {"interim_assistant_messages": False}}}}
     chat, _ = await _turn(monkeypatch, config, platform=platform)
 
-    assert chat.sent == ([ANSWER] if inline else [PAUSE])
-    assert len(dispatches) == (0 if inline else 1)
+    assert chat.sent == ([] if quiet else [PAUSE])
+    assert len(dispatches) == 1
 
 
 @pytest.mark.asyncio
@@ -231,11 +543,9 @@ async def test_a_platform_override_can_turn_interim_back_on_under_a_global_off(m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hard", [True, False], ids=["stop-command", "interrupting-follow-up"])
+@pytest.mark.parametrize("hard", [True, False], ids=["stop-command", "direct-interrupt"])
 async def test_stop_during_the_inline_wait_cancels_the_children(monkeypatch, dispatches, hard):
-    """``/stop`` hard-interrupts the running parent and a follow-up message under the default
-    ``busy_input_mode: interrupt`` soft-interrupts it; inline children are attached to the parent, so either
-    reaches the child's in-flight request and the turn ends without waiting for the provider."""
+    """Direct parent interrupts cascade. Busy routing must therefore protect attached children."""
     from agent.subagents import spawn as delegate_tool
 
     parents, stops = [], []
@@ -266,10 +576,10 @@ async def test_stop_during_the_inline_wait_cancels_the_children(monkeypatch, dis
         if hard:
             parents[0].interrupt(None, hard_cancel=True)  # what /stop does to the running agent
         else:
-            parents[0].interrupt("actually, check payroll instead")  # a follow-up in interrupt mode
+            parents[0].interrupt("actually, check payroll instead")
 
     started = time.monotonic()
-    chat, _ = await _turn(monkeypatch, _interim(False), model=(routed, lambda req: Text("Fake summary.")),
+    chat, _ = await _turn(monkeypatch, {"delegation": {"gateway_mode": "inline"}}, model=(routed, lambda req: Text("Fake summary.")),
                           during=stop_once_the_child_waits)
 
     assert stops  # the stop reached the child through the parent's interrupt fan-out
@@ -285,12 +595,12 @@ def test_each_profile_resolves_its_own_mode_under_the_multiplexer(monkeypatch, t
     """A -> B -> A through ``_profile_scope_for_source`` (the seam every turn enters): the mode comes from the
     routed profile's own config, never from whichever profile resolved last."""
     from agent import secret_scope
-    from agent.subagents.config import gateway_delegation_inline
+    from agent.subagents.config import gateway_delegation_surface
 
     root = tmp_path / "hermes"
     beta = root / "profiles" / "beta"
     beta.mkdir(parents=True)
-    (root / "config.yaml").write_text(yaml.safe_dump(_interim(False)))
+    (root / "config.yaml").write_text(yaml.safe_dump({"delegation": {"gateway_mode": "inline"}}))
     (beta / "config.yaml").write_text(yaml.safe_dump(_interim(True)))
     monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: root)
@@ -305,11 +615,11 @@ def test_each_profile_resolves_its_own_mode_under_the_multiplexer(monkeypatch, t
         for source in (source_a, source_b, source_a):
             with runner._profile_scope_for_source(source):  # the inputs a fresh agent's build resolves from
                 disp = runner._run_agent_display_settings(source)
-                seen.append(gateway_delegation_inline(
+                seen.append(gateway_delegation_surface(
                     disp.user_config, disp.platform_key, interim_enabled=disp.interim_assistant_messages_enabled))
     finally:
         secret_scope.set_multiplex_active(prev)
-    assert seen == [True, False, True]
+    assert seen == ["inline", "background", "inline"]
 
 
 async def _two_turns(monkeypatch, config: dict, *, first_heartbeat: bool, restart_between=False):
@@ -368,21 +678,21 @@ async def _two_turns(monkeypatch, config: dict, *, first_heartbeat: bool, restar
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("config", "first_heartbeat", "inline"), [
+@pytest.mark.parametrize(("config", "first_heartbeat", "quiet"), [
     ({}, True, False),
     ({}, False, False),
     (_interim(False), True, True),
 ], ids=["interim-on-heartbeat-first", "interim-on-control", "interim-off-heartbeat-first"])
-async def test_a_heartbeat_turn_does_not_decide_the_chats_mode(monkeypatch, dispatches, config, first_heartbeat, inline):
+async def test_a_heartbeat_turn_does_not_decide_the_chats_mode(monkeypatch, dispatches, config, first_heartbeat, quiet):
     """A scheduled heartbeat mutes interim messages for its own turn, and it runs under the user's session key: when
     it is the turn that builds the session's (cached) agent, the mode must still come from the chat's configured
-    interim setting, or an interim-on chat runs inline for the rest of the session."""
+    interim setting, or an interim-on chat stays quiet for the rest of the session."""
     chat, schemas, _ = await _two_turns(monkeypatch, config, first_heartbeat=first_heartbeat)
 
     assert len(schemas) >= 2
-    assert all((END_TURN in schema["description"]) is not inline for schema in schemas)
-    assert len(dispatches) == (0 if inline else 2)
-    assert chat.sent[-1] == (ANSWER if inline else PAUSE)
+    assert all((END_TURN in schema["description"]) is not quiet for schema in schemas)
+    assert len(dispatches) == 2
+    assert chat.sent == [] if quiet else chat.sent[-1] == PAUSE
 
 
 @pytest.mark.asyncio
@@ -402,7 +712,7 @@ async def test_a_heartbeat_built_agent_pins_the_configured_mode_across_a_restart
 @pytest.mark.parametrize("platform_key", ["api_server", "local", "webhook"])
 def test_auto_never_joins_on_a_surface_that_is_not_a_chat(platform_key):
     """``auto`` is about a pause message reaching a person: API, local and webhook turns keep today's path."""
-    from agent.subagents.config import gateway_delegation_inline
+    from agent.subagents.config import gateway_delegation_surface
 
-    assert gateway_delegation_inline(_interim(False), platform_key, interim_enabled=False) is False
-    assert gateway_delegation_inline({"delegation": {"gateway_mode": "inline"}}, platform_key, interim_enabled=True)
+    assert gateway_delegation_surface(_interim(False), platform_key, interim_enabled=False) == "background"
+    assert gateway_delegation_surface({"delegation": {"gateway_mode": "inline"}}, platform_key, interim_enabled=True) == "inline"

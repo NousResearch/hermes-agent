@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional
+from typing import Any, Dict, Iterator, List, Literal, NamedTuple, Optional
+from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
 from utils import base_url_hostname, is_truthy_value
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
@@ -117,47 +118,37 @@ def _get_independent_completions() -> bool:
     completion messages that land as each finishes. Off = one consolidated message when the whole call is done."""
     return is_truthy_value(_load_config().get("independent_completions", False))
 
-# delegation.gateway_mode: "background" (alias "async") always detaches; "inline" joins in the turn; anything else is
-# "auto". Read from the gateway turn's own (profile-scoped) user config, not from this process's config.
-_GATEWAY_MODES = {"inline": True, "background": False, "async": False}
+# Inline is an execution choice. Quiet is a background tool contract, never a reason to join.
+DelegationSurface = Literal["inline", "background", "quiet"]
+_GATEWAY_SURFACE: ContextVar[DelegationSurface] = ContextVar("hermes_gateway_delegation", default="background")
 
-def gateway_delegation_inline(user_config: Any, platform_key: str, *, interim_enabled: bool) -> bool:
-    """Whether a gateway session joins its top-level delegations inside the turn (``delegation.gateway_mode``).
 
-    ``auto`` (default) joins on a human chat whose interim assistant messages are off (the gateway's resolved
-    ``display.interim_assistant_messages``, platform overrides included): there the "status, end your turn" reply
-    the background path asks for would be delivered as the turn's answer, then the real answer as a second message.
-    API, local and webhook surfaces keep the background path under ``auto``."""
-    from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
+def gateway_delegation_surface(user_config: Any, platform_key: str, *, interim_enabled: bool) -> DelegationSurface:
+    """Resolve from the routed profile at session creation, not a turn's temporary display overrides."""
     section = user_config.get("delegation") if isinstance(user_config, dict) else None
-    mode = str(section.get("gateway_mode") or "auto").strip().lower() if isinstance(section, dict) else "auto"
-    if mode in _GATEWAY_MODES:
-        return _GATEWAY_MODES[mode]
-    return not interim_enabled and str(platform_key or "").lower() not in NON_MESSAGING_SESSION_SURFACES
+    if isinstance(section, dict) and str(section.get("gateway_mode")).strip().lower() == "inline":
+        return "inline"
+    if not interim_enabled and str(platform_key or "").lower() not in NON_MESSAGING_SESSION_SURFACES:
+        return "quiet"
+    return "background"  # auto, background (alias async), or an unrecognized value
 
-# Set by the gateway around building a session's agent; read once by that agent's first tool build.
-_GATEWAY_DELEGATION_INLINE: ContextVar[bool] = ContextVar("hermes_gateway_delegation_inline", default=False)
 
 @contextmanager
-def gateway_delegation_inline_scope(inline: bool) -> Iterator[None]:
-    """Build an agent whose tools carry the joined ``delegate_task`` variant (frozen on the agent by
-    :func:`agent_joins_delegation`). Dispatch reads the variant the session carries, not this flag."""
-    token = _GATEWAY_DELEGATION_INLINE.set(bool(inline))
+def gateway_delegation_scope(surface: DelegationSurface) -> Iterator[None]:
+    token = _GATEWAY_SURFACE.set(surface)
     try:
         yield
     finally:
-        _GATEWAY_DELEGATION_INLINE.reset(token)
+        _GATEWAY_SURFACE.reset(token)
 
-def agent_joins_delegation(agent: Any) -> bool:
-    """The gateway's inline decision, frozen on *agent* at its first tool build (like ``agent_is_oneshot``) and
-    re-frozen from a restored tools[] pin (``tools.delegate_task_tool.adopt_session_delegation_mode``), so later rebuilds
-    outside the build scope keep the session's ``delegate_task`` bytes. Dispatch does not read this: it follows the
-    schema the session carries (``tools.delegate_task_tool.session_joins_delegation``)."""
-    cached = getattr(agent, "_delegation_inline", None)
-    if not isinstance(cached, bool):
-        cached = _GATEWAY_DELEGATION_INLINE.get()
-        agent._delegation_inline = cached
-    return cached
+
+def agent_delegation_surface(agent: Any) -> DelegationSurface:
+    """Freeze at the first tool build. A restored pin supersedes this for subsequent rebuilds."""
+    surface = getattr(agent, "_delegation_surface", None)
+    if not isinstance(surface, str):
+        surface = agent._delegation_surface = _GATEWAY_SURFACE.get()
+    return surface
+
 
 def _get_worktree_isolation() -> bool:
     """delegation.worktree_isolation (bool, default False): each child gets its own

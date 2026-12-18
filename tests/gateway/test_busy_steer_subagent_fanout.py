@@ -45,7 +45,9 @@ async def test_busy_steer_fans_out_to_active_subagents(route, tmp_path, monkeypa
     elif route == "priority":
         runner._hm_busy_steer(event, parent, "key")
     else:
-        await runner._busy_steer_command(event, "key", event.source)
+        receipt = await runner._busy_steer_command(event, "key", event.source)
+        assert "buffered" in receipt.lower() and "queued" not in receipt.lower()
+        assert "subagent" in receipt and "checkpoint" in receipt
 
     assert parent.payload and parent.payload.endswith("focus on rows 10-20")
     # The looping child — the one actually doing the work — gets the same text, not just the parent.

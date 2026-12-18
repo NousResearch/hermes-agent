@@ -54,7 +54,8 @@ def _deferral_record() -> tuple[Path, str] | None:
         return None
 
 
-def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | None = None) -> None:
+def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | None = None,
+                            elevation_type: int | None = None) -> None:
     """Restore access for the filtered UAC token after an elevated update.
 
     An elevated process can create home-tree entries whose DACL only grants
@@ -67,16 +68,23 @@ def repair_windows_home_acl(*, elevated: bool | None = None, budget_s: float | N
     control of e.g. ``C:\\Program Files\\X``.
 
     *elevated* is the host fact (default: probed; False on every host but an elevated Windows one).
+    *elevation_type* is the token's ``TokenElevationType`` (default: probed). A Default token (UAC
+    off, or the built-in Administrator) has no filtered twin, so nothing an elevated run wrote is
+    out of this user's reach and the repair is skipped (maintainer ruling on #143124); a Full token,
+    a UAC-elevated session with a filtered twin, keeps it.
     *budget_s* bounds the whole repair (default :data:`REPAIR_BUDGET_SECONDS`; ``0`` or less runs it
     unbounded). A budget that runs out after the essentials are usable is not a failure: the grants
     already written stay, the step says it stopped, and the tail completes so the next launch is
     not made to repeat the same half-hour. One that leaves an essential unusable fails the step.
     """
-    from hermes_dir_acl import AclGrantDeferred, grant_tree_user_access, process_is_elevated
+    from hermes_dir_acl import (TOKEN_ELEVATION_TYPE_DEFAULT, AclGrantDeferred, grant_tree_user_access,
+                                process_elevation_type, process_is_elevated)
     if not (process_is_elevated() if elevated is None else elevated):
         # Only an elevated update leaves Administrators-only entries, and only an elevated token
         # can rewrite them; a recursive grant over the whole home on every update costs minutes.
         return
+    if (process_elevation_type() if elevation_type is None else elevation_type) == TOKEN_ELEVATION_TYPE_DEFAULT:
+        return  # no filtered token exists on this host, so no entry is out of its reach
     from hermes_cli.update_stage import publish_stage
     from hermes_constants import get_hermes_home
 

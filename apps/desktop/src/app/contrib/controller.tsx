@@ -37,7 +37,6 @@ import {
   resetLayoutTree,
   revealTreePane,
   setStripTabHidden,
-  setTreePaneHidden,
   targetZoneTabStripVisible,
   togglePaneVisible,
   toggleTargetZoneTabStrip
@@ -288,7 +287,7 @@ const toolPanes = (portal: boolean) => [
       ...(portal
         ? developerToolSizing('17.5rem')
         : { width: FILE_BROWSER_DEFAULT_WIDTH, minWidth: FILE_BROWSER_MIN_WIDTH, maxWidth: FILE_BROWSER_MAX_WIDTH }),
-      ...toolFoldChrome(() => setTreePaneHidden(OVERVIEW_PANE_ID, true)),
+      ...toolFoldChrome(closeOverviewPane),
       tabLead: portal ? () => <Codicon name="dashboard" size="0.8125rem" /> : undefined,
       tabTitle: () => 'Overview',
       tabTitleText: () => 'Overview'

@@ -1178,7 +1178,7 @@ def format_scan_report(result: ScanResult) -> str:
     if result.findings:
         for f in sorted(result.findings, key=lambda f: _SEVERITY_ORDER.get(f.severity, 4)):
             lines.append(f"  {f.severity.upper().ljust(8)} {f.category.ljust(14)} "
-                         f"{f'{_one_line(f.file)}:{f.line}'.ljust(30)} \"{_one_line(f.match)[:60]}\"")
+                         f"{f'{_one_line(f.file)}:{f.line}'.ljust(30)} \"{_one_line(f.match[:60])}\"")
         lines.append("")
     allowed, reason = should_allow_install(result)
     status = "ALLOWED" if allowed is True else "NEEDS CONFIRMATION" if allowed is None else "BLOCKED"

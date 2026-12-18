@@ -3,7 +3,7 @@
 // this install's stable device id. One small JSON file in userData; a missing
 // or malformed file reads as a fresh install. The machine-wide `mode` an older
 // build saved is not read: the setting is per agent. An older build's per-agent
-// Always allow reads as On and its Ask every time as not asked yet.
+// Ask every time / Always allow read as not asked yet (everyone is asked once).
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'

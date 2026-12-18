@@ -32,7 +32,7 @@ from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import browser_credential
-from hermes_cli.dashboard_auth.native_logins import is_current as _admission_current
+from hermes_cli.webapp_sign_in import is_current as _admission_current
 from hermes_cli.web_server_boundary import (
     _PLUGIN_WS_PROTOCOL,
     _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,

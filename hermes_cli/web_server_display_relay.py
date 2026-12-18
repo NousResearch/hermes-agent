@@ -177,7 +177,7 @@ async def _settle(task: asyncio.Task) -> None:
 
 async def relay_display(relay: Any, ws: Any, ticket: str) -> None:
     """Pipe the accepted viewer socket ``ws`` to the gateway that minted ``ticket``."""
-    from hermes_cli.dashboard_auth.native_logins import is_current
+    from hermes_cli.webapp_sign_in import is_current
     from hermes_cli.web_server_session_relay import GatewayUnavailable, _reason_text
     from hermes_cli.web_session_sockets import track
 

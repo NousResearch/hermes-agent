@@ -391,6 +391,15 @@ def test_explicit_toolsets_resolve_against_the_parent_before_any_child_is_built(
     assert explicit_toolsets_error(net, ["file_read"]) is None
     enabled, disabled = _resolve_child_toolsets(net, ["file_read"], "leaf", exact=True)
     assert _select_tool_names(enabled, disabled, quiet_mode=True) == {"read_file", "search_files"}
+    # A live session holds an MCP server under its bare alias; naming the canonical toolset is not broadening.
+    monkeypatch.setattr("agent.subagents.toolsets._get_registry_toolset_aliases", lambda: {"netfetch": "mcp-netfetch"})
+    import agent.subagents.toolsets as child_toolsets  # no MCP server is registered here: mark its toolset known
+    known = child_toolsets.validate_toolset
+    monkeypatch.setattr(child_toolsets, "validate_toolset", lambda name: name == "mcp-netfetch" or known(name))
+    aliased = SimpleNamespace(enabled_toolsets=["file", "netfetch"])
+    assert explicit_toolsets_error(aliased, ["file_read", "mcp-netfetch"]) is None
+    assert _resolve_child_toolsets(aliased, ["file_read", "mcp-netfetch"], "leaf", exact=True)[0] == [
+        "file_read", "mcp-netfetch"]
 
 
 def test_provider_is_plugin_facing_only():

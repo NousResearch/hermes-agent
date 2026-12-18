@@ -7,7 +7,8 @@ import logging
 from typing import List, Optional
 
 from tools.toolsets import (
-    RETIRED_CORE_BUNDLES, TOOLSETS, _select_tool_names, get_all_toolsets, get_toolset, resolve_toolset, validate_toolset,
+    RETIRED_CORE_BUNDLES, TOOLSETS, _get_registry_toolset_aliases, _select_tool_names, get_all_toolsets, get_toolset,
+    resolve_toolset, validate_toolset,
 )
 from agent.subagents.config import _get_inherit_mcp_toolsets
 from agent.tool_executor import _tool_search_scoped_names
@@ -63,6 +64,11 @@ def _expand_parent_toolsets(parent_toolsets: set) -> set:
             and (resolved := resolve_toolset(ts_name, include_registry=False))
             and set(resolved).issubset(parent_tool_names)
         )
+    # An MCP server's bare alias (`netfetch`) and its canonical toolset (`mcp-netfetch`) are one set of tools:
+    # holding either holds both, so a child naming the other spelling is not broadening.
+    for alias, target in _get_registry_toolset_aliases().items():
+        if alias in expanded or target in expanded:
+            expanded.update((alias, target))
     return expanded
 
 def _strip_blocked_tools(toolsets: list[str]) -> list[str]:

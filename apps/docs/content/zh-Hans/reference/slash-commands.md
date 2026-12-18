@@ -111,7 +111,7 @@ Hermes 有两个斜杠命令入口，均由 `hermes_cli/commands.py` 中的中�
 | `/learn <what to learn from>` | 从你描述的任何内容中提炼可复用的 skill——一个目录、一个 URL、你刚带 agent 走过的工作流程，或粘贴的笔记。开放式：agent 用自己的工具收集来源，并按内部编写规范撰写 `SKILL.md`。可在 CLI、消息 gateway、TUI 和仪表盘的 Skills 页面中使用。 |
 | `/init [notes]` | 扫描仓库后生成或更新 `AGENTS.md` 项目说明。agent 用只读工具检查清单文件、目录结构和工具链配置，然后写出简洁的 `AGENTS.md`——若已存在，则合并更新并保留你的内容。可选的 notes 用于引导侧重点。可在 CLI、消息 gateway 和 TUI 中使用。 |
 | `/cron` | 管理定时任务（列出、添加/创建、编辑、暂停、恢复、运行、删除） |
-| `/suggestions [accept\|dismiss N\|catalog\|clear]`（别名：`/suggest`） | 审核建议的自动化。使用 `/suggestions` 列出待处理建议，`/suggestions accept <id>` 接受并创建建议任务，`/suggestions dismiss <id>` 拒绝单条建议，`/suggestions catalog` 添加精选起步自动化，`/suggestions clear` 清理已解决的建议记录。被接受的任务会保留当前表面作为投递来源。 |
+| `/suggestions [accept <id> [confirm <code>]\|dismiss <id>\|catalog\|clear]`（别名：`/suggest`） | 审核建议的自动化。使用 `/suggestions` 列出待处理建议及其 id，`/suggestions accept <id>` 显示确切的指令、计划和投递目标，`/suggestions accept <id> confirm <code>` 才创建任务；操作只接受 id，不接受会变动的列表序号，`/suggestions dismiss <id>` 拒绝单条建议，`/suggestions catalog` 添加精选起步自动化，`/suggestions clear` 清理已解决的建议记录。被接受的任务会保留当前表面作为投递来源。请复制预览中的完整命令，在同一聊天或会话串中发送。 |
 | `/blueprint [name] [slot=value ...]`（别名：`/bp`） | 通过 blueprint 模板设置自动化。裸 `/blueprint` 列出目录；`/blueprint <name>` 会在下一次 agent 轮次启动引导式填槽流程；`/blueprint <name> slot=value ...` 直接创建任务。 |
 | `/curator` | 后台 skill 维护——`status`、`run`、`pin`、`archive`。见 [Curator](../user-guide/features/curator.md)。 |
 | `/kanban <action>` | 无需离开聊天即可操作多智能体、多项目协作看板。完整的 `hermes kanban` 命令面均可用：`/kanban list`、`/kanban show t_abc`、`/kanban create "title" --assignee X`、`/kanban comment t_abc "text"`、`/kanban unblock t_abc`、`/kanban dispatch` 等。支持多看板：`/kanban boards list`、`/kanban boards create <slug>`、`/kanban boards switch <slug>`、`/kanban --board <slug> <action>`。见 [Kanban 斜杠命令](../user-guide/features/kanban.md#kanban-slash-command)。 |
@@ -264,7 +264,7 @@ hermes config set model.aliases.grok x-ai/grok-4
 | `/approvals [manual\|smart\|off]` | 显示或设置持久的危险命令审批模式。 |
 | `/footer [on\|off\|status]` | 切换最终回复中的运行时元数据页脚（显示模型、工具调用次数、耗时）。 |
 | `/curator [status\|run\|pin\|archive]` | 后台 skill 维护控制。 |
-| `/suggestions [accept\|dismiss N\|catalog\|clear]` | 直接在聊天中审核建议的自动化。`/suggestions` 列出待处理建议，`catalog` 添加精选起步自动化，`clear` 清理已解决的建议记录。被接受的建议会保留当前聊天/线程作为任务投递来源。 |
+| `/suggestions [accept <id> [confirm <code>]\|dismiss <id>\|catalog\|clear]` | 直接在聊天中审核建议的自动化。`/suggestions` 列出待处理建议及其 id，`accept <id>` 回复确切的指令和投递目标，`accept <id> confirm <code>` 才创建任务，`catalog` 添加精选起步自动化，`clear` 清理已解决的建议记录。被接受的建议会保留当前聊天/线程作为任务投递来源。请复制预览中的完整命令，在同一聊天或会话串中发送。 |
 | `/blueprint [name] [slot=value ...]` | 浏览 cron blueprint、启动引导式填槽对话，或直接创建 blueprint 任务。直接创建的任务会回投到当前聊天/线程。 |
 | `/memory [pending\|approve\|reject\|approval] [id\|all\|on\|off]` | 审核由写入审批门控（`memory.write_approval`）暂存的待处理 memory 写入——可直接在聊天中按 id 或用 `all` 批准或拒绝——并通过 `/memory approval on\|off` 切换门控。见 [Memory 功能](../user-guide/features/memory.md)。 |
 | `/skills [pending\|approve\|reject\|diff\|approval]` | 审核由写入审批门控（`skills.write_approval`）暂存的待处理 **skill** 写入。每条待写入会显示一行摘要；`/skills diff <id>` 在聊天中会截断——完整 diff 请在 CLI 或 `~/.hermes/pending/skills/<id>.json` 中查看。仅当门控开启（或仍有待处理写入）时出现；搜索/安装仍然是 CLI-only。 |

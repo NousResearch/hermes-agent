@@ -1039,14 +1039,31 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     # ---- delegating handlers: /suggestions, /blueprint, /curator, /kanban, /skills, /memory --
     def _handle_suggestions_command(self, cmd: str):
         """Handle /suggestions — review/accept/dismiss suggested automations via the shared handler.
-        CLI origin is the local platform so an accepted job's "origin" delivery resolves to a home channel."""
+        CLI origin is the local platform so an accepted job's "origin" delivery resolves to a home channel.
+        An accepted one-off step lands in the input line as an editable, unsent draft."""
         args = " ".join(_shlex_args(cmd))
         try:
             from hermes_cli.suggestions_cmd import handle_suggestions_command
-            output = handle_suggestions_command(args)
+            output = handle_suggestions_command(args, on_draft=self._offer_suggestion_draft)
         except Exception as e:
             output = _t("suggestions.failed", error=e)
         self._console_print(output)
+
+    def _offer_suggestion_draft(self, text: str) -> str:
+        """Put a step's draft in the input line only when it is free. ``occupied`` keeps the user's
+        unsent text; ``unavailable`` (slash worker: no input line) — both make the handler show the
+        draft in its reply instead, so neither text is lost."""
+        app = getattr(self, "_app", None)
+        if app is None or getattr(self, "is_slash_worker", False):
+            return "unavailable"
+        try:
+            if app.current_buffer.text:
+                return "occupied"
+            # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
+            self._prefill_input_buffer(text)  # ty: ignore[missing-attribute]
+            return "placed" if app.current_buffer.text == text else "unavailable"
+        except (AttributeError, RuntimeError):
+            return "unavailable"
 
     def _handle_blueprint_command(self, cmd: str):
         """Handle /blueprint — set up an automation from a blueprint template (shared handler).

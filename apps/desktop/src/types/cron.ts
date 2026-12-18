@@ -149,3 +149,42 @@ export interface AutomationBlueprintPrefill {
   schedule: string
   skills?: string[]
 }
+
+/** A pending offer from GET /api/cron/suggestions: an automation (`job`) or a one-off next step
+ *  (`step`) whose draft the person edits and sends themselves. */
+export interface CronSuggestion {
+  id: string
+  kind?: 'job' | 'step'
+  title: string
+  description?: string
+  source: string
+  status: string
+  dedup_key?: string
+  draft?: string
+  /** The goal a step serves, when its producer named one. */
+  goal?: { session_id?: string; title?: string }
+  /** The exact arguments scheduling passes to the job (instructions, schedule, deliver, ...). */
+  job_spec?: Record<string, unknown> & { prompt?: string; schedule?: string }
+  /** A job's effects for the review before scheduling (absent on steps). */
+  review?: CronSuggestionReview
+}
+
+/** Where a job suggestion's results go and the spec fingerprint its Schedule must echo back. */
+export interface CronSuggestionReview {
+  /** The deliver value the job will store (`local`, `origin`, `telegram:12345`, ...). */
+  deliver: string
+  /** That value resolved to concrete chats today; [] = kept locally, null = not resolvable here. */
+  targets: { chat_id: string; platform: string; thread_id?: null | string }[] | null
+  spec_digest: string
+}
+
+export interface CronSuggestionList {
+  profile: string
+  /** The store's last write; a list with an older revision is stale. */
+  revision: string
+  suggestions: CronSuggestion[]
+}
+
+export type CronSuggestionAccept =
+  | { draft: string; goal?: CronSuggestion['goal']; id: string; kind: 'step'; opened: boolean }
+  | { id: string; job: CronJob; kind: 'job' }

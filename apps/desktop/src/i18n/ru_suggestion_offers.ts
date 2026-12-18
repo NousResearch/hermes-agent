@@ -1,0 +1,31 @@
+import type { SuggestionOffersCopy } from './types_suggestion_offers'
+
+export const ruSuggestionOffers: SuggestionOffersCopy = {
+  title: 'Предложения',
+  stepLine: 'Разовый шаг. Открывает черновик, который вы отправляете сами.',
+  jobLine: (schedule: string) => `Автоматизация · ${schedule}`,
+  forGoal: (goal: string) => `Для вашей цели: ${goal}`,
+  openDraft: 'Открыть черновик',
+  schedule: 'Запланировать',
+  dismiss: 'Скрыть',
+  showAll: (count: number) => `Показать все (${count})`,
+  showFewer: 'Показать меньше',
+  draftReady: 'Открыто как черновик ниже. Ничего не запустится, пока вы его не отправите; очистите, чтобы отменить.',
+  scheduled: (title: string) => `«${title}» настроено. Будет выполняться по расписанию.`,
+  dismissFailed: 'Не удалось скрыть предложение. Попробуйте ещё раз.',
+  acceptFailed: 'Не удалось открыть предложение. Попробуйте ещё раз.',
+  reviewTitle: 'Проверьте перед планированием',
+  instructionsLabel: 'Инструкции',
+  noInstructions: 'Нет (запускает свой скрипт или навыки)',
+  whenLabel: 'Запуск',
+  deliveryLabel: 'Отправляет результаты в',
+  deliveryLocal: 'Остаётся на этом компьютере (только «Запуски»)',
+  deliveryTo: (place: string, recipient: string) => `${place}: ${recipient}`,
+  deliveryNowhere: (deliver: string) => `Пока никуда: у «${deliver}» нет настроенного адресата, результаты остаются в «Запусках»`,
+  deliveryUnresolved: (deliver: string) => `«${deliver}» (не удалось проверить адресата)`,
+  deliveryUnknown: 'Неизвестно. Обновите Hermes, чтобы проверить это предложение.',
+  otherLabel: 'Другие настройки',
+  confirmSchedule: 'Запланировать',
+  cancelReview: 'Отмена',
+  scheduleFailed: 'Ничего не запланировано. Предложение могло измениться; проверьте его снова.'
+}

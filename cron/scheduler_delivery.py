@@ -1278,6 +1278,27 @@ def _inchannel_surface_supported(runtime_adapter, platform_name: str) -> bool:
     return bool(getattr(runtime_adapter, "supports_inchannel_continuable", False))
 
 
+def _continuable_gate(job: dict, target: dict, origin: dict, *, mirror_enabled: bool):
+    """``(origin_target, mirror_this_target, origin_user_id, is_dm_target, inchannel_continuable)``
+    for one resolved target: the gates delivery and the pre-scheduling review both apply."""
+    platform_name, chat_id = target["platform"], target["chat_id"]
+    # Mirror: origin, origin-less home fallback, user-written home, or explicit-target opt-in.
+    origin_target = _target_matches_origin(origin, platform_name, chat_id, target.get("thread_id"))
+    mirror_this_target = mirror_enabled and _target_mirror_eligible(
+        job, target, global_mirror=mirror_enabled, origin_match=origin_target)
+    # Resolved for ANY origin match (not just mirror-enabled): the in_channel seed needs it too.
+    origin_user_id = origin.get("user_id") if origin_target else None
+    # DM shape for BOTH the flatten gate and seed chat_type (Slack DM ids start with "D").
+    origin_chat_type = str(origin.get("chat_type") or "").lower()
+    is_dm_target = origin_chat_type == "dm" or (not origin_chat_type and str(chat_id).startswith("D"))
+    # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
+    # session land in different places. Origin qualifies unconditionally; others only when the
+    # seed can create a resolvable session (_inchannel_seed_allowed).
+    inchannel_continuable = origin_target or (
+        mirror_this_target and _inchannel_seed_allowed(is_dm=is_dm_target, user_id=origin_user_id))
+    return origin_target, mirror_this_target, origin_user_id, is_dm_target, inchannel_continuable
+
+
 def _named_dm_topic(t: _TargetDelivery) -> Optional[str]:
     """The topic NAME of a ``telegram:<positive chat id>:<topic name>`` target, else None."""
     from gateway.config import Platform
@@ -1687,23 +1708,8 @@ def _prepare_target_delivery(
             "Job '%s': delivering to %s:%s thread_id=%s",
             job["id"], platform_name, chat_id, thread_id)
 
-    # Mirror: origin, origin-less home fallback, user-written home, or explicit-target opt-in.
-    origin_target = _target_matches_origin(origin, platform_name, chat_id, thread_id)
-    mirror_this_target = mirror_enabled and _target_mirror_eligible(
-        job, target, global_mirror=mirror_enabled, origin_match=origin_target)
-    # Resolved for ANY origin match (not just mirror-enabled): the in_channel seed needs it too.
-    origin_user_id = origin.get("user_id") if origin_target else None
-
-    # DM shape for BOTH the flatten gate and seed chat_type (Slack DM ids start with "D").
-    origin_chat_type = str(origin.get("chat_type") or "").lower()
-    is_dm_target = origin_chat_type == "dm" or (
-        not origin_chat_type and str(chat_id).startswith("D"))
-
-    # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
-    # session land in different places. Origin qualifies unconditionally; others only when the
-    # seed can create a resolvable session (_inchannel_seed_allowed).
-    inchannel_continuable = origin_target or (
-        mirror_this_target and _inchannel_seed_allowed(is_dm=is_dm_target, user_id=origin_user_id))
+    origin_target, mirror_this_target, origin_user_id, is_dm_target, inchannel_continuable = (
+        _continuable_gate(job, target, origin, mirror_enabled=mirror_enabled))
 
     # Plugin platform names create dynamic members via Platform._missing_().
     try:
@@ -1732,14 +1738,8 @@ def _prepare_target_delivery(
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session
     # ``(platform, chat_id, None)``. Unsupported adapters fail SAFE to thread.
     in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel"
-    if (
-        in_channel_surface
-        and runtime_adapter is not None
-        and not _inchannel_surface_supported(runtime_adapter, platform_name)
-    ):
-        logger.debug(
-            "Job '%s': cron_continuable_surface=in_channel not supported on %s, using thread",
-            job.get("id", "?"), platform_name)
+    if in_channel_surface and not _inchannel_surface_supported(runtime_adapter, platform_name):
+        logger.debug("Job '%s': in_channel unsupported on %s, using thread", job.get("id", "?"), platform_name)
         in_channel_surface = False
     if in_channel_surface and inchannel_continuable and live_adapter_ready:
         # Force flat (D2): an inherited thread_id would never match the flat seed (None). Gated

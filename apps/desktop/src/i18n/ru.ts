@@ -29,6 +29,7 @@ import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
+import { ruSuggestionOffers } from './ru_suggestion_offers'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
@@ -68,6 +69,7 @@ export const ruOverrides = {
   connectors: ruConnectors.connectors,
   sharedMetrics: ruSharedMetrics,
   inbox: ruInbox,
+  suggestionOffers: ruSuggestionOffers,
   firstRun: ruFirstRun,
   sessionImport: ruConnectors.sessionImport,
   common: {

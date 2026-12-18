@@ -1,0 +1,31 @@
+import type { SuggestionOffersCopy } from './types_suggestion_offers'
+
+export const zhHantSuggestionOffers: SuggestionOffersCopy = {
+  title: '建議',
+  stepLine: '一次性步驟。開啟一份由你自己傳送的草稿。',
+  jobLine: (schedule: string) => `自動化 · ${schedule}`,
+  forGoal: (goal: string) => `對應目標：${goal}`,
+  openDraft: '開啟草稿',
+  schedule: '排程',
+  dismiss: '略過',
+  showAll: (count: number) => `顯示全部 ${count} 則`,
+  showFewer: '收合',
+  draftReady: '已在下方開啟為草稿。傳送前不會執行任何內容；清除即可取消。',
+  scheduled: (title: string) => `已設定「${title}」。將依排程執行。`,
+  dismissFailed: '無法略過此建議，請再試一次。',
+  acceptFailed: '無法開啟此建議，請再試一次。',
+  reviewTitle: '排程前請檢查',
+  instructionsLabel: '指示',
+  noInstructions: '無(執行其指令碼或技能)',
+  whenLabel: '執行時間',
+  deliveryLabel: '結果傳送到',
+  deliveryLocal: '保留在這台電腦上(僅執行紀錄)',
+  deliveryTo: (place: string, recipient: string) => `${place}:${recipient}`,
+  deliveryNowhere: (deliver: string) => `尚無去向:「${deliver}」沒有設定目標,結果保留在執行紀錄中`,
+  deliveryUnresolved: (deliver: string) => `「${deliver}」(無法確認傳送目標)`,
+  deliveryUnknown: '未知。請更新 Hermes 以檢查此建議。',
+  otherLabel: '其他設定',
+  confirmSchedule: '確認排程',
+  cancelReview: '取消',
+  scheduleFailed: '未排程任何內容。建議可能已變更,請重新檢查。'
+}

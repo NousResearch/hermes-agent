@@ -3062,8 +3062,8 @@ def _command_origin_for_source(source: Any) -> Optional[dict]:
             return {
                 "platform": platform,
                 "chat_id": str(chat_id),
-                "chat_name": getattr(source, "chat_name", None),
-                "thread_id": getattr(source, "thread_id", None)}
+                **{key: getattr(source, key, None)
+                   for key in ("chat_name", "thread_id", "user_id", "scope_id")}}
     except Exception:
         pass
     return None

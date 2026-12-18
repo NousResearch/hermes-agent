@@ -7,6 +7,7 @@ late-binding seam so ``monkeypatch.setattr(web_server_cron, ...)`` keeps working
 
 import asyncio
 import functools
+import hmac
 import math
 import re
 import time
@@ -24,7 +25,7 @@ from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
-from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
+from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate, SuggestionAccept
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
@@ -46,6 +47,7 @@ _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "h
 _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_cron")
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
+_cron_store_scope = late("_cron_store_scope", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 
@@ -1076,3 +1078,126 @@ async def instantiate_blueprint(body: AutomationBlueprintInstantiate, profile: s
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/blueprints/instantiate failed")
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---- Suggestions (cron/suggestions.py): the profile's pending offers, read and decided per profile.
+# A step opens an editable draft and never reaches create_job; a job goes through the same prompt and
+# delivery guards as a blueprint created from the dashboard.
+
+
+def _suggestion_not_pending() -> HTTPException:
+    return HTTPException(status_code=404, detail="No pending suggestion with that id")
+
+
+def _suggestion_review(name: str, record: dict) -> dict:
+    """What scheduling a job suggestion does, for the card's review (``cron.suggestions.job_review``
+    resolved in the owning profile): the deliver value, where it delivers today, and the
+    ``spec_digest`` over both that accept must echo back."""
+    from cron.suggestions import job_review
+
+    with _config_profile_scope(name):
+        return job_review(record)
+
+
+def _reviewed_guard(name: str, spec_digest: str):
+    """Runs under the suggestions store lock (``accept_suggestion(guard=...)``): the record about to be
+    scheduled must still match the reviewed digest (spec AND resolved recipients) and pass the
+    dashboard's prompt/delivery guards, so nothing can change between this check and create_job."""
+    from cron.suggestions import SuggestionChanged
+
+    def guard(record: dict) -> None:
+        if not spec_digest or not hmac.compare_digest(spec_digest, _suggestion_review(name, record)["spec_digest"]):
+            raise SuggestionChanged("This suggestion changed since it was reviewed")
+        _validate_dashboard_cron_security(
+            name, {k: v for k, v in (record.get("job_spec") or {}).items() if k != "origin"})
+
+    return guard
+
+
+def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = "", spec_digest: str = ""):
+    from cron import suggestions as store
+
+    name, home = _cron_profile_home(profile)
+    with _cron_store_scope(home):
+        if action == "list":
+            snapshot = store.pending_snapshot()
+            for record in snapshot["suggestions"]:
+                if store.suggestion_kind(record) == store.KIND_JOB:
+                    record["review"] = _suggestion_review(name, record)
+            return {"profile": name, **snapshot}
+        record = next((s for s in store.load_suggestions() if s.get("id") == suggestion_id), None)
+        if record is None:
+            raise _suggestion_not_pending()
+        if action == "dismiss":
+            if not store.dismiss_suggestion(suggestion_id):
+                # Only pending records move: an accepted job or opened draft stays exactly as it is.
+                raise HTTPException(status_code=409, detail="This suggestion is no longer pending; nothing was dismissed")
+            return {"ok": True, "id": suggestion_id}
+        if store.suggestion_kind(record) == store.KIND_STEP:
+            opened = store.open_step_draft(suggestion_id)
+            if opened is None:
+                raise _suggestion_not_pending()
+            return {"kind": "step", "id": suggestion_id, "draft": opened["draft"],
+                    "opened": opened["opened"], "goal": record.get("goal")}
+        if record.get("status") != "pending":
+            raise _suggestion_not_pending()
+        try:
+            job = store.accept_suggestion(suggestion_id, guard=_reviewed_guard(name, spec_digest))
+        except (store.SuggestionChanged, store.SuggestionClaimAmbiguous) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if job is None:
+            raise _suggestion_not_pending()
+        return {"kind": "job", "id": suggestion_id, "job": job}
+
+
+def _suggestion_busy(exc: Exception) -> Optional[HTTPException]:
+    """A wedged lock holder in another process: retryable, nothing changed (503, not a bad request)."""
+    from cron.suggestions import SuggestionStoreBusy
+
+    if isinstance(exc, SuggestionStoreBusy):
+        return HTTPException(status_code=503, detail="Suggestions are busy in another Hermes process; nothing was changed. Try again.")
+    return None
+
+
+@router.get("/api/cron/suggestions")
+async def list_cron_suggestions(profile: Optional[str] = None):
+    """The profile's pending suggestions (every one, oldest first) and the store revision."""
+    return await _run_cron_dashboard_io(_suggestions_sync, profile, "list")
+
+
+@router.post("/api/cron/suggestions/{suggestion_id}/accept")
+async def accept_cron_suggestion(
+    suggestion_id: str, profile: Optional[str] = None, body: Optional[SuggestionAccept] = None,
+):
+    """Accept one suggestion: a step returns its draft (``opened`` is true once); a job is created
+    only when ``spec_digest`` matches the listed ``review.spec_digest`` (409 when the spec changed)."""
+    digest = (body.spec_digest if body else None) or ""
+    try:
+        result = await _run_cron_dashboard_io(_suggestions_sync, profile, "accept", suggestion_id, digest)
+    except HTTPException:
+        raise
+    except Exception as e:  # health: allow BLE001 -- route boundary: logs the traceback, answers 400
+        busy = _suggestion_busy(e)
+        if busy is not None:
+            raise busy from e
+        _raise_if_cron_registration_error(e)
+        _log.exception("POST /api/cron/suggestions/accept failed")
+        raise HTTPException(status_code=400, detail=str(e))
+    if result.get("kind") == "job":
+        await _run_cron_dashboard_io(_notify_cron_provider_for_profile, profile)
+    return result
+
+
+@router.post("/api/cron/suggestions/{suggestion_id}/dismiss")
+async def dismiss_cron_suggestion(suggestion_id: str, profile: Optional[str] = None):
+    """Dismiss one PENDING suggestion in this profile only; it is never offered again (409 once it
+    was accepted or dismissed: nothing changes, so success is never claimed)."""
+    try:
+        return await _run_cron_dashboard_io(_suggestions_sync, profile, "dismiss", suggestion_id)
+    except HTTPException:
+        raise
+    except Exception as e:  # health: allow BLE001 -- route boundary: busy store is 503, else re-raised
+        busy = _suggestion_busy(e)
+        if busy is not None:
+            raise busy from e
+        raise

@@ -30,6 +30,7 @@ import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaReportExport } from './ja_report_export'
 import { jaSharedMetrics } from './ja_shared_metrics'
+import { jaSuggestionOffers } from './ja_suggestion_offers'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
@@ -85,6 +86,7 @@ export const jaOverrides = {
   },
   sharedMetrics: jaSharedMetrics,
   inbox: jaInbox,
+  suggestionOffers: jaSuggestionOffers,
   firstRun: jaFirstRun,
   intro: introJa,
   sessionImport: jaConnectors.sessionImport,

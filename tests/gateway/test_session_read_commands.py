@@ -95,7 +95,7 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
     # Review queues and boards, read-only views.
     assert 'No pending memory writes' in out['memory'], out['memory']
     assert out['kanban list'] == '(no matching tasks)', out['kanban list']
-    assert 'No suggested automations' in out['suggestions'], out['suggestions']
+    assert out['suggestions'].startswith('No suggestions right now.'), out['suggestions']
     assert str(home / 'skill-bundles') in out['bundles'], out['bundles']
     # Reports with no messaging handler: the classic CLI's text for this session's toolsets.
     assert '(*) todo ' in out['toolsets'] and '    web ' in out['toolsets'], out['toolsets']

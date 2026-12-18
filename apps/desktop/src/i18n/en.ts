@@ -40,6 +40,7 @@ import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
+import { enSuggestionOffers } from './en_suggestion_offers'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
@@ -57,6 +58,7 @@ export const en: Translations = {
   gatewayAutostart: enGatewayAutostart,
   appTour: enAppTour,
   inbox: enInbox,
+  suggestionOffers: enSuggestionOffers,
   firstRun: enFirstRun,
   // English editorial copy stays in the shipped JSONL; other locales override it.
   intro: { stock: {}, custom: () => [] },

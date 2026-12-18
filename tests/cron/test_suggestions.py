@@ -177,6 +177,45 @@ class TestStore:
         # Dismissed record retained so its dedup_key still latches.
         assert _add(store, key="b") is None
 
+class TestStepSuggestions:
+    def test_step_opens_one_editable_draft_and_never_schedules(self, store, tmp_path):
+        """Accept a packing step twice (a double click), then drop the draft: one draft came out,
+        no job exists, and the step stays decided (never re-offered)."""
+        from hermes_cli import suggestions_cmd
+
+        rec = store.add_step_suggestion(
+            title="Plan what to pack", description="One-off", source="catalog",
+            draft="Make me a packing list for Lisbon, 3-7 June.", dedup_key="catalog:packing-list",
+            goal={"title": "Lisbon trip", "session_id": "s-trip"},
+        )
+        assert rec["kind"] == "step" and rec["goal"] == {"title": "Lisbon trip", "session_id": "s-trip"}
+        assert "job_spec" not in rec
+        assert store.accept_suggestion(rec["id"]) is None  # never routed through create_job
+
+        drafts: list[str] = []
+        with patch.object(suggestions_cmd, "_resolve_origin", lambda: None), \
+                patch("cron.scheduler.create_job_with_scheduler_registration") as create_job:
+            def place(text):
+                drafts.append(text)
+                return "placed"
+            first = suggestions_cmd.handle_suggestions_command(f"accept {rec['id']}", on_draft=place)
+            second = suggestions_cmd.handle_suggestions_command(f"accept {rec['id']}", on_draft=place)
+        create_job.assert_not_called()
+        assert drafts == ["Make me a packing list for Lisbon, 3-7 June."]
+        assert "Nothing has run" in first and "already open" in second
+        assert store.list_pending() == []
+        assert not (tmp_path / ".hermes" / "cron" / "jobs.json").exists()
+
+        # Cancelling the draft is the user clearing their input: nothing to undo in the store, and
+        # housekeeping keeps the decided step so the catalog cannot offer it again.
+        store.clear_resolved()
+        assert store.get_suggestion(rec["id"])["status"] == "accepted"
+        assert store.add_step_suggestion(
+            title="Plan what to pack", description="", source="catalog", draft="x",
+            dedup_key="catalog:packing-list") is None
+        assert store.open_step_draft(rec["id"])["opened"] is False
+
+
 class TestCatalog:
     def test_seed_registers_all_entries(self, store):
         from cron.suggestion_catalog import CATALOG, seed_catalog_suggestions

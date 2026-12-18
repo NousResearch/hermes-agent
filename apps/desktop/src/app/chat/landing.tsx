@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, useMemo } from 'react'
 
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
+import { SuggestionOffers } from '@/app/discovery/suggestion-offers'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $introView } from '@/store/onboarding-intro'
@@ -37,7 +38,7 @@ export function useChatLanding(
 }
 
 interface ComposerLanding {
-  /** What the landing lays above the composer: a newcomer's greeting. */
+  /** What the landing lays above the composer: a newcomer's greeting and the agent's suggestions. */
   around?: { above: ReactNode }
   /** The composer waits for a connection, except a visitor's who must sign up: what they send is
    *  held, never sent. */
@@ -55,7 +56,17 @@ export function useComposerLanding(
   const landing = centered && primary
 
   const around = useMemo(
-    () => (landing ? { above: <LandingGreeting target={target} /> } : undefined),
+    () =>
+      landing
+        ? {
+            above: (
+              <>
+                <LandingGreeting target={target} />
+                <SuggestionOffers target={target} />
+              </>
+            )
+          }
+        : undefined,
     [landing, target]
   )
 

@@ -414,9 +414,17 @@ export const requestComposerFocus = (
   }
 }
 
+/** `immediate` delivers synchronously, to the composer subscribed to `target` right now: for a
+ *  caller that has just checked that composer is still the one the text belongs to (an async
+ *  result landing after a chat switch). The default defers, like the rest of the bus, so a click
+ *  handler finishes first; by then another composer may have taken over the same target. */
 export const requestComposerInsert = (
   text: string,
-  { mode = 'block', target = 'active' }: { mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
+  {
+    immediate = false,
+    mode = 'block',
+    target = 'active'
+  }: { immediate?: boolean; mode?: ComposerInsertMode; target?: ComposerTarget | 'active' } = {}
 ) => {
   const trimmed = text.trim()
 
@@ -424,7 +432,13 @@ export const requestComposerInsert = (
     return
   }
 
-  dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
+  const detail: InsertDetail = { mode, target: resolve(target, 'insert'), text: trimmed }
+
+  if (immediate) {
+    dispatchNow<InsertDetail>(INSERT_EVENT, detail)
+  } else {
+    dispatch<InsertDetail>(INSERT_EVENT, detail)
+  }
 }
 
 /** Acked insert for the plugin SDK (`host.composer.insertText`).

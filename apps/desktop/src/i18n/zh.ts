@@ -31,6 +31,7 @@ import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
+import { zhSuggestionOffers } from './zh_suggestion_offers'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
@@ -74,6 +75,7 @@ export const zhOverrides = {
   },
   sharedMetrics: zhSharedMetrics,
   inbox: zhInbox,
+  suggestionOffers: zhSuggestionOffers,
   firstRun: zhFirstRun,
   intro: introZh,
   connectors: zhConnectorCard,

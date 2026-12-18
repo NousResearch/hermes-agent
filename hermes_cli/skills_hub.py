@@ -177,10 +177,10 @@ def _skill_md_preview(bundle) -> Optional[str]:
 
 def _display_value(value: object) -> str:
     """Quote a single field for Rich, including panels which parse emoji independently."""
-    text = "".join(ch if ch.isprintable() else ch.encode("unicode_escape").decode("ascii")
+    # Escape backslashes too, so a literal backslash-n differs from a newline.
+    text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
                    for ch in str(value))
-    # No closing tag follows a standalone value, so don't double a final backslash.
-    quoted = escape(text + " ")[:-1]
+    quoted = escape(text)
     # An empty span splits a shortcode without changing the enclosing style or visible text.
     return quoted.replace(":", ":[none][/]") if Emoji.replace(text) != text else quoted
 

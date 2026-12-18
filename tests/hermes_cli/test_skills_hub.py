@@ -285,6 +285,25 @@ def test_resolve_keeps_catalog_meta_when_later_sources_do_not_fetch():
     assert matched.__class__ is CatalogSource
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_inspect_distinguishes_controls_from_literal_escapes(tmp_path, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_official import OptionalSkillSource
+
+    source = OptionalSkillSource()
+    source._optional_dir = tmp_path
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    root = tmp_path / "cat" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Hello\n---\n", encoding="utf-8")
+    for suffix in ("\n", r"\n", "\t", r"\t", "\x07", r"\x07"):
+        (root / f"a{suffix}b.py").touch()
+    sink = StringIO()
+    hub.do_inspect("official/cat/demo", Console(file=sink, width=240, color_system=None))
+    for suffix in (r"\n", r"\\n", r"\t", r"\\t", r"\x07", r"\\x07"):
+        assert sink.getvalue().splitlines().count(f"  a{suffix}b.py") == 1
+
+
 def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
     from hermes_cli import skills_hub
     from tools.skills_hub_models import SkillBundle, SkillMeta
@@ -306,7 +325,7 @@ def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
     assert "SKILL.md (first 50 lines)" in output
     assert "last shown" in output and "not shown" not in output
     assert output.index("notes/:sunny:.txt") < output.index("scripts/[bold]run[/bold].py")
-    assert "  report\\" in output.splitlines() and "  report\\\\" in output.splitlines()
+    assert r"  report\\" in output.splitlines() and r"  report\\\\" in output.splitlines()
     assert r"  tab\tname" in output.splitlines()
     assert "script body" not in output and "note body" not in output
     assert output.count("SKILL.md") == 1

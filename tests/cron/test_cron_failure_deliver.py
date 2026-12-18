@@ -450,6 +450,32 @@ class TestOutcomeBookkeeping:
         assert [c["chat_id"] for c in run_env["send"]] == ["D0MAIN"]
         assert self._outcome(run_env) == "delivered"
 
+    def test_zero_target_origin_failure_does_not_mark_incident_alerted(self, run_env, monkeypatch):
+        """A failure lane that resolves no target sends nothing, so the incident stays
+        undetected-as-alerted: stamping alerted_at would start the repeat cooldown and
+        silence every later failure as suppressed_acked while the operator was never told."""
+        alerted = []
+        monkeypatch.setattr(s, "_mark_incident_alerted", lambda incident_id, execution_id=None: alerted.append(incident_id))
+        monkeypatch.setattr(s, "_upsert_incident_for_failure", lambda *_a, **_kw: (False, "inc-zero"))
+        monkeypatch.setattr(s, "run_job", _failing_run_job())
+
+        s.run_one_job({"id": "b1d", "name": "scout", "deliver": "origin"})
+
+        assert run_env["send"] == []
+        assert self._outcome(run_env) == "not_configured"
+        assert alerted == [], "nothing was delivered, so the incident must not be marked alerted"
+
+    def test_zero_target_crash_failure_does_not_mark_incident_alerted(self, monkeypatch):
+        alerted = []
+        monkeypatch.setattr(s, "_mark_incident_alerted", lambda incident_id, execution_id=None: alerted.append(incident_id))
+        monkeypatch.setattr(s, "_upsert_incident_for_failure", lambda *_a, **_kw: (False, "inc-crash"))
+
+        delivery_error, outcome = s._deliver_crash_failure(
+            {"id": "b1e", "name": "scout", "deliver": "origin"}, "boom", adapters=None, loop=None)
+
+        assert delivery_error is None and outcome == "not_configured"
+        assert alerted == [], "a zero-target crash notice sends nothing and alerts nobody"
+
 
 class TestPreflightAndDashboardLanes:
     """Follow-up (salvage): the failure lane is validated everywhere the

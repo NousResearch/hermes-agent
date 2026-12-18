@@ -14,9 +14,7 @@ export interface ProxyReauthIdentity {
   label?: string
 }
 
-function activeDesktop(
-  desktop: null | undefined | Window['hermesDesktop']
-): undefined | Window['hermesDesktop'] {
+function activeDesktop(desktop: null | undefined | Window['hermesDesktop']): undefined | Window['hermesDesktop'] {
   if (desktop !== undefined) {
     return desktop ?? undefined
   }
@@ -66,10 +64,7 @@ export function proxyReauthIdentity(config: DesktopConnectionConfig): ProxyReaut
  * expired…`), not the proxy's own phrase, so this shares the overlay's
  * classification (`isRemoteReauthFailure`) plus structured reauth flags.
  */
-export function isProxyReauthFailure(
-  config: DesktopConnectionConfig | null | undefined,
-  error: unknown
-): boolean {
+export function isProxyReauthFailure(config: DesktopConnectionConfig | null | undefined, error: unknown): boolean {
   if (!config || (config.mode !== 'remote' && config.mode !== 'cloud') || config.remoteAuthMode !== 'proxy') {
     return false
   }
@@ -94,20 +89,40 @@ export async function signInProxyConnection(
   return bridge?.oauthLoginConnectionConfig?.(config.remoteUrl, { ...identity, authMode: 'proxy' })
 }
 
+export type ProxySignInOutcome = { kind: 'cancelled' } | { kind: 'connected' } | { error?: string; kind: 'incomplete' }
+
+/** Run the fast proxy sign-in and classify its outcome; throws on an IPC failure. */
+export async function runProxySignIn(
+  config: DesktopConnectionConfig,
+  desktop: null | undefined | Window['hermesDesktop'] = typeof window === 'undefined' ? undefined : window.hermesDesktop
+): Promise<ProxySignInOutcome> {
+  const result = await signInProxyConnection(config, desktop)
+
+  if (result?.cancelled) {
+    return { kind: 'cancelled' }
+  }
+
+  if (result?.connected) {
+    return { kind: 'connected' }
+  }
+
+  return { ...(result?.error ? { error: result.error } : {}), kind: 'incomplete' }
+}
+
 /** Toast button action: the boot failure toast's one-click fast proxy sign-in. */
 export async function fastProxySignInFromNotification(
   config: DesktopConnectionConfig,
   desktop: null | undefined | Window['hermesDesktop'] = typeof window === 'undefined' ? undefined : window.hermesDesktop
 ): Promise<void> {
   try {
-    const result = await signInProxyConnection(config, desktop)
+    const outcome = await runProxySignIn(config, desktop)
 
     // A Deny/cancel in the proxy window is the user's choice: quiet.
-    if (result?.cancelled) {
+    if (outcome.kind === 'cancelled') {
       return
     }
 
-    if (result?.connected) {
+    if (outcome.kind === 'connected') {
       notify({
         kind: 'success',
         title: translateNow('boot.failure.signedInTitle'),
@@ -121,8 +136,8 @@ export async function fastProxySignInFromNotification(
     notify({
       kind: 'warning',
       title: translateNow('boot.failure.signInIncompleteTitle'),
-      message: result?.error
-        ? `${translateNow('boot.failure.signInIncompleteMessage')}: ${result.error}`
+      message: outcome.error
+        ? `${translateNow('boot.failure.signInIncompleteMessage')}: ${outcome.error}`
         : translateNow('boot.failure.signInIncompleteMessage')
     })
   } catch (err) {

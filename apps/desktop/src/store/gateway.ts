@@ -15,7 +15,6 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
-import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
@@ -70,7 +69,6 @@ import {
   mintSecondaryWsUrl,
   normKey,
   parksUntilOpen,
-  parksUntilSignIn,
   routeOpened,
   type Secondary,
   secondaryDialTarget,
@@ -83,8 +81,8 @@ import {
   retainGatewayForSessionTurnNow,
   turnLeaseKey
 } from '@/store/gateway-turn-leases'
-import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
+import { notifySecondaryReauth, promptProxyReauth, recordSecondaryReauth } from '@/store/proxy-reauth-prompt'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
@@ -495,6 +493,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   const reauthError = g.reauthFailures.get(entry.scope)?.error
 
   if (reauthError) {
+    promptProxyReauth(reauthError, entry.connectionId)
     throw reauthError
   }
 
@@ -628,11 +627,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
     await pending
     noteSecondaryCloudOutcome(entry, null)
   } catch (error) {
-    if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
-      g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
-      entry.wantOpen = false
-      clearTimer(entry)
-    }
+    recordSecondaryReauth(g.reauthFailures, entry, error, g.secondaries.get(entry.scope) === entry)
 
     // Parked here, where every dial lands, so not even the first scheduled redial runs; so is a
     // Cloud machine's real failure (stopped), recorded for every surface to read.
@@ -654,6 +649,7 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
 
   if (priority !== 'foreground') {
     if (reauthError) {
+      promptProxyReauth(reauthError, entry.connectionId)
       throw reauthError
     }
 
@@ -738,9 +734,10 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
   } catch (error) {
     // Failed retries restart cooldown so pollers cannot slip between ladder attempts.
     recordDialFailure(entry, error)
+    promptProxyReauth(error, entry.connectionId)
 
     if (isGatewayReauthRequired(error)) {
-      notifyError(error, translateNow('boot.errors.gatewaySignInRequired'), { action: RECOVERY_ACTIONS.openGateways() })
+      notifySecondaryReauth(error, entry.connectionId)
 
       return
     }

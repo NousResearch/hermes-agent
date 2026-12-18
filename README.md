@@ -159,9 +159,9 @@ make web-build      # Compile React 19 dashboard into web/dist
 make check-all      # Full Rust + Web (Biome lint, tsc, Vitest, Vite build) verification
 ```
 
-### Distroless container
+### Hardened container
 
-`Containerfile` runs a three-stage hardened build (`rust:1.100-slim-bookworm` + `node:22-slim` -> `gcr.io/distroless/cc-debian12:nonroot`, UID/GID `65532:65532`, no shell or package manager) with the compiled Web Dashboard pre-installed at `/usr/share/hermes/web`.
+`Containerfile` runs a three-stage hardened build (`rust:1.100.0-slim-trixie` + `node:26.13.1-trixie` -> `debian:trixie-20261104-slim`, each stage pinned by `sha256` digest) whose Debian slim runtime executes as non-root UID/GID `65532:65532`, with the compiled Web Dashboard pre-installed at `/usr/share/hermes/web`.
 
 ```bash
 podman build --file Containerfile --tag hermes:latest .
@@ -267,7 +267,7 @@ hermes version
 - **Fail-closed path and SSRF boundaries.** `PathPolicy` canonicalizes and confines workspace reads/writes (rejecting symlink escapes); `SsrfPolicy` blocks loopback, RFC 1918, link-local/IMDS, Teredo, 6to4, and IPv4-mapped IPv6 targets with HTTP redirects disabled and DNS address pinning.
 - **Hardened Web Dashboard & webhook endpoints.** Dashboard static/SPA responses enforce `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and strict `Content-Security-Policy`; WhatsApp `hub.challenge` and MS Graph `validationToken` echoes are length-bounded (`<= 512` chars) and reject control and HTML-significant characters.
 - **SHA-256 MCP & supply-chain pinning.** MCP tool descriptors, installed plugins (`plugins.lock.json`), Skills Hub packages (`skills.lock.json`), and staged self-updates are SHA-256 verified in constant time with strict SemVer downgrade blocking.
-- **Non-root distroless runtime.** Release container images execute as `65532:65532` on distroless without a shell or package manager.
+- **Non-root hardened runtime.** Release container images execute as `65532:65532` on a digest-pinned Debian slim runtime whose only added package is `ca-certificates`.
 
 ## License
 

@@ -1112,3 +1112,49 @@ def test_brief_amendment_quarantines_late_results_and_queues_only_affected_secti
     _cli(sources_mod, capsys, *r, "render", "--replace-in", str(draft))
     code, out = _cli(sources_mod, capsys, *r, "verify", str(draft))
     assert code == 0, out
+
+def test_report_follows_approved_chat_research_brief_and_leaves_unbound_reports_alone(
+    sources_mod, tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """An approved /research revision dropping a domain retires and quarantines it in the bound
+    report and requeues only the affected section; a brief under review pauses retrieval; a report
+    not bound to the session is untouched."""
+    import json
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    store = home / "research" / "briefs" / "chat-1.json"  # tools/research_brief.py store format
+    store.parent.mkdir(parents=True)
+
+    def chat_brief(status: str, revision: int, avoid: list[str]) -> None:
+        store.write_text(json.dumps({"question": "q", "only": [], "prefer": [], "avoid": avoid,
+                                     "status": status, "revision": revision, "history": []}))
+
+    chat_brief("approved", 1, [])
+    bound, control = ["--report", str(tmp_path / "bound")], ["--report", str(tmp_path / "control")]
+    draft = tmp_path / "draft.md"
+    draft.write_text("# Findings\n\nKept finding.[1]\n\n## Pricing\n\nPricing claim.[2]\n", encoding="utf-8")
+    for r in (bound, control):
+        _cli(sources_mod, capsys, *r, "add", "https://keep.example/a")
+        _cli(sources_mod, capsys, *r, "add", "https://drop.example/b")
+    _cli(sources_mod, capsys, *bound, "brief", "--session", "chat-1", "--draft", str(draft))
+    _cli(sources_mod, capsys, *bound, "--worker", "lane1", "add", "https://drop.example/late")
+
+    chat_brief("draft", 1, ["drop.example"])  # the user is editing the brief: retrieval waits
+    with pytest.raises(SystemExit, match="review"):
+        sources_mod.main([*bound, "add", "https://keep.example/c"])
+
+    chat_brief("approved", 2, ["drop.example"])
+    code, out = _cli(sources_mod, capsys, *bound, "merge")
+    assert code == 0 and "revision 2 approved in the chat" in out and "quarantined" in out
+    assert "Pricing" in out and "Findings" not in out
+    path = sources_mod.resolve_ledger_path(report=str(tmp_path / "bound"))
+    assert {s["url"] for s in sources_mod.load_ledger(path)["sources"] if s.get("retired")} == {
+        "https://drop.example/b", "https://drop.example/late"}
+
+    draft.write_text("# Findings\n\nKept finding.[1]\n\n## Pricing\n\nNot covered.[unverified]\n", encoding="utf-8")
+    assert _cli(sources_mod, capsys, *bound, "resume")[0] == 0
+
+    path = sources_mod.resolve_ledger_path(report=str(tmp_path / "control"))
+    assert not any(s.get("retired") for s in sources_mod.load_ledger(path)["sources"])
+    assert "brief" not in json.loads((tmp_path / "control" / ".citations" / "manifest.json").read_text())

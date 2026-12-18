@@ -300,6 +300,8 @@ def _add_report_parsers(sub: Any) -> None:
     p_brief.add_argument("--only", action="append", metavar="SITE", help="restrict scope to these sites")
     p_brief.add_argument("--reason", default="", help="why the brief changed (required to amend)")
     p_brief.add_argument("--draft", action="append", default=[], help="report draft whose sections to requeue")
+    p_brief.add_argument("--session", metavar="ID",
+                         help="follow this chat session's approved /research brief (its avoid and only domains)")
     sub.add_parser("resume", help="lift a brief amendment's pause once no queued section cites a retired source")
 
 
@@ -592,21 +594,39 @@ def _queue_lines(queue: list[dict[str, Any]]) -> list[str]:
     return [f"  {Path(q['draft']).name} § {q['section']}: cites " + ", ".join(f"[{i}]" for i in q["ids"]) for q in queue]
 
 
+def _print_amendment(
+    current: dict[str, Any] | None, retired: list[tuple[str, dict[str, Any]]], show_queue: bool = True
+) -> None:
+    if current is None:
+        return
+    print(f"brief revision {current['revision']}: new retrieval paused ({current['reason']})")
+    for name, entry in retired:
+        where = "" if name == "report" else f" in {name}"
+        print(f"retired [{entry['id']}]{where} {entry['url']} ({entry['retired']['rule']})")
+    if show_queue and current.get("queue"):
+        print("sections to recompute (no other section changes):")
+        print("\n".join(_queue_lines(current["queue"])))
+
+
 def _cmd_brief(args: argparse.Namespace, path: Path) -> int:
     if not args.report or args.worker:
         print("error: brief needs --report DIR (and no --worker)", file=sys.stderr)
         return 2
     manifest = ensure_report(args.report)
+    store = report_store(args.report)
+    if args.session:
+        brief_scope.bind_session(store, manifest, args.session)
+        print(f"following the research brief of chat session {args.session}")
+        if args.draft:
+            manifest["brief"]["drafts"] = sorted({str(Path(d).resolve()) for d in args.draft})
+            save_ledger(store / "manifest.json", manifest)
+        _print_amendment(*brief_scope.sync_session(store, manifest), show_queue=False)
     if args.exclude or args.only is not None:
-        current, retired = brief_scope.amend(
-            report_store(args.report), manifest, args.exclude, args.only, args.reason, args.draft
-        )
-        print(f"brief revision {current['revision']}: new retrieval paused")
-        for _, entry in retired:
-            print(f"retired [{entry['id']}] {entry['url']} ({entry['retired']['rule']})")
-    else:
-        current = brief_scope.current_brief(manifest)
-        print(f"brief revision {current['revision']}" + (" (retrieval paused)" if current.get("paused") else ""))
+        _print_amendment(*brief_scope.amend(store, manifest, args.exclude, args.only, args.reason, args.draft), False)
+    current = brief_scope.current_brief(manifest)
+    print(f"brief revision {current['revision']}" + (" (retrieval paused)" if current.get("paused") else ""))
+    if current.get("session"):
+        print(f"chat session {current['session']['id']}: research brief revision {current['session']['revision']} applied")
     for key in ("exclude", "only"):
         if current.get(key):
             print(f"{key}: " + ", ".join(current[key]))
@@ -646,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.report:
         with report_lock(args.report):
             manifest = ensure_report(args.report)
+            # An approved /research amendment in the chat lands before this command runs.
+            _print_amendment(*brief_scope.sync_session(report_store(args.report), manifest))
             brief_scope.check_retrieval(manifest, args.cmd)
             code = _COMMANDS[args.cmd](args, path)
             # Late results from sources the brief excludes never become citable.

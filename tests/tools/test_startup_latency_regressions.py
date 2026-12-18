@@ -141,6 +141,25 @@ class TestLazyMcpSdk:
         assert proc.returncode == 0, proc.stderr
         assert "ok" in proc.stdout
 
+    def test_builtin_tool_discovery_does_not_import_mcp_sdk(self, tmp_path):
+        """Every CLI command, cron worker and agent loads the builtin tools; the MCP connector tool among them
+        must not pull the SDK (~450 modules, ~28 MB) into a process that never signs in to an MCP server."""
+        import os
+        import subprocess
+        from pathlib import Path
+
+        code = (
+            "import sys; import tools.schemas; "
+            "loaded = sorted(m for m in ('mcp', 'mcp_types') if m in sys.modules); "
+            "assert not loaded, f'{loaded} imported by tool discovery'; print('ok')"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+            cwd=Path(__file__).resolve().parents[2], env={**os.environ, "HERMES_HOME": str(tmp_path)}, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        assert "ok" in proc.stdout
+
     def test_lazy_symbol_getattr_resolves_via_ensure(self):
         import importlib.util
         from tools.mcp import connection as mcp_tool

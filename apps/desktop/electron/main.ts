@@ -396,6 +396,7 @@ import {
   managedSshScopeRole,
   managedSshTokenPersistencePlan,
   managedSshUpdateAllRow,
+  managedSshUpdateBlockers,
   MAX_MANAGED_SSH_RECOVERY_ATTEMPTS,
   recoverManagedSshScopes,
   refusedManagedSshUpdate,
@@ -10145,7 +10146,7 @@ async function restoreManagedPrimarySshBackend(source, profile, correlationId) {
   }
 }
 
-async function captureManagedSshScopes(source) {
+function managedSshScopesForConnection(source) {
   const prefix = backendScopePrefix(source.id)
   const config = readDesktopConnectionConfig()
   const registry = readDesktopConnectionsRegistry()
@@ -10235,7 +10236,11 @@ async function captureManagedSshScopes(source) {
     throw new Error('Managed SSH update found multiple primary scopes; refusing an ambiguous drain.')
   }
 
-  const captured: any[] = [...pooled, ...primary]
+  return [...pooled, ...primary]
+}
+
+async function captureManagedSshScopes(source) {
+  const captured: any[] = managedSshScopesForConnection(source)
 
   // An already-started bootstrap may not have published sshConnections yet.
   // Join every bootstrap qualified to this registry id. Its final boundary
@@ -10263,6 +10268,15 @@ async function captureManagedSshScopes(source) {
   }
 
   return captured
+}
+
+/** Which registered SSH connections Desktop would refuse to update right now, and why. Reads the
+ *  same scope identity the updater captures, from the live states only: no dial, no bootstrap wait. */
+function managedSshUpdateBlockersForRegistry() {
+  return managedSshUpdateBlockers(
+    readDesktopConnectionsRegistry().connections,
+    [...sshConnections.entries()].map(([key, state]) => ({ key: String(key), state }))
+  )
 }
 
 function remoteUpdateTargetFromState(state): RemoteUpdateTarget {
@@ -13749,6 +13763,7 @@ ipcMain.handle('hermes:secret-storage:set', async (_event: any, on: any) => appl
 // the registry lands separately; these handlers only manage the persisted
 // list, so they are safe to ship ahead of the switchover.
 ipcMain.handle('hermes:connections:list', async () => sanitizeConnectionsRegistry())
+ipcMain.handle('hermes:connections:update-blockers', async () => managedSshUpdateBlockersForRegistry())
 ipcMain.handle('hermes:connections:save', async (_event, payload) => {
   const saved = await saveRegistryConnection(payload)
 

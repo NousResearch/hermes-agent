@@ -20,6 +20,7 @@ import {
   managedSshScopeRole,
   managedSshTokenPersistencePlan,
   managedSshUpdateAllRow,
+  managedSshUpdateBlockers,
   MAX_MANAGED_SSH_RECOVERY_ATTEMPTS,
   parseRemoteUpdateObservation,
   RECEIPT_GRACE_MS,
@@ -1257,6 +1258,33 @@ test('macOS remotes with no live serve and Linux remotes still update', () => {
   assert.equal(row.skipped, undefined)
   assert.equal(row.ok, false)
   assert.equal(row.error, 'boom')
+})
+
+test('reports the live blocker per SSH connection, and only for that connection (#172145)', () => {
+  const blockers = managedSshUpdateBlockers(
+    [
+      { id: 'mac', kind: 'ssh' },
+      { id: 'linux', kind: 'ssh' },
+      { id: 'slate', kind: 'ssh' },
+      { id: 'homelab', kind: 'remote' },
+      { id: 'local', kind: 'local' }
+    ],
+    [
+      { key: 'conn:mac::default', state: { gateway: {}, registryConnectionId: 'mac', remotePlatform: 'Darwin' } },
+      { key: 'conn:mac::work', state: { gateway: {}, registryConnectionId: 'mac', remotePlatform: 'Linux' } },
+      { key: 'conn:linux::default', state: { registryConnectionId: 'linux', remotePlatform: 'Linux' } },
+      { key: 'conn:slate::default', state: { registryConnectionId: 'slate', remotePlatform: 'Darwin' } },
+      { key: 'conn:homelab::default', state: { gateway: {}, registryConnectionId: 'homelab', remotePlatform: 'Darwin' } },
+      { key: 'conn:local::default', state: { registryConnectionId: 'local', remotePlatform: 'Darwin' } }
+    ]
+  )
+
+  assert.equal(blockers.mac?.reason, 'remote-gateway-attached')
+  assert.match(blockers.mac?.message || '', /gateway running on the remote \(default, work\)/)
+  assert.equal(blockers.slate?.reason, 'darwin-drain-unsupported')
+  assert.equal(blockers.linux, undefined)
+  assert.equal(blockers.homelab, undefined, 'a URL remote is not a Desktop-managed SSH update')
+  assert.equal(blockers.local, undefined)
 })
 
 // Review H3: the join had no bound of its own, so one unresolved (or a

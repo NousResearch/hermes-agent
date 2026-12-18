@@ -326,6 +326,11 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     vi.stubEnv('PYTHONPATH', path.join(temporary, 'wrong-checkout'))
     vi.stubEnv('PYTHONHOME', path.join(temporary, 'wrong-python'))
     vi.stubEnv('HERMES_INSTALL_ROOT', origin)
+    // The downgrade guard scans sibling profiles under the default root (~/.hermes). Leaving HOME
+    // as the developer's own made a real state.db with gateway runtime history hold v1.2.3 as a
+    // downgrade; give the check a home with no stores.
+    vi.stubEnv('HOME', temporary)
+    vi.stubEnv('USERPROFILE', temporary)
 
     const environment: NodeJS.ProcessEnv = {
       ...process.env,

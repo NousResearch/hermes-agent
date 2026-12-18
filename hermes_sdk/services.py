@@ -21,6 +21,10 @@ class SecretsService(Protocol):
 
     def get(self, name: str) -> str | None: ...
 
+    def location(self) -> str:
+        """Display label for the active profile's environment file, for setup messages only."""
+        ...
+
 
 class LlmService(Protocol):
     """Complete a chat with the active profile's host-managed model.

@@ -34,7 +34,7 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
-from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
+from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
@@ -2628,10 +2628,10 @@ class _StreamingCall(StreamingWaitMonitor):
         self._request_route = self._live_route()
         # Dispatch identity for receipts of this request, captured before any socket opens.
         self._receipt_task = getattr(agent, "_turn_route_task", "") or ""
-        # Keep the latest cumulative trailer until the attempt is returned or discarded.
+        # Keep the latest final receipt per attempt (and the probe's reply) until returned or discarded.
         self._receipt_lock = threading.Lock()
-        self._owned_receipts: dict[int, tuple[Any, float]] = {}
-        self._booked_attempts: set[int] = set()
+        self._owned_receipts: dict[ReceiptKey, tuple[Any, float]] = {}
+        self._booked_attempts: set[ReceiptKey] = set()
         self._ledger_closed = False
         # Retry-policy state that survives a caller-side handoff (a fresh worker continues it).
         self._stream_attempt = -1
@@ -2643,56 +2643,6 @@ class _StreamingCall(StreamingWaitMonitor):
     def _live_route(self) -> tuple:
         agent = self.agent
         return tuple(str(getattr(agent, attr, "") or "") for attr in ("model", "provider", "base_url", "api_mode"))
-
-    # ── caller-owned receipts for metered empty attempts ────────────────
-
-    def _hold_receipt(self, attempt_id: int, trailer: Any) -> None:
-        """Worker side: queue a completed metered attempt for the OWNER thread to book. Never
-        touches the ledger itself; after ``run()`` closed the ledger a late worker's receipt is
-        dropped rather than mutating a later turn."""
-        if self._request_route[1] == "moa" or not has_chat_usage_counts(getattr(trailer, "usage", None)):
-            return
-        duration = time.time() - float((self.clients.diag or {}).get("started_at") or time.time())
-        with self._receipt_lock:
-            if self._ledger_closed:
-                logger.info("Dropping usage receipt of attempt %s: request already finished.", attempt_id)
-                return
-            self._owned_receipts[attempt_id] = (trailer, duration)
-
-    def _refresh_held_receipt(self, attempt_id: int, chunk: Any) -> Any:
-        """Hold and return a final receipt: metered trailer or finished choice, then later metered choices."""
-        choices, usage = getattr(chunk, "choices", None), getattr(chunk, "usage", None)
-        if not has_chat_usage_counts(usage) or getattr(chunk, "error_type", None) or getattr(chunk, "error_message", None):
-            return None  # counts-less or malformed usage, or an error frame: its finish reason is never read
-        reason = _normalize_finish_reason(getattr(choices[0], "finish_reason", None)) if isinstance(choices, list) and choices else None
-        ended = reason.strip() not in ("", "null", "none") if isinstance(reason, str) else bool(reason)  # null-likes are interim
-        if choices != [] and not (isinstance(choices, list) and choices and (attempt_id in self._owned_receipts or ended)):
-            return None  # an interim snapshot, or a choices value that is not a list
-        self._hold_receipt(attempt_id, chunk)
-        return usage
-
-    def _book_owned_receipts(self) -> None:
-        """Owner side (caller thread): book every held receipt exactly once, priced and queued
-        under the route/task captured at construction, not the live (possibly switched) agent."""
-        while True:
-            with self._receipt_lock:
-                pending = [(i, *r) for i, r in self._owned_receipts.items() if i not in self._booked_attempts]
-                self._owned_receipts.clear()
-                self._booked_attempts.update(r[0] for r in pending)
-            if not pending:
-                return
-            from agent.turn_usage import record_response_usage
-            for _attempt, trailer, duration in pending:
-                try:
-                    record_response_usage(self.agent, trailer, messages=[], api_call_count=0,
-                        api_duration=duration, compression_attempts=0, max_compression_attempts=0,
-                        accepted=False, receipt_route=self._request_route, receipt_task=self._receipt_task)
-                except Exception:
-                    logger.debug("Booking a discarded stream usage receipt failed", exc_info=True)
-
-    def _has_held_receipt(self) -> bool:
-        with self._receipt_lock:
-            return any(i not in self._booked_attempts for i in self._owned_receipts)
 
     def _route_switched_under_request(self) -> bool:
         """True once ``/model`` (``switch_model``) re-pointed the agent while this request was in
@@ -3035,7 +2985,7 @@ class _StreamingCall(StreamingWaitMonitor):
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
-            held_usage = active and not is_progress and self._refresh_held_receipt(stream_attempt_id, chunk)
+            held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)
             if self.agent._interrupt_requested:
                 exit_usage = held_usage
                 _close_half_read_stream("interrupt_stream_close_failed")
@@ -3106,10 +3056,8 @@ class _StreamingCall(StreamingWaitMonitor):
                     runaway = "reasoning"
                     break
             # Not live-displayed: the transport promotes a sole-payload refusal to content + content_filter.
-            delta_refusal = getattr(delta, "refusal", None)
-            if delta_refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
-                delta_refusal = delta.model_extra.get("refusal")
-            if isinstance(delta_refusal, str) and delta_refusal:
+            delta_refusal = self._delta_refusal(delta)
+            if delta_refusal:
                 refusal_parts.append(delta_refusal)
                 note_first_output(self.agent, "refusal")
 
@@ -3157,7 +3105,8 @@ class _StreamingCall(StreamingWaitMonitor):
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
             refusal_parts=refusal_parts)
-        exit_usage and setattr(response, "usage", exit_usage)  # interrupt exit only; after assembly keeps partial-vs-stop
+        if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
+            response.usage = exit_usage
         carriers.apply(response)
         if runaway:
             # Cut, not finished: the length path ends the turn on this mark instead of continuing.
@@ -3194,6 +3143,14 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._fire_first_delta()
                 self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
         return final_response
+
+    @staticmethod
+    def _delta_refusal(delta) -> str | None:
+        """A delta's structured refusal text (Pydantic parks an unknown field in ``model_extra``)."""
+        refusal = getattr(delta, "refusal", None)
+        if refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
+            refusal = delta.model_extra.get("refusal")
+        return refusal if isinstance(refusal, str) and refusal else None
 
     @staticmethod
     def _assemble_tool_calls(tool_calls_acc, finish_reason):
@@ -3622,15 +3579,17 @@ class _StreamingCall(StreamingWaitMonitor):
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
             return False  # one probe per 60s window
         self.agent._stream_5xx_probe_ts = now
-        if getattr(self, "_owned_receipts", None) and self._has_held_receipt():
-            # Debit the failed attempt's trailer before the probe socket opens, so ``run()`` never
-            # claims it for the probe's reply. Threaded: the caller books, then reissues the probe.
-            if self.worker is not None:
-                self._handoff = self._probe_error = e
-                return True
-            self._book_owned_receipts()
-            if self.agent._interrupt_requested or self._route_switched_under_request():
-                return False
+        if getattr(self, "_owned_receipts", None) is not None:  # a fully built call; the key survives a handoff
+            self._probe_receipt_key = ProbeReceiptKey(int(self.stream_attempt_state["current"]))
+            if self._has_held_receipt():
+                # Debit the failed attempt's trailer before the probe socket opens, so ``run()`` never
+                # claims it for the probe's reply. Threaded: the caller books, then reissues the probe.
+                if self.worker is not None:
+                    self._handoff = self._probe_error = e
+                    return True
+                self._book_owned_receipts()
+                if self.agent._interrupt_requested or self._route_switched_under_request():
+                    return False
         return self._issue_unmask_probe(e)
 
     def _call_wire(self, stream_attempt_id: int):
@@ -3648,7 +3607,8 @@ class _StreamingCall(StreamingWaitMonitor):
         # handler returned True and the loop ended with neither a response nor an error set.
         # Counter and compat budget live on self: a worker restarted after a handoff continues them.
         try:
-            if (probe_error := self._probe_error) is not None:  # handoff: booked, now reissue the probe here
+            probe_error = self._probe_error
+            if probe_error is not None:  # handoff: booked, now reissue the probe here
                 self._probe_error = None
                 if not self._issue_unmask_probe(probe_error):
                     self.result["error"] = probe_error
@@ -3761,15 +3721,14 @@ class _StreamingCall(StreamingWaitMonitor):
         drive the heartbeat/stale/interrupt monitor, then translate the outcome."""
         response = None
         try:
-            return (response := self._drive_stream())
+            response = self._drive_stream()
+            return response
         finally:
             # Close the ledger to late workers; the loop books a returned reply (stubs too), we book the rest.
             with self._receipt_lock:
                 self._ledger_closed = True
                 if response is not None:
-                    held = self._owned_receipts.pop(self.stream_attempt_state["current"], None)
-                    if held and getattr(response, "id", None) == PARTIAL_STREAM_STUB_ID:
-                        response.usage = held[0].usage
+                    self._release_returned_receipts(response)
             self._book_owned_receipts()
 
     def _drive_stream(self):

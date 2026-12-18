@@ -28,7 +28,7 @@ import { hostHas } from '@/lib/host-capabilities'
 
 import type { UserDeviceBridge } from '../../electron/user-device/bridge-types'
 
-import { forgetServerRequest, hasOpenServerRequest, respondToServerRequest } from './server-requests'
+import { forgetServerRequest, respondToServerRequest } from './server-requests'
 
 export const $userDevice = atom<UserDeviceState | null>(null)
 
@@ -146,6 +146,11 @@ export interface DeviceConsentRequest {
   summary: string
   /** Clears the chat's needs-input mark once the card is gone. */
   settled: () => void
+  /**
+   * True once the request was withdrawn or its chat stopped (a stopped chat's request is declined by
+   * this check): the answer must never hand that chat a grant.
+   */
+  gone: () => boolean
 }
 
 export const $deviceConsents = atom<DeviceConsentRequest[]>([])
@@ -167,21 +172,36 @@ export function clearDeviceConsent(requestId: string): boolean {
   return Boolean(card)
 }
 
-/** Answer the request: a grant from main when *allowed*, else the Off refusal the agent reads. */
+/**
+ * Answer the request: a grant from main when *allowed*, else the Off refusal the agent reads. A chat stopped
+ * (or a request withdrawn) while main was minting never receives the grant, which is given back.
+ */
 async function answer(card: DeviceConsentRequest, allowed: boolean): Promise<void> {
   const bridge = userDeviceBridge()
   let result: DeviceAuthorizeResult = { denied: true, reason: 'off' }
 
+  if (card.gone()) {
+    return
+  }
+
   if (allowed && bridge) {
     const granted = await bridge.authorize(card.params, card.agent, true)
+
+    if (card.gone()) {
+      if (granted.ok && granted.result.grant) {
+        const { device_id, session_id } = card.params
+
+        void bridge.release({ device_id, grant: granted.result.grant, session_id }, card.agent)
+      }
+
+      return
+    }
 
     result = granted.ok ? granted.result : { denied: true, reason: granted.message }
   }
 
-  if (hasOpenServerRequest(card.requestId)) {
-    respondToServerRequest(card.requestId, { ...result })
-    forgetServerRequest(card.requestId)
-  }
+  respondToServerRequest(card.requestId, { ...result })
+  forgetServerRequest(card.requestId)
 }
 
 /**

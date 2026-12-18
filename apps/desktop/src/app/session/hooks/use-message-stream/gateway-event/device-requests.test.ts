@@ -3,6 +3,7 @@ import { DEVICE_NOT_THIS, userDeviceAgentKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { hasBlockingPromptRequest } from '@/store/prompts'
 import { forgetServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import {
   $deviceConsents,
@@ -263,6 +264,35 @@ describe('device.* server requests', () => {
       expect(await second.settled).toEqual({ result: { denied: true, reason: 'off' } })
       expect($userDevice.get()!.agents).toEqual({ [userDeviceAgentKey({ profile: 'default' })]: 'off' })
       expect((await ask().settled).result).toEqual({ denied: true, reason: 'off' })
+    })
+
+    it('blocks the chat like an approval: a follow-up queues instead of steering past the card', async () => {
+      installBridge({})
+      ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      expect(hasBlockingPromptRequest('s1')).toBe(true)
+    })
+
+    it('Allow on a chat stopped while main mints the grant never hands it over, and gives it back', async () => {
+      const { bridge } = installBridge({})
+      const { asked, release } = slowAuthorize(bridge)
+      const released = vi.spyOn(bridge, 'release')
+      const { settled } = ask()
+
+      await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
+      const answered = answerDeviceConsent($deviceConsents.get()[0], true)
+
+      await vi.waitFor(() => expect(asked).toHaveBeenCalled())
+      interrupted = true
+      release()
+      await answered
+
+      const answer = await settled
+
+      expect(answer.result).toBeUndefined()
+      expect(answer.error).toBeDefined()
+      await vi.waitFor(() => expect(released).toHaveBeenCalledTimes(1))
     })
 
     it('a withdrawn request takes its card away and saves nothing', async () => {

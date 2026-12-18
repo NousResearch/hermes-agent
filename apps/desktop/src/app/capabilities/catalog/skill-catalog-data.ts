@@ -61,8 +61,9 @@ function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updat
   return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false }
 }
 
-export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[]) {
+export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: SkillHubUpdatesResponse | undefined, sources: CatalogSource[], managedCheckFailed = false) {
   const registeredSources = new Set(sources.map(source => source.id))
+  const managedUpdates = managedCheckFailed ? undefined : updatesData
 
     const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
     const skillsById = new Map<string, SkillInfo>()
@@ -81,7 +82,7 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
         ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? { provider: skill.provider, identifier: skill.identifier, author: skill.provider.author, version: skill.installed_version } : {})
       }]
     ).map(entry => {
-      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, updatesData, sources, skill.installed_version, skill.installation_revision), updatesData) : undefined
+      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, managedUpdates, sources, skill.installed_version, skill.installation_revision), managedUpdates) : undefined
 
       const installed = {
         ...entry,

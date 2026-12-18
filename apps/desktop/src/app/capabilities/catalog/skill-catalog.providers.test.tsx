@@ -1192,6 +1192,7 @@ it('retires a nullable check on inventory revision change and accepts a fresh of
   await act(async () => { await queryClient.invalidateQueries({ queryKey: ['skill-hub-sources', 'updates'] }) })
   reviewResponse = { ...review, action: 'update', version: '3' }
   fireEvent.click(await within(await teamCard()).findByRole('button', { name: 'Review update' }))
+  await screen.findByRole('button', { name: 'Confirm update' })
   expect(requests('review')[0][0].body).toEqual({ identifier, action: 'update', version: '3' })
 })
 
@@ -1268,6 +1269,67 @@ it.each([
   await within(card).findByRole('button', { name: 'Review update' })
   expect(requests('updates')).toHaveLength(2)
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it.each(['initial', 'after partial success'])('recovers a rejected managed check with one manual retry: %s', async scenario => {
+  const other = { ...source, id: source.id.replace(source.id.split('.')[1], 'b'.repeat(64)), label: 'Other skills', searchable: false }
+  const partial = scenario === 'after partial success'
+  const original = api.getMockImplementation()!
+  let retry = false
+  api.mockImplementation(async request => {
+    if (request.path.endsWith('/official')) { return { skills: [], provider_sources: [source, other] } }
+    if (!request.path.endsWith('/updates')) { return original(request) }
+    if (retry) { return { updates: [{ ...updatesReady.updates[0], latest_version: '3' }] } }
+    if (partial && requests('updates').length === 1) {
+      return { ...updatesReady, provider_errors: [{ source: other.id, code: 'unsupported', message: 'Unsupported check.' }] }
+    }
+    throw new Error('Offline check')
+  })
+  const second = { ...managedAtLatest(), identifier: `${other.id}:other`, name: 'Other skill', provider: { ...managedAtLatest().provider!, label: other.label } }
+  setup([managedAtLatest(), second])
+  const card = await teamCard()
+
+  if (partial) {
+    await within(card).findByText('Update')
+    const notice = screen.getByRole('alert')
+    expect(within(notice).getByText('Unsupported check.')).toBeTruthy()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
+  }
+
+  await screen.findByText('Couldn’t check for updates')
+  const alert = screen.getByRole('alert')
+  expect(screen.queryByText('Unsupported check.')).toBeNull()
+  expectUninstallOnly(card)
+  expect(requests('updates')).toHaveLength(partial ? 2 : 1)
+  retry = true
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+  await within(card).findByText('Update')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(requests('updates')).toHaveLength(partial ? 3 : 2)
+  expect(requests('review')).toHaveLength(0)
+  reviewResponse = { ...review, action: 'update', version: '3' }
+  fireEvent.click(within(card).getByRole('button', { name: 'Review update' }))
+  await screen.findByRole('button', { name: 'Confirm update' })
+  expect(requests('review')[0][0].body).toEqual({ identifier, action: 'update', version: '3' })
+})
+
+it('keeps a rejected check scoped to managed installs, not another profile or a stock hub check', async () => {
+  const original = api.getMockImplementation()!
+  api.mockImplementation(request => request.path.endsWith('/updates') ? Promise.reject(new Error('Offline check')) : original(request))
+  const view = setup([managedAtLatest()])
+  await screen.findByText('Couldn’t check for updates')
+  view.unmount()
+  const other = setup([], { ...profile, profile: 'other' })
+  await teamCard()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(requests('updates')).toHaveLength(1)
+  other.unmount()
+  setup(hubSkills)
+  await teamCard()
+  await waitFor(() => expect(requests('updates')).toHaveLength(2))
+  await settle()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(requests('updates')).toHaveLength(2)
 })
 
 it('does not keep a check answer naming a failed source for the stale time: the next mount asks again', async () => {

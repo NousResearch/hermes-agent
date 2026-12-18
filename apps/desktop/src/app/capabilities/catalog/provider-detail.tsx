@@ -27,6 +27,7 @@ export function ProviderNotices({ catalog, check, sources, onRefresh }: { catalo
 
   return <>
     {sources.map(source => source.state !== 'ready' ? <CatalogAlert key={source.id} onRetry={onRefresh} retryLabel={t.catalog.retry} title={source.label}>{source.message || (source.state === 'sign_in_required' ? t.catalog.provider.signIn : t.catalog.provider.unavailable)}</CatalogAlert> : null)}
+    {check.requestFailed && <CatalogAlert onRetry={() => void check.refetch({ cancelRefetch: false })} retryLabel={t.catalog.retry} title={t.updates.checkFailedTitle} />}
     {check.failures.map(failure => <CatalogAlert key={`check:${failure.source}`} onRetry={() => void check.refetch()} retryLabel={t.catalog.retry} title={sources.find(source => source.id === failure.source)?.label ?? failure.source}>{failure.message}</CatalogAlert>)}
     {sources.length > 0 && catalog.isFetching && <p role="status">{t.catalog.provider.loading}</p>}
     {sources.length > 0 && (catalog.error || catalog.failures.length > 0) && <CatalogAlert onRetry={() => void catalog.refetch()} retryLabel={t.catalog.retry} title={t.catalog.loadFailed}>{catalog.error?.message ?? catalog.failures.join('\n')}</CatalogAlert>}

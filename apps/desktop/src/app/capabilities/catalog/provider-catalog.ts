@@ -41,7 +41,11 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
     retry: false
   })
 
-  return { data: check.data, failures: checkFailures(check.data, checkSources), refetch: check.refetch }
+  // A rejected refetch retains the previous body, including any old per-source errors.
+  const requestFailed = checkSources.length > 0 && check.isError
+  const failures = requestFailed ? [] : checkFailures(check.data, checkSources)
+
+  return { data: check.data, requestFailed, failures, refetch: check.refetch }
 }
 
 /** The checked sources whose `/hub/updates` check failed; their managed installs have no verdict. */

@@ -222,7 +222,7 @@ function ScopedSkillCatalog({
   const refreshSources = published.origin === 'hub' ? refreshHub : refreshOfficial
   const providers = useProviderCatalog(providerSources, profile, query ?? '')
   const providerAction = useProviderAction(profile)
-  const catalog = installedSkillCatalog(skills, hubData, officialData, updatesData, providerSources)
+  const catalog = installedSkillCatalog(skills, hubData, officialData, updatesData, providerSources, check.requestFailed)
 
   const installIdentifier = (entry: CatalogEntry) => catalog.officialFor(entry)?.identifier ?? entry.installIdentifier
 

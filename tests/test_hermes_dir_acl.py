@@ -6,6 +6,7 @@ process_is_elevated probe stands in for it on a production path), and only the n
 (``_grant_with_pywin32``) is replaced, to record what an elevated grant would have touched."""
 import os
 import time
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -220,6 +221,27 @@ def test_tree_grant_streams_the_walk_and_honours_its_deadline(tmp_path, monkeypa
 
     assert len(seen) == 1  # one yielded entry, not the whole tree materialised first
     assert deferred.value.granted == 0
+
+
+def test_tree_grant_deadline_stops_a_directory_listing_between_yields(tmp_path, monkeypatch):
+    """A directory of links is listed and lstat-ed without one yield: the walk itself checks the
+    deadline, so a huge one cannot keep the update tail past its budget (#145990 review)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    for i in range(50):
+        (home / f"link{i}").symlink_to(tmp_path, target_is_directory=True)
+    clock = iter([0.0, 0.0])  # the root's grant happens inside the budget, then it is spent
+    monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(monotonic=lambda: next(clock, 1_000.0)))
+    monkeypatch.setattr(hermes_dir_acl, "_grant_with_pywin32", lambda *_a, **_k: False)
+    checked = []
+    real_check = hermes_dir_acl.is_reparse_point
+    monkeypatch.setattr(hermes_dir_acl, "is_reparse_point", lambda p: checked.append(p) or real_check(p))
+
+    with pytest.raises(hermes_dir_acl.AclGrantDeferred) as deferred:
+        hermes_dir_acl.grant_tree_user_access(home, elevated=True, deadline=500.0)
+
+    assert deferred.value.granted == 1  # the root, granted before the budget ran out
+    assert len(checked) < 50, "the listing stopped at the deadline instead of checking every link"
 
 
 @pytest.mark.parametrize("shape", ["symlink-only", "symlink-before-a-file", "hardlink-only", "nested-hardlink"])

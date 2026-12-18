@@ -125,9 +125,12 @@ def test_a_locked_file_raises_contention_after_the_timeout(backend, tmp_path):
     with closing(sqlite3.connect(path, isolation_level=None)) as writer:
         writer.execute("BEGIN EXCLUSIVE")
         for verb in (admin.schema_version_of, admin.table_names_of):
-            # CONTRACT: a lock held past the caller's timeout is contention, told apart from damage.
+            # CONTRACT: a lock held past the caller's timeout is contention, told apart from damage, and the read
+            # gives up near that timeout rather than SQLite's 5 s default.
+            started = time.monotonic()
             with pytest.raises(StoreContention):
                 verb(path, timeout_s=0.1)
+            assert time.monotonic() - started < 2
         writer.rollback()
     assert admin.schema_version_of(path, timeout_s=0.1) == 7
 

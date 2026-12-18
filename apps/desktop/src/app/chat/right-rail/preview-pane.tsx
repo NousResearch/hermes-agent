@@ -88,6 +88,7 @@ import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
+import { PreviewPublishSlot } from './publish-menu'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
 
 type PreviewWebview = HTMLElement &
@@ -1481,6 +1482,7 @@ export function PreviewPane({
             active="rendered"
             modes={['rendered', 'source']}
             onSelect={mode => selectRenderMode(mode === 'source' ? 'source' : 'preview')}
+            trailing={<PreviewPublishSlot path={target.path} remote={isRemoteHtmlTarget} sessionId={sessionId} />}
           />
         )}
 

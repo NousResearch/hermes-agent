@@ -28,6 +28,7 @@ with a name allows that one name only.
 | `agent.credential_pool_plugin` | `external_process_pool_key` | developer-guide / plugins docs |
 | `agent.delegation_backends` | whole module | developer-guide / plugins docs |
 | `agent.delegation_provider` | whole module | developer-guide / plugins docs |
+| `agent.publish_host` | whole module | developer-guide / plugins docs |
 | `hermes_cli.auth_model_picker` | `prompt_model_selection` | developer-guide / plugins docs |
 | `hermes_cli.auth` | `resolve_external_process_provider_credentials` | developer-guide / plugins docs |
 | `hermes_cli.auth_zai_kimi` | `detect_cached_zai_base_url` | developer-guide / plugins docs |

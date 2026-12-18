@@ -15,6 +15,7 @@
     "../spotify",
     "../pets",
     "../tts",
-    "../deliverable-mode"
+    "../deliverable-mode",
+    "../publishing-previews"
   ]
 }

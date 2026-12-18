@@ -90,6 +90,12 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "``delegation.backend``. It decides each ``delegate_task`` task's route (model/provider or a Hermes "
      "profile) and may add per-task schema parameters; core keeps the subagent lifecycle.",
      {"normalize": "lower"}),
+    ("register_publish_host", "publish_host", "agent.publish_host_registry",
+     "agent.publish_host:PublishHost", "publish host",
+     "Register an :class:`agent.publish_host.PublishHost`, listed in the Desktop preview's Publish menu. "
+     "It declares the audiences it enforces and what leaves the machine; core owns the per-preview "
+     "record, update, withdraw and the status readback, and never offers an audience it does not list.",
+     {"normalize": "lower"}),
 )
 
 _NAME_NORMALIZERS: dict[Optional[str], Optional[Callable[[str], str]]] = {

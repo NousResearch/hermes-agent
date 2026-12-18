@@ -4228,6 +4228,37 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    /** The rendered HTML preview's Publish dialog (explicit audience, update and withdraw). */
+    publish: {
+      button: string
+      tip: string
+      title: string
+      description: string
+      loading: string
+      loadFailed: (reason: string) => string
+      noHost: string
+      audienceLegend: string
+      audiences: { only_me: string; named_people: string; organization: string; public: string }
+      enforcedBy: (hosts: string) => string
+      notEnforced: string
+      hostLegend: string
+      viewersLabel: string
+      viewersPlaceholder: string
+      disclosure: (files: number, size: string, folder: string, host: string) => string
+      publish: string
+      releaseUpdate: string
+      working: string
+      checkStatus: string
+      withdraw: string
+      liveBadge: string
+      draftBadge: string
+      withdrawnBadge: string
+      recordLine: (host: string, revision: string, audience: string) => string
+      viewersLine: (viewers: string) => string
+      draftNote: (revision: string) => string
+      withdrawnNote: string
+      lastError: (message: string) => string
+    }
   }
 
   interfaceMode: {

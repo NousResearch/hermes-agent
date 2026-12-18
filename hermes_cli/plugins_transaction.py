@@ -59,9 +59,15 @@ def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactiv
     from pm.plugin_declarations import needs_workspace_member, read_python_declaration
     from pm.workspace import staged_plugin_active
 
-    if (not staged_plugin_active(staged, target) or staged_plugin_active(target, target)
-            or (interactive and needs_workspace_member(read_python_declaration(staged)))):
+    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
         return
+    try:
+        if needs_workspace_member(read_python_declaration(staged)) and interactive:
+            return
+    except Exception as exc:
+        raise pc.PluginOperationError(
+            f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
+        ) from exc
     name = str(manifest.get("name") or target.name)
     if not (interactive and pc._is_tty()):
         raise pc.PluginOperationError(

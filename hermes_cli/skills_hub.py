@@ -617,7 +617,7 @@ def _announce_blueprint(c: Console, skill_name: str) -> None:
                     "[dim]to schedule or dismiss it.[/]\n")
         else:
             # Dropped: cron.proactive not on, already offered/dismissed (latched), or the list is at its cap.
-            c.print(f"{lead}, but it wasn't added to your suggestions (cron.proactive is off, already "
+            c.print(f"{lead}, but it wasn't added to your suggestions (cron.proactive is off or paused, already "
                     "offered/dismissed, or the pending list is full — run [bold]/suggestions[/] to review).")
             c.print("[dim]You can still schedule it any time by asking the agent "
                     "or via[/] [bold]hermes cron add[/][dim].[/]\n")

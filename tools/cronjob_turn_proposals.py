@@ -138,6 +138,12 @@ def finish(turn: TurnProposals, session_id: str, interrupted: bool) -> None:
         add_session_note(session_id, f"[Schedule] The turn was interrupted before its card was shown, so the jobs "
                                      f"you proposed were dropped and nothing was saved: {_names(proposals)}.")
         return
+    from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
+    if consent.volunteering_paused(consent.turn_user_request()):  # paused while the turn was proposing
+        logger.info("cronjob proposals dropped, suggestions paused: %s", _names(proposals))
+        add_session_note(session_id, f"[Schedule] Suggestions were paused before the card was shown, so the "
+                                     f"jobs you proposed were dropped and nothing was saved: {_names(proposals)}.")
+        return
     kept, refusal = _ask(proposals)
     saved = [p for i, p in enumerate(proposals, 1) if i in kept and _save(p)]
     left = [p for i, p in enumerate(proposals, 1) if i not in kept]

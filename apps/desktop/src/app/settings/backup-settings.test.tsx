@@ -98,6 +98,7 @@ afterEach(() => {
   $settingsScopeOverride.set(null)
   mocks.transferAgents.mockReset()
   mocks.undoAgentsTransfer.mockClear()
+  mocks.ensureGatewayAgent.mockClear()
   mocks.signedIn = true
   mocks.machines = undefined
   mocks.configFile = true
@@ -310,7 +311,22 @@ describe('Transfer to Hermes Cloud', () => {
     fireEvent.click(copyButton())
     fireEvent.click(await screen.findByRole('button', { name: 'Open agent' }))
 
-    await waitFor(() => expect(mocks.ensureGatewayAgent).toHaveBeenCalledWith('cloud-conn', 'beta'))
+    await waitFor(() =>
+      expect(mocks.ensureGatewayAgent).toHaveBeenCalledWith('cloud-conn', 'beta', { rejectIfNotActivated: true })
+    )
+  })
+
+  it('stays on the done screen with the reason and a Retry when the agent cannot be activated', async () => {
+    mocks.transferAgents.mockImplementationOnce(async () => ({ ...RESULT, created: ['beta'] }))
+    mocks.ensureGatewayAgent.mockRejectedValueOnce(new Error('Could not activate profile "beta" on connection "cloud-conn"'))
+    renderPage()
+    await openPick()
+    fireEvent.click(copyButton())
+    fireEvent.click(await screen.findByRole('button', { name: 'Open agent' }))
+
+    expect(await screen.findByText(/Could not activate profile "beta"/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(mocks.ensureGatewayAgent).toHaveBeenCalledTimes(2))
   })
 
   it('refuses a cloud agent too old to receive agents side by side, never replacing it', async () => {

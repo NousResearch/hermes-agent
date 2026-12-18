@@ -619,3 +619,21 @@ def test_a_replay_resending_the_runs_own_upload_never_deletes_it(http, homes, mo
 
     assert replay["replayed"] is True and replay["action_id"] == first["action_id"]
     assert seen == [True]
+
+
+def test_a_utf16_env_is_packed_by_the_loader_s_own_decoding(homes):
+    """A UTF-16 ``.env`` (Notepad "Unicode"), which Hermes loads fine, packs instead of aborting the
+    transfer, with its keys kept and the host-owned names left out."""
+    import tarfile
+
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    (homes.source / ".env").write_bytes("OPENROUTER_API_KEY=sk-or-utf16\nNOUS_API_KEY=host\n".encode("utf-16"))
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["default"], archive)
+    with tarfile.open(archive) as outer:
+        inner = outer.extractfile("default.tar.gz")
+        with tarfile.open(fileobj=inner, mode="r:gz") as packed:
+            env = packed.extractfile("default/.env").read().decode("utf-8")
+
+    assert "OPENROUTER_API_KEY=sk-or-utf16" in env and "NOUS_API_KEY" not in env

@@ -382,7 +382,9 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   }, [selection.kind])
   const openPortal = () => openExternalLink(PORTAL_AGENTS_URL)
 
+  const [openFailed, setOpenFailed] = useState<null | string>(null)
   const backToAgents = () => {
+    setOpenFailed(null)
     setSelection({ kind: 'agents', org: operation?.org ?? cloud.org })
     if (operation) {
       dismissTransfer(operation)
@@ -507,19 +509,24 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
               onClick: revert
             },
             {
-              label: copy.openAgent,
+              // A failed activation stays here, with why and a Retry: it never opens the wrong agent.
+              label: openFailed ? copy.retry : copy.openAgent,
               // One agent copied: open it. Several: the machine's agents, where they now sit together.
               onClick: () => {
                 const [only, ...more] = phase.result.created
                 const single = only !== undefined && more.length === 0
-                void ensureGatewayAgent(phase.target.connectionId, single ? only : phase.target.profile).then(() =>
-                  navigate(single ? '/' : PROFILES_ROUTE)
+                setOpenFailed(null)
+                ensureGatewayAgent(phase.target.connectionId, single ? only : phase.target.profile, {
+                  rejectIfNotActivated: true
+                }).then(
+                  () => navigate(single ? '/' : PROFILES_ROUTE),
+                  error => setOpenFailed(transferErrorMessage(error))
                 )
               },
               primary: true
             }
           ]}
-          body={doneBody(copy, phase.agent.name, phase.result, locale)}
+          body={[doneBody(copy, phase.agent.name, phase.result, locale), openFailed].filter(Boolean).join('\n\n')}
           busy={busy}
           title={copy.doneTitle}
         />

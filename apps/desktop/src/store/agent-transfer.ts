@@ -16,6 +16,7 @@ import {
   type AgentChoice,
   type AgentsResult,
   type PackedAgent,
+  RunEnded,
   runIdFor,
   transferAgents,
   undoAgentsTransfer
@@ -62,13 +63,21 @@ export function createRunLedger() {
         target
       })
     },
-    /** A run the machine accepted. */
+    /** A run the machine accepted. Its key stays resumable until the run's end is known
+     *  (:func:`settle`): a Retry after lost polls follows this run, never packs it again. */
     record(agentId: string, runId: string, target: TransferEndpoint) {
       const point = points.get(agentId) ?? { archive: runId, runs: [], target }
       if (!point.runs.includes(runId)) {
         point.runs.push(runId)
       }
-      points.set(agentId, { ...point, archive: point.runs[0], pendingKey: undefined, pendingPacked: undefined })
+      points.set(agentId, { ...point, archive: point.runs[0] })
+    },
+    /** The run's end is known (finished, or ended as a whole): a Retry starts a new copy. */
+    settle(agentId: string) {
+      const point = points.get(agentId)
+      if (point) {
+        points.set(agentId, { ...point, pendingKey: undefined, pendingPacked: undefined })
+      }
     }
   }
 }
@@ -336,8 +345,12 @@ async function run(flow: Flow, previous?: TransferStatus) {
       }
     )
     record(result.actionId)
+    points.settle(agent.id)
     publish(operation, { kind: 'done', result, target })
   } catch (error) {
+    if (error instanceof RunEnded) {
+      points.settle(agent.id)
+    }
     restoreFailure(operation, error)
   }
 }
@@ -451,7 +464,7 @@ export async function undoAgentTransfer(operation: Operation) {
     (async () => {
       // A start never answered is undone by the id its key gets (nothing, if it never arrived).
       const pending = point.pendingKey ? [await runIdFor(point.pendingKey)] : []
-      for (const runId of [...point.runs, ...pending]) {
+      for (const runId of new Set([...point.runs, ...pending])) {
         await undoAgentsTransfer(request, point.target, runId)
       }
     })()

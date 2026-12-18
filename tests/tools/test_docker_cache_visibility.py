@@ -91,6 +91,16 @@ def test_skipped_cache_mount_stays_unavailable(tmp_path, monkeypatch):
     with bind_terminal_task("parent"):
         key = terminal_tool._resolve_container_task_id("parent")
         monkeypatch.setattr(terminal_tool, "_active_environments", {key: env})
+        import json
+        from agent.subagents.live_log import show_transcript_paths
+        from tools.image_generation_tool import _postprocess_image_generate_result
+
+        image = home / 'cache/generated/output.png'
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.touch()
+        result = json.loads(_postprocess_image_generate_result(json.dumps({'success': True, 'image': str(image)}), task_id='parent'))
+        assert 'agent_visible_image' not in result and result['image'] == str(image)
+        assert not show_transcript_paths()
         path = home / "attachments" / "large.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("line\n" * 1600)

@@ -1321,6 +1321,20 @@ class TestAdversarialEdgeCases:
         assert result.reason == FailoverReason.rate_limit
 
 
+    def test_400_generic_rejection_with_inner_rate_limit_code_is_not_rate_limit(self):
+        """An inner ``code: rate_limit_exceeded`` beside a generic "Request rejected" is a
+        client error, not throttling: no rotation, no replay of the same 400 (#166986)."""
+        body = {"error": {"message": "Request rejected", "type": "server_error", "code": "rate_limit_exceeded"}}
+        e = MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body)
+        result = classify_api_error(e, provider="custom")
+        assert result.reason != FailoverReason.rate_limit
+        assert result.retryable is False
+
+    def test_400_inner_rate_limit_code_with_retry_after_header_stays_rate_limit(self):
+        body = {"error": {"message": "Request rejected", "code": "rate_limit_exceeded"}}
+        e = MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body, headers={"retry-after": "30"})
+        assert classify_api_error(e, provider="custom").reason == FailoverReason.rate_limit
+
     def test_400_anthropic_extra_usage_exhausted(self):
         """Anthropic returns 400 with 'out of extra usage' when the user's
         extra-usage allowance is depleted. Must classify as billing so the

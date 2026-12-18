@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from typing import Any
+from typing import Any, TypedDict
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,20 @@ def _fail_closed(admit: Any):
     return gate
 
 
+class AttemptState(TypedDict):
+    """``_StreamingCall.stream_attempt_state``: the open attempt id, cancelled ids and discard counters."""
+    current: int
+    cancelled: set[int]
+    discarded_chunks: int
+    discarded_bytes: int
+
+
+def attempt_active_locked(state: AttemptState, attempt_id: int) -> bool:
+    """Caller holds ``stream_attempt_lock``: ``attempt_id`` is the open attempt and was not cancelled. The one
+    home for this check: accounting uses it as is; display admission adds the request-local cancel on top."""
+    return attempt_id == int(state["current"]) and attempt_id not in state["cancelled"]
+
+
 # Attempt-scoped admission for a ``_StreamingCall``-shaped request (``agent``, ``stream_attempt_lock``,
 # ``stream_attempt_state``, ``_request_cancelled``). ``attempt_id`` is the id captured when the stream
 # opened; ``None`` (a legacy caller) means the attempt open now. One lock order everywhere:
@@ -61,9 +75,8 @@ def _current_attempt(call: Any, attempt_id: int | None) -> int:
 
 def _attempt_admitted_locked(call: Any, attempt_id: int | None) -> bool:
     """Caller holds ``stream_attempt_lock``: the request is live and THIS attempt is still the current one."""
-    state, attempt_id = call.stream_attempt_state, _current_attempt(call, attempt_id)
-    return (not call._request_cancelled["value"] and attempt_id == int(state["current"])
-            and attempt_id not in state["cancelled"])
+    return not call._request_cancelled["value"] and attempt_active_locked(
+        call.stream_attempt_state, _current_attempt(call, attempt_id))
 
 
 @contextlib.contextmanager
@@ -83,21 +96,48 @@ def claim_writer_for_attempt(call: Any, attempt_id: int | None) -> int:
 
 
 def attempt_still_admitted(call: Any, attempt_id: int | None) -> bool:
-    """Per-emission re-check, as each streamed chunk gets: a replay paused in a callback when /stop
-    landed emits nothing more. Reads state under the attempt lock; never runs a callback inside it."""
-    if getattr(call, "stream_attempt_lock", None) is None:
-        return True
-    with call.stream_attempt_lock:
-        return _attempt_admitted_locked(call, attempt_id)
+    """Per-emission re-check for a replay, run after ``on_first_delta`` and before each channel: the attempt is
+    still admitted AND its writer claim is still the live one, so a /stop or a newer writer landing in any earlier
+    callback emits nothing more. Reads state under the attempt lock; never runs a callback inside it."""
+    if getattr(call, "stream_attempt_lock", None) is not None:
+        with call.stream_attempt_lock:
+            if not _attempt_admitted_locked(call, attempt_id):
+                return False
+    return stream_writer_is_current(call.agent, call._writer_token or 0)
+
+
+ADOPT_WRITER = "_adopt_stream_writer_admitted"
 
 
 def claim_replay_writer(call: Any, attempt_id: int | None) -> bool:
     """A completed response (5xx recovery, completed-object adoption) never reached ``on_stream_created``:
-    claim under the ORIGINAL attempt's admission before replaying; an earlier claim by this attempt is
-    kept, never doubled. False = refused (cancelled or superseded): replay nothing."""
-    if call._writer_token is None:
+    claim under the ORIGINAL attempt's admission before replaying. An earlier claim by this attempt is reused,
+    never doubled; on a thread that does not hold it (a fresh handoff worker) it is adopted only while the
+    attempt is admitted and that claim is still the live writer, never re-claimed over a newer one.
+    False = refused (cancelled or superseded): replay nothing."""
+    token = call._writer_token
+    if token is None:
         call._writer_token = claim_writer_for_attempt(call, attempt_id)
+    elif token not in (0, REFUSED_WRITER_TOKEN) and not _thread_holds(call.agent, token):
+        if not _adopt_writer_for_attempt(call, attempt_id, token):
+            call._writer_token = REFUSED_WRITER_TOKEN
     return call._writer_token != REFUSED_WRITER_TOKEN
+
+
+def _thread_holds(agent: Any, token: int) -> bool:
+    return getattr(getattr(agent, "_stream_writer_tls", None), "token", None) == token
+
+
+def _adopt_writer_for_attempt(call: Any, attempt_id: int | None, token: int) -> bool:
+    """Pin ``token`` on this thread without a bump (attempt lock -> writer lock). An agent without the declared
+    adopt method cannot pin: it passes only while admitted and current, and every emission re-checks both."""
+    if getattr(call, "stream_attempt_lock", None) is None:
+        return stream_writer_is_current(call.agent, token)
+    with call.stream_attempt_lock:
+        gate = _fail_closed(lambda: _attempt_admitted_locked(call, attempt_id))
+        if callable(getattr(call.agent, ADOPT_WRITER, None)):
+            return _fence_call(call.agent, ADOPT_WRITER, bool, False, "adopt failed; refusing the replay", token, gate)
+        return gate() and stream_writer_is_current(call.agent, token)
 
 
 def newer_attempt_open(call: Any, attempt_id: int | None) -> bool:

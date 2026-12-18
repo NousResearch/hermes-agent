@@ -615,6 +615,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   const action = {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
+    file: p.file as never,
     key: p.key as never,
     kind: (str(p.action) || '') as never,
     max: p.max as never,

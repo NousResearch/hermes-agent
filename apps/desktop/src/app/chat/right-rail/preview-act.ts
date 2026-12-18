@@ -812,6 +812,12 @@ export async function actOnActivePreview(
   const run: PreviewScriptRunner = (code, tripSignal) =>
     runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
 
+  if (action.kind === 'upload') {
+    const { uploadIntoPreview } = await import('./preview-upload')
+
+    return uploadIntoPreview(action, run)
+  }
+
   const input = activePreviewInput(owner)
   const perform = () => actWithChannels(action as PreviewActAction, run, input, signal)
 

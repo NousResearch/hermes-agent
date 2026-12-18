@@ -25,6 +25,7 @@ import { dePersonalities } from './de_personalities'
 import { dePluginPreviewAccess } from './de_plugin_preview_access'
 import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
+import { dePreviewUploads } from './de_preview_uploads'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { deSharedMetrics } from './de_shared_metrics'
@@ -5194,6 +5195,7 @@ export const deOverrides = {
       sentTitle: 'An Chat gesendet',
       sentMessage: count => `Einträge aus dem Log (${count}) wurden zum Composer hinzugefügt`
     },
+    uploads: dePreviewUploads,
     web: dePreviewWeb
   },
   interfaceMode: {

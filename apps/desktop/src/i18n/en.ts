@@ -35,6 +35,7 @@ import { enPersonalities } from './en_personalities'
 import { enPluginPreviewAccess } from './en_plugin_preview_access'
 import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPreviewUploads } from './en_preview_uploads'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enSandbox } from './en_sandbox'
@@ -4718,6 +4719,7 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
+    uploads: enPreviewUploads,
     web: enPreviewWeb
   },
 

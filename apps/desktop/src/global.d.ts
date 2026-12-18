@@ -381,6 +381,14 @@ declare global {
        *  back to readFileText and must reject a `truncated` result. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
+      /** Files the person staged for the in-app Browser to upload (main process owns list + consent). */
+      previewUploads?: {
+        pick: (title?: string) => Promise<{ refused: string[]; staged: HermesPreviewStagedFile[] }>
+        list: () => Promise<HermesPreviewStagedFile[]>
+        remove: (id: string) => Promise<void>
+        prepare: (id: string, url: string) => Promise<HermesUploadPrepareResult>
+        answer: (token: string, approve: boolean) => Promise<void>
+      }
       /** Native save dialog; returns the chosen path or null on cancel. */
       selectSavePath?: (options?: {
         defaultPath?: string
@@ -2056,6 +2064,20 @@ export interface HermesStagedUpload {
   path: string
   profile_home: string
 }
+
+export interface HermesPreviewStagedFile {
+  expiresInS: number
+  id: string
+  name: string
+  size: number
+}
+
+export type HermesUploadPrepareResult =
+  | { status: 'unknown' }
+  | { status: 'changed'; name: string }
+  | { status: 'bad-origin' }
+  | { status: 'consent'; request: { name: string; origin: string; sha256: string; size: number; token: string } }
+  | { status: 'ready'; data: string; name: string; origin: string; size: number }
 
 export interface HermesSelectPathsOptions {
   title?: string

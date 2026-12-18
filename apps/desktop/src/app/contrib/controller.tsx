@@ -105,6 +105,7 @@ import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchPreviewTiles } from '../chat/preview-tile'
+import { PreviewUploadConsentDialog } from '../chat/right-rail/preview-upload-consent-dialog'
 import { watchRouteTiles } from '../chat/route-tile'
 import { startSessionDrag } from '../chat/session-drag'
 import {
@@ -879,6 +880,7 @@ export function ContribController() {
         <AppContextMenu />
         <HudShell />
         <PluginPreviewConsentDialog />
+        <PreviewUploadConsentDialog />
         <AppPromptOverlays />
       </ContribWiring>
     )
@@ -889,6 +891,7 @@ export function ContribController() {
       <ContribWiring>
         <BrowserPopoutShell />
         <PluginPreviewConsentDialog />
+        <PreviewUploadConsentDialog />
         <AppPromptOverlays />
       </ContribWiring>
     )
@@ -906,6 +909,7 @@ export function ContribController() {
         {/* App-owned answer to a plugin's ctx.preview.executeJavaScript. Plugins
             run in every window kind, so each shell mounts it. */}
         <PluginPreviewConsentDialog />
+        <PreviewUploadConsentDialog />
         <AppPromptOverlays />
         <ContribShellFrame>
           <div className="flex min-h-0 flex-1">

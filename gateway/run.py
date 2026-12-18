@@ -1243,9 +1243,7 @@ def _build_gateway_agent_history(
     Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
     from hermes_time import get_timezone as _get_msg_tz
     from gateway.message_timestamps import (
-        render_user_content_with_timestamp as _render_msg_ts,
-        strip_leading_message_timestamps as _strip_msg_ts,
-    )
+        render_user_content_with_timestamp as _render_msg_ts, strip_leading_message_timestamps as _strip_msg_ts)
 
     _msg_tz = _get_msg_tz()
     agent_history: list[dict[str, Any]] = []
@@ -1259,6 +1257,8 @@ def _build_gateway_agent_history(
             continue
 
         content = msg.get("content")
+        if msg.get("observed") and role == "user" and isinstance(content, str):
+            content = observed_media_text(content, msg.get("display_metadata"))
         if separate_observed_context and msg.get("observed") and role == "user" and content:
             if inject_timestamps and isinstance(content, str):
                 content = _render_msg_ts(content, msg.get("timestamp"), tz=_msg_tz)
@@ -1986,6 +1986,7 @@ from gateway.run_startup import GatewayStartupMixin, _own_policy_envs
 from gateway.run_watchers import GatewaySessionWatchersMixin
 from gateway.run_notifications import GatewayNotificationsMixin
 from gateway.run_inbound import GatewayInboundMixin
+from gateway.run_inbound_media import observed_media_text
 from gateway.run_goals import GatewayGoalsMixin
 from gateway.run_agent_cache import GatewayAgentCacheMixin
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
@@ -2299,25 +2300,24 @@ def _event_media_is_video(event, index: int) -> bool:
 def _build_media_placeholder(event) -> str:
     """Text placeholder for media-only events (later replaced by vision enrichment).
     Queued media is dequeued via .text only, so a caption-less event would otherwise be lost."""
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    kinds = ((_event_media_is_image, "an image"), (_event_media_is_audio, "audio"), (_event_media_is_video, "a video"))
     parts = []
-    media_urls = getattr(event, "media_urls", None) or []
-    for i, url in enumerate(media_urls):
-        if _event_media_is_image(event, i):
-            parts.append(f"[User sent an image: {url}]")
-        elif _event_media_is_audio(event, i):
-            parts.append(f"[User sent audio: {url}]")
-        elif _event_media_is_video(event, i):
-            parts.append(f"[User sent a video: {url}]")
-        else:
-            parts.append(f"[User sent a file: {url}]")
+    for i, url in enumerate(getattr(event, "media_urls", None) or []):
+        kind = next((name for matches, name in kinds if matches(event, i)), "a file")
+        location = url if to_agent_visible_cache_path(url, host_spill=os.path.isabs(url)) else "unavailable in this sandbox"
+        parts.append(f"[User sent {kind}: {location}]")
     return "\n".join(parts)
 
 
 def _build_document_context_note(
-    display_name: str, agent_path: str, mtype: str, *, content_inlined: bool = True) -> str:
+    display_name: str, agent_path: str | None, mtype: str, *, content_inlined: bool = True) -> str:
     """Context note prepended to a user turn when they attach a document.
     ``content_inlined=False`` = cached without content, so tell the agent to read it. Binary docs must
     say *extract* the text; "ask the user" made it punt."""
+    if agent_path is None:
+        inline = " Its content has been included below." if content_inlined else ""
+        return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
     if mtype.startswith("text/") and content_inlined:
         return (
             f"[The user sent a text document: '{display_name}'. Its content has been included below. "

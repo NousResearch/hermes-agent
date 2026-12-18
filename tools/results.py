@@ -40,6 +40,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
+from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
@@ -467,6 +468,8 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     try:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
+        if visible is None:
+            return None
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
         return None
@@ -508,8 +511,8 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
-# it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): persistent Docker
+# bind-mounts it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
 
@@ -520,10 +523,13 @@ def _archive_backend() -> str | None:
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
     from terminal_backends.hosted_scope import hosted_scope
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
 
     if hosted_scope() is not None:
         return None
     try:
+        if _docker_session_isolation_enabled():
+            return None
         backend = terminal_env("TERMINAL_ENV", "local").strip().lower() or "local"
     except TerminalPolicyUnavailable:
         return None
@@ -535,7 +541,7 @@ def _backend_reads_host_files() -> bool:
     return _archive_backend() == "local"
 
 
-def _archive_stub_path(host_path: str) -> str:
+def _archive_stub_path(host_path: str) -> str | None:
     """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
@@ -580,7 +586,8 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     host_path = str(archive_dir / filename)
     if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
         return None
-    return host_path, _archive_stub_path(host_path)
+    stub = _archive_stub_path(host_path)
+    return (host_path, stub) if stub else None
 
 
 # ── Archive-before-stub: compaction / proactive-prune originals under cache/pruned/ ──
@@ -738,8 +745,8 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     if not missing:
         return ""
     home = get_hermes_home()
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -919,6 +926,53 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     return f"{lead}{head}{marker}{tail}", False
 
 
+def result_environment(task: str | None):
+    """Select the same environment as read_file without creating a terminal."""
+    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if terminal_tool._docker_session_isolation_enabled():
+        return _session_container(task)
+    return get_active_env(task) if task is not None else None
+
+
+def _session_container(task: str | None):
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if not task:
+        return None
+    # The raw task id may belong to a different profile. Never fall back to it on a miss.
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    if getattr(env, "env_type", None) != "docker":
+        return None
+    if getattr(env, "_session_scoped", False):
+        return env
+    # Batch images have a task-owned container but a different teardown policy.
+    has_override = terminal_tool._has_isolation_overrides(task)
+    if not has_override:
+        owner = terminal_tool._resolve_container_alias(task)
+        has_override = terminal_tool._qualify_task_key(owner) == key and terminal_tool._has_isolation_overrides(owner)
+    if (has_override
+            and getattr(env, "_task_id", None) == key
+            and getattr(env, "_persistent", None) is False):
+        return env
+    return None
+
+
+def spill_session_text(content: str) -> str | None:
+    """Best effort, only to this turn's existing per-session container."""
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+
+    env = _session_container(bound_terminal_task())
+    if env is None:
+        return None
+    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    return path if _write_to_sandbox(content, path, env) else None
+
+
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     """Write content into the sandbox via env.execute(); True on success. Content goes through
     stdin, not the command string: Linux ``MAX_ARG_STRLEN`` caps one argv element at 128 KB,
@@ -1016,6 +1070,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
+
+    if env is None and _docker_session_isolation_enabled():
+        return _inline_truncated(preview, tool_name, content)
     # Always persist host-side first: cache/spillover is the single canonical home.
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)

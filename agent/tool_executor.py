@@ -58,6 +58,7 @@ from terminal_backends.lifecycle import get_active_env
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.context import propagate_context_to_thread
 from tools.results import (
+    result_environment,
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
@@ -1165,7 +1166,7 @@ def _commit_tool_result(
 
 def _spill_tool_result(ref: _ToolCallRef, result, budget: BudgetConfig):
     """``result`` with its oversized text spilled to a file, a preview in its place."""
-    env = get_active_env(ref.task_id)
+    env = result_environment(ref.task_id)
     if _is_multimodal_tool_result(result):
         return _persist_multimodal_text_parts(result, ref.name, ref.call_id, env, budget)
     return maybe_persist_tool_result(content=result, tool_name=ref.name, tool_use_id=ref.call_id, env=env, config=budget)
@@ -1224,7 +1225,7 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
         return
     batch = messages[-num_tools:]
     contents_before = [message.get("content") for message in batch]
-    enforce_turn_budget(batch, env=get_active_env(effective_task_id), config=budget)
+    enforce_turn_budget(batch, env=result_environment(effective_task_id), config=budget)
     plugin_live_notes.keep_after_turn_budget(agent, batch)
     sync_rewritten_tool_rows(agent, batch, contents_before)
     record_tool_batch(agent, batch, contents_before)

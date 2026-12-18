@@ -270,7 +270,8 @@ def _recovery_lines(evt: dict) -> list[str]:
              "Unrecorded outcomes remain unknown; inspect evidence before retrying side effects."]
     tails = evt.get("transcript_tails") or {}
     for index, path in (evt.get("task_transcripts") or {}).items():
-        lines.append(f"Task index {index} transcript (may be incomplete): {path}")
+        if not evt.get("hide_transcript_paths"):
+            lines.append(f"Task index {index} transcript (may be incomplete): {path}")
         if tails.get(index):
             lines += [f"--- last lines of task {index} transcript ---", tails[index], "--- end ---"]
     if evt.get("git_state_hint"):

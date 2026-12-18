@@ -3,7 +3,7 @@
 **A pure-Rust AI agent runtime, HTTP/WS/ACP gateway, multi-platform chat bridge, `mad-core-ux` Ratatui TUI, and React 19 Web Dashboard in one 17-crate acyclic workspace.**
 
 ![Rust 1.100+ / Edition 2024](https://img.shields.io/badge/Rust-1.100%2B%20%2F%20Edition%202024-CE422B?style=flat-square&logo=rust&logoColor=white)
-![forbid(unsafe_code)](https://img.shields.io/badge/%23!%5Bforbid%28unsafe__code%29%5D-forbidden-2F855A?style=flat-square)
+![Unsafe Code: Forbidden](https://img.shields.io/badge/Unsafe%20Code-forbidden-2F855A?style=flat-square)
 ![17-Crate Acyclic Workspace](https://img.shields.io/badge/17--Crate-Acyclic%20Workspace-7C3AED?style=flat-square)
 ![mad-core-ux Ratatui TUI](https://img.shields.io/badge/TUI-mad--core--ux%20%2F%20Ratatui-0D0A12?style=flat-square)
 ![React 19 mad-core-ux Web Dashboard](https://img.shields.io/badge/Web-React%2019%20%2F%20mad--core--ux-6D28D9?style=flat-square)

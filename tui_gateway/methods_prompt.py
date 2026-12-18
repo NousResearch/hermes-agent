@@ -6,6 +6,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 
 from typing import Any
 import contextlib
+import re
 
 from tui_gateway import user_device_sidecar
 
@@ -294,6 +295,11 @@ def _legacy_group_fence_error(rid, session, params):
     second renderer driver)."""
     title = str(session.get("title") or "")
     room_id = title.removeprefix("Group: ").strip() if title.startswith("Group: ") else ""
+    # A retitled pre-migration row keeps its room mapping: the suffix marks state the
+    # gateway's own label write moved aside (#149682). Only gateway room rows carry it —
+    # a user-titled chat with the same wording must keep its base behavior (no fence).
+    if session.get("source") == "bot_room":
+        room_id = re.sub(r" \(standalone( \d+)?\)$", "", room_id).strip()
     if not room_id:
         return None
     try:

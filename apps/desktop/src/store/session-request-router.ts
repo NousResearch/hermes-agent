@@ -1,5 +1,7 @@
 import type { ProfileScope } from '@/hermes'
+import type { GatewayRequestOptions } from '@/store/gateway'
 import { requestGatewayForAgent, requestGatewayForProfile, retainGatewayForSessionTurn } from '@/store/gateway'
+import { retainGatewayForSessionTurnNow } from '@/store/gateway-turn-leases'
 
 import { resetBackgroundPollingGuardAfterRebind } from './session-gone-latch'
 
@@ -173,7 +175,9 @@ async function withRoutedTurnLease<T>(
     return requestWithRebindGuard(method, params, request)
   }
 
-  const release = await retainGatewayForSessionTurn(connectionId, profile, sessionId)
+  const release =
+    retainGatewayForSessionTurnNow(connectionId, profile, sessionId) ??
+    (await retainGatewayForSessionTurn(connectionId, profile, sessionId))
 
   try {
     const result = await request()
@@ -240,7 +244,8 @@ export function requestForSessionProfile<T>(
   method: string,
   params: Record<string, unknown> = {},
   timeoutMs?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  ...options: [Pick<GatewayRequestOptions, 'onServed'>?]
 ): Promise<T> {
   if (isRoute(ownerProfile)) {
     const connectionId = ownerProfile.connectionId.trim()
@@ -254,9 +259,9 @@ export function requestForSessionProfile<T>(
     const profile = normKey(ownerProfile.profile)
 
     return withRoutedTurnLease(connectionId, profile, method, routedParams, () =>
-      timeoutMs === undefined && signal === undefined
+      !options.length && timeoutMs === undefined && signal === undefined
         ? requestGatewayForAgent<T>(connectionId, profile, method, routedParams)
-        : requestGatewayForAgent<T>(connectionId, profile, method, routedParams, timeoutMs, signal)
+        : requestGatewayForAgent<T>(connectionId, profile, method, routedParams, timeoutMs, signal, ...options)
     )
   }
 
@@ -281,6 +286,6 @@ export function requestForSessionProfile<T>(
   const profile = normKey(ownerProfile)
 
   return withRoutedTurnLease(null, profile, method, params, () =>
-    requestGatewayForProfile<T>(profile, method, params, timeoutMs, signal)
+    requestGatewayForProfile<T>(profile, method, params, timeoutMs, signal, ...options)
   )
 }

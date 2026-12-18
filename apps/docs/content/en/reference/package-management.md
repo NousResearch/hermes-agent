@@ -673,6 +673,8 @@ not substitutes for an installed application's update mechanism.
 | `pm update --skip-target TARGET` | Leave TARGET's pins unchanged (repeatable), for example `linux-arm64-bionic` while the termux pool lags upstream. Later runs still report the package as current. `pm lock --bump NAME VERSION` re-pins every target at a version, and `pm update --termux` repins a retired `linux-arm64-bionic` row. |
 | `pm update --uv` / `--pnpm` | Also refresh the Python dependency resolution (`uv.lock`) or the JavaScript one (`pnpm-lock.yaml`). |
 | `pm update --termux [--check]` | Repin the termux pool archives the rolling pool has retired (the runtime-lib pin table and the bionic lock rows). `--check` reports without writing and exits 1 when a pin is retired. |
+| `pm install --test-environment[=EXTRAS]` | Also make the checkout's isolated test environment current, including the developer tools the lockfile pins. `EXTRAS` is comma-separated; without it, `[all]` is selected. `source ./activate` runs this for you. It does not take package names, `--extra`, `--target` or `--tools-only`. |
+| `pm install --trust-recorded` | Used by shell activation only: trusts the recorded tool digests instead of re-hashing every entry, installs the default closure, then stops. A deliberate `hermes pm install` always re-checks the bytes. |
 | `pm install --target TARGET NAME...` | Stage explicit cross-target packages without recording them as the host's installed runtime. The win32 `git` target pins a self-extracting PortableGit archive: staging it runs the vendor extractor and therefore requires a Windows host. |
 | `pm bundle --out DIR [--ref REF]` | Stage a source snapshot, native tools, facts, and Python dependencies. It does not produce a signed desktop installer. |
 

@@ -257,6 +257,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     // Main cannot invoke the primary renderer, so it receives this ack (#85590).
     ackSubmit: (correlationId, result) => ipcRenderer.send('hermes:quick-entry:ack', { correlationId, result }),
     dismiss: () => ipcRenderer.send('hermes:quick-entry:dismiss'),
+    // Quick window only: other apps' windows by name, capture of the one picked,
+    // and dropping a captured image the user removed before sending.
+    listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
+    captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
+    releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.
@@ -294,6 +299,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   getBootProgress: () => ipcRenderer.invoke('hermes:boot-progress:get'),
   getConnectionConfig: profile => ipcRenderer.invoke('hermes:connection-config:get', profile),
+  transferSource: profile => ipcRenderer.invoke('hermes:transfer-source', profile),
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
   testConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:test', payload),
@@ -387,7 +393,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)
   },
-  readFileText: filePath => ipcRenderer.invoke('hermes:readFileText', filePath),
+  readFileText: (filePath, options) => ipcRenderer.invoke('hermes:readFileText', filePath, options),
   readPluginSource: (filePath: string) => ipcRenderer.invoke('hermes:readPluginSource', filePath),
   selectPaths: options => ipcRenderer.invoke('hermes:selectPaths', options),
   selectSavePath: options => ipcRenderer.invoke('hermes:selectSavePath', options),
@@ -469,6 +475,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:f12-shortcut', listener)
   },
+  setArchiveUndoShortcutActive: active => ipcRenderer.send('hermes:archiveUndoShortcutActive', Boolean(active)),
+  onUndoShortcut: callback => {
+    const listener = (_event: Electron.IpcRendererEvent, source?: 'menu') => callback(source)
+    ipcRenderer.on('hermes:undo-shortcut', listener)
+
+    return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)
+  },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),
@@ -528,6 +541,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     }
   },
   revealLogs: () => ipcRenderer.invoke('hermes:logs:reveal'),
+  takeCrashRecoveryNotices: () => ipcRenderer.invoke('hermes:crash-notice:take'),
   getRecentLogs: () => ipcRenderer.invoke('hermes:logs:recent'),
   // Fire-and-forget: persists a renderer error-boundary catch (with component
   // stack) to desktop.log so crashes survive the window (#79428).

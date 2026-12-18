@@ -211,6 +211,14 @@ class FsWriteText(BaseModel):
     session_id: Optional[str] = None
 
 
+class ReportExportBody(BaseModel):
+    """A previewed Markdown report to export: *content* is the exact text the user approved."""
+    path: str
+    content: str
+    formats: list[str] = ["md", "docx", "pdf"]
+    session_id: Optional[str] = None
+
+
 class FsRename(BaseModel):
     path: str
     name: str
@@ -493,6 +501,8 @@ class ImportRequest(BaseModel):
     force: bool = False
     # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
     keep_host: bool = False
+    # The same key again answers with the import it started (web_routers/import_ops.py).
+    request_key: Optional[str] = None
 
 class HookCreate(BaseModel):
     event: str

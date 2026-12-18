@@ -298,16 +298,6 @@ def _(rid, params: dict, session) -> dict:
     return _ok(rid, registry.kill_process(proc_id))
 
 
-def _mcp_reload_confirm_required() -> bool:
-    """``approvals.mcp_reload_confirm`` from disk config; True (safe) on any failure."""
-    try:
-        cfg = _tools_mod("hermes_cli.config").load_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        return bool(approvals.get("mcp_reload_confirm", True)) if isinstance(approvals, dict) else True
-    except Exception:
-        return True
-
-
 def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
                            plugin_note: tuple[str, str] | None = None) -> None:
     """Rebuild live sessions' cached tool snapshots from the registry and push session.info (agents
@@ -359,22 +349,34 @@ def _(rid, params: dict) -> dict:
     else:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
-    if not bool(params.get("confirm", False)):
-        with _session_profile_runtime_scope({"profile_home": target_home}):
-            confirm_required = _mcp_reload_confirm_required()
-        if confirm_required:
-            message = (
-                "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). "
-                "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and "
-                "silence this prompt permanently.")
-            return _ok(rid, {"status": "confirm_required", "message": message})
+    slash_confirm = _tools_mod("approval.slash_confirm")
+    with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):
+        consent = slash_confirm.mcp_reload_choice(params)
+        refusal = slash_confirm.mcp_reload_refusal(consent)
+    if refusal is not None:
+        return _ok(rid, refusal)
     if session and _session_uses_compute_host(session):
         try:
             ack = _get_compute_host_supervisor().reload_mcp(
                 str(params.get("session_id") or ""), request_id=f"reload-mcp-{rid}")
         except Exception as exc:
             return _err(rid, 5019, f"compute-host reload_mcp failed: {exc}")
-        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
+        if (resp := _compute_host_ack_error(rid, ack, 5019, "compute-host reload_mcp failed")) is not None:  # ty: ignore[unresolved-reference]  # rebound from server.py
+            return resp
+        # The host's reply is its own reload.mcp response: an error, or the result whose note says what
+        # did not connect.
+        host = ack.get("response") or {}
+        if isinstance(host.get("error"), dict):
+            detail = host["error"].get("message") or "unknown error"
+            return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = host.get("result") or {}
+        with _session_profile_runtime_scope({"profile_home": target_home}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+            opted_out, line = slash_confirm.mcp_reload_opt_out(consent)  # saved: the client's opted_out line
+        message = "\n".join(filter(None, (result.get("message"), "" if opted_out else line)))
+        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,
+                         **({"message": message} if message else {}),
+                         **({"unavailable": result["unavailable"]} if result.get("unavailable") else {}),
+                         **({"opted_out": True} if opted_out else {})})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
         _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.manager"))
     from hermes_constants import hermes_home_key
@@ -402,6 +404,10 @@ def _(rid, params: dict) -> dict:
                 if after == loaded:
                     break
                 loaded = after
+            else:
+                # The config moved on every pass, so the servers may hold an older one than any rev read
+                # here: report none, and the config watcher reloads the rev it sees next.
+                loaded = ""
         _refresh_session_agent()
         _mcp_reload_loaded_rev = loaded
         _mcp_reload_loaded_scope = target_scope_key
@@ -413,17 +419,21 @@ def _(rid, params: dict) -> dict:
         finally:
             _mcp_reload_lock.release()
         with _session_profile_runtime_scope({"profile_home": target_home}):
-            return _finish_reload(rid, params, coalesced=False)
+            return _finish_reload(rid, consent, coalesced=False)
     gen_before = _mcp_reload_gen
     with _mcp_reload_lock:
+        # Only the config watcher's rev requests coalesce. A rev-less one (/reload mcp, Desktop, the CLI)
+        # may have been asked for after the edit the finished reload never read, and only its own pass
+        # wakes disconnected servers.
         coalesced = (
-            _mcp_reload_gen > gen_before
+            bool(req_rev)
+            and req_rev == _mcp_reload_loaded_rev
+            and _mcp_reload_gen > gen_before
             and _mcp_reload_loaded_scope == target_scope_key
-            and (not req_rev or req_rev == _mcp_reload_loaded_rev)
         )
         _refresh_session_agent() if coalesced else _do_full_reload()
     with _session_profile_runtime_scope({"profile_home": target_home}):
-        return _finish_reload(rid, params, coalesced=coalesced)
+        return _finish_reload(rid, consent, coalesced=coalesced)
 
 
 # ─── Command catalog / dispatch ──────────────────────────────────────────────
@@ -1039,9 +1049,16 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
+def _cmd_exec_session(params, rid):
+    # Only the shared owner runs a command's agent with explicit files.
+    if params.get("attachments") is not None:
+        return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
-    session, err = _sess_nowait(params, rid)
+    session, err = _cmd_exec_session(params, rid)
     if err:
         return err
     cmd = params.get("command", "").strip()

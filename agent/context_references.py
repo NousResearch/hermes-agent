@@ -17,6 +17,7 @@ from typing import Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     IS_WINDOWS,
@@ -587,14 +588,6 @@ async def _default_url_fetcher(url: str) -> str:
     return content
 
 
-def _is_under(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 # Desktop persists a large plain-text paste as a `.txt` under this Hermes-managed
 # directory (apps/desktop/electron/composer-paste.ts) and attaches it as `@file:`.
 # The chat's cwd is rarely an ancestor of it, so it is the one anchored root the
@@ -622,7 +615,7 @@ def _agent_staged_path(path: Path) -> bool:
     """
     try:
         from terminal_backends.credential_files import get_cache_directory_mounts
-        return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
+        return any(is_within(path, Path(entry["host_path"]).expanduser().resolve())
                    for entry in get_cache_directory_mounts())
     except Exception:
         return False
@@ -635,8 +628,8 @@ def _resolve_path(cwd: Path, target: str, *, allowed_root: Path | None = None) -
     resolved = (cwd / Path(os.path.expanduser(target))).resolve()  # `/` keeps an absolute target as-is
     if (
         allowed_root is not None
-        and not _is_under(resolved, allowed_root)
-        and not any(_is_under(resolved, root) for root in _composer_paste_roots())
+        and not is_within(resolved, allowed_root)
+        and not any(is_within(resolved, root) for root in _composer_paste_roots())
         and not _agent_staged_path(resolved)
     ):
         raise ValueError("path is outside the allowed workspace")

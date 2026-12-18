@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -174,6 +175,7 @@ import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
+import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
 import {
   hydrateStoredSessionTranscript,
@@ -1066,21 +1068,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])
 
-  // Archive the selected session (rebindable `session.archive` hotkey).
-  const archiveSelectedSession = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
-
-    if (!sessionId) {
-      return
-    }
-
-    void archiveSession(sessionId)
-  }, [archiveSession])
-
   // Single global listener for every rebindable hotkey plus the on-screen
   // keybind editor's capture mode (same as DesktopController).
   useKeybinds({
-    archiveSelectedSession,
+    ...archiveSessionActions(archiveSession, unarchiveSession),
     openNewSessionTab,
     requestGateway,
     startFreshSession: startFreshSessionDraft,
@@ -1153,14 +1144,29 @@ export function ContribWiring({ children }: { children: ReactNode }) {
       setCronFocusJobId(jobId)
       navigate(CRON_ROUTE)
     },
-    onNavigate: selectSidebarItem,
-    onNewSessionInWorkspace: (path, owner) => startSessionInWorkspace(path, { openTab: true, owner }),
-    onNewSessionSplit: (dir, opts) =>
+    onNavigate: item => {
+      if (item.action === 'new-session') {
+        noteUserSessionOpen()
+      }
+
+      selectSidebarItem(item)
+    },
+    onNewSessionInWorkspace: (path, owner) => {
+      noteUserSessionOpen()
+      startSessionInWorkspace(path, { openTab: true, owner })
+    },
+    onNewSessionSplit: (dir, opts) => {
+      noteUserSessionOpen()
       // A CENTER drop or occupied-main "+" stacks a fresh TAB: the tab-strip
       // "+" draft-tab contract (unlisted until its first turn persists,
       // single-flight while session.create is pending). An EDGE drop SPLITS a
       // visible pane — list it like every other split.
-      dir === 'center' ? openNewSessionTabFor(openNewSessionTile, opts) : void openNewSessionTile(dir, opts),
+      if (dir === 'center') {
+        openNewSessionTabFor(openNewSessionTile, opts)
+      } else {
+        void openNewSessionTile(dir, opts)
+      }
+    },
     onPasteClipboardImage: opts => composer.pasteClipboardImage(opts),
     onPickFiles: () => void composer.pickContextPaths('file'),
     onPickFilesOrPhotos: () => void composer.pickContextPaths('file', { attachImages: true }),

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
 from agent import secret_scope
+from agent.i18n import t
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
@@ -705,12 +706,32 @@ def mcp_servers_not_connected() -> list[str]:
 def mcp_servers_ready() -> list[str]:
     """Enabled ``mcp_servers`` entries the current registry scope serves now: live, or lazily registered
     and not failed on its first use."""
+    return mcp_reload_outcome()[0]
+
+
+def mcp_reload_outcome() -> tuple[list[str], list[str]]:
+    """``(ready, not connected)`` from one read of the config: :func:`mcp_servers_ready` and
+    :func:`mcp_servers_not_connected`, as a finished reload reports them."""
     wanted, scope = _enabled_config_names(), _models._mcp_registry_scope()
+    failed = _not_connected(wanted, scope)
     with _store.lock:
         registered = {name for name in wanted
                       if (key := _resolve_server_key(name, scope, current=False)) in _store.servers
                       or key in _store.lazy_configs}
-    return sorted(registered - _not_connected(wanted, scope))
+    return sorted(registered - failed), sorted(failed)
+
+
+def mcp_reload_unconnected_note(any_ready: bool, failed: list[str]) -> str:
+    """The line a finished reload adds for configured servers that did not connect: they are named
+    beside what did reload, and only when none connected does it say so."""
+    line = t("gateway.reload_mcp.not_connected", names=", ".join(failed))
+    return line if any_ready else f"{t('gateway.reload_mcp.none_connected')}\n{line}"
+
+
+def mcp_reload_notes(any_ready: bool, failed: list[str], *extra: str) -> list[str]:
+    """A finished reload's reply notes: :func:`mcp_reload_unconnected_note` when a server did not connect,
+    then each non-empty *extra* line (an opt-out that did not save)."""
+    return [*([mcp_reload_unconnected_note(any_ready, failed)] if failed else []), *filter(None, extra)]
 
 
 def mcp_servers_awaiting_connect() -> list[str]:

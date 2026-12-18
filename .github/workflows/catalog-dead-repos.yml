@@ -28,7 +28,7 @@ jobs:
     environment: trusted-automation
     permissions:
       contents: write # push bot/catalog-dead-repos
-      pull-requests: write # open or update its PR
+      pull-requests: write # open or close its PR
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
 
@@ -53,12 +53,22 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: python3 scripts/ci/catalog_dead_repos.py --delete --report "$RUNNER_TEMP/body.md"
 
-      - name: Open or update the delisting PR
+      - name: Replace the delisting PR
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
           BOT_BRANCH: bot/catalog-dead-repos
         run: |
           set -euo pipefail
+          # The checkout pushes with GITHUB_TOKEN, so updating an open PR cannot
+          # reliably start CI. Have the App open a fresh PR for the new head.
+          # Retire stale deletions even when all entries have recovered.
+          : "${APP_CLIENT_ID:?App required for delisting PRs; refusing GITHUB_TOKEN fallback}"
+          old=$(gh api -X GET 'repos/{owner}/{repo}/pulls' -f state=open -f base=main \
+            -f head="$GITHUB_REPOSITORY_OWNER:$BOT_BRANCH" --jq '.[0].number // empty')
+          if [ -n "$old" ]; then
+            gh pr close "$old" --comment "Superseded by the latest weekly catalog check."
+          fi
           if git diff --quiet -- plugin-catalog/; then
             echo "Every catalog entry is installable. Nothing to delist."
             exit 0
@@ -69,11 +79,6 @@ jobs:
           git commit -q -m "chore(catalog): delist entries whose repository or pinned commit is gone"
           # Bot-only branch, rebuilt from main every run.
           git push --force origin HEAD:"$BOT_BRANCH"
-          pr=$(gh pr list --head "$BOT_BRANCH" --state open --json number --jq '.[0].number')
-          if [ -n "$pr" ]; then
-            gh pr edit "$pr" --body-file "$RUNNER_TEMP/body.md"
-          else
-            gh pr create --head "$BOT_BRANCH" --base main \
-              --title "Catalog: delist entries that can no longer be installed" \
-              --body-file "$RUNNER_TEMP/body.md"
-          fi
+          gh pr create --head "$BOT_BRANCH" --base main \
+            --title "Catalog: delist entries that can no longer be installed" \
+            --body-file "$RUNNER_TEMP/body.md"

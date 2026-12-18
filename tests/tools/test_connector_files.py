@@ -398,7 +398,58 @@ def test_unknown_file_schema_cannot_send_a_local_path(tmp_path):
     gateway = Offline()
     result = _execute(gateway, Storage(), {"attachment": str(_pdf(tmp_path / "invoice.pdf"))})
     assert gateway.requests == []
-    assert result["error"]["code"] == "FILE_UPLOAD_FAILED"
+    assert result["error"]["code"] == "HTTP_503" and result["error"]["hint"].startswith("Temporary")
+
+
+def test_a_gateway_stage_refusal_keeps_its_code_and_request_id_and_only_outages_invite_a_retry(tmp_path):
+    class Refusing(Gateway):
+        def __init__(self, status, body):
+            super().__init__()
+            self.answer = Response(status, body)
+
+        def request(self, method, url, **kwargs):
+            if url.endswith("/files/stage"):
+                self.requests.append({"url": url})
+                return self.answer
+            return super().request(method, url, **kwargs)
+
+    invalid = Refusing(400, {"error": {"code": "VALIDATION_ERROR", "message": "Request validation failed"}})
+    outage = Refusing(503, {"error": {"code": "GATEWAY_ERROR", "message": "Staging is down"}})
+    errors = [_execute(gateway, Storage(), {"attachment": str(_pdf(tmp_path / "q3.pdf"))})["error"]
+              for gateway in (invalid, outage)]
+
+    assert [(e["code"], e["message"], e["details"]) for e in errors] == [
+        ("VALIDATION_ERROR", "Request validation failed", {"request_id": "req-1"}),
+        ("GATEWAY_ERROR", "Staging is down", {"request_id": "req-1"})]
+    assert [e["hint"].split(".")[0] for e in errors] == ["This file transfer failed", "Temporary failure"]
+    assert "execute" not in invalid.routes() + outage.routes()
+
+
+def test_a_tool_the_gateway_no_longer_lists_returns_its_refusal_and_an_unanswered_listing_is_not_called_removal(tmp_path):
+    class Departed(Gateway):
+        def __init__(self, listing):
+            super().__init__()
+            self.listing = listing
+
+        def request(self, method, url, **kwargs):
+            self.requests.append({"url": url})
+            if url.endswith("/schemas"):
+                return Response(200, self.listing)
+            return Response(403, {"code": "FORBIDDEN", "family": "product", "requestId": "req-2",
+                                  "message": "You are no longer a member of this workspace."})
+
+    removed = {"schemas": {}, "notFound": ["ARTIFACTS_READ", "READ"]}
+    read, pull, outage = Departed(removed), Departed(removed), Departed({"schemas": {}})
+    pull_to = {"id": "art_1", "pull_to": str(tmp_path / "copy")}
+    refused = _execute(read, Storage(), {"id": "art_1"}, name="connectors__artifacts__READ")
+    local = _execute(pull, Storage(), pull_to, name="connectors__artifacts__READ")
+    unanswered = _execute(outage, Storage(), pull_to, name="connectors__artifacts__READ")
+
+    assert (refused["error"]["code"], refused["error"]["message"]) == (
+        "FORBIDDEN", "You are no longer a member of this workspace.")
+    assert read.routes() == ["schemas", "execute"]
+    assert [local["error"]["code"], unanswered["error"]["code"]] == ["TOOL_NOT_ALLOWED", "POLICY_UNAVAILABLE"]
+    assert "execute" not in pull.routes() + outage.routes()
 
 
 def test_tuple_destination_keeps_the_upload_position_and_conflicts_leave_no_partial_files(tmp_path):

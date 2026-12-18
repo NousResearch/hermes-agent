@@ -855,10 +855,12 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     """
     from contextlib import ExitStack
 
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import hub_install_lock
 
     with ExitStack() as stack:
+        stack.enter_context(install_origin("user"))  # CLI, slash, dashboard, TUI; an agent tool names itself
         # Held fetch→lock.json so a concurrent CLI/dashboard install can't swap the target between
         # this install's scan and its move. A filesystem without flock degrades to unlocked, like
         # HubLockFile._update; a held lock queues this install behind the running one.

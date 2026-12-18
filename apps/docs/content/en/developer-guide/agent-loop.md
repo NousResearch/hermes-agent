@@ -40,15 +40,17 @@ result = agent.run_conversation(
 
 ## API Modes
 
-Hermes supports three API execution modes, resolved from provider selection, explicit args, and base URL heuristics:
+Hermes supports five API execution modes, resolved from provider selection, explicit args, and base URL heuristics:
 
 | API mode | Used for | Client type |
 |----------|----------|-------------|
 | `chat_completions` | OpenAI-compatible endpoints (OpenRouter, custom, most providers) | `openai.OpenAI` |
 | `codex_responses` | OpenAI Codex / Responses API | `openai.OpenAI` with Responses format |
 | `anthropic_messages` | Native Anthropic Messages API | `anthropic.Anthropic` via adapter |
+| `bedrock_converse` | AWS Bedrock Converse API | `boto3` Bedrock runtime client via `agent/bedrock_adapter.py` |
+| `codex_app_server` | Codex app-server (JSON-RPC over stdio) | `agent/transports/codex_app_server.py` |
 
-The mode determines how messages are formatted, how tool calls are structured, how responses are parsed, and how caching/streaming works. All three converge on the same internal message format (OpenAI-style `role`/`content`/`tool_calls` dicts) before and after API calls.
+The mode determines how messages are formatted, how tool calls are structured, how responses are parsed, and how caching/streaming works. All modes converge on the same internal message format (OpenAI-style `role`/`content`/`tool_calls` dicts) before and after API calls.
 
 **Mode resolution order:**
 1. Explicit `api_mode` constructor arg (highest priority)
@@ -64,7 +66,7 @@ Each iteration of the agent loop follows this sequence:
 run_conversation()
   1. Generate task_id if not provided
   2. Append user message to conversation history
-  3. Build or reuse cached system prompt (prompt_builder.py)
+  3. Build or reuse cached system prompt (system_prompt.py + prompt_builder.py)
   4. Check if preflight compression is needed (>50% context)
   5. Build API messages from conversation history
      - chat_completions: OpenAI format as-is
@@ -181,7 +183,7 @@ These tools modify agent state directly and return synthetic tool results withou
 
 The agent tracks iterations via `IterationBudget`:
 
-- Default: 500 iterations (configurable via `agent.max_turns`)
+- Default: unlimited (`agent.max_turns: null`); a positive integer caps the turn
 - Each agent gets its own budget. Subagents get independent budgets from `delegation.max_iterations`, parsed by the same `resolve_turn_limit` as `agent.max_turns` (default unlimited; a positive integer caps) — total iterations across parent + subagents can exceed the parent's cap
 - At 100%, the agent stops and returns a summary of work done
 

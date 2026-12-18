@@ -508,11 +508,18 @@ def _apply_output_hooks(
         # Leased on the turn thread so the capture holds this turn's context; None unless a
         # loaded plugin holds llm.side_question. The response must survive a failed capture.
         try:
-            from agent.side_question_lease import issue_side_question_token
+            from agent.side_question_lease import issue_side_question_token, lease_capture
             side_question_token = issue_side_question_token(agent, messages, turn_id)
         except Exception:
             side_question_token = None
+            lease_capture = None
             logger.warning("side question lease failed", exc_info=True)
+        try:
+            from agent.prompt_suggestion import capture_after_turn
+            shared_capture = lease_capture(side_question_token) if lease_capture is not None else None
+            capture_after_turn(agent, messages, turn_id, capture=shared_capture)
+        except Exception:
+            logger.warning("prompt suggestion capture failed", exc_info=True)
         from hermes_cli.lifecycle import has_hook
         review_signals = build_review_signals(
             agent, memory_review_due=memory_review_due, skill_review_due=skill_review_due,
@@ -830,6 +837,9 @@ def finalize_turn(
             turn_id=turn_id, original_user_message=original_user_message, messages=messages,
             memory_review_due=_should_review_memory, skill_review_due=_should_review_skills,
         )
+    else:
+        from agent.prompt_suggestion import score_previous_offer
+        score_previous_offer(agent, messages)
 
     # Context engine observation hook: the turn finished with the finalized transcript.
     # Fail-open. ``_last_turn_usage`` is the last response's canonical usage dict, or
@@ -946,6 +956,8 @@ def finalize_turn(
     # Memory provider on_session_end()/shutdown_all() are NOT called here:
     # run_conversation() runs once per message; CLI/gateway own session-end cleanup.
     if not getattr(agent, "_persist_disabled", False):
+        from agent.turn_observer_lifecycle import mark_turn_finished, turn_failure_fields
+        mark_turn_finished(agent, turn_id)
         _invoke_hook_safely(
             "on_session_end", logger,
             session_id=agent.session_id,
@@ -957,6 +969,7 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            **turn_failure_fields(result, interrupted=interrupted),
         )
 
     agent._turn_preflight_display_snapshot = None

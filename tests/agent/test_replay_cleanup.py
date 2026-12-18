@@ -126,7 +126,7 @@ def _wire(messages):
 def _send(agent, history, idx=None):
     request, _ = build_api_messages(
         agent, history, current_turn_user_idx=len(history) - 1 if idx is None else idx,
-        ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="",
+        ext_prefetch_cache="", plugin_user_context="", active_system_prompt="",
     )
     return request
 

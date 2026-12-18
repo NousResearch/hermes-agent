@@ -1,12 +1,12 @@
 /**
- * Hand off the installer-created `Hermes.lnk` shortcuts after an accepted Windows source -> Stable
+ * Hand off the installer-created `Hermes.lnk` shortcuts after a successful Windows source -> Stable
  * bundled migration (HACORE-860).
  *
  * `scripts/install.ps1` (New-DesktopShortcuts) wrote `Hermes.lnk` into the per-user Desktop and
  * Start Menu Programs folders, targeting `<checkout>\apps\desktop\release\win-unpacked\Hermes.exe`.
- * After the user accepts the switch, those entries keep launching the old source build. This
+ * After the switch, those entries keep launching the old source build. This
  * module touches ONLY a shortcut that is provably ours (exact installer shape pointing into the
- * accepted source root); custom shortcuts, other checkouts and anything ambiguous are left
+ * migrated source root); custom shortcuts, other checkouts and anything ambiguous are left
  * untouched and logged.
  *
  * - Start Menu: the owned `Hermes.lnk` is removed. The package registers its own Start Menu entry,
@@ -39,7 +39,7 @@ export interface PackageActivation {
 export interface SourceShortcutRepairDeps {
   platform: NodeJS.Platform
   env: NodeJS.ProcessEnv
-  /** Checkout migrated by THIS launch's accepted, successful switch; null means no current consent. */
+  /** Checkout migrated by THIS launch's successful switch; null means no shortcut changes. */
   sourceRoot: string | null
   /** Per-user Desktop folders as resolved in-process (owned shortcuts here are retargeted). */
   desktopFolders: string[]
@@ -187,8 +187,8 @@ function ownedShortcuts(
 
 /**
  * Hand off installer-created source `Hermes.lnk` shortcuts to the registered package: remove the
- * Start Menu one, retarget the Desktop one. Acts only right after this launch's accepted,
- * successful switch of *sourceRoot* (the prompt discloses it), only on exact installer-shaped
+ * Start Menu one, retarget the Desktop one. Acts only right after this launch's
+ * successful switch of *sourceRoot*, only on exact installer-shaped
  * shortcuts, and only once the running package identity is proven. A saved preference alone never
  * authorizes a change, so a later reinstall of the same checkout keeps its fresh shortcuts.
  */
@@ -205,7 +205,7 @@ export async function repairSourceDesktopShortcuts(deps: SourceShortcutRepairDep
 
   // Always ask the shell too: a redirected (e.g. OneDrive) Desktop or Start Menu folder the
   // in-process lookup missed may hold the only owned shortcut. This runs once, right after this
-  // launch's accepted Windows switch, so the package query is not on any repeat path.
+  // launch's Windows switch, so the package query is not on any repeat path.
   const systemRoot = deps.env.SystemRoot || deps.env.windir || ''
   const activation = await resolveActivationSafely(deps, systemRoot)
 

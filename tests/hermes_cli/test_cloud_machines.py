@@ -54,6 +54,8 @@ def portal():
             self._send(*self._route(server, method, self.path.split("?")[0], form))
 
         def _route(self, server, method, path, form):
+            if path == "/relay/provision":
+                return 503, {"error": "relay unavailable"}  # discovery must work independently
             if path == "/api/oauth/token" and form.get("grant_type") == "refresh_token":
                 return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
                              "scope": "inference:invoke"}
@@ -86,6 +88,14 @@ def portal():
     server.shutdown()
 
 
+def install_auth(portal_url):
+    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    return {"version": 1, "active_provider": "nous", "providers": {"nous": {
+        "portal_base_url": portal_url, "client_id": "hermes-cli", "token_type": "Bearer",
+        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
+        "agent_key": INSTALL, "agent_key_expires_at": expires}}}
+
+
 @pytest.fixture
 def gateway(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
@@ -103,11 +113,7 @@ def gateway(tmp_path, monkeypatch, portal):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
     monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal[1])
-    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
-        "portal_base_url": portal[1], "client_id": "hermes-cli", "token_type": "Bearer",
-        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
-        "agent_key": INSTALL, "agent_key_expires_at": expires}}}))
+    (home / "auth.json").write_text(json.dumps(install_auth(portal[1])))
     app = FastAPI()
     app.include_router(cloud.router)
     return TestClient(app), home
@@ -365,13 +371,39 @@ def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine(gatewa
         assert json.loads((home / "auth.json").read_text())["providers"]["nous"]["scope"] == "inference:invoke"
     assert _refresh_scopes(server) == ["inference:invoke cloud_agents:manage"] * 2
 
-    for marker, value in (("HERMES_HOSTING", "nous_cloud"), ("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")):
-        with monkeypatch.context() as on_cloud:
-            on_cloud.setenv(marker, value)
-            assert nous_install_scope() == "inference:invoke"
-            _expire_install_login(home)
-            assert resolve_nous_access_token() == INSTALL
-            assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    assert nous_install_scope() == "inference:invoke"
+    _expire_install_login(home)
+    assert resolve_nous_access_token() == INSTALL
+    assert _refresh_scopes(server)[-1] is None  # refreshes exactly as before: no scope asked
+
+
+def test_self_hosted_dashboard_login_and_refresh_request_cloud_scope(gateway, portal, monkeypatch):
+    from hermes_cli.auth import resolve_nous_access_token
+    from hermes_cli.auth_nous import nous_install_scope
+
+    (_http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:selfhost-1")
+    assert nous_install_scope() == "inference:invoke cloud_agents:manage"
+    _expire_install_login(home)
+    assert resolve_nous_access_token() == INSTALL
+    assert _refresh_scopes(server) == ["inference:invoke cloud_agents:manage"]
+
+
+def test_team_switch_shows_the_new_teams_listing_refusal(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    [first] = _refresh(http).json()["accounts"]
+    assert first["account"]["org"]["id"] == "o1"
+
+    switched = _jwt({"sub": "user-1", "org_id": "o2"})
+    _install_login(home, switched)
+    server.listings[switched] = (403, {"error": "insufficient_scope", "message": "cloud_agents:manage required"})
+    [card] = _refresh(http).json()["accounts"]
+    assert card["account"]["id"] == "user-1:o2"
+    assert (card["state"], card["errorCode"]) == ("error", "cloud_scope_required")
+    assert card["account"]["canConnect"] is False and card["account"]["canCreate"] is False
+    assert card["account"]["org"] is None
 
 
 def test_an_install_login_without_the_cloud_scope_shows_scope_required_until_signed_in_again(gateway, portal):

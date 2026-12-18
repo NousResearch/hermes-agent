@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 377
+   "undecided": 381
   },
   "rpc": {
    "authority": 125,
@@ -70,6 +70,7 @@
   {"current_path": "hermes_cli.web_routers.cron:list_cron_blueprints", "decision": "undecided", "handler": "GET /api/cron/blueprints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_delivery_targets", "decision": "undecided", "handler": "GET /api/cron/delivery-targets", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_jobs", "decision": "undecided", "handler": "GET /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:paused_cron_target", "decision": "undecided", "handler": "GET /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_job", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_job_runs", "decision": "undecided", "handler": "GET /api/cron/jobs/{job_id}/runs", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_curator_status", "decision": "undecided", "handler": "GET /api/curator", "kind": "http", "ref": ""},
@@ -92,6 +93,7 @@
   {"current_path": "hermes_cli.web_routers.files:stream_managed_file", "decision": "undecided", "handler": "GET /api/files/stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_default_cwd", "decision": "undecided", "handler": "GET /api/fs/default-cwd", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_download", "decision": "undecided", "handler": "GET /api/fs/download", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.report_export:export_report_preflight", "decision": "undecided", "handler": "GET /api/fs/export-report/preflight", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_git_root", "decision": "undecided", "handler": "GET /api/fs/git-root", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_list", "decision": "undecided", "handler": "GET /api/fs/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_data_url", "decision": "undecided", "handler": "GET /api/fs/read-data-url", "kind": "http", "ref": ""},
@@ -240,6 +242,7 @@
   {"current_path": "hermes_cli.web_routers.cron:instantiate_blueprint", "decision": "undecided", "handler": "POST /api/cron/blueprints/instantiate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cron_fire_webhook", "decision": "undecided", "handler": "POST /api/cron/fire", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:create_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.cron:create_paused_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/paused/{draft_id}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cancel_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/cancel", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:pause_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/pause", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:resume_cron_job", "decision": "undecided", "handler": "POST /api/cron/jobs/{job_id}/resume", "kind": "http", "ref": ""},
@@ -259,6 +262,7 @@
   {"current_path": "hermes_cli.web_routers.files:issue_file_ticket; surface: browser_files", "decision": "undecided", "handler": "POST /api/files/ticket", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file", "decision": "undecided", "handler": "POST /api/files/upload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file_stream", "decision": "undecided", "handler": "POST /api/files/upload-stream", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.report_export:export_report", "decision": "undecided", "handler": "POST /api/fs/export-report", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_rename", "decision": "undecided", "handler": "POST /api/fs/rename", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_write_text", "decision": "undecided", "handler": "POST /api/fs/write-text", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:save_connection; surface: gateway_connections", "decision": "undecided", "handler": "POST /api/gateway-connections", "kind": "http", "ref": ""},

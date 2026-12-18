@@ -60,6 +60,48 @@ def _endpoint_scope(entries: list, endpoint_url: Optional[str]) -> Optional[str]
     return endpoint_url if _serving(entries, endpoint_url) else None
 
 
+def sole_credential(entries: list[PooledCredential]) -> bool:
+    """DEAD entries never re-enter rotation; at most one other row leaves nothing to rotate to."""
+    from agent.credential_pool import STATUS_DEAD
+
+    return sum(1 for e in entries if e.last_status != STATUS_DEAD) <= 1
+
+
+def active_exhaustion(entry: PooledCredential, *, now: float, sole: bool) -> bool:
+    """Use the runtime's absolute reset or status-specific TTL without clearing it."""
+    from agent.credential_pool import _exhausted_until
+
+    until = _exhausted_until(entry, sole_credential=sole)
+    return until is not None and now < until
+
+
+def eligible_pool_entries(entries: list[PooledCredential], *, model: Optional[str] = None,
+                          ids: Optional[set[str]] = None) -> list[PooledCredential]:
+    """Read-only selection from hydrated rows. Never prune, clear a cooldown or refresh a grant."""
+    from agent.credential_pool import (
+        AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, STATUS_DEAD, model_cooldown_until)
+    now, sole = time.time(), sole_credential(entries)
+
+    def fit(entry: PooledCredential) -> bool:
+        if entry.last_status == STATUS_DEAD or model_cooldown_until(entry, model) is not None:
+            return False
+        if active_exhaustion(entry, now=now, sole=sole):
+            return False
+        if entry.auth_type == AUTH_TYPE_API_KEY:
+            return bool(entry.runtime_api_key)
+        return entry.auth_type != AUTH_TYPE_OAUTH or bool((entry.access_token or "").strip())
+    return [e for e in entries if (ids is None or e.id in ids) and fit(e)]
+
+
+def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledCredential:
+    from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
+    if strategy == STRATEGY_RANDOM:
+        return random.choice(available)
+    if strategy == STRATEGY_LEAST_USED and len(available) > 1:
+        return min(available, key=lambda e: e.request_count)
+    return available[0]
+
+
 def borrowed_pool_root(provider: str) -> Optional[Path]:
     """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider
@@ -251,7 +293,9 @@ class CredentialPoolSelectionMixin:
         return self._codex_quota_probe_eligible(entry) and _codex_probe_refresh_due(
             entry.access_token, entry.refresh_token)
 
-    def _codex_quota_restored_upstream(self, entry: PooledCredential) -> bool:
+    def _codex_quota_restored_upstream(
+        self, entry: PooledCredential, pending: Optional[list[PooledCredential]] = None,
+    ) -> bool:
         """Live-check whether an exhausted Codex entry's quota reset early.
 
         A Codex 429 persists a ``last_error_reset_at`` that can be days out (weekly windows), but the window can
@@ -260,13 +304,16 @@ class CredentialPoolSelectionMixin:
         ``_refresh_cooling_codex_grant`` first.
         """
         from hermes_cli import auth as auth_mod
-        from hermes_cli.auth_codex import _codex_pool_route_base_url
+        from hermes_cli.auth_codex import _codex_pool_route_base_url, _ProbeAuth
         if not self._codex_quota_probe_eligible(entry) or not entry.access_token:
             return False
         # The row keeps the canonical URL; a gateway key belongs to its route host (#121486). Both calls absorb
         # their own failures (an unreadable config, a network error) and answer "not restored".
-        return bool(auth_mod._probe_codex_quota_restored(
-            entry.access_token, base_url=_codex_pool_route_base_url(entry.base_url)))
+        outcome = auth_mod._probe_codex_quota_restored(
+            entry.access_token, base_url=_codex_pool_route_base_url(entry.base_url))
+        if outcome is _ProbeAuth.REJECTED and pending is not None and entry.refresh_token:
+            pending.append(entry)  # defer the single-use POST until outside the pool lock
+        return outcome is True
 
     def _refresh_cooling_codex_grant(self, entry: PooledCredential) -> None:
         """Rotate a quota-cooling Codex row's expired grant for the probe, keeping its cooldown.
@@ -278,10 +325,14 @@ class CredentialPoolSelectionMixin:
         """
         from agent.credential_pool import STATUS_EXHAUSTED
         from hermes_cli import auth as auth_mod
-        from hermes_cli.auth_codex import _codex_probe_refresh_due
+        from hermes_cli.auth_codex import _codex_probe_refresh_due, _mark_adopted_codex_retry
         try:
             with self._refresh_locked(self._single_use_refresh_lock_timeout()):
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
+                adopted = (synced.access_token, synced.refresh_token) != (entry.access_token, entry.refresh_token)
+                if adopted and synced.last_status == STATUS_EXHAUSTED:
+                    _mark_adopted_codex_retry(synced.access_token or "")
+                    return
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(
                         synced.access_token, synced.refresh_token):
                     return  # a peer rotated (or lifted) it, or the throttle holds
@@ -348,21 +399,7 @@ class CredentialPoolSelectionMixin:
         A write can take the store's newer order and a peer's newer row (a rotated pair, with the status it was given
         there), so rows that passed the availability checks before it are checked again: no refresh, no clearing.
         """
-        from agent.credential_pool import (
-            AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, _exhausted_until, model_cooldown_until)
-        now, sole = time.time(), self._is_sole_credential()  # ty: ignore[missing-attribute]
-
-        def fit(entry: PooledCredential) -> bool:
-            if entry.last_status == STATUS_DEAD or model_cooldown_until(entry, model) is not None:
-                return False
-            if entry.last_status == STATUS_EXHAUSTED:
-                until = _exhausted_until(entry, sole_credential=sole)
-                if until is not None and now < until:
-                    return False
-            if entry.auth_type == AUTH_TYPE_API_KEY:
-                return bool(entry.runtime_api_key)
-            return entry.auth_type != AUTH_TYPE_OAUTH or bool((entry.access_token or "").strip())
-        return [e for e in self._entries if e.id in ids and fit(e)]
+        return eligible_pool_entries(self._entries, model=model, ids=ids)
 
     def _persist_loaded(self, removed_ids: list[str], *, reordered: bool) -> None:
         """``load_pool``'s write of what loading changed (a new seed, a pruned seeded row, normalized priorities).
@@ -499,12 +536,7 @@ class CredentialPoolSelectionMixin:
         return frozenset(), None
 
     def _strategy_pick(self, available: list[PooledCredential]) -> PooledCredential:
-        from agent.credential_pool import STRATEGY_LEAST_USED, STRATEGY_RANDOM
-        if self._strategy == STRATEGY_RANDOM:
-            return random.choice(available)
-        if self._strategy == STRATEGY_LEAST_USED and len(available) > 1:
-            return min(available, key=lambda e: e.request_count)
-        return available[0]
+        return pick_pool_entry(available, self._strategy)
 
     def _record_pick(self, entry: PooledCredential, available: list[PooledCredential], *, count: bool = True) -> PooledCredential:
         from agent.credential_pool import STRATEGY_ROUND_ROBIN

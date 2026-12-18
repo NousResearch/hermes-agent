@@ -939,10 +939,6 @@ def _degraded_notice(failed_labels: list[str], policy: str) -> str:
     return f"[Reference models unavailable: {', '.join(failed_labels)}]"
 
 
-def _slot_labels(slots: list[dict[str, Any]]) -> str:
-    return ", ".join(_slot_label(slot) for slot in slots)
-
-
 def _guidance_inputs(
     reference_outputs: list[tuple[str, str, Any]], privacy_full: bool, policy: str,
 ) -> tuple[list[tuple[str, str, Any]], str, bool]:
@@ -955,83 +951,6 @@ def _guidance_inputs(
     failed_labels = [label for label, text, _acct in reference_outputs if _is_failed_reference(text)]
     agg_refs = _redact_reference_outputs(successful) if privacy_full else successful
     return agg_refs, _degraded_notice(failed_labels, policy), bool(reference_outputs) and not successful
-
-
-def aggregate_moa_context(
-    *, user_prompt: str, api_messages: list[dict[str, Any]], reference_models: list[dict[str, Any]],
-    aggregator: dict[str, Any], temperature: float | None = None, aggregator_temperature: float | None = None,
-    reference_max_tokens: int | None = None, reference_timeout: float | None = None,
-    degraded_reference_policy: str = "loud", agent: Any = None,
-) -> str:
-    """Run configured reference models and synthesize their advice (one-shot /moa).
-
-    Failures become model-specific notes instead of aborting the loop.
-    ``reference_max_tokens`` caps ONLY the fan-out (capping the aggregator truncated
-    long syntheses). ``agent`` makes the fan-out interruptible.
-
-    ``reference_max_tokens`` applies ONLY to the reference fan-out — the aggregator's own synthesis call is
-    not given an advisor budget. Omission uses provider-specific defaults; native protocols may
-    still require an internal wire limit.
-    A hardcoded cap on the aggregator call previously truncated long aggregator syntheses (#53580) — passing
-    ``reference_max_tokens`` to both calls here would silently reintroduce that regression.
-    """
-    reference_models = [slot for slot in reference_models if slot.get("enabled", True)]
-    reference_outputs = _run_references_parallel(
-        reference_models, _reference_messages(api_messages), temperature=temperature,
-        max_tokens=reference_max_tokens, reference_timeout=reference_timeout, agent=agent,
-    )
-    privacy_full = False
-    try:
-        from hermes_cli.config import load_config as _load_config
-        privacy_full = _moa_privacy_mode((_load_config() or {}).get("moa")) == "full"
-    except Exception:  # pragma: no cover - privacy filter must never break a turn
-        logger.debug("MoA privacy filter check failed", exc_info=True)
-    agg_refs, degraded, all_failed = _guidance_inputs(reference_outputs, privacy_full, degraded_reference_policy)
-    joined = _join_reference_outputs(agg_refs, degraded)
-    if all_failed:
-        # Skip the aggregator: synthesizing over nothing can block for the full provider timeout.
-        logger.warning("MoA: all %d reference(s) failed — skipping aggregator synthesis", len(reference_outputs))
-        return (
-            "[Mixture of Agents context — all reference models failed. "
-            "Proceeding without aggregated guidance.]\n"
-            f"References: {_slot_labels(reference_models)}\n\n"
-            f"{degraded or '[Reference models unavailable]'}"
-        )
-
-    synth_prompt = (
-        "You are the aggregator in a Mixture of Agents process. Synthesize the "
-        "reference responses into concise, actionable guidance for the main "
-        "Hermes agent. Focus on next steps, tool-use strategy, risks, and any "
-        "disagreements. Do not answer the user directly unless that is all that "
-        "is needed; produce context the main agent should use in its normal loop.\n\n"
-        f"Original user prompt:\n{user_prompt}\n\n"
-        f"Reference responses:\n{joined}"
-    )
-
-    agg_label = _slot_label(aggregator)
-    agg_runtime = _slot_runtime(aggregator)
-    _touch_fanout_progress(
-        agent, f"MoA: synthesizing aggregator guidance ({agg_label})"
-    )
-    try:
-        # Undecorated: the prompt embeds this call's reference outputs, so no later call
-        # reads it back and a marker would only pay a cache write (is_one_shot_request).
-        synthesis = _extract_text(call_llm(
-            task="moa_aggregator", messages=[{"role": "user", "content": synth_prompt}], temperature=aggregator_temperature,
-            reasoning_config=_aggregator_reasoning_config(aggregator), **_call_runtime(agg_runtime),
-        ))
-    except Exception as exc:
-        logger.warning("MoA aggregator model %s failed: %s", agg_label, exc)
-        synthesis = ""
-
-    return (
-        "[Mixture of Agents context — use this as private guidance for the "
-        "normal Hermes agent loop. You may call tools, continue reasoning, or "
-        "finish normally.]\n"
-        f"Aggregator: {agg_label}\n"
-        f"References: {_slot_labels(reference_models)}\n\n"
-        f"{(synthesis or joined).strip()}"
-    )
 
 
 def _completed_response_as_stream_chunk(response: Any) -> Any:

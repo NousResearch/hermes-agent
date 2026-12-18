@@ -153,7 +153,7 @@
     "react-router": "8.5.2",
     "remark-math": "6.0.0",
     "remend": "1.4.0",
-    "semver": "7.7.4",
+    "semver": "7.8.6",
     "simple-git": "4.0.2",
     "streamdown": "2.7.0",
     "tailwind-merge": "3.7.0",
@@ -202,7 +202,7 @@
     "remark-parse": "11.0.0",
     "tsx": "4.23.15",
     "typescript": "6.0.3",
-    "vite": "8.3.4",
+    "vite": "8.3.7",
     "vitest": "4.1.12",
     "wait-on": "9.5.1",
     "ws": "8.23.0"

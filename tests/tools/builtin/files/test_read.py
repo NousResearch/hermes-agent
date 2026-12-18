@@ -24,10 +24,87 @@ def _j(raw: str) -> dict:
     return json.loads(raw)
 
 
+@pytest.mark.parametrize("search", [False, True])
+def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkeypatch, search):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+
+    def retrieve(task):
+        if search:
+            return _j(file_tools.search_tool("flag", path=str(path), task_id=task))
+        return _j(read_file_tool(str(path), limit=1, task_id=task))
+
+    for size in range(1, 4):
+        path.write_text("flag" * size if search else "flag-new\n" + "x" * size, encoding="utf-8")
+        for task in ("compact", "control"):
+            assert ("flag" * size if search else "flag-new") in json.dumps(retrieve(task))
+    file_tools_read_tracking.reset_file_dedup("compact")
+    path.write_text("flag-new" if search else "flag-new\nxxxx", encoding="utf-8")
+    fresh = retrieve("compact")
+    assert "flag-new" in json.dumps(fresh) and "_warning" not in fresh
+    assert "BLOCKED" in retrieve("control")["error"]
+
+
 def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("TERMINAL_ENV", "local")
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+
+@pytest.mark.parametrize("width, tail", [(58, "next"), (59, "next"), (59, "")])
+def test_read_budget_distinguishes_clipping_from_paging(monkeypatch, tmp_path, width, tail):
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text("file_read_max_chars: 60\n", encoding="utf-8")
+    path = tmp_path / "boundary.txt"
+    path.write_text("x" * width + "\n" + tail, encoding="utf-8")
+    result = _j(read_file_tool(str(path), task_id=tmp_path.name))
+    assert result["content"] == "1|" + "x" * 58
+    assert bool(result.get("truncated_lines")) == (width > 58)
+    assert result.get("next_offset") == (2 if tail else None)
+    assert ("Use offset=" in result["hint"]) == bool(tail)
+
+
+def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "array.json"
+    path.write_text(json.dumps(list(range(7)), indent=2), encoding="utf-8")
+    assert "next_offset" not in _j(read_file_tool(str(path), limit=3))
+    chunks = []
+    pos = 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(path), offset=pos, limit=3))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+            assert not pos or pos == 1 + 3 * len(chunks) <= 9
+    assert json.loads("\n".join(chunks)) == list(range(7))
+
+
+def test_extracted_notebook_pages_keep_blank_rows_and_flag_clipped_lines(monkeypatch, tmp_path):
+    """Paging an extracted .ipynb must rebuild it exactly: a blank last row of a page
+    (or a blank-only page) was dropped while next_offset moved past it (#170199)."""
+    from tools.builtin.files.extract import extract_document_bytes
+    from tools.results import get_max_line_length
+    _bind_local(monkeypatch, tmp_path)
+    nb = tmp_path / "nb.ipynb"
+    nb.write_text(json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": ["alpha\n", "\n", "beta\n", "gamma\n", "\n", "last"]}]}))
+    expected = extract_document_bytes(nb.read_bytes(), str(nb)).splitlines()
+    assert _j(read_file_tool(str(nb), offset=6, limit=1))["content"] == "6|"
+    chunks, pos = [], 1
+    with file_tools_read_tracking.programmatic_file_read():
+        while pos:
+            page = _j(read_file_tool(str(nb), offset=pos, limit=2))
+            chunks.append(page["text"])
+            pos = page.get("next_offset")
+    assert "\n".join(chunks).split("\n") == expected
+
+    long_nb = tmp_path / "long.ipynb"
+    long_nb.write_text(json.dumps({"nbformat": 4, "cells": [
+        {"cell_type": "markdown", "source": ["x" * (get_max_line_length() + 10)]}]}))
+    assert _j(read_file_tool(str(long_nb)))["truncated_lines"] is True
 
 
 @settings(max_examples=12)
@@ -96,6 +173,13 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
         r = ops.read_file(str(p))
         assert r.error is None, (name, r.error)
         assert r.content == expected, (name, r.content)
+        assert r.total_lines == 2 and not r.truncated, (name, r.total_lines)  # final newline is no phantom row
+
+    # A selected blank last row keeps its gutter, like the UTF-8 read paths (#170199).
+    blank_tail = tmp_path / "blank_tail.txt"
+    blank_tail.write_bytes("a\nb\n\n".encode("utf-16"))
+    page = ops.read_file(str(blank_tail), offset=2, limit=2)
+    assert (page.content, page.total_lines) == ("2|b\n3|", 3)
 
     # Binary magic detection & lying extension disclosure.
     assert "PNG" in identify_binary_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
@@ -224,6 +308,16 @@ def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkey
         reset_current_write_origin(tok)
     assert all("1|v2" in r["content"] for r in loop[:3]) and "_warning" in loop[2]
     assert "BLOCKED" in (loop[3].get("error") or "") and "content" not in loop[3]
+
+    # A region whose content changes between reads (an external writer, same size) is not a loop:
+    # every read serves the new content with no "unchanged" warning and no block.
+    live = tmp_path / "colors.txt"
+    changing = []
+    for color in ("cyan", "gold", "pink", "mint"):
+        live.write_text(f"{color}\nblue\n", encoding="utf-8")
+        changing.append(_j(read_file_tool(str(live), task_id="tchange")))
+    assert [f"1|{c}" in r.get("content", "") for c, r in zip(("cyan", "gold", "pink", "mint"), changing)] == [True] * 4
+    assert not any("_warning" in r or r.get("error") for r in changing)
 
     # Negative cache: a repeated miss is served from the cache without touching the backend, per task;
     # out-of-band creation then defeats the cache immediately.

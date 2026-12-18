@@ -1,0 +1,7 @@
+# Files outside persistence/ allowed to keep raw state.db access: path<TAB>reason.
+# A new line needs a persistence-owner review (see Making storage changes in the session storage guide).
+gateway/scale_to_zero.py	moving to CoordinationRepository: the durable-work check reads lease and delegation tables
+hermes_cli/backup_sqlite.py	integrity check of the emergency snapshot copy; stdlib-only so Desktop runs it without app imports
+hermes_cli/bundle_migration/git_safety.py	moving to StoreAdmin: reads the schema version of a store being migrated
+hermes_cli/data_cleanup.py	moving to StoreAdmin: checks that a file is a Hermes state.db before removing a home
+hermes_cli/update_cmd_maint.py	moving to StoreAdmin: lists the tables of a restored store after an update

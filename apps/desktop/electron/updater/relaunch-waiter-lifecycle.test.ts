@@ -44,37 +44,34 @@ for (const mode of [
     const cleanupError: Error = new Error('fixture staging cleanup refused')
 
     const start: SpawnWaiter = (command: string, args: string[], options: Parameters<SpawnWaiter>[2]): ChildProcess => {
-      stage = path.dirname(args[args.indexOf('-ReadyFile') + 1])
+      const payload = JSON.parse(options.env.HERMES_UPDATE_HANDOFF!)
+      stage = path.dirname(payload.parameters.ReadyFile)
       const readyFile: string = path.join(stage, 'ready.txt')
       assert.equal(
         command,
         path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe')
       )
-      assert.deepEqual(options, { cwd: os.tmpdir(), detached: false, stdio: 'ignore', windowsHide: true })
+      assert.equal(options.cwd, path.win32.dirname(command))
+      assert.equal(options.detached, false)
+      assert.equal(options.windowsHide, true)
+      assert.equal(options.stdio, 'ignore')
       assert.notEqual(stage, path.dirname(scriptPath))
       assert.deepEqual(fs.readFileSync(path.join(stage, 'update-relaunch-waiter.ps1')), fs.readFileSync(scriptPath))
-      assert.deepEqual(args, [
-        '/d',
-        '/s',
-        '/c',
-        POWERSHELL_PATH,
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        path.join(stage, 'update-relaunch-waiter.ps1'),
-        '-ProcessId',
-        String(process.pid),
-        '-ProcessStartTimeMs',
-        '1000000',
-        '-IdentityName',
-        'disposable-waiter-test',
-        '-ReadyFile',
-        readyFile,
-        '-TimeoutSeconds',
-        '900'
-      ])
+      assert.deepEqual(args.slice(0, 3), ['/d', '/s', '/c'])
+      assert.equal(path.win32.resolve(options.cwd, args[3]), POWERSHELL_PATH)
+      assert.equal(args.at(-2), '-EncodedCommand')
+      assert.ok(!args.join(' ').includes(stage))
+      assert.deepEqual(payload, {
+        cwd: os.tmpdir(),
+        script: path.join(stage, 'update-relaunch-waiter.ps1'),
+        parameters: {
+          ProcessId: process.pid,
+          ProcessStartTimeMs: 1000000,
+          IdentityName: 'disposable-waiter-test',
+          ReadyFile: readyFile,
+          TimeoutSeconds: 900
+        }
+      })
       child = spawn(
         mode.missing ? path.join(stage, 'missing.exe') : process.execPath,
         [
@@ -88,6 +85,7 @@ for (const mode of [
         ],
         {
           ...options,
+          cwd: os.tmpdir(),
           env: {
             ...process.env,
             READY_FILE: readyFile,
@@ -222,12 +220,11 @@ test('stages the waiter without fs.copyFile, which fails on EFS-encrypted resour
       { processId: process.pid, processStartTimeMs: 1_000_000, identityName: 'disposable-waiter-test', scriptPath },
       {
         pollMs: 20,
-        spawn: (_command, args, options): ChildProcess => {
-          assert.ok(args.includes('-File'))
-          staged = args[args.indexOf('-File') + 1]
+        spawn: (_command, _args, options): ChildProcess => {
+          staged = JSON.parse(options.env.HERMES_UPDATE_HANDOFF!).script
           assert.deepEqual(fs.readFileSync(staged), fs.readFileSync(scriptPath))
 
-          return spawn(process.execPath, ['-e', 'process.exit(2)'], { ...options, stdio: 'ignore' })
+          return spawn(process.execPath, ['-e', 'process.exit(2)'], { ...options, cwd: os.tmpdir(), stdio: 'ignore' })
         }
       }
     )
@@ -274,7 +271,7 @@ test('every failed start tells the log why it failed', async (): Promise<void> =
       log,
       pollMs: 20,
       spawn: (_command, _args, options): ChildProcess =>
-        spawn(process.execPath, ['-e', 'process.exit(2)'], { ...options, stdio: 'ignore' })
+        spawn(process.execPath, ['-e', 'process.exit(2)'], { ...options, cwd: os.tmpdir(), stdio: 'ignore' })
     }
   )
   assert.match(logs.join('\n'), /exited before its handshake after \d+ms \(exit code 2/)
@@ -290,7 +287,11 @@ test('every failed start tells the log why it failed', async (): Promise<void> =
         child.kill()
       },
       spawn: (_command, _args, options): ChildProcess =>
-        spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { ...options, stdio: 'ignore' })
+        spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+          ...options,
+          cwd: os.tmpdir(),
+          stdio: 'ignore'
+        })
     }
   )
   assert.match(logs.join('\n'), /no handshake within 200ms \(pid \d+\); stopping it/)
@@ -346,8 +347,8 @@ test('buildRelaunchWaiterArgs appends staged registration parameters only when p
   }
 
   const plain = buildRelaunchWaiterArgs(base, 'C:\\temp\\ready.txt')
-  assert.equal(plain.includes('-StagedPackageFullName'), false)
-  assert.equal(plain.includes('-FallbackInstallerFile'), false)
+  assert.equal('StagedPackageFullName' in plain, false)
+  assert.equal('FallbackInstallerFile' in plain, false)
 
   const staged = buildRelaunchWaiterArgs(
     {
@@ -358,12 +359,11 @@ test('buildRelaunchWaiterArgs appends staged registration parameters only when p
     'C:\\temp\\ready.txt'
   )
 
-  assert.deepEqual(staged.slice(-4), [
-    '-StagedPackageFullName',
-    'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
-    '-FallbackInstallerFile',
-    'C:\\Users\\hermes\\update.appinstaller'
-  ])
+  assert.deepEqual(staged, {
+    ...plain,
+    StagedPackageFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+    FallbackInstallerFile: 'C:\\Users\\hermes\\update.appinstaller'
+  })
 })
 
 const powershell = ['pwsh', 'powershell'].find(

@@ -2,7 +2,10 @@ from io import StringIO
 from unittest.mock import patch
 
 import pytest
+from hypothesis import example, given, strategies as st
 from rich.console import Console
+from rich.markup import render
+from rich.panel import Panel
 
 from cli import ChatConsole
 from hermes_cli.skills_hub import do_check, do_install, do_list, do_update, handle_skills_slash
@@ -283,6 +286,133 @@ def test_resolve_keeps_catalog_meta_when_later_sources_do_not_fetch():
     assert meta.identifier.endswith("latipun7/agent-skill-collections/skills/skillopt")
     assert matched is not None
     assert matched.__class__ is CatalogSource
+
+
+_FIELD_ATOMS = (
+    "\\", "\\\\", "n", "t", "x07", "[", "]", "[red]", "[/]", "[bold", "[/red]", ":rocket:",
+    ":smile:", ":", "🚀", "[a", "[job:rocket:]", "[dim]", r"\n", r"\x07", "[none][/]", "[bold]x[/bold]",
+    "x", " ", "\n", "\t", "\a", "\x1b", "\r", "\x00", "\u200d", "\udc80",
+)
+_fields = st.lists(st.sampled_from(_FIELD_ATOMS) | st.characters(), max_size=20).map("".join)
+
+
+@given(_fields, _fields)
+@example(":[/]🚀", ":[/]:rocket:")
+@example(":[dim]🚀", ":[dim]:rocket:")
+@example(":[red]🚀", ":[red]:rocket:")
+@example(":[/red]🚀", ":[/red]:rocket:")
+@example(":[none][/]🚀", ":[none][/]:rocket:")
+@example(":[job:rocket:]🚀", ":[job:rocket:]:rocket:")
+@example(":[bold]x[/bold]🚀", ":[bold]x[/bold]:rocket:")
+@example(r"file\[1].py", r"file\\[1].py")
+def test_display_values_round_trip_through_rich(left, right):
+    from hermes_cli.skills_hub import _display_value
+
+    def displayed(value):
+        quoted = _display_value(value)
+        expected = "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in value)
+        assert render(quoted, emoji=False).plain == expected
+        assert render(f"[cyan]{_display_value(value, before_tag=True)}[/]", emoji=False).plain == expected
+        # Delimit the field so panel padding and wrapping cannot hide spaces.
+        console = Console(file=StringIO(), record=True, width=2 * len(expected) + 32, color_system=None, emoji=False)
+        console.print(Panel(f"<{quoted}>", title=render(f"<{quoted}>", emoji=False)))
+        output = console.export_text()
+        assert output.count(f"<{expected}>") == 2
+        return output
+
+    assert (displayed(left) == displayed(right)) == (left == right)
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_inspect_distinguishes_controls_from_literal_escapes(tmp_path, monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_official import OptionalSkillSource
+
+    source = OptionalSkillSource()
+    source._optional_dir = tmp_path
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    root = tmp_path / "cat" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Hello\n---\n", encoding="utf-8")
+    for suffix in ("\n", r"\n", "\t", r"\t", "\x07", r"\x07"):
+        (root / f"a{suffix}b.py").touch()
+    sink = StringIO()
+    hub.do_inspect("official/cat/demo", Console(file=sink, width=240, color_system=None))
+    for suffix in (r"\n", r"\\n", r"\t", r"\\t", r"\x07", r"\\x07"):
+        assert sink.getvalue().splitlines().count(f"  a{suffix}b.py") == 1
+
+
+@given(_fields, _fields)
+@example("check:one", "q::rocket:z")
+@example("check:one", "q:🚀z")
+@example("/data/notes:one", "q::rocket:z")
+def test_inspect_composed_metadata(key, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillMeta
+
+    def visible(text):
+        return "".join(c if c.isprintable() and c != "\\" else repr(c)[1:-1] for c in text)
+
+    meta = SkillMeta(f"<{value}>", "demo", "github", "owner/demo", "level\\",
+                     extra={"security_audits": {key: value}})
+    sink = StringIO()
+    console = Console(file=sink, width=160 + 2 * (len(visible(key)) + len(visible(value))), color_system=None)
+    with patch.object(hub, "_sources", list), patch.object(
+        hub, "_resolve_identifier", return_value=(meta.identifier, meta, None, None)
+    ):
+        hub.do_inspect(meta.identifier, console)
+    output = sink.getvalue()
+    assert f"{visible(key)}={visible(value)}" in output
+    assert f"Skill: <{visible(value)}>" in output
+    assert r"Trust: level\\" in output
+    console.print(":rocket:")
+    assert sink.getvalue().endswith("🚀\n")
+
+
+@pytest.mark.parametrize("value", ["demo:[red]:rocket:", "demo:[red]🚀"])
+def test_inspect_literal_shortcode_after_brackets(monkeypatch, value):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    meta = SkillMeta("demo", value, "github", "owner/demo", "community")
+    bundle = SkillBundle("demo", {"SKILL.md": value}, "github", meta.identifier, "community")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    sink = StringIO()
+    hub.do_inspect(meta.identifier, Console(file=sink, width=120, color_system=None))
+    assert sink.getvalue().count(value) == 2
+    with patch("cli._cprint") as printed, patch.object(hub, "_console", ChatConsole()):
+        hub.handle_skills_slash("/skills inspect owner/demo")
+    assert sum(value in call.args[0] for call in printed.call_args_list) == 2
+
+
+def test_inspect_labels_preview_and_lists_other_files_literally(monkeypatch):
+    from hermes_cli import skills_hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    files: dict[str, str | bytes] = {
+        "SKILL.md": "line\n" * 49 + "last shown\nnot shown",
+        "scripts/[bold]run[/bold].py": "script body",
+        "notes/:sunny:.txt": "note body",
+        "report\\": "", "report\\\\": "", "tab\tname": "",
+        r"file\[1].py": "", r"file\\[1].py": "",
+    }
+    meta = SkillMeta("example", "metadata", "test", "example/id", "community")
+    bundle = SkillBundle("example", files, "test", meta.identifier, "community")
+    monkeypatch.setattr(skills_hub, "_sources", list)
+    monkeypatch.setattr(skills_hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    sink = StringIO()
+    skills_hub.do_inspect(meta.identifier, Console(file=sink, width=100, color_system=None))
+
+    output = sink.getvalue()
+    assert "SKILL.md (first 50 lines)" in output
+    assert "last shown" in output and "not shown" not in output
+    assert output.index("notes/:sunny:.txt") < output.index("scripts/[bold]run[/bold].py")
+    assert r"  report\\" in output.splitlines() and r"  report\\\\" in output.splitlines()
+    assert r"  tab\tname" in output.splitlines()
+    assert r"  file\\[1].py" in output.splitlines() and r"  file\\\\[1].py" in output.splitlines()
+    assert "script body" not in output and "note body" not in output
+    assert output.count("SKILL.md") == 1
 
 
 def test_inspect_reuses_one_ssrf_safe_client_for_metadata_and_bundle(monkeypatch, tmp_path):
@@ -805,3 +935,85 @@ def test_built_in_restore_into_a_leftover_dir_never_writes_through_links_or_over
     (dest / "SKILL.md").write_text("---\nname: my-own-thing\ndescription: x\n---\nmine\n")
     assert ensure_bundled_skill("arxiv")["action"] == "not_restored"
     assert "my-own-thing" in (dest / "SKILL.md").read_text()
+
+@pytest.mark.parametrize("name, displayed", [("on", "True"), ("123", "123"), ("2025-01-02", "2025-01-02")])
+def test_inspect_yaml_scalar(monkeypatch, name, displayed):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_github import GitHubSource
+
+    source = GitHubSource(auth=None)
+    monkeypatch.setattr(hub, "_sources", lambda: [source])
+    monkeypatch.setattr(source, "_fetch_file_content", lambda *_: f"---\nname: {name}\ndescription: Hello\n---\n")
+    monkeypatch.setattr(source, "fetch", lambda *_: None)
+    sink = StringIO()
+    hub.do_inspect("owner/repo/demo", Console(file=sink, width=100, color_system=None))
+    assert f"Skill: {displayed}" in sink.getvalue()
+
+
+@pytest.mark.parametrize("tag", ["word", 123])
+def test_inspect_literal_values(monkeypatch, tag):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    value = "[bold]Hi[/bold]:rocket:\n\t\r\x1b"
+    meta = SkillMeta(value, value, "github", value, "community", tags=[value, tag],
+                     extra={"installs": value})
+    bundle = SkillBundle("demo", {"SKILL.md": "first\n[dim]:rocket:[/dim]\t\x07"}, "github", "demo", "community")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: ("demo", meta, bundle, None))
+    sink = StringIO()
+    hub.do_inspect("demo", Console(file=sink, width=120, color_system=None))
+    assert sink.getvalue().count(r"[bold]Hi[/bold]:rocket:\n\t\r\x1b") == 6
+    assert r"[dim]:rocket:[/dim]\t\x07" in sink.getvalue()
+
+
+def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    meta = SkillMeta("demo", "Demo", "official", "owner/demo", "trusted")
+    body = "first\rpart\r\n" + "middle\r\n" * 48 + "FIFTY\r\nHIDDEN"
+    bundle = SkillBundle("demo", {"SKILL.md": body}, "official", meta.identifier, "trusted")
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    console, sink = _sink_console()
+    hub.do_inspect(meta.identifier, console)
+    output = sink.getvalue()
+    assert "FIFTY" in output and "HIDDEN" not in output
+    assert r"first\rpart" in output and output.count(r"\r") == 1
+    result = hub.inspect_skill(meta.identifier)
+    assert result is not None and result["skill_md_preview"].startswith("first\rpart\r\n")
+
+
+def test_search_keeps_default_emoji_expansion(monkeypatch):
+    from hermes_cli import skills_hub as hub
+
+    monkeypatch.setattr(hub, "_sources", list)
+    _stub_search(monkeypatch, [])
+    with hub._console.capture() as capture:
+        hub.do_search(":rocket:")
+    assert "🚀" in capture.get()
+
+
+@pytest.mark.parametrize("width", [80, 160])
+def test_inspect_styles_label_and_trust(monkeypatch, width):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle, SkillMeta
+
+    meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
+                     "official", "owner/demo", "trusted", tags=["notes", "text"],
+                     extra={"installs": 123, "repo_url": "https://example.com/demo", "security_audits": {"check": "ok"}})
+    body = "---\nname: demo\ndescription: Hello\n---\nHello world"
+    files: dict[str, str | bytes] = {"SKILL.md": body}
+    bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
+
+    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
+    monkeypatch.setattr(hub, "_sources", list)
+    monkeypatch.setattr(hub, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
+    hub.do_inspect(meta.identifier, console)
+    styled = console.export_text(styles=True, clear=False)
+    plain = console.export_text()
+    assert "Skill: demo" in plain and "Identifier: owner/demo" in plain
+    assert "SKILL.md (first 50 lines)" in plain and "Hello world" in plain
+    assert "\x1b[1mTrust:\x1b[0m" in styled
+    assert "\x1b[32mofficial\x1b[0m" in styled

@@ -39,6 +39,19 @@ def _stamps(home):
                 for rid, payload in db.execute('SELECT request_id, payload_json FROM session_admissions')}
 
 
+def _settled(home):
+    with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
+        return {rid: (status, outcome, generation) for rid, status, outcome, generation in db.execute(
+            'SELECT request_id, status, outcome, generation FROM session_admissions')}
+
+
+def _drained_or_wedged(home, rid):
+    """True once ``rid`` settled; an ``unknown`` row (a lost execution) fails at once, not after the timeout."""
+    rows = _settled(home)
+    assert not any(status == 'unknown' for status, _, _ in rows.values()), rows
+    return rows[rid][0] == 'terminal'
+
+
 class RecordingServer(ThreadingHTTPServer):
     requests: list[dict]
     blocked: threading.Event
@@ -149,6 +162,9 @@ async def test_terminal_submission_does_not_move_bot_chat_off_desktop(recording_
 @pytest.mark.asyncio
 @pytest.mark.parametrize('recording_gateway', [False, True], indirect=True, ids=['in-process', 'worker'])
 async def test_queued_reply_follows_the_submitter_not_the_launch_or_last_viewer(recording_gateway):
+    """Queued input from one sender with one interface setting is ONE follow-up turn (one pop, one
+    ordered message); a change of sender or interface is a turn boundary. Each submission keeps its
+    own receipt row and its own client stamp, and each turn is answered for ITS submitter."""
     home, desc, model, managed = recording_gateway
     async with websocket(home, desc) as terminal, websocket(home, desc) as app:
         created = await rpc(terminal, 'session.create', request_id='handoff', source='cli', cwd=str(home), toolsets=[],
@@ -174,19 +190,32 @@ async def test_queued_reply_follows_the_submitter_not_the_launch_or_last_viewer(
                 assert _stamps(home)[rid]['surface'] == 'cli'
         finally:
             model.release.set()
-        await asyncio.to_thread(wait_until, lambda: _terminal(home, rid), timeout=60)
+        await asyncio.to_thread(wait_until, lambda: _drained_or_wedged(home, rid), timeout=60)
 
-    first, video, archive, tui, back = model.requests
+    # video + archive: same app connection, same desktop setting -> one turn. inspect (tui) and back
+    # (cli) each change the interface -> their own turns, in FIFO order.
+    first, desktop, tui, back = model.requests
     with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
         children = db.execute('SELECT COUNT(*) FROM worker_executions').fetchone()[0]
         assert children == (len(model.requests) if managed else 0)
+    settled = _settled(home)
+    assert {r: (s, o) for r, (s, o, _) in settled.items()} == {
+        r: ('terminal', 'completed') for r in ('first', 'video', 'archive', 'inspect', rid)}, settled
+    generations = [settled[r][2] for r in ('first', 'video', 'archive', 'inspect', rid)]
+    assert generations[1] == generations[2] and len(set(generations)) == 4, settled
+    # Provenance survives the grouping: every receipt keeps the client that submitted it.
+    stamps = _stamps(home)
+    assert [stamps[r]['surface'] for r in ('video', 'archive', 'inspect', rid)] == ['desktop', 'desktop', 'tui', 'cli']
     assert 'no attachment channel' in first['messages'][0]['content']
     for previous, current in zip(model.requests, model.requests[1:]):
         assert current.get('tools') == previous.get('tools')
         assert current['messages'][:len(previous['messages'])] == previous['messages']
-    hint = video['messages'][-1]['content']
+    hint = desktop['messages'][-1]['content']
+    # Both texts in submission order, ahead of ONE switch notice for the turn's shared interface.
+    assert hint.startswith('video\n\narchive\n\n'), hint
+    assert hint.count('answered on a different interface') == 1, hint
     assert 'Markdown renders' in hint and 'MEDIA:/absolute/path/to/file' in hint
     assert 'desktop_preview' not in hint
-    assert archive['messages'][-1]['content'] == 'archive'
-    assert 'terminal UI (TUI)' in tui['messages'][-1]['content']
+    assert tui['messages'][-1]['content'].startswith('inspect\n\n') and 'terminal UI (TUI)' in tui['messages'][-1]['content']
+    assert back['messages'][-1]['content'].startswith('back\n\n')
     assert 'cli' in back['messages'][-1]['content'] and 'superseded' in back['messages'][-1]['content']

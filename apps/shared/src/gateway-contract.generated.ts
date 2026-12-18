@@ -2204,7 +2204,7 @@ export interface ClientActivityParams {
   sessions: string[]
   idle_seconds: number
   basis: 'system' | 'page'
-  can_alert?: boolean
+  can_alert?: boolean | null
   away?: boolean
 }
 export type EmptyResult = Record<string, never>

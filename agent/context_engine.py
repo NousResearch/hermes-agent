@@ -11,7 +11,11 @@ should_compress() / compress() -> on_session_end() at real session boundaries on
 import copy
 import json
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List, Optional
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Any, Optional, TypeAlias
 
 from agent.compression_marker import elide_middle
 from agent.redact import redact_sensitive_text
@@ -55,6 +59,88 @@ def automatic_compaction_status_message(
         return None
     text = str(message).strip()
     return CompactionProgressText(text) if text else None
+
+
+class OwnerRole(StrEnum):
+    """What the agent served by an engine instance is doing."""
+
+    PRIMARY = "primary"
+    SUBAGENT = "subagent"
+    BACKGROUND_REVIEW = "background_review"
+
+
+@dataclass(frozen=True, slots=True)
+class ContextOwner:
+    """The agent an engine instance serves, as the host sees it at the moment of the read."""
+
+    session_id: str
+    parent_session_id: str | None
+    role: OwnerRole
+    delegate_depth: int
+
+
+SnapshotValue: TypeAlias = str | int | float | bool | None | tuple["SnapshotValue", ...] | Mapping[str, "SnapshotValue"]
+MessageView: TypeAlias = Mapping[str, SnapshotValue]
+
+
+def _freeze(value: object) -> SnapshotValue:
+    if isinstance(value, Mapping):
+        return row_snapshot({k: v for k, v in value.items() if isinstance(k, str)})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    return None
+
+
+def row_snapshot(row: Mapping[str, object]) -> MessageView:
+    return MappingProxyType({key: _freeze(value) for key, value in row.items()})
+
+
+def message_snapshot(messages: Sequence[Mapping[str, object]]) -> tuple[MessageView, ...]:
+    """Detach JSON message data. Opaque runtime objects have no representation in a snapshot."""
+    return tuple(row_snapshot(message) for message in messages)
+
+
+@dataclass(frozen=True, slots=True)
+class TurnSnapshot:
+    messages: tuple[MessageView, ...]
+    usage: MessageView | None
+    turn_id: str | None = None
+    task_id: str | None = None
+    api_call_count: int = 0
+    interrupted: bool = False
+    failed: bool = False
+    turn_exit_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionStarted:
+    """The host is about to call ``compress()`` with ``messages`` for one compaction attempt."""
+
+    attempt_id: str
+    owner: ContextOwner
+    trigger: str
+    messages: tuple[MessageView, ...]
+    approx_tokens: int | None
+    focus_topic: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class CompactionEnded:
+    """Whether the host kept the rows ``compress()`` returned for ``started`` as ``session_id``'s history."""
+
+    started: CompactionStarted
+    committed: bool
+    session_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class EngineHost:
+    """What the host gives the engine instance of one agent."""
+
+    owner: Callable[[], ContextOwner]
+    stock_compressor: Callable[[], "ContextEngine"]
 
 
 class ContextEngine(ABC):
@@ -193,6 +279,24 @@ class ContextEngine(ABC):
         """Preflight guard for gateway ``/compress``: False reports "nothing to
         compress yet" without an LLM call (e.g. transcript entirely protected)."""
         return True
+
+    def bind_host(self, host: EngineHost) -> None:
+        """Receive the owning agent's host handles once, after construction and before ``on_session_start``.
+
+        ``host.owner()`` reads the agent now; its lineage and role can change after construction, so read it
+        when needed. ``host.stock_compressor()`` builds a new built-in compressor configured from
+        ``compression.*`` for the agent's current model, for engines that delegate to the built-in compaction.
+        """
+
+    def on_turn_snapshot(self, turn: TurnSnapshot) -> None:
+        """Observe a finalized turn without holding references into live history."""
+
+    def on_compaction_started(self, event: CompactionStarted) -> None:
+        """The host is about to call ``compress()``; one ``on_compaction_ended`` follows for the same attempt."""
+
+    def on_compaction_ended(self, event: CompactionEnded) -> None:
+        """The attempt's outcome. A manual ``/compress`` whose host commits its own transaction ends
+        when that transaction commits or rolls back."""
 
     def on_session_start(self, session_id: str, **kwargs) -> None:
         """Session begins: load persisted state. kwargs may include hermes_home, platform, model."""

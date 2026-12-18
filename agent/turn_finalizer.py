@@ -892,6 +892,9 @@ def finalize_turn(
     }
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
+    # Middleware held the turn's last call (``LocalReply``): its text is a notice, not model output.
+    if (held := getattr(agent, "_turn_held_reply", None)) is not None:
+        result["held_reason"] = held.reason or "held"
     # Persistence failures already set failed=True; also stamp `error` so the gateway
     # surfaces status="error" (desktop can toast) instead of a quiet complete frame, plus
     # the machine-readable cause 'session_persistence_failed:<locked|compression|...>'.

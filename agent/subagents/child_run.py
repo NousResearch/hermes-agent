@@ -730,6 +730,10 @@ def _build_result_entry(
             status = exit_reason = "timeout"
             interrupt_note = (f"Subagent stopped making progress — no activity for {stale_after:g}s "
                               "(heartbeat stale threshold); it was stopped.")
+    elif result.get("held_reason"):
+        # Middleware held the call locally (spend limit, review hold): the provider never ran, and the
+        # final text is the hold notice. Never "completed", or an orchestrator takes the notice as work.
+        status, exit_reason = "failed", "held"
     elif result.get("failed") or result.get("error"):
         # The loop returns the error text as final_response, which would otherwise read as "completed". Never report a
         # provider rejection as "max_iterations" — that is only truthful for real budget exhaustion.
@@ -775,7 +779,9 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
-    if status == "failed":
+    if exit_reason == "held":
+        entry["error"], entry["held_reason"] = summary, result["held_reason"]
+    elif status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
         # lets the parent tell a quota wall from a task error without parsing prose.

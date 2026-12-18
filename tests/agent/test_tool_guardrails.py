@@ -580,3 +580,47 @@ def test_rate_limited_retry_is_not_a_replay_but_stays_bounded(result, throttled,
             break
     else:
         raise AssertionError("a permanently failing endpoint must still halt or block")
+
+
+def test_repeated_read_refusal_streak_blocks_despite_incrementing_already_read(tmp_path):
+    """#168267: a repeated identical read refused by the file tools embeds a rising
+    ``already_read`` count, so the refusal payload differs on every call. ``_result_hash``
+    hashed that raw JSON, resetting the no-progress streak to 1 each time, so the outer
+    loop detector never steered or halted and the model could refuse-read forever. The
+    volatile counter must be normalized away so consecutive refusals share a hash."""
+    from tools.builtin.files.tool import read_file_tool
+
+    target = tmp_path / "notes.txt"
+    target.write_text("line 01\nline 02\nline 03\nline 04\n", encoding="utf-8")
+
+    controller = ToolCallGuardrailController(
+        ToolCallGuardrailConfig(no_progress_warn_after=2, no_progress_block_after=2)
+    )
+    args = {"path": str(target)}
+
+    # Each read returns a fresh refusal whose counter climbs; before the fix these all
+    # looked like new results and the streak stayed at 1.
+    refusals = [read_file_tool(str(target), task_id="t-refusal") for _ in range(6)]
+    counts = {json.loads(r).get("already_read") for r in refusals}
+    assert len(counts) > 1, f"expected the refusal counter to climb, saw {counts}"
+
+    assert controller.before_call("read_file", args).allows_execution
+    warn = None
+    for refusal in refusals:
+        assert controller.before_call("read_file", args).allows_execution or warn is not None
+        decision = controller.after_call("read_file", args, refusal, failed=False)
+        if decision.code == "idempotent_no_progress_warning":
+            warn = decision
+    assert warn is not None, "incrementing already_read defeated the no-progress streak"
+    blocked = controller.before_call("read_file", args)
+    assert (blocked.action, blocked.code) == ("steer", "idempotent_no_progress_steer")
+
+
+def test_read_guardrail_refusal_is_still_not_counted_as_a_failure():
+    """The fix must leave the failure classifier untouched: a refusal is progress-neutral
+    (never a failure), it only counts toward the *no-progress* streak."""
+    refusal = json.dumps({
+        "error": "BLOCKED: You have called read_file on this exact region 3 times",
+        "path": "/tmp/x", "already_read": 3, "guardrail_refusal": True,
+    })
+    assert classify_tool_failure("read_file", refusal) == (False, "")

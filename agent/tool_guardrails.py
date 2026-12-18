@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import deque
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
@@ -777,12 +778,33 @@ def _replay_result_hash(result: Any) -> str:
     return _sha256(_canonical_json(_without_identifiers(parsed)))
 
 
+# A harness refusal names the running count of identical redundant calls ("called read_file on this
+# exact region 4 times", "already_read": 4). Hashed as-is, every refusal differs, so the no-progress /
+# identical-call streaks reset to 1 on each refusal and the loop detector never steers or halts — a
+# model can refuse-read forever (#168267). Normalize the volatile count so consecutive refusals of the
+# same call match; the refusal's identity (which path/region) is kept.
+_REFUSAL_COUNT_KEYS = ("already_read", "already_searched", "count", "repeat_count", "attempt")
+_REFUSAL_COUNT_RE = re.compile(r"\b\d+\b")
+
+
+def _without_refusal_counts(parsed: Any) -> Any:
+    if not isinstance(parsed, dict):
+        return parsed
+    cleaned = {k: v for k, v in parsed.items() if k not in _REFUSAL_COUNT_KEYS}
+    error = cleaned.get("error")
+    if isinstance(error, str):
+        cleaned["error"] = _REFUSAL_COUNT_RE.sub("#", error)
+    return cleaned
+
+
 def _result_hash(result: str | None, tool_name: str = "") -> str:
     parsed = safe_json_loads(result or "")
     if parsed is None:
         return _sha256(result or "")
     if tool_name == "execute_code":
         parsed = _without_execute_code_metadata(parsed)
+    if is_guardrail_refusal(parsed):
+        parsed = _without_refusal_counts(parsed)
     return _sha256(_canonical_json(parsed))
 
 

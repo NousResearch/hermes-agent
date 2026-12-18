@@ -134,11 +134,9 @@ PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contai
 
 
 def _active_memory_provider() -> str:
-    try:
-        from hermes_cli.config import load_config_readonly
-        provider = ((load_config_readonly() or {}).get("memory") or {}).get("provider")
-    except Exception:
-        return ""
+    # health: allow PLC0415 -- tools.memory_tool imports this module at load (cycle)
+    from tools.memory_tool import get_builtin_memory_config  # config read failures already return {}
+    provider = get_builtin_memory_config().get("provider")
     return provider if isinstance(provider, str) else ""
 
 

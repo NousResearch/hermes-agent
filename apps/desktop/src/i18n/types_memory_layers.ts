@@ -2,6 +2,11 @@
 // the active (saved) memory provider, a selected-but-unsaved one, and the
 // built-in MEMORY.md / USER.md layer; `Translations.settings.memoryLayers`.
 export interface MemoryLayersTranslations {
+  editorHint: string
+  editorChars: string
+  editorConflict: string
+  editorReviewed: string
+  editorDiscard: string
   activeProvider: string
   selectedProvider: string
   /** `current` is the active provider's name or `builtinMemory`. */

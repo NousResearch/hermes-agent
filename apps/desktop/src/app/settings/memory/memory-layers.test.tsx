@@ -2,12 +2,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { getMemoryProviderConfig, getMemoryStatus, saveMemoryProviderConfig } from '@/hermes'
+import { getMemoryDocument, getMemoryProviderConfig, getMemoryStatus, saveMemoryProviderConfig } from '@/hermes'
 import type { MemoryProviderConfig, MemoryProviderStatus, MemoryStatusResponse } from '@/types/hermes'
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<typeof HermesApi>()),
   getCuratorStatus: vi.fn(() => new Promise(() => {})),
+  getMemoryDocument: vi.fn(),
   getMemoryProviderConfig: vi.fn(),
   getMemoryStatus: vi.fn(),
   saveMemoryProviderConfig: vi.fn()
@@ -19,7 +20,8 @@ vi.mock('../../hooks/use-host-support', () => ({
 }))
 
 const { MaintenancePanel } = await import('../../command-center/maintenance')
-const { MemoryLayersPanel, MemoryLayersSummary } = await import('./memory-layers')
+const { MemoryDocumentsSlot, MemoryLayersPanel, MemoryLayersSummary } = await import('./memory-layers')
+const { SettingsOwnerContext } = await import('../profile-scope')
 const { ProviderConfigPanel } = await import('./provider-config-panel')
 
 function status(active: string, readiness: Partial<Record<string, MemoryProviderStatus>> = {}): MemoryStatusResponse {
@@ -76,6 +78,7 @@ function row(title: string): HTMLElement {
 
 afterEach(() => {
   cleanup()
+  delete window.document.documentElement.dataset.hermesDesktopHost
   vi.clearAllMocks()
 })
 
@@ -170,4 +173,26 @@ describe('memory layers', () => {
     expect(screen.queryByText('Default')).toBeNull()
     expect(screen.queryByText('Selected memory provider')).toBeNull()
   })
+})
+
+it('opens built-in memory files only in Webapp, scoped to the agent being viewed', async () => {
+  vi.mocked(getMemoryStatus).mockResolvedValue(status(''))
+  vi.mocked(getMemoryDocument).mockImplementation(() => new Promise(() => {}))
+  const owner = { connectionId: 'office', profile: 'research' }
+  const panel = (
+    <SettingsOwnerContext.Provider value={owner}>
+      <MemoryDocumentsSlot profile="not-the-viewed-agent" sectionId="memory" subpage="persistent" />
+    </SettingsOwnerContext.Provider>
+  )
+  const view = render(panel)
+  expect(screen.queryByRole('button', { name: 'Edit USER.md' })).toBeNull()
+  view.unmount()
+
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  render(panel)
+  expect(getMemoryDocument).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Edit MEMORY.md' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit USER.md' }))
+  await waitFor(() => expect(getMemoryDocument).toHaveBeenCalledWith(owner, 'user'))
+  expect(screen.getByRole('dialog', { name: 'USER.md · research' })).toBeTruthy()
 })

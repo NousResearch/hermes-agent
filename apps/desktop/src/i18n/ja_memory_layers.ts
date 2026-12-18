@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const jaMemoryLayers: MemoryLayersTranslations = {
+  editorHint: '項目は § だけの行で区切ります。変更は新しいセッションから反映されます。',
+  editorChars: '文字',
+  editorConflict: '下の最新版を確認して統合してください。下書きは保持されています。',
+  editorReviewed: '最新版を確認しました',
+  editorDiscard: '変更を破棄しますか？',
   activeProvider: '有効なメモリプロバイダー',
   selectedProvider: '選択中のメモリプロバイダー',
   selectedDesc: current => `まだ有効ではありません。この選択が保存されるまで、セッションは ${current} を使い続けます。`,

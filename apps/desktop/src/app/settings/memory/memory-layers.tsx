@@ -2,9 +2,10 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { getMemoryStatus } from '@/hermes'
+import { getMemoryStatus, type MemoryTarget, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import type { MemoryLayersTranslations } from '@/i18n/types_memory_layers'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $memoryStatusRevision } from '@/store/memory-status'
 import type { MemoryProviderStatus, MemoryStatusResponse } from '@/types/hermes'
 
@@ -12,6 +13,8 @@ import { isExternalMemoryProvider } from '../helpers'
 import { ListRow, Pill } from '../primitives'
 import { useSettingsRequestScope } from '../profile-scope'
 import { SettingsCard } from '../settings-card'
+
+import { MemoryDocumentEditor } from './memory-document-editor'
 
 const STATUS_TONE: Record<MemoryProviderStatus, 'destructive' | 'success' | 'warn'> = {
   missing: 'destructive',
@@ -217,5 +220,46 @@ export function MemoryLayersPanel({ builtin, profile: requestedProfile, provider
       status={status}
       statusFailed={failed}
     />
+  )
+}
+
+type MemoryDocumentsSlotProps = Pick<MemoryLayersSlotProps, 'profile' | 'sectionId' | 'subpage'>
+
+export function MemoryDocumentsSlot({ profile: requestedProfile, sectionId, subpage }: MemoryDocumentsSlotProps) {
+  const profile = useSettingsRequestScope(requestedProfile)
+  const { t } = useI18n()
+  const [target, setTarget] = useState<MemoryTarget | null>(null)
+  const owner = resolveOwnerNow(typeof profile === 'string' ? { profile } : profile)
+
+  if (!isBrowserHostedDesktop() || sectionId !== 'memory' || (subpage !== undefined && subpage !== 'persistent')) {
+    return null
+  }
+
+  return (
+    <>
+      <SettingsCard classicClassName="grid gap-1">
+        {(['memory', 'user'] as const).map(key => {
+          const filename = key === 'memory' ? 'MEMORY.md' : 'USER.md'
+          return (
+            <ListRow
+              action={
+                <Button
+                  aria-label={`${t.preview.edit} ${filename}`}
+                  onClick={() => setTarget(key)}
+                  size="xs"
+                  type="button"
+                  variant="textStrong"
+                >
+                  {t.preview.edit}
+                </Button>
+              }
+              key={key}
+              title={filename}
+            />
+          )
+        })}
+      </SettingsCard>
+      {target && <MemoryDocumentEditor onClose={() => setTarget(null)} ownerScope={owner} target={target} />}
+    </>
   )
 }

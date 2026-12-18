@@ -1,6 +1,11 @@
 import type { MemoryLayersTranslations } from './types_memory_layers'
 
 export const esMemoryLayers: MemoryLayersTranslations = {
+  editorHint: 'Separa las entradas con § en una línea aparte. Los cambios se aplican a las sesiones nuevas.',
+  editorChars: 'caracteres',
+  editorConflict: 'Revisa e incorpora el texto actualizado. Se conserva tu borrador.',
+  editorReviewed: 'Última versión revisada',
+  editorDiscard: '¿Descartar los cambios?',
   activeProvider: 'Proveedor de memoria activo',
   selectedProvider: 'Proveedor de memoria seleccionado',
   selectedDesc: current =>

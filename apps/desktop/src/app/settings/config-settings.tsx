@@ -69,7 +69,7 @@ import {
 import { HostGatedConfigField } from './host-gated-config-field'
 import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
-import { MemoryLayersSlot } from './memory/memory-layers'
+import { MemoryDocumentsSlot, MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
 import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
 import {
@@ -1020,6 +1020,7 @@ function ConfigSettingsInner({
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}
       {!(compactAgent && activeSectionId === 'memory') && memoryLayers}
+      <MemoryDocumentsSlot profile={scopeProfile} sectionId={activeSectionId} subpage={subpage} />
       {renderFields(mainModelFields)}
       {/* Routing picks the strategy and owns its routes; the subagent model row below is the
           Default strategy's route and goes inert while another strategy decides. */}

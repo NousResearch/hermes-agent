@@ -110,6 +110,31 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
+export type MemoryTarget = 'memory' | 'user'
+
+export interface MemoryDocument {
+  content: string
+  enabled: boolean
+  limit: number
+  revision: string
+}
+
+export function getMemoryDocument(owner: ResolvedOwner, target: MemoryTarget): Promise<MemoryDocument> {
+  return hermesApiAs<MemoryDocument>(owner, {
+    path: `/api/memory/files/${target}`,
+    profile: owner.profile ?? 'current'
+  })
+}
+
+export function saveMemoryDocument(owner: ResolvedOwner, target: MemoryTarget, revision: string, content: string) {
+  return hermesApiAs<{ ok: boolean }>(owner, {
+    body: { content, revision },
+    method: 'PUT',
+    path: `/api/memory/files/${target}`,
+    profile: owner.profile ?? 'current'
+  })
+}
+
 export function resetMemory(target: 'all' | 'memory' | 'user'): Promise<{ ok: boolean; deleted: string[] }> {
   return hermesApi<{ ok: boolean; deleted: string[] }>({
     ...profileScoped(),
@@ -191,9 +216,10 @@ export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActive
     : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(
-  options?: { owner?: ResolvedOwner; actionId?: string }
-): Promise<CancelUpdateResponse> {
+export function cancelHermesUpdate(options?: {
+  owner?: ResolvedOwner
+  actionId?: string
+}): Promise<CancelUpdateResponse> {
   const owner = options?.owner
   const actionId = options?.actionId
   const request = {

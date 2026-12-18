@@ -182,7 +182,13 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if pregate is not None and not attempted and booked is None:
                 # Negotiated on the connection that will receive the submission: an owner that does
                 # not affirm it reads forwarded output would run the gates again, so it gets none.
-                probe = await call('recover', params)
+                marker = journal.with_suffix('.pregate')  # proves the owner reads this journal
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.touch()
+                try:
+                    probe = await call('recover', params)
+                finally:
+                    marker.unlink(missing_ok=True)
                 if probe.get('status') == 'missing' and probe.get('consumes_prepared'):
                     early = gate(await asyncio.to_thread(pregate))
                     if early is not None:

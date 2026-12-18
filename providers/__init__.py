@@ -102,6 +102,7 @@ class _HomeLayer:
     stamps: tuple = ()
     # A config-only disable or re-enable changes no plugin directory stamp: the plugin lists the last scan read.
     gates: _PluginLists | None = None
+    config_stamp: tuple[int, int, int] | None = None
     stamp_checked_at: float | None = None
     # name -> when its miss last forced a stamp check (see ``_miss_recheck_due``)
     misses: dict[str, float] = field(default_factory=dict)
@@ -465,7 +466,6 @@ def refresh_bound_home() -> None:
     to a TTL. The scan runs even when no plugin dir was added: an update changes files inside one."""
     layer, home, key = _bound_home_layer()
     _refresh_home_layer(layer, home, key, force=True, rescan=True)
-    layer.misses.clear()
 
 
 def _bound_home_layer() -> tuple[_HomeLayer, Path | None, str]:
@@ -496,19 +496,27 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
     from agent.safe_worker_policy import safe_worker_enabled
 
     # A safe worker loads no ``$HERMES_HOME`` provider plugins.
-    if home is None or safe_worker_enabled() or not (
+    if home is None or safe_worker_enabled():
+        return False
+    config_stamp = _config_stamp(home) if layer.gates is not None else None
+    if not (
         force
+        or config_stamp != layer.config_stamp
         or layer.stamp_checked_at is None
         or now - layer.stamp_checked_at >= _PLUGIN_DIR_STAMP_TTL_SECONDS
     ):
         return False
     stamps = _plugin_dir_stamps(home)
+    layer.config_stamp = config_stamp
     if rescan or stamps != layer.stamps or _plugin_lists_changed(layer):
+        if layer.gates is None:
+            layer.config_stamp = _config_stamp(home)
         # Judge the stamps' age before scanning: a slow scan must not let a stamp read before it
         # look settled afterwards and get remembered over an install that landed mid-scan.
         settled = _plugin_dir_stamps_settled(stamps)
         layer.gates = None  # populated only for homes with provider plugins
         _scan_home_layer(layer, key)
+        layer.misses.clear()
         # A stamp still inside its mtime tick may not move for an install landing in that same
         # tick, which would hide the plugin until some later change: keep it unremembered so the
         # next periodic check scans again, until the stamps settle.
@@ -517,11 +525,21 @@ def _refresh_home_layer(layer: _HomeLayer, home: Path | None, key: str, *, force
         # sync: it calls list_providers(), which re-enters this function. An
         # unpublished stamp rescanned forever; an unpublished check time
         # re-stats the plugin dirs inside the TTL.
+        if layer.gates is None:
+            layer.config_stamp = None
         layer.stamp_checked_at = now
         if _discovered and not _discovery_active():
             _sync_auth_registry()
     layer.stamp_checked_at = now
     return True
+
+
+def _config_stamp(home: Path) -> tuple[int, int, int] | None:
+    try:
+        info = (home / "config.yaml").stat()
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
 
 
 def _plugin_lists() -> _PluginLists:

@@ -171,7 +171,8 @@ def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, sour
             assert extracted() == (["route"] if mode == "host" else [])
 
             configure("")
-            manager.discover_and_load(force=True)
+            assert lookup("kit-route") is None
+            assert lookup("kit-route") is None
             resolve = providers.bound_profile_resolver()
             assert resolve("kit") == resolve("kit-route") == (None, None)
             assert "kit-route" not in {p.name for p in providers.list_providers()}
@@ -180,6 +181,14 @@ def test_companion_provider_follows_its_plugin(tmp_path, monkeypatch, mode, sour
             configure("router-kit")  # no reload: the lookup's miss rechecks the plugin lists
             assert served("kit-route") == {"window": 1, "pid": pid}
             assert extracted() == (["route"] if mode == "host" else [])
+
+            moved = tmp_path / "retired"
+            parent.rename(moved)
+            providers.refresh_bound_home()
+            assert lookup("kit-route") is None and extracted() == []
+            moved.rename(parent)
+            providers.refresh_bound_home()
+            assert served("kit") == {"window": 1, "pid": pid}
 
             replacement.parent.mkdir()
             staged.rename(replacement)

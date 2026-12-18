@@ -15,6 +15,7 @@ import textwrap
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 TREE, ARM = sys.argv[1], Path(sys.argv[2])
 sys.path.insert(0, TREE)
@@ -31,7 +32,7 @@ def _last_user(msgs):
 
 
 class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
     def do_POST(self):
@@ -40,14 +41,17 @@ class H(BaseHTTPRequestHandler):
         names = [t["function"]["name"] for t in req.get("tools") or []]
         last = _last_user(msgs)
         REQS.append({"tools": bool(names), "last_user": last[:4000], "names": names, "body": json.dumps(msgs)})
+        msg: dict[str, Any]
+        call: dict[str, Any] | None = None
         if names and "rollout" in last and not any(m.get("role") == "tool" for m in msgs):
             todos = [
                 {"id": "1", "content": "Migrate the users table to the v2 schema", "status": "in_progress"},
                 {"id": "2", "content": "Backfill users.email and drop the legacy column", "status": "pending",
                  "parent": "1"},
             ]
-            msg = {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "type": "function", "function": {
-                "name": "todo_list", "arguments": json.dumps({"todos": todos})}}]}
+            call = {"id": "c1", "type": "function",
+                    "function": {"name": "todo_list", "arguments": json.dumps({"todos": todos})}}
+            msg = {"role": "assistant", "content": None, "tool_calls": [call]}
             finish = "tool_calls"
         elif not names:
             msg, finish = {"role": "assistant", "content": "Earlier turns discussed planning work."}, "stop"
@@ -58,13 +62,15 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            delta = {"role": "assistant"}
-            if msg.get("tool_calls"):
-                delta["tool_calls"] = [{"index": 0, **msg["tool_calls"][0]}]
+            delta: dict[str, Any] = {"role": "assistant"}
+            if call:
+                delta["tool_calls"] = [{"index": 0, **call}]
             else:
                 delta["content"] = msg["content"]
-            for ch in ({"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-                       {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}], "usage": usage}):
+            chunks: list[dict[str, Any]] = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+                                            {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
+                                             "usage": usage}]
+            for ch in chunks:
                 ch.update({"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "fake-model"})
                 self.wfile.write(f"data: {json.dumps(ch)}\n\n".encode())
             self.wfile.write(b"data: [DONE]\n\n")
@@ -155,7 +161,8 @@ from agent.conversation_compression import compress_context
 print("tree:", run_agent.__file__, file=sys.stderr)
 agent = run_agent.AIAgent(model="fake-model", provider="custom", base_url=BASE, api_key="sk-fake", quiet_mode=True,
                           skip_context_files=True, enabled_toolsets=["todo"], session_id="probe-a")
-assert agent._memory_manager and agent._memory_manager.providers, "memory plugin did not load"
+manager = getattr(agent, "_memory_manager", None)
+assert manager and manager.providers, "memory plugin did not load"
 res = agent.run_conversation("Plan the v2 rollout and track the steps", conversation_history=[])
 first_tools = next((r["names"] for r in REQS if r["tools"]), [])
 msgs = [m for m in res["messages"] if m.get("role") != "system"]
@@ -164,9 +171,10 @@ for i in range(10):
              {"role": "assistant", "content": f"answer {i} " + "y" * 600}]
 compressed, _ = compress_context(agent, msgs, "sys", approx_tokens=150000, force=True)
 history = [m for m in compressed if m.get("role") != "system"]
+todo_items = agent._todo_store.read()  # ty: ignore[missing-attribute]
 summary = {
     "todo_tool_offered": "todo_list" in first_tools,
-    "open_todos": [t["content"] for t in agent._todo_store.read() if t["status"] != "completed"],
+    "open_todos": [t["content"] for t in todo_items if t["status"] != "completed"],
     "messages_before_after_compression": [len(msgs), len(history)],
     "constraint_in_transcript_after_compression": any(CONSTRAINT in json.dumps(m) for m in history),
 }

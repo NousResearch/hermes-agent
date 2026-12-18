@@ -179,6 +179,7 @@ export const arChat = {
     editingInComposer: 'جار التحرير في صندوق الكتابة',
     editingQueuedInComposer: 'جار تحرير رسالة في الطابور',
     restoredDraftNotice: 'تمت استعادة رسالتك غير المُرسلة',
+    starterDisabledNotice: (name: string) => `${name} متوقف لهذا الوكيل. إذا أرسلت الآن فسيعمل الوكيل بدونه؛ شغّله أولًا إن احتجت إليه.`,
     restoredDraftUndo: 'تراجع',
     queueEdit: 'تحرير الرسالة المجدولة',
     queueExpand: 'توسيع',

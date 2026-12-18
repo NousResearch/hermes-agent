@@ -39,7 +39,9 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const esOverrides = {
   catalog: {
     starterTitle: 'Prueba a preguntar',
+    starterBlocked: (name: string) => `${name} está desactivado, así que el agente no puede usarlo. Una sugerencia se abre solo como borrador; vuelve a activar ${name} aquí antes de enviar. Nada se activa ni inicia sesión por ti.`,
     starterChecking: (name: string) => `Comprobando si ${name} está instalado. Una sugerencia se abre solo como borrador.`,
+    starterNeedsConnect: (name: string) => `${name} no está conectado. Una sugerencia se abre solo como borrador; conéctalo aquí antes de enviar. Nada inicia sesión por ti.`,
     starterReady: 'Elige uno para abrir un chat nuevo con él como borrador. Edítalo antes de enviarlo; nada se ejecuta hasta entonces.',
     starterUninstalled: (name: string) => `${name} no está instalado. Una sugerencia solo se abre como borrador; instálalo primero para que el agente pueda usarlo.`,
     starterOff: (name: string) => `${name} está desactivado para este agente. Actívalo antes de enviar o el agente no podrá usarlo.`,
@@ -4252,6 +4254,7 @@ export const esOverrides = {
     editingInComposer: 'Editando en el compositor',
     editingQueuedInComposer: 'Editando turno en cola en el compositor',
     restoredDraftNotice: 'Se restauró tu mensaje sin enviar',
+    starterDisabledNotice: (name: string) => `${name} está desactivado para este agente. Si envías ahora, el agente funcionará sin él; actívalo antes si lo necesitas.`,
     restoredDraftUndo: 'Deshacer',
     queueEdit: 'Editar',
     queueExpand: 'Expandir',

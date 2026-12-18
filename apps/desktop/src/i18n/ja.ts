@@ -2843,6 +2843,7 @@ export const jaOverrides = {
     editingInComposer: 'コンポーザーで編集中',
     editingQueuedInComposer: 'コンポーザーでキュー済みターンを編集中',
     restoredDraftNotice: '未送信のメッセージを復元しました',
+    starterDisabledNotice: (name: string) => `${name} はこのエージェントでオフになっています。今送信するとエージェントはそれなしで動作します。必要なら先にオンにしてください。`,
     restoredDraftUndo: '元に戻す',
     queueEdit: '編集',
     queueExpand: '展開',

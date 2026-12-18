@@ -6,6 +6,7 @@ import type { ProfileScope } from '@/hermes'
 import type { McpServersController } from '../mcp/use-mcp-servers'
 
 import { ConnectorDialog } from './connector-dialog'
+import { ConnectorStarters } from './connector-starters'
 import { invalidatePluginProbe } from './data/keys'
 import { localServerName } from './derive'
 import { ConnectorDialogMenu } from './dialog-menu'
@@ -61,6 +62,7 @@ export function LocalConnectorDialog({
       }}
       onServerToggle={agentControls ? next => void controller.setServerEnabled(name, next) : undefined}
       open
+      starters={<ConnectorStarters card={card} profile={profile} />}
       tools={
         plugin !== undefined ? (
           <PluginToolsPanel card={card} onOpenPlugins={openPlugins} plugin={plugin} scope={profile} />

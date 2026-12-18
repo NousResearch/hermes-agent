@@ -3699,6 +3699,7 @@ export const zhOverrides = {
     editingInComposer: '正在输入框中编辑',
     editingQueuedInComposer: '正在输入框中编辑排队回合',
     restoredDraftNotice: '已恢复你未发送的消息',
+    starterDisabledNotice: (name: string) => `${name} 已对此智能体关闭。现在发送的话，智能体会在没有它的情况下运行；需要的话请先开启。`,
     restoredDraftUndo: '撤销',
     queueEdit: '编辑',
     queueExpand: '展开',

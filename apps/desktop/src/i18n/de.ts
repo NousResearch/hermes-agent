@@ -39,7 +39,9 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const deOverrides = {
   catalog: {
     starterTitle: 'Probier mal',
+    starterBlocked: (name: string) => `${name} ist ausgeschaltet, der Agent kann es also nicht nutzen. Ein Vorschlag öffnet sich nur als Entwurf; schalte ${name} hier vor dem Senden wieder ein. Nichts wird für dich eingeschaltet oder angemeldet.`,
     starterChecking: (name: string) => `Es wird geprüft, ob ${name} installiert ist. Ein Vorschlag öffnet sich nur als Entwurf.`,
+    starterNeedsConnect: (name: string) => `${name} ist nicht verbunden. Ein Vorschlag öffnet sich nur als Entwurf; verbinde es hier vor dem Senden. Nichts meldet sich für dich an.`,
     starterReady: 'Wähle eins, um einen neuen Chat mit diesem Entwurf zu öffnen. Bearbeite ihn vor dem Senden; bis dahin läuft nichts.',
     starterUninstalled: (name: string) => `${name} ist nicht installiert. Ein Vorschlag öffnet sich nur als Entwurf; installiere es zuerst, damit der Agent es nutzen kann.`,
     starterOff: (name: string) => `${name} ist für diesen Agenten ausgeschaltet. Schalte es vor dem Senden ein, sonst kann der Agent es nicht nutzen.`,
@@ -4260,6 +4262,7 @@ export const deOverrides = {
     editingInComposer: 'Bearbeitet im Composer',
     editingQueuedInComposer: 'Bearbeitet eingereihten Turn im Composer',
     restoredDraftNotice: 'Ihre nicht gesendete Nachricht wurde wiederhergestellt',
+    starterDisabledNotice: (name: string) => `${name} ist für diesen Agenten ausgeschaltet. Wenn du jetzt sendest, arbeitet der Agent ohne es; schalte es vorher ein, falls du es brauchst.`,
     restoredDraftUndo: 'Rückgängig',
     queueEdit: 'Bearbeiten',
     queueExpand: 'Ausklappen',

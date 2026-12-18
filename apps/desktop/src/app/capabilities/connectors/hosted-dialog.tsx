@@ -9,6 +9,7 @@ import { notify } from '@/store/notifications'
 import { type AccountEdit, AccountsSection, type AccountsSectionProps } from './accounts-section'
 import { ConnectElement } from './connect-element'
 import { ConnectorDialog } from './connector-dialog'
+import { ConnectorStarters } from './connector-starters'
 import {
   $accountOperations,
   type AccountOperation,
@@ -152,6 +153,7 @@ export function HostedConnectorDialog({
       open
       orgDisabledCount={orgDisabledCount(hosted.policy, card.slug, tools.tools)}
       rulesReadOnly={hosted.rulesFailed}
+      starters={<ConnectorStarters card={card} profile={profile} />}
       togglePending={togglePending}
       tools={hostedPanel}
     />

@@ -3742,6 +3742,7 @@ export const en: Translations = {
     editingInComposer: 'Editing in composer',
     editingQueuedInComposer: 'Editing queued turn in composer',
     restoredDraftNotice: 'Restored your unsent message',
+    starterDisabledNotice: (name: string) => `${name} is turned off for this agent. If you send now, the agent runs without it; turn it on first if you need it.`,
     restoredDraftUndo: 'Undo',
     queueEdit: 'Edit',
     queueExpand: 'Expand',

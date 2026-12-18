@@ -37,7 +37,7 @@ it.each([
   'a %s plugin still offers its starters, says why it would not work yet, and only stages the draft',
   (readiness, note) => {
     const onChoose = vi.fn()
-    const { container } = renderDetail({ readiness, onChoose })
+    const { container } = renderDetail({ prompts: entry.starterPrompts ?? [], readiness, onChoose })
 
     expect(screen.getByText(/Try asking/)).toBeTruthy()
     expect(container.querySelector('[data-starter-readiness]')?.textContent).toContain(note)
@@ -62,7 +62,7 @@ it('shows no starters where the surface cannot open a chat, or for an entry with
       entry={plain}
       kind="plugins"
       related={[]}
-      starters={{ readiness: 'ready', onChoose: vi.fn() }}
+      starters={{ prompts: plain.starterPrompts ?? [], readiness: 'ready', onChoose: vi.fn() }}
     />
   )
   expect(container.querySelector('[data-catalog-starters]')).toBeNull()

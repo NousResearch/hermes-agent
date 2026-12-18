@@ -59,6 +59,8 @@ export interface ConnectorDialogProps {
   open: boolean
   orgDisabledCount?: number
   rulesReadOnly?: boolean
+  /** Reviewed "Try asking" starters, drawn under the lead. */
+  starters?: ReactNode
   togglePending?: boolean
   tools: ReactNode
 }
@@ -71,6 +73,7 @@ export function ConnectorDialog({
   onEscape,
   onOpenChange,
   open,
+  starters,
   tools,
   ...rest
 }: ConnectorDialogProps) {
@@ -100,6 +103,8 @@ export function ConnectorDialog({
         <div className="flex min-h-0 flex-1 flex-col">
           {card.ways.hosted ? <HostedLead card={card} {...rest} /> : null}
 
+          {starters}
+
           {accounts}
 
           {tools}
@@ -113,7 +118,7 @@ export function ConnectorDialog({
   )
 }
 
-type PartProps = Omit<ConnectorDialogProps, 'accounts' | 'onEscape' | 'onOpenChange' | 'open' | 'tools'>
+type PartProps = Omit<ConnectorDialogProps, 'accounts' | 'onEscape' | 'onOpenChange' | 'open' | 'starters' | 'tools'>
 
 function Header({ card, titleRef, ...rest }: PartProps & { titleRef: RefObject<HTMLHeadingElement | null> }) {
   const { t } = useI18n()

@@ -9,7 +9,7 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from './composer'
-import { seedFreshChatDraft } from './composer-seed'
+import { $starterDraftNotices, seedFreshChatDraft } from './composer-seed'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -59,4 +59,14 @@ it('keeps the starter in its own chat when another New Chat opens before it land
   // The second chat is on screen, so its composer is left alone.
   expect(modes).toEqual([])
   clearSessionDraft(first)
+})
+
+it('records a turned-off notice beside the seeded chat without touching the words', () => {
+  seedFreshChatDraft('Summarize my issues', { name: 'GitHub' })
+  const opened = rotateFreshDraftKey()
+  vi.advanceTimersByTime(300)
+
+  expect(takeSessionDraft(opened).text).toBe('Summarize my issues')
+  expect($starterDraftNotices.get()[opened]).toEqual({ name: 'GitHub' })
+  clearSessionDraft(opened)
 })

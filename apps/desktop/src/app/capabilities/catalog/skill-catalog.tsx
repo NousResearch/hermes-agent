@@ -17,6 +17,9 @@ import { skillSearchTerms, usageOf } from '../skills/skills-data'
 import { CatalogAlert } from './catalog-alert'
 import { CatalogBrowser } from './catalog-browser'
 import { type CatalogEntry, parseCatalog } from './catalog-data'
+import type { CatalogStarters } from './catalog-starters'
+import { curatedSkillStarters } from './curated-starters'
+import { stageStarterDraft, starterAgentFor } from './stage-starter'
 
 interface SkillCatalogProps {
   skills: SkillInfo[]
@@ -320,6 +323,21 @@ function ScopedSkillCatalog({
       })
   }
 
+  // Reviewed starters for first-party skills, staged as a draft whatever the skill's state; the
+  // detail says first when the agent could not use it yet.
+  const starters = (entry: CatalogEntry): CatalogStarters => {
+    const installed = catalog.isInstalled(entry)
+    const skill = skills.find(row => row.name === entry.name)
+
+    const off = installed && skill?.enabled === false
+
+    return {
+      prompts: curatedSkillStarters(entry),
+      readiness: installed ? (off ? 'off' : 'ready') : installedPending ? 'checking' : 'uninstalled',
+      onChoose: prompt => void stageStarterDraft(starterAgentFor(profile), prompt, off ? { name: entry.name } : undefined)
+    }
+  }
+
   return (
     <CatalogBrowser
       actions={actions}
@@ -384,6 +402,7 @@ function ScopedSkillCatalog({
         return skill ? renderInstalledDetail(skill, inDialog) : null
       }}
       searchHints={searchHints}
+      starters={starters}
     />
   )
 }

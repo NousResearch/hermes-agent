@@ -747,18 +747,27 @@ def _spawn_gateway_restart(
 
 
 def _book_follow_up_gateway_restart(subcommand: tuple[str, ...], stale: subprocess.Popen, delay: float) -> None:
-    timer = threading.Timer(max(0.0, delay), _run_follow_up_gateway_restart, (subcommand, stale))
+    timer = threading.Timer(max(0.0, delay), lambda: _run_follow_up_gateway_restart(subcommand, stale, timer))
     timer.daemon = True
     _PENDING_GATEWAY_RESTARTS[subcommand] = timer
     timer.start()
 
 
-def _run_follow_up_gateway_restart(subcommand: tuple[str, ...], stale: subprocess.Popen) -> None:
+def _run_follow_up_gateway_restart(
+    subcommand: tuple[str, ...], stale: subprocess.Popen, booking: threading.Timer,
+) -> None:
     """The restart a config save booked. *stale* is the restart the save rode: while that child (or
     another profile's restart) is still in flight it is never raced, so the booking waits another
-    window. Any other restart this reuses was spawned after the save and boots on the saved config."""
+    window. Any other restart of this profile was spawned after the save and boots on the saved
+    config, a user's ``--interrupt`` restart included: the follow-up reuses it instead of spawning."""
     with _GATEWAY_RESTART_LOCK:
-        _PENDING_GATEWAY_RESTARTS.pop(subcommand, None)
+        if _PENDING_GATEWAY_RESTARTS.get(subcommand) is not booking:
+            return  # cancelled after it fired, while it waited for the lock
+        del _PENDING_GATEWAY_RESTARTS[subcommand]
+        recent = _LAST_GATEWAY_RESTART
+        if recent is not None and recent[1] is not stale:
+            if tuple(arg for arg in recent[2] if arg != "--interrupt") == subcommand:
+                return
         try:
             proc, reused = _spawn_or_reuse_gateway_restart(subcommand)
         except RuntimeError:  # another profile's restart is in flight
@@ -768,6 +777,14 @@ def _run_follow_up_gateway_restart(subcommand: tuple[str, ...], stale: subproces
             return
         if reused and proc is stale:
             _book_follow_up_gateway_restart(subcommand, stale, GATEWAY_RESTART_COOLDOWN_SECONDS)
+
+
+def cancel_follow_up_gateway_restarts() -> None:
+    """Drop every booked follow-up restart, so none fires after its caller is gone."""
+    with _GATEWAY_RESTART_LOCK:
+        for timer in _PENDING_GATEWAY_RESTARTS.values():
+            timer.cancel()
+        _PENDING_GATEWAY_RESTARTS.clear()
 
 
 def _spawn_or_reuse_gateway_restart(subcommand: tuple[str, ...]) -> tuple[subprocess.Popen, bool]:

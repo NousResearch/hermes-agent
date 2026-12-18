@@ -8,7 +8,10 @@ visible to the CLI data layer), not specific catalog values.
 """
 
 import pytest
+from unittest.mock import MagicMock
+
 import hermes_cli.config as _cfg_mod
+import hermes_cli.web_server as _web_server
 import hermes_cli.web_server_files as _web_server_files
 import hermes_cli.web_server_gateway as _web_server_gateway
 
@@ -459,6 +462,10 @@ class TestWebhookEndpoints:
             raise AssertionError("must not spawn a second concurrent restart")
 
         monkeypatch.setattr(_web_server_gateway, "_spawn_hermes_action", fail_spawn_action)
+        # The in-flight child predates the save, so the save books a follow-up restart for when
+        # the cooldown ends. Record it instead of starting a real ~10 s timer.
+        booked = []
+        monkeypatch.setattr(_web_server.threading, "Timer", lambda delay, fn: booked.append(delay) or MagicMock())
 
         r = self.client.post("/api/webhooks/enable")
 
@@ -468,6 +475,7 @@ class TestWebhookEndpoints:
         assert data["restart_started"] is True
         assert data["restart_pid"] == 5151
         assert load_config()["platforms"]["webhook"]["enabled"] is True
+        assert len(booked) == 1
 
 
 class TestOpsEndpoints:

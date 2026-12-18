@@ -136,3 +136,26 @@ def test_a_repeat_request_without_a_config_save_books_nothing(restarts):
     _let_due_timers_fire(clock)
 
     assert len(spawned) == 1
+
+
+@pytest.mark.parametrize("user_restart_running", [False, True], ids=["exited", "in-flight"])
+def test_follow_up_reuses_a_user_restart_spawned_after_the_save(restarts, user_restart_running):
+    """``POST /api/gateway/restart`` spawns ``gateway restart --interrupt``. Pressed after the saves,
+    it boots the gateway on the saved config, so the booked follow-up has nothing left to do."""
+    spawned, clock = restarts
+
+    _save("Telegram onboarding")
+    clock.now += 2.0
+    _save("WhatsApp onboarding")
+    clock.now += 2.0
+    web_server._spawn_gateway_restart(interrupt=True)  # the user presses Restart
+    assert len(spawned) == 2
+    spawned[1].poll.return_value = None if user_restart_running else 0
+
+    clock.now += web_server.GATEWAY_RESTART_COOLDOWN_SECONDS
+    _let_due_timers_fire(clock)
+    spawned[1].poll.return_value = 0
+    clock.now += 10 * web_server.GATEWAY_RESTART_COOLDOWN_SECONDS
+    _let_due_timers_fire(clock)
+
+    assert len(spawned) == 2, "a user restart after the saves already applied them"

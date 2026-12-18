@@ -90,8 +90,11 @@ Hermes → BlueBubbles REST API → Messages.app → iMessage
 | `BLUEBUBBLES_HOME_CHANNEL` | 否 | — | cron 投递使用的手机号/邮箱 |
 | `BLUEBUBBLES_ALLOWED_USERS` | 否 | — | 逗号分隔的授权用户列表 |
 | `BLUEBUBBLES_ALLOW_ALL_USERS` | 否 | `false` | 允许所有用户 |
+| `BLUEBUBBLES_REQUIRE_MENTION` | 否 | `false` | 在群聊中需匹配提及模式才回复 |
+| `BLUEBUBBLES_MENTION_PATTERNS` | 否 | Hermes 唤醒词 | 群聊提及匹配所用的正则模式：JSON 数组、换行分隔或逗号分隔 |
+| `BLUEBUBBLES_SEND_READ_RECEIPTS` | 否 | `true` | Hermes 接收消息后将其标记为已读 |
 
-自动将消息标记为已读由 `~/.hermes/config.yaml` 中 `platforms.bluebubbles.extra` 下的 `send_read_receipts` 键控制（默认值：`true`）。该选项没有对应的环境变量。
+自动将消息标记为已读也可以通过 `~/.hermes/config.yaml` 中 `platforms.bluebubbles.extra` 下的 `send_read_receipts` 键设置（默认值：`true`）。
 
 ## 功能特性
 

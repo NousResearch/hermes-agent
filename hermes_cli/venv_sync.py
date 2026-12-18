@@ -58,7 +58,7 @@ def check_runtime(project_root: Path) -> str | None:
     if (Path(project_root) / ".git").exists() and read_install_stamp(project_root).get("updateMechanism") != "self":
         return None  # A developer's checkout does not owe managed products.
 
-    problems = pm.activate()
+    problems = pm.activate(venv_current=_LAUNCH_CURRENCY.pop(Path(project_root).resolve(), None))
     if not problems:
         return None
     steward = sealed_steward(Path(project_root))
@@ -526,6 +526,108 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
     return python
 
 
+# install root -> the currency verdict this launch computed before activation. check_runtime consumes
+# it instead of recomputing the same stamp a second later in the same process. It is dropped before
+# maintenance that may change what is current can run (the owed update tail, boot bootstrap's
+# steps), whether this launch or another one runs it.
+_LAUNCH_CURRENCY: dict[Path, bool] = {}
+
+
+def forget_launch_currency() -> None:
+    """Maintenance may run after this launch's verdict, here or in another launch: :func:`check_runtime`
+    judges currency again."""
+    _LAUNCH_CURRENCY.clear()
+
+
+def _launch_venv_is_current(root: Path) -> bool:
+    """PM's currency verdict for *root*, answered in this process when it can be, else by a worker.
+
+    The checker needs ``packaging`` and ``ruamel.yaml``, which only the committed generation
+    carries before activation. A worker answers the same read-only question from PM's runtime,
+    at the cost of a validation child, an interpreter and its imports (0.6-1.8 s a launch).
+    Here the checker imports them from the committed generation itself, which this process
+    leases first, so it cannot be collected under modules already loaded from it. Those modules
+    stay loaded: they are what activation selects a moment later, and evicting a C extension
+    such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
+    A stale verdict either relaunches into a fresh process or, with no repair to run, boots the
+    generation it imported from; a generation built for another Python, or one that cannot import
+    the checker, asks the worker. Only a current verdict answered here is kept, for
+    :func:`check_runtime`.
+    """
+    import pm
+
+    current = _in_process_venv_is_current(root)
+    if current is None:
+        return pm.venv_is_current(project_root=root)
+    if current:
+        _LAUNCH_CURRENCY[root] = True
+    return current
+
+
+def _leased_launch_generation(root: Path) -> Path | None:
+    """The committed generation of *root*, leased, when this interpreter can import from it, else None.
+
+    The launch leases without ``runtime_lock``, so it re-reads the selection afterwards, as
+    ``lease_generation`` requires: an installer that moved it in between leaves the old generation
+    unselected, and the collector may remove it under the imports.
+    """
+    import sys
+
+    from hermes_cli.runtime_state import lease_generation
+    from pm.environments import committed_venv, site_packages, venv_python_version
+
+    try:
+        environment = committed_venv(root)
+        if environment is None or venv_python_version(environment) != sys.version_info[:2]:
+            return None
+        if not site_packages(environment).is_dir():
+            return None
+        release = lease_generation(environment)
+        try:
+            still_selected = committed_venv(root) == environment
+        except (OSError, RuntimeError, ValueError):
+            still_selected = False
+        if not still_selected:
+            release()
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return environment
+
+
+def _in_process_venv_is_current(root: Path) -> bool | None:
+    """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here).
+
+    This check is the one writer of PM's cross-launch plugin-selection cache: a file-backed source
+    launch whose check answers here keeps each parse, so the next one skips an unchanged config.yaml's.
+    Every other selection read only reads it. A non-file config backend asks the worker: PM installs
+    from the local selection, and this process would read the served one, so the two could disagree on
+    every launch and the worker's repair would never settle it."""
+    import sys
+
+    from hermes_cli import config_backend, config_backend_selection
+    from pm.environments import site_packages
+    from pm.plugins_state import remembering_selections
+
+    environment = _leased_launch_generation(root)
+    if environment is None:
+        return None
+    path = list(sys.path)
+    sys.path.append(str(site_packages(environment)))
+    try:
+        # After the append: the deployment bootstrap needs python-dotenv to read a .env selector.
+        if config_backend_selection.selected_backend_name() != config_backend.FileBackend.name:
+            return None
+        from pm.install import venv_is_current
+
+        with remembering_selections():
+            return venv_is_current(project_root=root)
+    except ImportError:
+        return None
+    finally:
+        sys.path[:] = path  # activation puts it back in its own place
+
+
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     """Finish a self-managed source update before importing app dependencies.
 
@@ -578,7 +680,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     from hermes_cli._launchers import resolve_store_python
     from hermes_cli.update_lock import UpdateLock, read_live_update
 
-    current = pm.venv_is_current(project_root=root)
+    current = _launch_venv_is_current(root)
     from pm.environments import owning_home_root
 
     owner = owning_home_root(root)
@@ -622,6 +724,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 # child) still runs.
                 if not lock.acquire_checkout(root):
                     raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
+                forget_launch_currency()
                 _finish_source_update(root, current=current, pending=pending)
         finally:
             lock.release()

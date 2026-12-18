@@ -11,6 +11,8 @@ import {
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 
+import type { ReaderHold } from './use-reader-hold'
+
 interface ResizePinContext {
   isSelecting: (el: HTMLElement) => boolean
   running: boolean
@@ -100,13 +102,14 @@ export function shouldAbsorbViewportGrowClamp(
 
 export interface UseThreadResizePinOptions {
   clearanceRef: RefObject<HTMLDivElement | null>
+  hold: ReaderHold
   isHistorical: boolean
   isRunningRef: RefObject<boolean>
   isSelecting: (el: HTMLElement) => boolean
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
   paneVisible: boolean
-  stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'state'>
+  stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
 }
 
 /**
@@ -123,6 +126,7 @@ export interface UseThreadResizePinOptions {
  */
 export function useThreadResizePin({
   clearanceRef,
+  hold,
   isHistorical,
   isRunningRef,
   isSelecting,
@@ -131,7 +135,7 @@ export function useThreadResizePin({
   paneVisible,
   stick
 }: UseThreadResizePinOptions): void {
-  const { contentRef, scrollRef, state: stickState } = stick
+  const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- DOM-event cache (scroll/ResizeObserver callbacks), not an atom mirror
   useEffect(() => {
     const el = scrollRef.current
@@ -189,8 +193,29 @@ export function useThreadResizePin({
       }, 1)
     }
 
+    let lastTop = el.scrollTop
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
+
+      const top = el.scrollTop
+      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
+      // A one-pixel drop in the same event as a content resize is the browser
+      // rounding the pinned scrollTop while rows grow, not a reader leaving the
+      // end. Holding on it froze follow for the rest of the chat. Any real
+      // scroll-up, however small, still holds.
+      const layoutRounding =
+        lastTop - top <= 1 &&
+        (nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
+          nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight)
+      if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
+        if (top < lastTop && !atEnd && !layoutRounding) {
+          hold.set(true)
+        } else if (hold.active && atEnd && top > lastTop) {
+          hold.set(false)
+          void scrollToBottom('instant')
+        }
+      }
+      lastTop = top
 
       const isStaleOwnPin =
         ownPinnedScrollTop !== null &&
@@ -219,12 +244,21 @@ export function useThreadResizePin({
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
+      // Reuse this tick's geometry and the scrollTop already read above: re-reading either from
+      // `el` laid the DOM out a second time per scroll event (HADESK-1008).
+      liveScrollStateRef.current = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: top },
+        hold.active ? 1 : undefined
+      )
     }
 
     const onResize = () => {
       const nextResizeMetrics = resizeMetrics()
       const settledLive = loadSettledRef.current && !isHistorical
+      // The one read of the frame, taken before any write below. Every comparison and the final
+      // live-state record reuse it instead of forcing a fresh layout after the pin.
+      const top = el.scrollTop
+      let resolvedTop = top
 
       // Order A: ResizeObserver fired BEFORE the browser's clamped `scroll`
       // event when the viewport grew back. Tell use-stick-to-bottom to ignore
@@ -244,12 +278,26 @@ export function useThreadResizePin({
         ownPinnedScrollTop = null
       }
 
+      // Extra space under the last row belongs to the draft, not the
+      // transcript. Keep the reading line still until the user catches up
+      // or the draft collapses back to the end.
+      if (settledLive && nextResizeMetrics.clearanceHeight !== previousResizeMetrics.clearanceHeight) {
+        const gap = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top
+        if (gap > 1 && nextResizeMetrics.clearanceHeight > previousResizeMetrics.clearanceHeight) {
+          hold.set(true)
+        } else if (gap <= 1 && hold.active) {
+          hold.set(false)
+          void scrollToBottom('instant')
+        }
+      }
+
       // Same transcript-only metric as the restore loop (resizeShouldPinBottom);
       // use-stick-to-bottom stays the single scroll owner otherwise. A reader
       // who scrolled up is never pinned: after a prepend lands them at their
       // offset, this callback can run before that write's scroll event, and
       // the new scrollTop against the old height reads as "at the bottom".
       if (
+        !hold.active &&
         liveScrollStateRef.current.kind === 'bottom' &&
         resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
           isSelecting,
@@ -257,16 +305,20 @@ export function useThreadResizePin({
           settledLive
         })
       ) {
-        const beforeWrite = el.scrollTop
-        el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
+        const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
-        if (el.scrollTop !== beforeWrite) {
-          ownPinnedScrollTop = el.scrollTop
+        if (pinnedTop !== top) {
+          el.scrollTop = pinnedTop
+          ownPinnedScrollTop = pinnedTop
+          resolvedTop = pinnedTop
         }
       }
 
       previousResizeMetrics = nextResizeMetrics
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(
+        { ...nextResizeMetrics, scrollTop: resolvedTop },
+        hold.active ? 1 : undefined
+      )
     }
 
     el.addEventListener('scroll', update, { passive: true })
@@ -282,6 +334,7 @@ export function useThreadResizePin({
   }, [
     clearanceRef,
     contentRef,
+    hold,
     isHistorical,
     isRunningRef,
     isSelecting,
@@ -289,6 +342,7 @@ export function useThreadResizePin({
     loadSettledRef,
     paneVisible,
     scrollRef,
+    scrollToBottom,
     stickState
   ])
 }

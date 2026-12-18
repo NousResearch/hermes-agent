@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig, load_gateway_config
+from gateway.platforms.base import CachedMedia
 from gateway.platforms.event import MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
@@ -851,7 +852,7 @@ def test_typed_reply_to_a_voice_note_keeps_its_type_and_reaches_stt(is_voice, fr
         from gateway.run import GatewayRunner, _event_media_is_stt_input
 
         adapter = _make_adapter()
-        cached = SimpleNamespace(
+        cached = CachedMedia(
             path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
         adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
         media = SimpleNamespace(file_name="voice.ogg")
@@ -872,6 +873,35 @@ def test_typed_reply_to_a_voice_note_keeps_its_type_and_reaches_stt(is_voice, fr
         assert not spoken or await runner._prepare_clarify_reply_text(event) == "continue"
 
     asyncio.run(_run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adjacent", [None, "before", "after"])
+async def test_observed_group_voice_reply_keeps_typed_clarify_answer(adjacent):
+    from gateway.run import GatewayRunner
+
+    adapter = _make_adapter(allowed_chats=["-100"], group_allowed_chats=["-100"],
+                            observe_unmentioned_group_messages=True)
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
+    msg = _group_message("2")
+    msg.reply_to_message = SimpleNamespace(message_id=10, voice=SimpleNamespace(file_name="voice.ogg"),
+                                           from_user=SimpleNamespace(is_bot=False))
+    event = await adapter._build_triggered_event(msg, SimpleNamespace(update_id=1001), MessageType.TEXT)
+    assert "Alice" in event.text and "saved at:" in event.text
+    runner = object.__new__(GatewayRunner)
+    runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["replied-to speech"]))
+    expected = "2"
+    if adjacent:
+        plain = await adapter._build_triggered_event(_group_message("please"), SimpleNamespace(update_id=1002), MessageType.TEXT)
+        first, second = (plain, event) if adjacent == "before" else (event, plain)
+        adapter._enqueue_text_event(first)
+        adapter._enqueue_text_event(second)
+        event, = adapter._pending_text_batches.values()
+        for task in adapter._pending_text_batch_tasks.values():
+            task.cancel()
+        expected = "please\n2" if adjacent == "before" else "2\nplease"
+    assert await runner._prepare_clarify_reply_text(event) == expected
 
 
 def test_captioned_own_audio_still_answers_a_clarify_with_its_transcript():

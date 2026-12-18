@@ -337,6 +337,7 @@ class SQLiteStore:
         self.scope = scope
         self.store_path = store_path
         self.read_only = backend.read_only
+        self.read_patience_s = backend._read_patience_s  # the lock wait a reader was opened with; None = default
         self.capabilities = backend.capabilities
         self.executor = backend.executor
         self._backend = backend

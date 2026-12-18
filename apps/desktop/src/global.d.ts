@@ -93,6 +93,7 @@ declare global {
       getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
+      relayOwnerId?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
       // and drop it if a remote one has gone unreachable, so the next
       // getConnection() rebuilds a reachable descriptor instead of the renderer
@@ -250,6 +251,9 @@ declare global {
       }
       getBootProgress: () => Promise<DesktopBootProgress>
       getConnectionConfig: (profile?: null | string) => Promise<DesktopConnectionConfig>
+      // What a source without a saved connection resolves to now: 'local', its URL, or its SSH target.
+      // Desktop only: the Webapp's own source is the gateway serving it.
+      transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
@@ -381,10 +385,13 @@ declare global {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
         set: (maxMb: number) => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
       }
-      readFileText: (filePath: string) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
+      readFileText: (
+        filePath: string,
+        options?: { full?: boolean }
+      ) => Promise<HermesReadFileTextResult | HermesReadFileErrorResult>
       /** Full-source read for runtime desktop plugins (readFileText truncates
-       *  at the 512 KiB preview cap). Absent on older shells — callers fall
-       *  back to readFileText and must reject a `truncated` result. */
+       *  at the default preview cap unless `{ full: true }`). Absent on older
+       *  shells — callers fall back to readFileText and must reject `truncated`. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       /** Native save dialog; returns the chosen path or null on cancel. */
@@ -508,6 +515,10 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's archive undo should claim ⌘Z. */
+      setArchiveUndoShortcutActive?: (active: boolean) => void
+      /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
+      onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -581,6 +592,13 @@ declare global {
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
+      /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
+      takeCrashRecoveryNotices?: () => Promise<
+        Array<
+          | { kind: 'renderer-recovered'; reason: string; at: number }
+          | { kind: 'previous-run-unclean'; startedAt: number | null; version: string | null }
+        >
+      >
       getRecentLogs: () => Promise<{ path: string; lines: string[] }>
       /** Persist a renderer error-boundary catch to desktop.log (fire-and-forget). */
       reportRendererError?: (report: {
@@ -1446,6 +1464,7 @@ export interface DesktopRegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1503,6 +1522,7 @@ export interface DesktopRegistryConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the
@@ -1830,6 +1850,10 @@ export type DesktopBootstrapEvent =
     }
 
 export interface HermesApiRequest {
+  /** Transfer-only pin checked against the resolved registry backend on each send. */
+  expectedTransferUrl?: string
+  /** Transfer-only pin for an SSH source, checked against its saved row on each send. */
+  expectedTransferSource?: string
   path: string
   method?: string
   body?: unknown

@@ -8,6 +8,7 @@ DNS-rebinding Host check and gate decision. ``hermes_cli.web_server`` and
 """
 
 import hmac
+import ipaddress
 import os
 import re
 import urllib.parse
@@ -174,6 +175,48 @@ def _is_accepted_host(
     if bound_lc in _LOOPBACK_HOST_VALUES or (loopback_companion and host_only in _LOOPBACK_HOST_VALUES):
         return host_only in _LOOPBACK_HOST_VALUES
     return host_only == bound_lc
+
+
+#: Headers a reverse proxy, tunnel or CDN adds when it relays a request. The repo's trusted-proxy
+#: normalisation (uvicorn ``proxy_headers`` with ``dashboard.trusted_proxies``) reads the
+#: X-Forwarded-For/Proto pair; the rest are the other common relay markers (RFC 7239, nginx,
+#: Cloudflare, Akamai). Any one of them means the request did not come straight from a local client.
+_RELAY_HEADERS = frozenset({
+    "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+    "x-forwarded-server", "x-forwarded-prefix", "x-real-ip", "cf-connecting-ip", "cf-ray",
+    "true-client-ip", "via"})
+
+
+def _is_loopback_peer_host(host: str) -> bool:
+    if host in _LOOPBACK_HOSTS:
+        return True
+    # A dual-stack :: listener reports IPv4 peers as IPv4-mapped IPv6 addresses.
+    try:
+        mapped = ipaddress.IPv6Address(host).ipv4_mapped
+    except ValueError:
+        return False
+    return mapped is not None and str(mapped) in _LOOPBACK_HOSTS
+
+
+def is_direct_loopback_request(conn) -> bool:
+    """True when *conn* (a Starlette request or WebSocket) reached this listener directly from a
+    client on this machine: a loopback socket peer (the gateway's saved raw peer when there is one),
+    a loopback Host, and no relay header (``_RELAY_HEADERS``, in any letter case).
+
+    This proves a direct local connection, not where the caller started. A same-machine tunnel that
+    keeps the public Host fails the Host check; one that rewrites Host to ``localhost`` but adds
+    forwarding headers fails the relay check; a LAN peer naming ``localhost`` fails the peer check.
+    A local relay that rewrites Host and adds no forwarding header is indistinguishable from a local
+    client and still passes: plain TCP forwarding (``ssh -L``, ``socat``) adds none to begin with,
+    and a proxy can be set to strip them. Gate only values that are safe to leak that way."""
+    # A saved but unknown socket peer must not inherit a proxy-rewritten client.
+    peer = (conn.scope["hermes.gateway_socket_peer"] if "hermes.gateway_socket_peer" in conn.scope
+            else conn.scope.get("client"))
+    headers = conn.headers
+    hosts = headers.getlist("host")
+    return (bool(peer) and _is_loopback_peer_host(peer[0])
+            and len(hosts) == 1 and _host_header_hostname(hosts[0]) in _LOOPBACK_HOST_VALUES
+            and not any(name.lower() in _RELAY_HEADERS for name in headers.keys()))
 
 
 def should_require_auth(host: str, allow_public: bool = False) -> bool:

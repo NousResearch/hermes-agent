@@ -72,6 +72,11 @@ export const zhHantAssistant = {
       moreActions: '更多動作',
       branchNewChat: '在新聊天中分支',
       react: '回應',
+      reply: '回覆',
+      replyingTo: author => `正在回覆 ${author}`,
+      replyTargetUser: '你',
+      replyTargetAgent: 'Hermes',
+      cancelReply: '取消回覆',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
@@ -96,6 +101,10 @@ export const zhHantAssistant = {
       errorChooseModelLink: '選擇其他模型',
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
+      errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
+      errorRateLimitQuotaResetBody: provider =>
+        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
         provider: 'AI 服務無法完成此請求。請稍後重試或切換服務商。',
@@ -368,7 +377,13 @@ export const zhHantAssistant = {
       },
       device: {
         badge: '你的電腦',
-        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。'
+        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
+        askTitle: (agent, machine) => `允許 ${machine} 上的 ${agent} 使用這台電腦嗎？`,
+        askBody:
+          '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。選擇「不允許」會為該代理關閉此功能；之後可在它的頁面重新開啟。',
+        allow: '允許',
+        deny: '不允許',
+        askFailed: '無法儲存你的選擇'
       }
     },
     clarify: {

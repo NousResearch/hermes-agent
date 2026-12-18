@@ -50,6 +50,38 @@ def test_wake_readiness_is_the_served_profiles(served, monkeypatch):
                        "hint": "Wake word needs speech-to-text and text-to-speech configured"}
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("launch, target, expected", [
+    ("home-manager", "nixos", 0o660), ("true", "home-manager", 0o600),
+    ("", "home-manager", 0o600), ("true", "nixos", 0o660), ("true", None, 0o600),
+])
+def test_wake_stop_config_mode(tmp_path, monkeypatch, launch, target, expected):
+    from speech.wake_word import listener
+    from tui_gateway import server
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "personal"
+    named.mkdir(parents=True)
+    home, worker, profile = (named, root, "default") if target == "nixos" else (root, named, "personal")
+    monkeypatch.setattr(server, "_hermes_home", home)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    (home / ".managed").write_text(launch or "home-manager")
+    monkeypatch.setattr(listener, "load_wake_word_config", lambda: {"enabled": True})
+    if target is not None:
+        (worker / ".managed").write_text(target)
+    path = worker / "config.yaml"
+    path.write_text("wake_word:\n  enabled: true\n")
+    path.chmod(0o660)
+
+    assert server._profile_home(profile) == worker
+    resp = _call("wake.stop", persist=True, profile=profile)["result"]
+
+    assert resp["disabled_persisted"] is True
+    assert "enabled: false" in path.read_text()
+    assert path.stat().st_mode & 0o777 == expected
+
+
 def test_wake_stop_persists_off_into_the_served_profiles_config(served, monkeypatch):
     from speech.wake_word import listener
     launch, worker = served

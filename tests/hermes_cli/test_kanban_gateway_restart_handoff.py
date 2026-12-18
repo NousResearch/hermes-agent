@@ -178,7 +178,7 @@ def test_oneshot_unit_dispatcher_scope_wraps_or_warns_never_dooms_silently(
     assert f"hermes-worker-kanban-{task.id}-run-{task.current_run_id}" in spawned[-1]
 
     monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
-    monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", False)
+    monkeypatch.setattr(systemd_scope, "_scope_degraded_warned", set())
     with caplog.at_level("WARNING", logger=systemd_scope.logger.name):
         kbd._default_spawn(task, str(workspace))
     # Unwrapped: the bare worker argv (the profile owner executes; this client waits for its receipt).

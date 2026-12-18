@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -32,7 +32,7 @@ from persistence.authority.subagents import (
 from .._backend import translated
 from ..conversation._store.compression import _CHAIN_STEP_SQL, _walk_compression_chain
 
-__all__ = ["KEEP_WAITING_UNITS_SQL", "SubagentLedgerVerbs", "recover_subagents"]
+__all__ = ["KEEP_PROTECTED_ROUTES_SQL", "SubagentLedgerVerbs", "recover_subagents"]
 
 T = TypeVar("T")
 
@@ -41,19 +41,23 @@ logger = logging.getLogger("agent.subagents.spawn")
 
 _COLUMNS = ("subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at, record_json, created_at, updated_at, "
             "expires_at")
-# A written run record never carries the columns or the marks of a claim no run has started yet.
+# Callers cannot set the ledger's claim or cancellation markers by replacing the run document.
 _RUN_ONLY = ("state", "stop_cause", "auto_claim", "auto_cancel")
 _CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
 
-# A promised record no give-up failure was delivered for: its parent is owed exactly one report.
+# A promised record whose give-up has not been recorded.
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
-# The ledger prune keeps the unit row a waiting child reports on: a silent unit is 'delivered', the first kind the
-# count cap deletes, and the child's give-up failure is routed through that row.
-KEEP_WAITING_UNITS_SQL = (
+_SET_CANCEL = "'$.auto_cancel', json_object('state', ?, 'note', ?)"
+# The prune keeps the unit row a child may still report through: a silent unit is 'delivered', the first kind the
+# count cap deletes, and the child's give-up failure is routed through that row. A claim takes the row out of
+# 'resumable' and a manual claim clears auto_promised, yet a refused continue hands the promise back and an unstarted
+# automatic run returns the row still owed, so a claimed child keeps its route too.
+KEEP_PROTECTED_ROUTES_SQL = (
     " AND delegation_id NOT IN (SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents WHERE "
-    f"state IN ('resumable','expired') AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
+    f"(state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})) "
+    "AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
 
 
 def _record(row) -> SubagentRecord:
@@ -72,8 +76,19 @@ def _rows(conn, sql: str, params: Sequence[Any] = ()) -> tuple[SubagentRecord, .
     return tuple(_record(tuple(row)) for row in conn.execute(sql, params).fetchall())
 
 
-def _upsert(conn, sid: str, write: SubagentWrite, now: float) -> None:
+def _upsert(conn, sid: str, write: SubagentWrite, now: float, previous: Optional[SubagentRecord]) -> None:
     record = {k: v for k, v in write.document.items() if k not in _RUN_ONLY}
+    state = SubagentState(write.state)
+    pinned = write.pinned
+    cancel = previous.document.get("auto_cancel") if previous is not None else None
+    if isinstance(cancel, dict):
+        if state == SubagentState.RUNNING:
+            record["auto_cancel"] = cancel
+        elif state == SubagentState.RESUMABLE:
+            state = SubagentState(cancel["state"])
+            pinned = pinned and state != SubagentState.STOPPED
+            record.pop("auto_gave_up", None)
+            record.update(auto_promised=False, auto_note=cancel["note"])
     conn.execute(
         """INSERT INTO resumable_subagents (subagent_id, state, pinned, stop_cause, owner_pid, owner_started_at,
                record_json, created_at, updated_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)
@@ -81,7 +96,7 @@ def _upsert(conn, sid: str, write: SubagentWrite, now: float) -> None:
                stop_cause=excluded.stop_cause, owner_pid=excluded.owner_pid,
                owner_started_at=excluded.owner_started_at, record_json=excluded.record_json,
                updated_at=excluded.updated_at, expires_at=excluded.expires_at""",
-        (sid, SubagentState(write.state).value, int(write.pinned), write.stop_cause, write.owner_pid,
+        (sid, state.value, int(pinned), write.stop_cause, write.owner_pid,
          write.owner_started_at, json.dumps(record, ensure_ascii=False, default=str), now, now, write.expires_at))
 
 
@@ -125,8 +140,8 @@ def _cancel_expired(conn, sid: str, note: str, now: float) -> bool:
 def _cancel_manual_claim(conn, sid: str, *, state: SubagentState, note: str, now: float) -> bool:
     """A cancel that lands while the parent's own continue holds the row (``claimed``, no ``$.auto_claim``) before it
     ran: the decision rides on the row (``$.auto_cancel``) for the hand-back."""
-    return conn.execute("UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_cancel', "
-                        "json_object('state', ?, 'note', ?)), updated_at=? WHERE subagent_id=? AND state='claimed' "
+    return conn.execute(f"UPDATE resumable_subagents SET record_json=json_set(record_json, {_SET_CANCEL}), "
+                        "updated_at=? WHERE subagent_id=? AND state='claimed' "
                         "AND json_extract(record_json, '$.auto_claim') IS NULL",
                         (SubagentState(state).value, note, now, sid)).rowcount == 1
 
@@ -161,34 +176,37 @@ def _insert_completion(conn, completion: GaveUpCompletion, now: float) -> None:
     """The give-up's failed completion on its own ledger row, pending, never replacing a row."""
     evt, result = completion.event, completion.result
     task = {k: evt.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch")}
-    conn.execute(
-        "INSERT OR IGNORE INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
+    inserted = conn.execute(
+        "INSERT INTO async_delegations (delegation_id, origin_session, origin_ui_session_id, "
         "parent_session_id, state, dispatched_at, completed_at, updated_at, event_json, result_json, delivery_state, "
         "delivery_attempts, owner_pid, owner_started_at, task_json, origin_session_id) "
-        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+        "VALUES (?, ?, ?, ?, 'failed', ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?) "
+        "ON CONFLICT(delegation_id) DO NOTHING",
         (evt["delegation_id"], evt.get("session_key") or "", evt.get("origin_ui_session_id") or "",
          evt.get("parent_session_id"), evt.get("dispatched_at") or now, evt.get("completed_at") or now, now,
          json.dumps(evt), json.dumps(result), completion.owner_pid, completion.owner_started_at, json.dumps(task),
          evt.get("origin_session_id") or ""))
+    if inserted.rowcount != 1:
+        raise AuthorityRefusal("admission_conflict", field="delegation_id")
 
 
 def recover_subagents(conn, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits],
                       now: float) -> None:
     """Boot recovery's subagent half, on the recovery's own transaction: each record still held by the same dead owner
-    (``running`` or ``claimed``, read inside the write lock) is written as given, the limits applied after each."""
+    (``running`` or ``claimed``, read inside the write lock) honors any recorded cancel before limits apply."""
     for recovery in recoveries:
-        got = conn.execute("SELECT state, owner_pid, owner_started_at FROM resumable_subagents WHERE subagent_id=?",
-                           (recovery.subagent_id,)).fetchone()
-        if got is None or got[0] not in ("running", "claimed") or (got[1], got[2]) != (recovery.owner_pid,
-                                                                                       recovery.owner_started_at):
+        row = _row(conn, recovery.subagent_id)
+        if row is None or row.state not in (SubagentState.RUNNING, SubagentState.CLAIMED) or (
+                row.owner_pid, row.owner_started_at) != (recovery.owner_pid, recovery.owner_started_at):
             continue
-        _upsert(conn, recovery.subagent_id, recovery.write, now)
+        _upsert(conn, recovery.subagent_id, recovery.write, now, row)
         if limits is not None:
             _apply_limits(conn, limits, now)
 
 
 class _RouteMoved(Exception):
-    """Rolls a give-up back when its unit row changed since the caller built the completion."""
+    """Rolls a give-up back when the unit row is not as the caller observed it: changed or gone since the
+    completion was built, or present when the caller saw none."""
 
 
 def _at(now: Optional[float]) -> float:
@@ -304,9 +322,9 @@ class SubagentLedgerVerbs:
                      limits: Optional[SubagentLimits] = None, now: Optional[float] = None) -> bool:
         at = _at(now)
         def _do(conn):
-            if _row(conn, subagent_id) != expected:
+            if (row := _row(conn, subagent_id)) != expected:
                 return False
-            _upsert(conn, subagent_id, write, at)
+            _upsert(conn, subagent_id, write, at, row)
             if limits is not None:
                 _apply_limits(conn, limits, at)
             return True
@@ -324,7 +342,7 @@ class SubagentLedgerVerbs:
                 if not reason:
                     if row != expected:
                         return AutoStart(written=False, cancelled=None)
-                    _upsert(conn, subagent_id, write, at)
+                    _upsert(conn, subagent_id, write, at, row)
                     return AutoStart(written=True, cancelled=None)
                 _note(conn, subagent_id, state=SubagentState.SUPERSEDED, note=reason, now=at, from_states=(),
                       unstarted_claim=True)
@@ -362,12 +380,15 @@ class SubagentLedgerVerbs:
     # ── continue ─────────────────────────────────────────────────────────
 
     def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int,
-                       owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
+                       owner_started_at: Optional[int], expected_promised: Optional[bool] = None,
+                       now: Optional[float] = None) -> bool:
         at = _at(now)
         return self._subagent_write(lambda conn: conn.execute(
             f"UPDATE resumable_subagents SET state='claimed', owner_pid=?, owner_started_at=?, updated_at=?, "
-            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=?",
-            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value)).rowcount, 0) == 1
+            f"record_json=json_set(record_json, {CANCEL_DEBT}) WHERE subagent_id=? AND state=? "
+            "AND (? IS NULL OR COALESCE(json_extract(record_json, '$.auto_promised'), 0) = ?)",
+            (owner_pid, owner_started_at, at, subagent_id, SubagentState(expected_state).value,
+             expected_promised, expected_promised)).rowcount, 0) == 1
 
     def hand_back_subagent(self, *, subagent_id: str, state: SubagentState, promised: Optional[bool] = None,
                            owner_pid: Optional[int] = None) -> None:
@@ -452,7 +473,7 @@ class SubagentLedgerVerbs:
             return None
         return self._subagent_write(_do, AUTO_RESUME_CANCELLED)
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str,
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str,
                             owner_pid: int) -> None:
         if kind == AutoRefusal.CANCELLED:  # the parent's decision already wrote the row: only the attempt is refunded
             sql, params = "json_set(record_json, '$.auto_attempts', ?)", (attempts,)
@@ -460,30 +481,36 @@ class SubagentLedgerVerbs:
             sql, params = "json_set(record_json, '$.auto_attempts', ?, '$.auto_note', ?)", (attempts, note)
         else:
             sql, params = "json_set(record_json, '$.auto_off', ?, '$.auto_note', ?)", (note, note)
-        self._subagent_write(lambda conn: conn.execute(
-            f"UPDATE resumable_subagents SET record_json=json_remove({sql}, '$.auto_claim'), "
-            "state=CASE WHEN state='claimed' AND owner_pid=? THEN 'resumable' ELSE state END WHERE subagent_id=?",
-            (*params, owner_pid, subagent_id)))
 
-    def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
-                            now: Optional[float] = None) -> GiveUpOutcome:
-        """ONE write marks the record and records its one failed completion as its own pending ledger row, so a crash
-        on either side of the commit leaves the report replayable and never doubled."""
+        def _do(conn):
+            row = _row(conn, subagent_id)
+            if (row is None or row.owner_pid != owner_pid or row.document.get("auto_last_at") != claimed_at
+                    or _attempts(row) != attempts + 1):
+                return
+            if _unstarted_auto_claim(row):
+                conn.execute(f"UPDATE resumable_subagents SET record_json=json_remove({sql}, '$.auto_claim'), "
+                             "state='resumable' WHERE subagent_id=?", (*params, subagent_id))
+            elif (kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT)
+                  and row.state in (SubagentState.STOPPED, SubagentState.SUPERSEDED)):
+                _refund(conn, subagent_id)
+        self._subagent_write(_do)
+
+    def give_up_auto_resume(self, *, subagent_id: str, reason: str, unit_id: Optional[DelegationId],
+                            completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = _at(now)
         def _do(conn):
             if conn.execute(
                     "UPDATE resumable_subagents SET record_json=json_set(record_json, '$.auto_gave_up', ?, '$.auto_off', ?, "
                     "'$.auto_note', ?), updated_at=? WHERE subagent_id=? AND state IN ('resumable','expired') "
-                    f"AND {OWED_SQL}",  # a cancel since the caller read it cleared the debt: nothing to report
-                    (reason, reason, reason, at, subagent_id)).rowcount != 1:
+                    f"AND {OWED_SQL} AND json_extract(record_json, '$.unit_id') IS ?",
+                    (reason, reason, reason, at, subagent_id, unit_id)).rowcount != 1:
                 return GiveUpOutcome.NOT_OWED
+            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?", (unit_id,)).fetchone()
             if completion is None:
+                if got is not None:
+                    raise _RouteMoved
                 return GiveUpOutcome.NO_ROUTE
-            got = conn.execute("SELECT updated_at FROM async_delegations WHERE delegation_id=?",
-                               (str(completion.unit_id),)).fetchone()
-            if got is None:  # pruning keeps a waiting child's unit row: only a nested or joined child has none
-                return GiveUpOutcome.NO_ROUTE
-            if got[0] != completion.unit_updated_at:
+            if got is None or got[0] != completion.unit_updated_at:
                 raise _RouteMoved
             _insert_completion(conn, completion, at)
             return GiveUpOutcome.RECORDED
@@ -503,15 +530,25 @@ class SubagentLedgerVerbs:
         def _do(conn):
             now = time.time()
             where = " OR ".join(f"{col}=?" for col, _ in selectors)
-            units = {row[0] for row in conn.execute(f"SELECT delegation_id FROM async_delegations WHERE {where}",
-                                                    [val for _, val in selectors])}
-            rows = conn.execute("SELECT subagent_id, json_extract(record_json, '$.unit_id') FROM resumable_subagents "
-                                f"WHERE state='claimed' OR (state='resumable'{owed_only}) "
-                                f"OR (state='expired' AND {OWED_SQL})").fetchall()
+            matching = f"SELECT delegation_id FROM async_delegations WHERE {where}"
+            values = [val for _, val in selectors]
+            # Revoke delivery without moving the recovery stamp: even a stale owner can still record evidence.
+            conn.execute(f"UPDATE async_delegations SET delivery_state='dropped' WHERE state='running' AND ({where}) "
+                         "AND delivery_state!='dropped' AND delegation_id IN "
+                         "(SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents)", values)
+            # Preserve the first stop reason, owner and pin age even if settings change before the child exits.
+            conn.execute(f"UPDATE resumable_subagents SET record_json=json_set(record_json, {_SET_CANCEL}) "
+                         "WHERE state='running' AND json_extract(record_json, '$.auto_cancel') IS NULL "
+                         f"AND json_extract(record_json, '$.unit_id') IN ({matching})",
+                         (SubagentState.SUPERSEDED.value, note, *values))
+            rows = conn.execute("SELECT subagent_id FROM resumable_subagents WHERE "
+                                f"(state='claimed' OR (state='resumable'{owed_only}) "
+                                f"OR (state='expired' AND {OWED_SQL})) AND "
+                                f"json_extract(record_json, '$.unit_id') IN ({matching})", values).fetchall()
             return sum(_note(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now, unstarted_claim=True)
                        or _cancel_expired(conn, sid, note, now)
                        or _cancel_manual_claim(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now)
-                       for sid, unit in rows if unit in units)
+                       for (sid,) in rows)
         return int(self._subagent_write(_do, 0) or 0)
 
     def dismiss_subagent(self, *, expected: SubagentRecord, note: str,

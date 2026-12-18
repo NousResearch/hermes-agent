@@ -16,9 +16,10 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
+from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
-from hermes_constants import get_hermes_dir, get_hermes_home
+from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
@@ -423,8 +424,33 @@ def _terminal_backend() -> str:
     return (terminal_env("TERMINAL_ENV") or "local").strip().lower()
 
 
-def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.hermes") -> str:
-    """Translate a host cache path to where the active backend (TERMINAL_ENV) sees it.
+def _docker_cache_path(host_path: str, mapped: str | None, task_id: str | None) -> str | None:
+    """Use the launch snapshot when running, the automatic mount policy before first use."""
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool loads backend modules
+
+    if terminal_tool._docker_session_isolation_enabled():
+        return None
+    if mapped is None:
+        return host_path  # Preserve persistent handling of spills outside the automatic mounts.
+    task = task_id or bound_terminal_task()
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    mounts = getattr(env, "cache_mounts", None)
+    if mounts is None:
+        return mapped
+    path = Path(host_path).resolve()
+    for src, dst in mounts.items():
+        root = Path(src).resolve()
+        if path.is_relative_to(root):
+            return posixpath.join(dst, path.relative_to(root).as_posix())
+    return None
+
+
+def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.hermes", *,
+                                task_id: str | None = None, host_spill: bool = False) -> str | None:
+    """Translate a host cache path for the active backend, or None for an unmounted Docker cache.
 
     Mirrors ``_agent_cache_base_for_env`` in tools/image_generation_tool.py: docker/modal mount at
     ``/root/.hermes``; ssh/daytona/vercel_sandbox under ``~/.hermes``; plugin backends declare
@@ -437,6 +463,9 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
     actual remote home. Previously these backends synced the bytes but still rendered the dangling host path
     (#76577 gap).
     """
+    # In-process gateways can prepare attachments before the first terminal call.
+    from tools.terminal_tool import _ensure_terminal_env_bridged  # health: allow PLC0415 -- terminal_tool loads backend modules
+    _ensure_terminal_env_bridged()
     backend = _terminal_backend()
     if backend in _HOME_RELATIVE_BACKENDS:
         container_base = "~/.hermes"
@@ -451,6 +480,10 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
         container_base = str(plugin_base)
 
     mapped = map_cache_path_to_container(host_path, container_base=container_base)
+    # Desktop can stage a paste in the launch home before the turn routes to a named profile.
+    if backend == "docker" and (mapped is not None or host_spill or
+            Path(host_path).resolve().is_relative_to(get_default_hermes_root().resolve() / "composer-pastes")):
+        return _docker_cache_path(host_path, mapped, task_id)
     return mapped if mapped is not None else host_path
 
 

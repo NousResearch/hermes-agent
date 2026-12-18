@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setFreeTierNotices } from '@/store/free-tier-notices'
 import { $activeGatewayProfile, $activeProfile, $profiles } from '@/store/profile'
 import {
   $activeSessionId,
@@ -15,6 +16,7 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { useAgentName } from './composer/portal/portal-voice-strip'
 import { type ComposerScope, ComposerScopeProvider, MAIN_COMPOSER_SCOPE, useComposerScope } from './composer/scope'
+import { useFreeTierChatOwner } from './free-tier-composer'
 import type * as SessionTileOwner from './session-tile-owner'
 import { tileOwnerRoute } from './session-tile-owner'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
@@ -41,12 +43,25 @@ function ScopeProbe() {
   )
 }
 
+function NoticeProbe({ surfaceConnectionId }: { surfaceConnectionId?: null | string }) {
+  const owner = useFreeTierChatOwner('stored-beta', surfaceConnectionId)
+
+  return (
+    <div
+      data-connection={owner.ownerConnectionId ?? ''}
+      data-readonly={String(owner.readOnly)}
+      data-testid="notice"
+    />
+  )
+}
+
 type BoundaryOwner = { connectionId: string; profile: string }
 
 function mountBoundary(
   $storedId = atom<string | null>(null),
   scope?: ComposerScope,
-  routeOwner?: null | BoundaryOwner
+  routeOwner?: null | BoundaryOwner,
+  surfaceConnectionId?: null | string
 ) {
   const view = {
     ...PRIMARY_SESSION_VIEW,
@@ -68,6 +83,7 @@ function mountBoundary(
       >
         <ScopeProbe />
       </ChatRuntimeBoundary>
+      {surfaceConnectionId === undefined ? null : <NoticeProbe surfaceConnectionId={surfaceConnectionId} />}
     </SessionViewProvider>
   )
 
@@ -94,6 +110,7 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     $messages.set([])
     $sessions.set([makeSessionInfo({ id: 'stored-beta', message_count: 1, profile: 'beta' })])
     setConnection({ connectionId: 'local', mode: 'local' } as never)
+    setFreeTierNotices([])
     vi.mocked(tileOwnerRoute).mockClear()
   })
 
@@ -106,6 +123,7 @@ describe('ChatRuntimeBoundary session owner scope', () => {
     $messages.set([])
     $sessions.set([])
     setConnection(null)
+    setFreeTierNotices([])
   })
 
   it('names one mounted chat surface through a draft-to-stored round trip', () => {
@@ -139,6 +157,33 @@ describe('ChatRuntimeBoundary session owner scope', () => {
 
     expect(screen.getByTestId('scope').dataset.connection).toBe('remote')
     expect(screen.getByTestId('scope').dataset.agent).toBe('remote-beta')
+  })
+
+  it('resolves one owner for the runtime and the notice when a local row shares the id', () => {
+    // The collision: the list carries a local row for the same stored id, but
+    // the surface was opened from a route that names a remote chat. Picking the
+    // row here would gate the wrong chat's composer.
+    $sessions.set([makeSessionInfo({ connection_id: 'local', id: 'stored-beta', profile: 'beta' })])
+    $activeGatewayProfile.set('remote-beta')
+    setConnection({ connectionId: 'remote', mode: 'remote' } as never)
+    setFreeTierNotices([{ id: 'limit-local', placement: 'limit_card', title: 'Trial ended' }], 'local')
+
+    mountBoundary(
+      atom<string | null>('stored-beta'),
+      undefined,
+      { connectionId: 'remote', profile: 'remote-beta' },
+      'remote'
+    )
+
+    expect(screen.getByTestId('scope').dataset.connection).toBe('remote')
+    expect(screen.getByTestId('notice').dataset.connection).toBe('remote')
+    // The local backend's limit card does not own this remote chat.
+    expect(screen.getByTestId('notice').dataset.readonly).toBe('false')
+
+    act(() => setFreeTierNotices([{ id: 'limit-remote', placement: 'limit_card', title: 'Trial ended' }], 'remote'))
+
+    // A notice from the chat's own connection still owns it.
+    expect(screen.getByTestId('notice').dataset.readonly).toBe('true')
   })
 
   it('does not repeat the owner lookup on streaming flushes', () => {

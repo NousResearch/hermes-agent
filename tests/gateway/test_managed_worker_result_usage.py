@@ -171,3 +171,15 @@ def test_worker_result_frame_carries_the_usage_window_refusal():
     surface = build_error_surface_from_result(result, 'nous', 'm')
     assert surface['code'] == 'usage_window' and surface['message'] == message
     assert surface['resets_at'] == 1_900_000_000.0
+
+
+def test_worker_silence_identity_coexists_with_auth_and_whole_leftover_steer():
+    """The owner keeps all three contracts when a managed result crosses the wire."""
+    steer = 'Preserve this human correction. ' * 200
+    raw = {'final_response': '', 'completed': True, 'silence_turn_id': 'held-turn',
+           'auth_kind': 'oauth', 'pending_steer': steer}
+    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': result_frame(raw)})))
+    result, _usage = accept_result(wire['result'])
+    assert result['silence_turn_id'] == 'held-turn'
+    assert result['auth_kind'] == 'oauth'
+    assert result['pending_steer'] == steer

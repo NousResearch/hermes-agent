@@ -143,6 +143,22 @@ Manage accounts in any of these places:
 - The CLI: `hermes connectors` (see [CLI Commands](../../reference/cli-commands.md#hermes-connectors)).
 - [Nous Portal](https://portal.nousresearch.com).
 
+## Choose which agents use an app
+
+Every agent (profile) signed in to your Nous account shares its connected apps. To keep an app away from some agents, turn it off for each of them; the account stays connected and other agents keep it. For example, only your work agent sees your work Gmail.
+
+- **Desktop:** open the agent's **Connections**, open the app and switch off **Available to this agent**.
+- **CLI:** `hermes -p <agent> connectors disable gmail` (and `enable` to turn it back on). `hermes connectors list` marks such apps `off for this agent`.
+- **Config:** the list lives in the agent's `config.yaml`:
+
+  ```yaml
+  tools:
+    connectors:
+      disabled_connectors: [gmail]
+  ```
+
+An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
+
 ---
 
 ## Configuration reference

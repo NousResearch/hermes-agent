@@ -11,7 +11,11 @@ fence instead of adding the configured limit to the time they started waiting.
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING, Optional
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Callable, Optional
+
+from agent import sleep_clock
+from agent.proxy_bypass import is_loopback_host, split_host_port
 
 if TYPE_CHECKING:
     from agent.conversation_compression import CompressionCommitFence
@@ -64,6 +68,61 @@ def effective_ceiling(fence: CompressionCommitFence, ceiling: float, wait_starte
     return ceiling if deadline is None else max(ceiling, deadline - wait_started)
 
 
+class CompressionClock:
+    """Keep absolute host deadlines monotonic, discounting sleep only during loopback calls."""
+
+    def __init__(self, monotonic):
+        self.monotonic = monotonic
+        # Publish one snapshot to concurrent host polls, including during silent prefill.
+        self._state: tuple[float, Callable[[], float] | None, float] = (0.0, None, 0.0)
+
+    def credit(self) -> float:
+        saved, sample, start = self._state
+        if sample is None:
+            return saved
+        gap = sample() - start
+        # Ignore sampling jitter between the two clock reads.
+        return saved + (gap if gap >= 0.1 else 0.0)
+
+    def local_call(self):
+        return self._track(lambda: self.monotonic() - sleep_clock.awake_seconds())
+
+    def share_with_waiter(self):
+        """Follow this pass's live credit only from the moment the host joins."""
+        waiter = _fence_clock.get()
+        return waiter._track(self.credit) if waiter is not None else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def _track(self, sample: Callable[[], float]):
+        self._state = (self.credit(), sample, sample())
+        try:
+            yield
+        finally:
+            self._state = (self.credit(), None, 0.0)
+
+    @contextlib.contextmanager
+    def bind(self):
+        token = _fence_clock.set(self)
+        try:
+            yield
+        finally:
+            _fence_clock.reset(token)
+
+
+# The protected provider daemon inherits the caller's copied context.
+_fence_clock: ContextVar[CompressionClock | None] = ContextVar("compression_clock", default=None)
+
+
+@contextlib.contextmanager
+def compression_call_clock(base_url: str, task: str | None, monotonic):
+    if task != "compression" or not is_loopback_host(split_host_port(base_url)[0]):
+        yield monotonic
+        return
+    clock = _fence_clock.get() or CompressionClock(monotonic)
+    with clock.local_call():
+        yield sleep_clock.awake_seconds
+
+
 @contextlib.contextmanager
 def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
     """Share *fence*'s deadline with the summary stream, live, and push it back while the
@@ -75,5 +134,8 @@ def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
     if fence is None:
         yield
         return
-    with aux_stream_deadline(lambda: fence.deadline_monotonic), prompt_reading_hook(fence.extend_deadline):
+    with (
+        fence.clock.bind(), aux_stream_deadline(lambda: fence.deadline_monotonic),
+        prompt_reading_hook(fence.extend_deadline),
+    ):
         yield

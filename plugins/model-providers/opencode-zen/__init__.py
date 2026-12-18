@@ -4,7 +4,7 @@ Both route api_mode per model in core; these profiles carry the
 chat_completions reasoning translations (GLM-5.2, Kimi K2, DeepSeek, Ox Alpha).
 """
 
-from typing import Any
+from typing import Any, Callable
 
 from agent import reasoning_effort as re_
 from hermes_cli.version_info import hermes_user_agent
@@ -65,7 +65,7 @@ class OpenCodeGoProfile(ProviderProfile):
         cap = self._MODEL_MAX_TOKENS.get(_flat_model_name(model))
         return self.default_max_tokens if cap is None else cap
 
-    def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | None = None):
+    def fetch_account_usage(self, *, base_url: str | None = None, api_key: str | Callable[[], str] | None = None):
         """Go subscription windows for /usage via ``/zen/go/v1/usage`` (anomalyco/opencode#16513).
 
         Percent-based payload ``{"usage": {"rolling"|"weekly"|"monthly": {"percent", "resetsAt"}}}``.
@@ -79,8 +79,11 @@ class OpenCodeGoProfile(ProviderProfile):
         from agent.account_usage import AccountUsageSnapshot, AccountUsageWindow
         from hermes_cli.runtime_provider import resolve_runtime_provider
 
+        if api_key is not None and not isinstance(api_key, str):
+            return None
         runtime = resolve_runtime_provider(requested=self.name, explicit_base_url=base_url, explicit_api_key=api_key)
-        token = str(runtime.get("api_key", "") or "").strip()
+        resolved = runtime.get("api_key")
+        token = resolved.strip() if isinstance(resolved, str) else ""
         if not token:
             return None
         with httpx.Client(timeout=10.0) as client:

@@ -468,10 +468,13 @@ def _cmd_batch(args, action: str):
         return 1
     running = " (a batched run is in progress)" if state.get("running") else ""
     if action == "flush":
-        print(f"  Started a run of '{state['cron_job']}' with {state['flushed']} queued event(s){running}."
-              if state.get("flushed") else f"  Nothing queued for '{name}'{running}.")
-        if state.get("flushed") and state.get("pending"):
-            print(f"  {state['pending']} event(s) still waiting.")
+        if state.get("started"):
+            print(f"  Started a run of '{state['cron_job']}' with {state['flushed']} queued event(s).")
+        elif state.get("flushed"):
+            print(f"  {state['flushed']} queued event(s) will start as soon as the current run of "
+                  f"'{state['cron_job']}' finishes.")
+        else:
+            print(f"  Nothing queued for '{name}'{running}.")
         return 0
     print(f"  {name}: {state['pending']} event(s) waiting for '{state['cron_job']}'{running}")
     for delivery_id in state.get("delivery_ids", []):

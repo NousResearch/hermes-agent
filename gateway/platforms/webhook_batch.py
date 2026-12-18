@@ -115,10 +115,11 @@ class CronEventBatcher:
         """Start the pending batch now (or as soon as the running one ends). Idempotent."""
         batch = self._pending.get(key)
         if batch is None:
-            return {**self.status(key), "flushed": 0}
+            return {**self.status(key), "flushed": 0, "started": False}
         count = len(batch.events)
         self._settle(key, batch)
-        return {**self.status(key), "flushed": count}
+        # started False: the batch is marked due and starts when the current run for this key ends.
+        return {**self.status(key), "flushed": count, "started": self._pending.get(key) is not batch}
 
     async def _timer(self, key: tuple[str, str], batch: _Batch, delay: float) -> None:
         try:

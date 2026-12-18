@@ -51,6 +51,15 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     return fallback
 
 
+def current_turn_user_index(result, messages) -> int | None:
+    """Return the exported user anchor if it still points at a user row, without guessing."""
+    anchor = result.get('current_turn_user_idx')
+    if (type(anchor) is int and 0 <= anchor < len(messages)
+            and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
+        return anchor
+    return None
+
+
 def compact_result(result, *, user_message=None):
     """Retain replay/accounting and current-turn API output, never cumulative history."""
     result = dict(result)
@@ -68,9 +77,8 @@ def compact_result(result, *, user_message=None):
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
         if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
-            anchor = value.get('current_turn_user_idx')
-            if not (type(anchor) is int and 0 <= anchor < len(messages)
-                    and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
+            anchor = current_turn_user_index(value, messages)
+            if anchor is None:
                 anchor = reanchor_current_turn_user_idx(messages, user_message)
             value['messages'] = messages[anchor + 1:]
             if anchor >= 0 and isinstance(messages[anchor], dict) and messages[anchor].get('api_content'):

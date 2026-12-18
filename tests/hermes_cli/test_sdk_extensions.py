@@ -86,7 +86,9 @@ async def login(ctx: CommandContext, raw: str):
 def info(ctx, args):
     if args['action'] == 'test':
         return CliResult('voice test failed', 3)
-    return json.dumps([os.getpid(), ctx.services.settings.get('speaker'), args])
+    return json.dumps([os.getpid(), ctx.services.settings.get('speaker'), args,
+                       ctx.services.has_provider('tts', 'sdk-voice'),
+                       ctx.services.has_provider('transcription', 'sdk-voice')])
 
 controls.skill('listen', 'guide/SKILL.md', 'Check speaker settings')
 
@@ -148,6 +150,8 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
         pid,
         "Ada",
         {"action": "show", "verbose": True, "seconds": 1.5, "tag": ["a", "b"]},
+        True,
+        False,
     ]
     failed = parser.parse_args(["voice-info", "test"])
     with pytest.raises(SystemExit) as stopped:

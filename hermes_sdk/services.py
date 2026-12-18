@@ -75,6 +75,15 @@ class Services:
     redaction: RedactionService
     _directory: Callable[[], Path] = field(repr=False)
     _media: Callable[[MediaKind], Path] = field(repr=False)
+    _has_provider: Callable[[str, str], bool] = field(repr=False)
+
+    def has_provider(self, family: str, name: str) -> bool:
+        """Check a plugin provider slot in this profile, not credentials or readiness.
+
+        Use the family from `register_<family>_provider`, such as `tts` or
+        `transcription`. Unknown families raise `ValueError`.
+        """
+        return self._has_provider(family, name)
 
     @property
     def data_dir(self) -> Path:

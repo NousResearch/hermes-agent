@@ -402,7 +402,7 @@ async def _list_event_types(session, args: dict, server_name: str) -> dict:
 def _offer_poll_replacements(server_name: str, events: list, recipes: list) -> list:
     """A ready mail recipe can stand in for an idle polling job: offer it once (never acted on here)."""
     try:
-        from cron.suggestions import offer_trigger_replacements
+        from cron.suggestions import offer_trigger_replacements  # health: allow PLC0415 -- cron pkg loads scheduler
         by_name = {e.get("name"): e for e in events if isinstance(e, dict)}
         return [s for r in recipes
                 for s in offer_trigger_replacements(server_name, r, _schema(by_name.get(r["event"]) or {})[0])]
@@ -518,7 +518,7 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
 
 
 def _rollback_poll(route: Optional[dict]) -> None:
-    from cron.suggestions import rollback_trigger
+    from cron.suggestions import rollback_trigger  # health: allow PLC0415 -- cron pkg loads scheduler
     try:
         rollback_trigger(route)
     except Exception:

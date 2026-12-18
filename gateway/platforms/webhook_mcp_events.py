@@ -110,10 +110,10 @@ def _rollback_poll(route_config: dict) -> None:
         logger.warning("[webhook] could not resume the schedule an ended MCP event route replaced", exc_info=True)
 
 
-async def confirm_poll_replacement(adapter, route_name: str, route_config: dict, profile) -> None:
+async def confirm_poll_replacement(adapter, route_name: str, route_config: Optional[dict], profile) -> None:
     """The first event on a route that replaces a polling job proves the trigger works: pause the job's
     schedule before this event runs the job, so the schedule and the event never both fire it."""
-    if (route_config.get("replaces_poll") or {}).get("state") != "shadow":
+    if route_config is None or (route_config.get("replaces_poll") or {}).get("state") != "shadow":
         return
     from cron.suggestions import confirm_trigger
     try:

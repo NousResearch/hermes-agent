@@ -1,0 +1,7 @@
+name: evidence-share
+version: 1.0.0
+description: "Opt-in: a parent agent shares selected, redacted results (test output, findings) with one of its own subagents, e.g. a reviewer, and can revoke them. Each read is checked against the active profile, the granting conversation and the receiving subagent. No transcripts, logs, credentials or control."
+author: NousResearch
+provides_tools:
+  - evidence_share
+  - evidence_read

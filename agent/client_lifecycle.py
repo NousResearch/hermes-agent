@@ -936,7 +936,10 @@ class ClientLifecycleMixin:
         from agent.conversation_loop import _credential_refresh_profile
         from agent.provider_route_hooks import ask_on_error_path
         profile = _credential_refresh_profile(self)
-        refreshed = ask_on_error_path(profile, "refresh_runtime_credentials", None, reason=reason) if profile else None
+        refreshed = ask_on_error_path(
+            profile, "refresh_runtime_credentials", None, reason=reason,
+            rejected_token=str(getattr(self, "api_key", "") or ""),
+        ) if profile else None
         if not (isinstance(refreshed, (tuple, list)) and len(refreshed) == 2 and refreshed[0]):
             return False
         token, base_url = refreshed

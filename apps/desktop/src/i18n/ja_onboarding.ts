@@ -68,7 +68,7 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   externalPending: provider =>
     `${provider} は独自の CLI からサインインします。ターミナルでこのコマンドを実行してから、戻って「サインインしました」を選択してください:`,
   qwenOAuthDiscontinued:
-    'Qwen OAuth サインインは提供終了しました。ターミナルでこのコマンドを実行し、API キーを使う Qwen プロバイダーを選んでから、戻って「サインインしました」を選択してください:',
+    'Qwen OAuth サインインは提供終了しました。Qwen Plus/Pro サブスクリプションなら Qwen CLI ログインで引き続き利用できます: ターミナルでこのコマンドを実行し、Qwen Plus/Pro を選んでください。それ以外の場合は API キーを使う Qwen プロバイダーを選んでから、戻って「サインインしました」を選択してください:',
   signedIn: 'サインインしました',
   deviceCodeOpened: provider => `${provider} をブラウザーで開きました。そこにこのコードを入力してください:`,
   reopenVerification: '確認ページを再度開く',

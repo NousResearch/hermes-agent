@@ -42,6 +42,19 @@ def test_zip_inlines_text_members_and_names_the_rest(tmp_path):
     assert "not shown as text: logo.png" in result
 
 
+def test_unreadable_member_is_listed_and_others_still_inlined(tmp_path):
+    path = tmp_path / "mixed.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("good.txt", b"hola")
+        zf.writestr("bad.txt", b"CORRUPTME")
+    path.write_bytes(path.read_bytes().replace(b"CORRUPTME", b"XORRUPTME"))  # stored bytes no longer match the CRC
+
+    result = dt.document_text(str(path), "mixed.zip")
+
+    assert "[Content of mixed.zip/good.txt]:\nhola" in result
+    assert "not shown as text: bad.txt" in result
+
+
 def test_zip_bomb_shape_is_bounded_by_the_budget(tmp_path):
     path = _zip(tmp_path, "bomb.zip", [("big.txt", b"A" * (5 * 1024 * 1024))])
 

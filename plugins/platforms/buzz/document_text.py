@@ -72,8 +72,12 @@ def _zip_text(path: str, archive: str) -> str:
             if info.flag_bits & 0x1 or info.compress_type not in _INLINE_METHODS or not is_text or budget <= 0:
                 skipped.append(name)
                 continue
-            with zf.open(info) as member:
-                data = member.read(budget + 1)  # file_size is attacker-controlled; bound the read
+            try:
+                with zf.open(info) as member:
+                    data = member.read(budget + 1)  # file_size is attacker-controlled; bound the read
+            except Exception:  # health: allow BLE001 -- stdlib decompressors raise version-dependent types on hostile input
+                skipped.append(name)
+                continue
             block, used = _block(f"{archive}/{name}", data, budget)
             if block is None:
                 skipped.append(name)

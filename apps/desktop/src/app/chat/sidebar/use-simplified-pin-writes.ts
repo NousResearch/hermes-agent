@@ -31,16 +31,23 @@ function pinRowWasRemoved(pin: CachedPin) {
   )
 }
 
-/** The durable identity a pin write is kept under. `sessionOwnerKey` folds the `""` and `"local"`
- *  spellings of a local row into one key, the same normalization every pin intent goes through. */
-const pinRowKey = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row))
+/** The durable identity a pin write is kept under. The third argument pins the fold to `local`: an
+ *  untagged row is a local row, never "whichever gateway the window currently requests through". With
+ *  the ambient default, activating a kept remote gateway turned every untagged local row's key into
+ *  that gateway's, so the local copy collided with its same-id remote twin (and a later gateway
+ *  switch stranded an entry under the old key). */
+const pinRowKey = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row), 'local')
 
-/** The write key a shared pin intent names, normalized exactly like the rows it must supersede.
- *  A non-sidebar unpin stamps `connectionId: 'local'` from `ambientOwnerConnectionId()`, while the
- *  sidebar's bare local row serializes as `""`; without this the newer intent matches neither the
- *  in-flight write nor the retained row, and the stale pin comes back when the guard lapses. */
+/** The write key a shared pin intent names, normalized exactly like the rows it must supersede. A
+ *  non-sidebar unpin stamps `connectionId: 'local'` from `ambientOwnerConnectionId()`, while the
+ *  sidebar's bare local row serializes as `""`; both fold to `local` here, so the newer intent
+ *  matches the in-flight write and the retained row. */
 const pinIntentKey = (intent: { id: string; profile: string; connectionId: string | null }) =>
-  sessionOwnerKey({ connection_id: intent.connectionId ?? undefined, id: intent.id, profile: intent.profile }, intent.id)
+  sessionOwnerKey(
+    { connection_id: intent.connectionId ?? undefined, id: intent.id, profile: intent.profile },
+    intent.id,
+    'local'
+  )
 
 /** Keep acknowledged pins visible while older list requests finish. */
 export function useSimplifiedPinWrites(owner: string | null, refresh: () => void | Promise<void>) {

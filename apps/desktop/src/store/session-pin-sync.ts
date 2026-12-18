@@ -30,7 +30,7 @@ import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
-import { patchPortalSessionRows, portalSessionRows } from '@/store/portal-session-rows'
+import { patchPortalSessionRows, type PortalSessionOwner, portalSessionRows } from '@/store/portal-session-rows'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import {
   $connection,
@@ -141,6 +141,33 @@ function profileFor(pinId: string): null | string | undefined {
   return loadedRowFor(pinId)?.profile
 }
 
+/** The machine the primary socket's pool belongs to: `local` for a local primary, else its registry
+ *  id. A primary with no id describes no machine, and the ambient request tag answers instead. */
+function primaryConnectionOwner(): string | undefined {
+  const primary = $primaryGatewayRoute.get()
+
+  return primary.mode === 'local' ? 'local' : primary.connectionId?.trim() || undefined
+}
+
+/** The machine the pin set follows: `$connection` is rescoped on every gateway pick. */
+function ambientConnectionOwner(): string {
+  return $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || 'local'
+}
+
+/** The machine a row answers to. Its own tag wins; an untagged row belongs to the primary pool,
+ *  except inside a Portal cache, whose map key names the machine the copy was read from (`local` for
+ *  a `[null, profile]` agent key). Reading untagged Portal rows as "whatever the primary route says"
+ *  adopted leftover local rows into a newly-fronted remote gateway's pin set. */
+function rowConnectionId(row: SessionInfo, portalOwner?: string): string {
+  const tag = row.connection_id?.trim()
+
+  if (tag) {
+    return tag === 'local' ? 'local' : tag
+  }
+
+  return portalOwner?.trim() || primaryConnectionOwner() || ambientOwnerConnectionId() || 'local'
+}
+
 /**
  * Whether `row` lives on the gateway the pin set is scoped to.
  *
@@ -151,21 +178,12 @@ function profileFor(pinId: string): null | string | undefined {
  * `pinned` flag says nothing about this gateway's state.db, and a PATCH for it
  * would ride the ambient connection to a backend that never had the row. A
  * row with no `connection_id` belongs to the primary pool (the row stamp never
- * tags `local` or the primary's own rows): `local` for a local primary, else
- * the primary's registry id; a primary with no registry id keeps counting as
- * the active backend's, as before. A descriptor that names no connection falls
- * back to the ambient owner id (the request scope's tag, or `local` for the
- * local pool).
+ * tags `local` or the primary's own rows), unless a Portal cache key names its
+ * machine; a descriptor that names no connection falls back to the ambient
+ * owner id (the request scope's tag, or `local` for the local pool).
  */
-function ownedByPinScope(row: SessionInfo): boolean {
-  const primary = $primaryGatewayRoute.get()
-  const owner = row.connection_id?.trim() || (primary.mode === 'local' ? 'local' : primary.connectionId?.trim())
-
-  if (!owner) {
-    return true
-  }
-
-  return owner === ($connection.get()?.connectionId?.trim() || ambientOwnerConnectionId())
+function ownedByPinScope(row: SessionInfo, portalOwner?: string): boolean {
+  return rowConnectionId(row, portalOwner) === ambientConnectionOwner()
 }
 
 function loadedSessionRows(): SessionInfo[] {
@@ -174,7 +192,7 @@ function loadedSessionRows(): SessionInfo[] {
     ...$cronSessions.get(),
     ...$messagingSessions.get(),
     ...portalSessionRows()
-  ].filter(ownedByPinScope)
+  ].filter(row => ownedByPinScope(row))
 }
 
 /**
@@ -234,12 +252,26 @@ function rowsByPinId(rows: readonly SessionInfo[]): Map<string, SessionInfo> {
  * image for a fresh pin). Rows without the flag (backend predating it) are left
  * alone so the pull still has no opinion on them.
  */
-function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string, markMatching = false): void {
+function applyRowPinned(
+  pinId: string,
+  pinned: boolean,
+  profile?: null | string,
+  markMatching = false,
+  connectionId?: null | string
+): void {
   // Session ids are only unique per profile; when the write names its owner,
   // leave a same-id twin in another profile carrying its own server flag.
   const owner = profile == null ? null : normalizeProfileKey(profile)
+  // A named owner fences the paint to that machine: the same chat can be cached
+  // for the local pool and for a remote gateway, and one gateway's write must
+  // never flip the other's copy.
+  const connection = connectionId?.trim()
+    ? connectionId.trim() === 'local'
+      ? 'local'
+      : connectionId.trim()
+    : undefined
 
-  const patchRows = (rows: SessionInfo[]): SessionInfo[] => {
+  const patchRows = (rows: SessionInfo[], portalOwner?: PortalSessionOwner): SessionInfo[] => {
     let changed = false
 
     const next = rows.map(row => {
@@ -247,7 +279,9 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string,
         typeof row.pinned !== 'boolean' ||
         (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) ||
         !sessionMatchesStoredId(row, pinId) ||
-        !ownedByPinScope(row) ||
+        !(connection
+          ? rowConnectionId(row, portalOwner?.connectionId) === connection
+          : ownedByPinScope(row, portalOwner?.connectionId)) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
       ) {
         return row
@@ -279,7 +313,7 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
     value: pinned
   })
   unconfirmed.set(id, { at: Date.now(), value: pinned })
-  applyRowPinned(id, pinned, profile)
+  applyRowPinned(id, pinned, profile, false, connectionId)
 
   const scopeConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ''
   const scope = scopeConnectionId
@@ -526,10 +560,6 @@ export function forgetPinSyncState(id: string): void {
  * The caller skips a write a newer local toggle superseded.
  */
 export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
-  if (!ownedByPinScope(row)) {
-    return
-  }
-
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
   // Pins omit the profile: an id that resolves to a same-id chat in another
@@ -540,7 +570,15 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
     return !resolved || normalizeProfileKey(resolved.profile) === profile
   }
 
-  if (!ownedHere(pinId)) {
+  // A row on another machine (a kept secondary gateway), or an id that belongs
+  // to a same-id chat in another profile, must not move this window's pin set.
+  // Its own cached copies still have to learn the value the sidebar just
+  // PATCHed: leaving the stale `pinned: true` behind makes the chat return to
+  // Pinned the moment the caller's 10 s guard expires. Paint strictly under the
+  // row's own (connection, profile) and touch no bookkeeping.
+  if (!ownedByPinScope(row) || !ownedHere(pinId)) {
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+
     return
   }
 
@@ -564,7 +602,7 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
     // Loaded rows already showing the value are marked too: a row cached
     // before this write is no confirmation of it, so only a later real page
     // releases the guard.
-    applyRowPinned(pinId, pinned, row.profile, true)
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
 
     // The mirror matches what the backend now has, so the push pass sends
     // nothing, now or once the row loads.

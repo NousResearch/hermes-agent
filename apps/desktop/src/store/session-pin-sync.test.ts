@@ -15,6 +15,7 @@ vi.mock('@/hermes', () => ({
 }))
 
 import { simplifiedPins } from '@/app/chat/sidebar/simplified-session-model'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds, unpinSession } from '@/store/layout'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import { $portalCarriedSessions, $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
@@ -27,6 +28,13 @@ import {
   setConnection,
   touchSessionActivity
 } from '@/store/session'
+import {
+  $removedSessionIds,
+  beginSessionMutation,
+  captureSessionTombstoneGenerations,
+  endSessionMutation,
+  tombstoneSessions
+} from '@/store/session-removal'
 
 import {
   $unconfirmedPinWrites,
@@ -39,6 +47,16 @@ import {
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
+
+const remote = (connectionId: string): HermesConnection =>
+  ({
+    baseUrl: 'https://gw.example:8443',
+    connectionId,
+    mode: 'remote',
+    profile: 'default',
+    token: 't',
+    wsUrl: 'ws://x'
+  }) as unknown as HermesConnection
 
 const flush = () => Promise.resolve()
 
@@ -58,6 +76,8 @@ beforeEach(() => {
   $portalNonExplicitShelfSessions.set({})
   $portalCarriedSessions.set({})
   $portalNoProjectPreviewSessions.set({})
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
+  $removedSessionIds.set(new Set())
   setConnection(null)
   // The mirror/pending/unconfirmed maps are module-global, so one test's
   // bookkeeping would otherwise suppress the next test's PATCH (or fence out
@@ -75,6 +95,8 @@ afterEach(() => {
   $portalNonExplicitShelfSessions.set({})
   $portalCarriedSessions.set({})
   $portalNoProjectPreviewSessions.set({})
+  $primaryGatewayRoute.set({ connectionId: null, mode: null })
+  $removedSessionIds.set(new Set())
   setConnection(null)
 })
 
@@ -838,7 +860,9 @@ describe('Portal session caches', () => {
       expect($pinnedSessionIds.get()).toEqual(['portal-only'])
       unpinSession('portal-only')
       await flush()
-      expect(patch).toHaveBeenCalledWith('portal-only', false, 'research')
+      // The untagged cache row resolves to its key's machine, so the write names `local`
+      // explicitly instead of falling back to the ambient profile alone.
+      expect(patch).toHaveBeenCalledWith('portal-only', false, { connectionId: 'local', profile: 'research' })
 
       expect($portalProjectSessions.get()['owner::project'].sessions?.[0].pinned).toBe(false)
       expect($portalProjectSessions.get()['owner::project'].shelfSessions?.[0].pinned).toBe(false)
@@ -889,5 +913,127 @@ describe('Portal session caches', () => {
       connectionId: 'gateway-b',
       profile: 'research'
     })
+  })
+
+  it('does not re-pin a Portal row the user just archived', async () => {
+    const cached = row('portal-archived', { pinned: true, profile: 'research' })
+    $portalProjectSessions.set({
+      '["local","research"]::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: [cached.id],
+        sessions: [cached],
+        shelfSessions: [cached]
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['portal-archived'])
+
+    // archiveSession/removeSession: tombstones the row, claims the mutation and
+    // clears the pin, without touching the Portal caches. Their stale
+    // `pinned: true` copy is what the very next pull pass reads.
+    tombstoneSessions([cached.id], cached)
+    const lease = beginSessionMutation([cached.id])
+    unpinSession(cached.id)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalledWith('portal-archived', false, expect.anything())
+
+    // The RPC settles while the cache still holds the row: the tombstone alone
+    // keeps it out until a refresh replaces the cache.
+    endSessionMutation([cached.id], lease)
+    $sessions.set([row('unrelated')])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not re-pin a carried Portal row archived after it was carried', async () => {
+    const cached = row('carried-archived', { pinned: true, profile: 'research' })
+    const tombstones = captureSessionTombstoneGenerations()
+    $portalCarriedSessions.set({
+      '["local","research"]\u0000carried-archived': {
+        agent: '["local","research"]',
+        carriedAt: 1,
+        row: cached,
+        tombstones
+      }
+    })
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['carried-archived'])
+
+    tombstoneSessions([cached.id], cached)
+    unpinSession(cached.id)
+    await flush()
+
+    // A later tree refresh prunes the tombstone; the entry's own snapshot still
+    // hides the stale copy.
+    $removedSessionIds.set(new Set())
+    $sessions.set([row('unrelated')])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('does not adopt a leftover local Portal row into a newly-fronted remote primary', async () => {
+    // The primary switch never clears the Portal caches, and the local rows they
+    // hold are bare (`connection_id` unset) because that is how the Portal
+    // writes this machine's rows.
+    $primaryGatewayRoute.set({ connectionId: 'gw-b', mode: 'remote' })
+    setConnection(remote('gw-b'))
+    $portalNoProjectPreviewSessions.set({
+      '[null,"default"]': [row('shared', { pinned: true, profile: 'default' })],
+      '["gw-b","default"]': [row('shared', { connection_id: 'gw-b', pinned: false, profile: 'default' })]
+    })
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it("leaves a local Portal copy alone when another gateway's same-id row is unpinned", async () => {
+    $primaryGatewayRoute.set({ connectionId: 'gw-b', mode: 'remote' })
+    setConnection(remote('gw-b'))
+    $portalNoProjectPreviewSessions.set({
+      '[null,"default"]': [row('shared', { pinned: true, profile: 'default' })]
+    })
+    $sessions.set([row('shared', { connection_id: 'gw-b', pinned: true, profile: 'default' })])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+
+    unpinSession('shared')
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    // Same (profile, id), different machine: the gw-b write must not flip the
+    // [null, profile] local cache entry.
+    expect($portalNoProjectPreviewSessions.get()['[null,"default"]'][0].pinned).toBe(true)
+  })
+
+  it("paints a secondary gateway's Portal cache on settle without touching this window's pins", async () => {
+    setConnection(remote('gateway-a'))
+    const secondary = row('older', { connection_id: 'gateway-b', pinned: true, profile: 'research' })
+    const localTwin = row('older', { pinned: true, profile: 'research' })
+    $portalProjectSessions.set({
+      '["gateway-b","research"]::project': {
+        failed: false,
+        loading: false,
+        sessionCount: 1,
+        sessionIds: ['older'],
+        sessions: [secondary]
+      }
+    })
+    $portalNonExplicitShelfSessions.set({ '[null,"research"]': [localTwin] })
+    expect($pinnedSessionIds.get()).toEqual([])
+
+    // A direct sidebar unpin of the kept gateway's row settled on this window.
+    settleRemotePinWrite(secondary, false)
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($unconfirmedPinWrites.get().has('older')).toBe(false)
+    expect(patch).not.toHaveBeenCalled()
+    expect($portalProjectSessions.get()['["gateway-b","research"]::project'].sessions?.[0].pinned).toBe(false)
+    expect($portalNonExplicitShelfSessions.get()['[null,"research"]'][0].pinned).toBe(true)
   })
 })

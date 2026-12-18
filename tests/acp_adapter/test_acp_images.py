@@ -64,3 +64,5 @@ async def test_initialize_advertises_image_prompt_capability():
     assert response.agent_capabilities is not None
     assert response.agent_capabilities.prompt_capabilities is not None
     assert response.agent_capabilities.prompt_capabilities.image is True
+    # Editors only send a selection's own (possibly unsaved) text to agents that accept embedded context.
+    assert response.agent_capabilities.prompt_capabilities.embedded_context is True

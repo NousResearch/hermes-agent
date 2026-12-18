@@ -9,6 +9,7 @@ backgrounded) and never consume the per-turn subagent spawn cap.
 """
 
 import json
+import threading
 import weakref
 
 import pytest
@@ -213,6 +214,61 @@ def test_stop_foreign_child_is_refused(monkeypatch):
         _unregister_subagent("sid-ctl-stop-2")
 
 
+
+
+# ---------------------------------------------------------------------------
+# action='drain'
+# ---------------------------------------------------------------------------
+
+
+class _DrainableChild(_StubChild):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.stopped = threading.Event()
+
+    def interrupt(self, message=None):
+        self.stopped.set()
+
+
+def test_drain_closes_intake_and_stop_still_preempts(monkeypatch):
+    """A drained child gets the wrap-up notice once, then refuses new steering and a second drain; stop is never
+    blocked by the pending drain."""
+    from agent.subagents import config as subagent_config
+
+    monkeypatch.setattr(subagent_config, "_get_drain_timeout", lambda: 60.0)
+    parent = _StubParent()
+    child = _DrainableChild(parent)
+    _register("sid-ctl-drain-1", child)
+    try:
+        out = json.loads(_handle_control_action("drain", "sid-ctl-drain-1", None, parent))
+        assert out["status"] == "drain_requested"
+        assert len(child.steered) == 1 and "what remains undone" in child.steered[0]
+        assert "no longer accepting" in _handle_control_action("steer", "sid-ctl-drain-1", "more work", parent)
+        assert "already draining" in _handle_control_action("drain", "sid-ctl-drain-1", None, parent)
+        assert len(child.steered) == 1
+        assert json.loads(_handle_control_action("stop", "sid-ctl-drain-1", None, parent))["status"] == (
+            "interrupt_requested")
+        assert child.stopped.is_set()
+    finally:
+        _unregister_subagent("sid-ctl-drain-1")
+
+
+def test_drain_deadline_stops_an_overdue_child_and_spares_a_finished_one():
+    from agent.subagents.registry import drain_report, drain_subagent
+
+    parent = _StubParent()
+    slow, quick = _DrainableChild(parent), _DrainableChild(parent)
+    _register("sid-ctl-drain-slow", slow)
+    _register("sid-ctl-drain-quick", quick)
+    try:
+        assert drain_subagent("sid-ctl-drain-slow", 0.2) and drain_subagent("sid-ctl-drain-quick", 0.2)
+        _unregister_subagent("sid-ctl-drain-quick", agent=quick)  # finished within the deadline
+        assert slow.stopped.wait(5.0)
+        assert drain_report(slow)["status"] == "overdue"
+        assert not quick.stopped.wait(0.5)
+        assert drain_report(quick)["status"] == "completed"
+    finally:
+        _unregister_subagent("sid-ctl-drain-slow")
 
 
 # ---------------------------------------------------------------------------

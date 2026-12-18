@@ -555,11 +555,13 @@ The parent agent orchestrates its own running children with the same `delegate_t
 {"action": "list"}
 {"action": "steer", "subagent_id": "sa-0-1a2b3c4d", "message": "focus on pricing instead"}
 {"action": "stop",  "subagent_id": "sa-0-1a2b3c4d"}
+{"action": "drain", "subagent_id": "sa-0-1a2b3c4d"}
 ```
 
 - **`list`** returns the conversation's live children: `subagent_id`, goal, status, `running_seconds`, `accepting_steer`, and the live transcript path. Ids also come back in the spawn dispatch response as `subagent_ids`.
 - **`steer`** queues a course correction into a running child without stopping it (delivery semantics below).
 - **`stop`** ends a child early at its next iteration boundary; the partial result still re-enters the conversation as a normal completion message.
+- **`drain`** asks a child to wrap up before a planned handoff instead of cutting it off. The child gets one notice to start no new work and to answer, within `delegation.drain_timeout_seconds` (default 300, floor 5), with what it finished and what remains undone, or what prevents a clean stop. From that moment it accepts no more steering and a second `drain` is refused, so nothing new enters after the handoff starts. Its completion entry carries `drain: {"status": "completed"}` when it answered in time; past the deadline it is stopped like `stop` and the entry says `"status": "overdue"`. A drain is a request, never a veto: `stop`, `/stop` and closing the session still end the child at once.
 
 Control actions run synchronously in-turn (never backgrounded), are scoped to the caller's own spawn tree — a conversation can never see or control another session's children — and never consume the per-turn subagent spawn cap, so `stop` keeps working even after the cap is hit.
 

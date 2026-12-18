@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
+from agent.subagents import config as subagent_config
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -239,7 +240,59 @@ def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
 
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.
-_CONTROL_ACTIONS = frozenset({"list", "steer", "stop"})
+_CONTROL_ACTIONS = frozenset({"list", "steer", "stop", "drain"})
+
+_DRAIN_NOTICE = (
+    "[DRAIN REQUESTED by your parent: a handoff is planned. Start no new work and make no tool calls beyond what "
+    "wrapping up needs. Within {deadline:.0f} seconds, reply with your final answer listing (1) what you finished, "
+    "with evidence, and (2) what remains undone. If something prevents a clean stop, say what. After the deadline "
+    "you are stopped.]"
+)
+
+
+def drain_subagent(subagent_id: str, deadline_seconds: float) -> bool:
+    """Ask one running child to wrap up: queue the drain notice, close steer acceptance (nothing new enters after the
+    handoff starts, a second drain included), and arm a bounded stop. The child's own final answer IS the
+    acknowledgment; past the deadline it is hard-stopped and its entry says ``drain.status == "overdue"``. A
+    ``stop`` meanwhile preempts the drain at once. False when the child is unknown, finishing or already draining."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id)
+        if record is None:
+            return False
+        agent = record.get("agent")
+        if agent is None or not record.get("accepting_steer", False) or getattr(agent, "_delegate_drain", None):
+            return False
+        try:
+            if not agent.steer(_DRAIN_NOTICE.format(deadline=deadline_seconds)):
+                return False
+        except Exception:  # a child's steer hook is arbitrary code: a failure refuses the drain, never the turn
+            logger.debug("drain_subagent(%s) failed", subagent_id, exc_info=True)
+            return False
+        record["accepting_steer"] = False
+        record["status"] = "draining"
+        agent._delegate_drain = {"status": "requested", "requested_at": time.time(), "deadline_seconds": deadline_seconds}
+
+    def _overdue() -> None:
+        with _active_subagents_lock:
+            live = _active_subagents.get(subagent_id)
+            if live is None or live.get("agent") is not agent:
+                return  # finished (or replaced) in time
+            agent._delegate_drain["status"] = "overdue"
+        interrupt_subagent(subagent_id)
+
+    timer = threading.Timer(deadline_seconds, _overdue)
+    timer.daemon = True
+    timer.start()
+    return True
+
+
+def drain_report(agent: Any) -> Optional[dict[str, Any]]:
+    """Completion-entry view of a drain on *agent*: ``completed`` if it finished before the deadline."""
+    drain = getattr(agent, "_delegate_drain", None)
+    if not isinstance(drain, dict):
+        return None
+    status = "overdue" if drain.get("status") == "overdue" else "completed"
+    return {"status": status, "deadline_seconds": drain.get("deadline_seconds")}
 
 def _resolve_session_lineage(session_id: Optional[str], parent_agent: Any) -> str:
     """Tip of a session id's compression lineage via the parent's storage handle (best-effort; input unchanged when
@@ -343,15 +396,28 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
         return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
     outcome = _CONTROL_OUTCOMES.get(action)
     if outcome is None:
-        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
+        return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, drain, or continue.")
     status, note, failure = outcome
-    ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
+    if action == "drain":
+        deadline = subagent_config._get_drain_timeout()
+        ok = drain_subagent(sid, deadline)
+        note = note.format(deadline=deadline)
+    else:
+        ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
     return tool_error(failure.format(sid=sid))
 
 # action -> (success status, success note, failure error template)
 _CONTROL_OUTCOMES = {
+    "drain": (
+        "drain_requested",
+        "The subagent was asked to start no new work and to report what it finished and what remains, within "
+        "{deadline:.0f}s; it now refuses further steering. Its completion entry carries drain.status 'completed', "
+        "or 'overdue' if it had to be stopped at the deadline. action='stop' still ends it at once.",
+        "Could not drain '{sid}': it is already draining, finishing, or finished. Its result arrives as a normal "
+        "completion message; action='stop' still ends a running child at once.",
+    ),
     "stop": (
         "interrupt_requested",
         "The subagent stops at its next iteration boundary (in-flight tool calls are asked to cancel). Its "

@@ -79,7 +79,7 @@ install. Hosted connector actions need a Nous Portal account with connectors ena
 
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
-| `delegate_task` | Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final summary returns to you. `tasks` takes one entry per subagent; Choose `spawn` (default), `list`, `steer`, `stop` or `continue` as the `action`. | — |
+| `delegate_task` | Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final summary returns to you. `tasks` takes one entry per subagent; Choose `spawn` (default), `list`, `steer`, `stop`, `drain` or `continue` as the `action`; `drain` asks a running child to wrap up and report done vs remaining before it stops. | — |
 
 ## `file` toolset
 

@@ -194,6 +194,14 @@ def _get_child_timeout() -> Optional[float]:
         "delegation.child_timeout_seconds=%r is not a valid number; using default (no timeout)",
     )
 
+def _get_drain_timeout() -> float:
+    """Seconds a drained child gets to wrap up before it is stopped (delegation.drain_timeout_seconds, default 300,
+    floor 5). A drain is a request, never a veto on the stop that follows it."""
+    return _knob(
+        "drain_timeout_seconds", lambda raw: max(5.0, float(raw)), 300.0,
+        "delegation.drain_timeout_seconds=%r is not a valid number; using 300",
+    )
+
 def _get_max_spawn_depth() -> int:
     """delegation.max_spawn_depth floored at 1 (no ceiling). Depth 0 is the parent; agents at depths 0..N-1 may spawn,
     depth N is the leaf floor. Default 1 is flat. Each extra level multiplies API cost."""

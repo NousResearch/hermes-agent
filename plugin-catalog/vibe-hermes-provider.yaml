@@ -1,0 +1,18 @@
+name: vibe-hermes-provider
+repo: https://github.com/kyoto-aircon/vibe-hermes-provider
+sha: 5d0839997b0b0aa2613ac92361d460021a458d02
+title: Mistral Vibe
+description: "Mistral's API with Vibe's credential and attribution — Hermes keeps its own loop, tools, approvals and compaction. Direct mode by default: a stdlib-only client, no subprocess, no Vibe state touched, sending the headers and metadata block captured from a real `vibe -p` request, with native tool calls, token streaming, usage, vision and Mistral's thinking chunks surfaced as reasoning_content. Credential is Hermes-local: the plugin's API key setting, a Vibe OIDC sign-in (in-app PKCE card on the Desktop Providers page, device code when headless), or MISTRAL_API_KEY. The model list comes live from the account, chat models only, annotated with context length, vision and reasoning; reasoning_effort is clamped to the levels Mistral accepts. Stock vibe-acp stays available behind settings.mode = acp. Disclosure — unofficial, not affiliated with Mistral AI or Nous Research. Vibe subscription coverage of API use is not guaranteed and may bill as pay-as-you-go."
+maintainer: kyoto-aircon
+tier: community
+category: models
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/kyoto-aircon/vibe-hermes-provider#readme
+version: "0.5.0"
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

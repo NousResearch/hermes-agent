@@ -600,3 +600,118 @@ def test_a_user_stop_first_keeps_no_shutdown_cause_before_spawn():
     authority.pending_stops = {}
     assert stop_authority_turns(authority, reason='Gateway shutting down') == 1
     assert authority.pending_stop_causes == {'s': (4, 'Gateway shutting down')}
+
+
+def _card_board(tmp_path):
+    """A scratch Kanban board holding one ``running`` card on run R under claim C: ``(db, policy_json, run_id, lock)``."""
+    import json
+    import time
+    from hermes_cli import kanban_db as kb
+    db = kb.init_db(tmp_path / 'card-board' / 'kanban.db')
+    lock, now = f'{kb._claimer_id().split(":", 1)[0]}:4242', int(time.time())
+    with sqlite3.connect(db) as conn:
+        run_id = conn.execute("INSERT INTO task_runs (task_id, profile, status, claim_lock, claim_expires, started_at) "
+                              "VALUES ('t_card', 'owned', 'running', ?, ?, ?)", (lock, now + 900, now)).lastrowid
+        conn.execute("INSERT INTO tasks (id, title, assignee, status, created_at, claim_lock, claim_expires, "
+                     "current_run_id, started_at, priority) VALUES ('t_card', 'card', 'owned', 'running', ?, ?, ?, ?, ?, 5)",
+                     (now, lock, now + 900, run_id, now))
+    context = {'db': str(db), 'task_id': 't_card', 'run_id': run_id, 'claim_lock': lock, 'board': None}
+    return db, json.dumps(context), run_id, lock
+
+
+def _owner_stops(db, run_id):
+    import json
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT payload FROM task_events WHERE task_id='t_card' AND run_id=? AND kind='owner_stop'",
+                            (run_id,)).fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize(('route', 'cause'), [
+    ('bound-restart', 'gateway_restart'), ('bound-shutdown', 'gateway_shutdown'), ('bound-user-stop', None),
+    ('prebootstrap-restart', 'gateway_restart'), ('prebootstrap-user-stop', None)])
+def test_a_planned_stop_of_a_card_turn_is_noted_on_the_board_before_it_settles(tmp_path, monkeypatch, route, cause):
+    """A Kanban card turn that a gateway restart or shutdown stops leaves one ``owner_stop`` note on
+    the card's run, already on the board when its admission settles, so the dispatcher books that
+    loss as the host's, not the card's. A user's Stop (or a stop with no cause) leaves none. Both
+    routes: a bound worker that finished interrupted, and a worker stopped before its bootstrap.
+    Real child, real SQLite authority, scratch board."""
+    import dataclasses
+    import subprocess
+
+    from gateway import session_managed_worker as managed
+    from gateway.run_runtime import stop_authority_turns
+    from gateway.session_authority import LiveSession, SessionAuthority, admission_row
+    from gateway.session_contract import SessionActor, SessionRef, Submission
+    from gateway.session_policy import build_policy
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.gateway.restart_test_helpers import make_restart_runner
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    db_path, kanban_json, run_id, lock = _card_board(tmp_path)
+    runner, _adapter = make_restart_runner()
+    runner._restart_requested = route.endswith('restart')
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    authority = SessionAuthority(runner, profile_id='owned', instance_id='i',
+                                 epoch=db.runtime.begin_epoch(instance_id='i'),
+                                 persistence=open_persistence(profile_scope(home=tmp_path)))
+    runner.session_authority = authority
+    live = authority.sessions['s'] = LiveSession(SimpleNamespace(platform=None, user_id='human', chat_id='c', profile=None), 'route')
+    actor = SessionActor('human', 'owned', frozenset({'session:submit', 'session:control'}), 'cli')
+    ref = SessionRef('owned', 's')
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+
+    class NotesAtSettlement(dict):
+        """Counts the run's ``owner_stop`` rows at the moment the admission settles."""
+        seen = []
+
+        def __setitem__(self, key, value):
+            self.seen.append(len(_owner_stops(db_path, run_id)))
+            super().__setitem__(key, value)
+    authority.pending_results = NotesAtSettlement()
+
+    prebootstrap = route.startswith('prebootstrap')
+    spawning, release = threading.Event(), threading.Event()
+
+    class Child(subprocess.Popen):
+        def __init__(self, args, **kw):
+            if prebootstrap:
+                spawning.set()
+                release.wait(30)
+            super().__init__([sys.executable, '-c', STOPPABLE_CHILD], **kw)
+    monkeypatch.setattr(managed.subprocess, 'Popen', Child)
+    if prebootstrap:
+        monkeypatch.setattr(managed, '_bootstrap', lambda *a: pytest.fail('bootstrapped'))
+    policy = dataclasses.replace(build_policy({'cwd': str(tmp_path), 'model': 'm'}, {}, profile_terminal=False),
+                                 kanban_json=kanban_json)
+
+    async def scenario():
+        await authority.submit(actor, Submission('turn', ref, {'text': 'go'}, 'queue'))
+        row = admission_row(db.admissions.claim(epoch=authority.epoch, session_id='s'))
+        authority._stamp_claim(ref, live, row)
+        task = asyncio.create_task(managed.execute_managed(authority, ref, row, policy))
+        if prebootstrap:
+            await asyncio.to_thread(spawning.wait, 30)
+            stop_authority_turns(authority, **({'reason': 'Gateway restarting'} if cause else {}))
+            release.set()
+        else:
+            await async_wait_until(lambda: (w := getattr(authority, '_managed_workers', {}).get('s')) is not None and w.writer.is_alive(),
+                                   timeout=30, what='the managed worker to receive its bootstrap')
+            if cause is None:
+                assert managed.interrupt_managed(authority, actor, ref, row['generation'])
+            runner._interrupt_running_agents(runner._shutdown_interrupt_reason())
+        async with asyncio.timeout(30):
+            return row, await task
+
+    with authority.persistence:
+        row, _response = asyncio.run(scenario())
+    assert authority.pending_results[row['admission_id']]['result']['interrupted']
+    stops = _owner_stops(db_path, run_id)
+    if cause is None:
+        assert (NotesAtSettlement.seen, stops) == ([0], [])
+    else:
+        assert NotesAtSettlement.seen == [1]  # on the board before the admission settled
+        assert stops == [{'cause': cause, 'claim_lock': lock, 'run_id': run_id}]

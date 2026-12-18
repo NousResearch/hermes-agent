@@ -113,7 +113,7 @@ def test_managed_worker_bootstrap_leaves_runtime_imports_unloaded(tmp_path):
 
     env = {
         k: v for k, v in os.environ.items()
-        if k not in ("HERMES_DISABLE_LAZY_INSTALLS", "HERMES_CONFIG_BACKEND")
+        if k not in ("HERMES_DISABLE_LAZY_INSTALLS", "HERMES_CONFIG_BACKEND", "HERMES_INSTALL_STATE_DIR")
     }
     env.update({
         "HOME": str(tmp_path),

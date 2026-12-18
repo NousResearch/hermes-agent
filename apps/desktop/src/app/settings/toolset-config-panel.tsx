@@ -277,7 +277,7 @@ export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaul
         )}
 
         {editing && (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Input
               autoFocus
               className="min-w-52 flex-1 font-mono"

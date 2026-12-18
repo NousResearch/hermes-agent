@@ -311,7 +311,7 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
               <p className="text-sm text-muted-foreground">{copy.freeUnavailable}</p>
             )}
             <div className="flex flex-wrap justify-end gap-2">
-              <Button disabled={busy || checking} onClick={() => void check()} variant="ghost">
+              <Button className="me-auto" disabled={busy || checking} onClick={() => void check()} variant="ghost">
                 {copy.check}
               </Button>
               <Button disabled={busy} onClick={() => startManualOnboarding(null, scope)} variant="outline">

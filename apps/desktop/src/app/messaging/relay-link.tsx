@@ -316,7 +316,7 @@ export function RelayLinkSetup({
             <code className="w-fit rounded bg-(--ui-surface-tertiary,transparent) px-2 py-1 font-mono">
               {link.command}
             </code>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
                 className="me-auto"
                 onClick={() => {

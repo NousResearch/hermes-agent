@@ -34,7 +34,7 @@ describe('UsageStatsDialog', () => {
   it('puts Not now at the far left with the two equal answers together on the right (HADESK-1084)', () => {
     render(<UsageStatsDialog choose={vi.fn()} onClose={vi.fn()} reask={false} saving={false} />)
 
-    const footer = screen.getByRole('dialog').querySelector('[data-slot="dialog-footer"]')!
+    const footer = screen.getByRole('dialog').querySelector<HTMLElement>('[data-slot="dialog-footer"]')!
     const labels = within(footer)
       .getAllByRole('button')
       .map(button => button.textContent?.trim())

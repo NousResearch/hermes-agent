@@ -79,7 +79,7 @@ export function UsageStatsDialog({ choose, onClose, reask, saving }: UsageStatsD
           </p>
         </div>
         <DialogFooter>
-          <Button className="me-auto" onClick={onClose} type="button" variant="ghost">
+          <Button className="sm:me-auto" onClick={onClose} type="button" variant="ghost">
             {copy.notNow}
           </Button>
           <Button disabled={saving} onClick={() => void choose('share')} type="button" variant="secondary">

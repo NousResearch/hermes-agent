@@ -290,6 +290,96 @@ export function BackendUpdatePreflightNotice({
   )
 }
 
+function WaitingActions({
+  count,
+  onCancel,
+  onContinueInBackground,
+  onForce,
+  wait
+}: {
+  count: number
+  onCancel: () => void
+  onContinueInBackground: () => void
+  onForce: () => void
+  wait: BackendUpdateWaitState
+}) {
+  const { t } = useI18n()
+  const w = t.updates.wait
+  const portal = usePortalShell()
+  const [confirmForce, setConfirmForce] = useState(false)
+
+  if (confirmForce) {
+    return (
+      <ForceConfirmBlock
+        count={count}
+        forcing={wait.forcing}
+        onCancel={() => setConfirmForce(false)}
+        onConfirm={onForce}
+      />
+    )
+  }
+
+  if (portal) {
+    return (
+      <div className="discovery-welcome-actions">
+        <Button
+          className="me-auto text-xs text-muted-foreground hover:text-destructive"
+          disabled={wait.cancelling || wait.forcing}
+          onClick={() => setConfirmForce(true)}
+          size="sm"
+          type="button"
+          variant="text"
+        >
+          {wait.forcing ? w.forcing : w.forceAction}
+        </Button>
+        {wait.canCancel && (
+          <Button
+            className="discovery-welcome-action"
+            disabled={wait.cancelling || wait.forcing}
+            onClick={onCancel}
+            type="button"
+            variant="secondary"
+          >
+            {wait.cancelling ? w.cancelling : w.cancelUpdate}
+          </Button>
+        )}
+        <Button className="discovery-welcome-action" onClick={onContinueInBackground} type="button">
+          {w.continueInBackground}
+        </Button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="grid gap-2">
+      <Button className="font-semibold" onClick={onContinueInBackground} size="lg" type="button">
+        {w.continueInBackground}
+      </Button>
+      {wait.canCancel && (
+        <Button
+          className="font-medium"
+          disabled={wait.cancelling || wait.forcing}
+          onClick={onCancel}
+          type="button"
+          variant="secondary"
+        >
+          {wait.cancelling ? w.cancelling : w.cancelUpdate}
+        </Button>
+      )}
+      <Button
+        className="text-xs text-muted-foreground hover:text-destructive"
+        disabled={wait.cancelling || wait.forcing}
+        onClick={() => setConfirmForce(true)}
+        size="sm"
+        type="button"
+        variant="text"
+      >
+        {wait.forcing ? w.forcing : w.forceAction}
+      </Button>
+    </div>
+  )
+}
+
 export function BackendUpdateWaitingView({
   onCancel,
   onContinueInBackground,
@@ -304,7 +394,6 @@ export function BackendUpdateWaitingView({
   const { t } = useI18n()
   const w = t.updates.wait
   const portal = usePortalShell()
-  const [confirmForce, setConfirmForce] = useState(false)
 
   const remaining = formatWaitDuration(wait.waitRemainingS)
   const count = wait.activeWork.length
@@ -337,46 +426,13 @@ export function BackendUpdateWaitingView({
         </p>
       )}
 
-      {confirmForce ? (
-        <ForceConfirmBlock
-          count={count}
-          forcing={wait.forcing}
-          onCancel={() => setConfirmForce(false)}
-          onConfirm={onForce}
-        />
-      ) : (
-        <div className={portal ? 'discovery-welcome-actions' : 'grid gap-2'}>
-          <Button
-            className="me-auto text-xs text-muted-foreground hover:text-destructive"
-            disabled={wait.cancelling || wait.forcing}
-            onClick={() => setConfirmForce(true)}
-            size="sm"
-            type="button"
-            variant="text"
-          >
-            {wait.forcing ? w.forcing : w.forceAction}
-          </Button>
-          {wait.canCancel && (
-            <Button
-              className={portal ? 'discovery-welcome-action' : 'font-medium'}
-              disabled={wait.cancelling || wait.forcing}
-              onClick={onCancel}
-              type="button"
-              variant="secondary"
-            >
-              {wait.cancelling ? w.cancelling : w.cancelUpdate}
-            </Button>
-          )}
-          <Button
-            className={portal ? 'discovery-welcome-action' : 'font-semibold'}
-            onClick={onContinueInBackground}
-            size={portal ? 'default' : 'lg'}
-            type="button"
-          >
-            {w.continueInBackground}
-          </Button>
-        </div>
-      )}
+      <WaitingActions
+        count={count}
+        onCancel={onCancel}
+        onContinueInBackground={onContinueInBackground}
+        onForce={onForce}
+        wait={wait}
+      />
     </>
   )
 

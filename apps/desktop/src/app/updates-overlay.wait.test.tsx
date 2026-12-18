@@ -195,7 +195,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
   )
 
   it.each([false, true] as const)(
-    'puts Stop active work & update now far left and Continue in background far right (portal=%s)',
+    'orders the waiting actions for the shell (portal=%s)',
     portal => {
       $shellChoice.set(portal)
       $backendUpdateApply.set({
@@ -221,6 +221,7 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
         preflightLoading: false,
         preflightOwner: null,
         preflightOwnerMode: null,
+        preflightWork: [],
         waitRemainingS: null,
         waitingForIdle: true
       })
@@ -230,9 +231,19 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
       const force = screen.getByRole('button', { name: 'Stop active work & update now' })
       const cancel = screen.getByRole('button', { name: 'Cancel update' })
       const background = screen.getByRole('button', { name: 'Continue in background' })
+      const row = (portal ? force : background).parentElement
 
-      expect(force.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-      expect(cancel.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(row?.className).toBe(portal ? 'discovery-welcome-actions' : 'grid gap-2')
+
+      if (portal) {
+        // Portal: Force update far left · Cancel update · Continue in background far right.
+        expect(force.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(cancel.compareDocumentPosition(background) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      } else {
+        // Classic's vertical stack: Continue in background on top → Cancel update → Force update on bottom.
+        expect(background.compareDocumentPosition(cancel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(cancel.compareDocumentPosition(force) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      }
 
       fireEvent.click(force)
       const keepWaiting = screen.getByRole('button', { name: 'Keep waiting' })

@@ -57,6 +57,66 @@ def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     assert "Search" not in out  # plain mode stays compact, no descriptions
 
 
+@pytest.mark.parametrize(
+    "source,kind,memory_selected,explicitly_disabled,expected",
+    [
+        ("bundled", "platform", False, False, "enabled"),
+        ("git", "model-provider", False, False, "enabled"),
+        ("git", "memory-provider", True, False, "enabled"),
+        ("git", "memory-provider", True, True, "disabled"),
+        ("git", "standalone", False, False, "not enabled"),
+    ],
+)
+def test_plugin_show_matches_list_activation(
+    monkeypatch, capsys, tmp_path, source, kind, memory_selected, explicitly_disabled, expected,
+):
+    from hermes_cli import plugins_cmd_catalog
+
+    root = tmp_path / "plugins"
+    name = "status-fixture"
+    plugin = root / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nkind: {kind}\n", encoding="utf-8")
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: root)
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins",
+                        lambda: [(name, "1.0", "", source, plugin, name)])
+    monkeypatch.setattr(plugins_cmd, "_get_enabled_set", set)
+    monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: {name} if explicitly_disabled else set())
+    monkeypatch.setattr(plugins_cmd, "_get_current_memory_provider", lambda: name if memory_selected else "")
+    monkeypatch.setattr(plugins_cmd, "_read_install_metadata", dict)
+    monkeypatch.setattr(plugins_cmd_catalog, "resolved_removed_entries", list)
+
+    plugins_cmd.cmd_list(_args(json=True))
+    assert json.loads(capsys.readouterr().out)[0]["status"] == expected
+
+    plugins_cmd.cmd_show(name)
+    assert f"Status: {expected}" in capsys.readouterr().out.splitlines()
+
+
+def test_plugins_slash_command_matches_list_activation(monkeypatch, capsys, tmp_path):
+    from hermes_cli import gateway_plugin_commands
+    from hermes_cli.cli_loops_mixin import CLILoopsMixin
+
+    root = tmp_path / "plugins"
+    name = "status-fixture"
+    plugin = root / name
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nkind: model-provider\n", encoding="utf-8")
+    monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: root)
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins",
+                        lambda: [(name, "1.0", "", "git", plugin, name)])
+    monkeypatch.setattr(plugins_cmd, "_get_enabled_set", set)
+    monkeypatch.setattr(plugins_cmd, "_get_disabled_set", set)
+    monkeypatch.setattr(plugins_cmd, "_get_current_memory_provider", lambda: "")
+    monkeypatch.setattr(gateway_plugin_commands, "loaded", lambda _self: {})
+
+    CLILoopsMixin._cmd_plugins(SimpleNamespace(), "/plugins")
+
+    out = capsys.readouterr().out
+    assert "✓" in out
+    assert "[not enabled]" not in out
+
+
 def test_discover_all_plugins_includes_entrypoint_plugins(monkeypatch, tmp_path):
     bundled_dir = tmp_path / "bundled"
     user_dir = tmp_path / "user"

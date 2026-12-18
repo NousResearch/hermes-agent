@@ -72,7 +72,10 @@ def run(leg):
     deadline = time.monotonic() + 180
     while not leg.eval(ready) and time.monotonic() < deadline:
         time.sleep(2)
-        leg.dismiss_first_run()
+        try:
+            leg.dismiss_first_run()
+        except RuntimeError:  # a card that needs another beat; Escape and look again
+            _key(leg, "Escape", "Escape", 27)
     if not leg.eval(ready):
         leg.record("stuck_text", leg.eval("document.body.innerText.slice(0, 400)"))
         leg.shot("stuck")

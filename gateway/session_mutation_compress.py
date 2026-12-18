@@ -1,5 +1,6 @@
 """Summary preparation has no canonical store; publication owns the only write."""
 import asyncio
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -48,6 +49,37 @@ def compress_preview_fields(messages, request) -> dict:
     }
 
 
+def _cold_checkpoint_agent(policy, model, runtime, target, live, store):
+    """A throwaway memory-provider fork for a cold session under ``compression.checkpoint_required``.
+
+    The required pre-compress checkpoint belongs to the session's memory provider
+    (``_pre_compress_memory_context``). A cold session — the gateway restarted, or its agent was
+    evicted — has no resident agent to own that provider, so build the minimal fork the manual-
+    compression path builds: the configured provider initialized for this session (session id,
+    platform, persistence, gateway route), no other toolset. ``release_clients()`` tears the
+    provider down after the checkpoint without ending the session.
+    """
+    from run_agent import AIAgent
+    from gateway.run import _platform_config_key
+    source = getattr(live, 'source', None)
+    kwargs = dict(runtime or {})
+    kwargs.update(quiet_mode=True, max_iterations=4, skip_memory=bool(getattr(policy, 'ignore_rules', False)),
+                  enabled_toolsets=['memory'], skip_context_files=True, model=model,
+                  session_id=target, persistence=store)
+    platform = getattr(source, 'platform', None)
+    if isinstance(platform, str):
+        kwargs['platform'] = platform
+    elif platform is not None:
+        kwargs['platform'] = _platform_config_key(platform)
+    if getattr(live, 'route', None):
+        kwargs['gateway_session_key'] = live.route
+    for name in ('user_id', 'user_id_alt', 'user_name', 'chat_id', 'chat_name', 'chat_type', 'thread_id'):
+        value = getattr(source, name, None)
+        if value is not None:
+            kwargs[name] = value
+    return AIAgent(**kwargs)
+
+
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy, policy_scope
@@ -62,8 +94,7 @@ async def prepare_compress(authority, live, payload, prepared):
     policy = restore_policy(snapshot['receipt']['policy'])
     config = policy.config(authority)
     options = config.get('compression') or {}
-    if options.get('checkpoint_required'):
-        raise AuthorityRefusal('compression_checkpoint_required')
+    checkpoint_required = is_truthy_value(options.get('checkpoint_required'), default=False)
     model, runtime = authority.runner._resolve_session_agent_runtime(source=live.source, session_key=live.route)
     if runtime.get('api_mode') == 'codex_app_server':
         raise AuthorityRefusal('runtime_coordination_required')
@@ -78,9 +109,10 @@ async def prepare_compress(authority, live, payload, prepared):
     if request.preview:
         # Read-only: the report is the whole result; the caller commits nothing.
         return compress_preview_fields(messages, request)
-    # The session's resident agent owns its memory providers; give them the same pre-compress
-    # turn (and the same best-effort contract) the in-process compressor does. No resident agent
-    # (cold session, or a managed worker that runs out of process) means no provider to call.
+    # The session's resident agent owns its memory providers: give them the same pre-compress turn
+    # the in-process compressor does (best-effort without the gate, required with it). A cold session
+    # (gateway restarted, agent evicted, or a managed worker out of process) has no resident agent;
+    # under ``checkpoint_required`` build the throwaway provider fork below instead of refusing.
     cached_agent = getattr(authority.runner, '_cached_agent_for', None)
     resident = cached_agent(live.route) if callable(cached_agent) else None
     # The compressing engine's agent-shaped owner: the post-commit notification reads it, and a one-off
@@ -90,7 +122,25 @@ async def prepare_compress(authority, live, payload, prepared):
     def summarize():
         with policy_scope(policy, authority=authority):
             from agent.conversation_compression import _pre_compress_memory_context
-            memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
+            from agent.conversation_compression_checkpoint import CompressionCheckpointUnavailable
+            checkpoint_agent, cold_agent = resident, None
+            try:
+                if checkpoint_required and checkpoint_agent is None:
+                    cold_agent = _cold_checkpoint_agent(policy, model, runtime, snapshot['target'], live, store)
+                    checkpoint_agent = cold_agent
+                if checkpoint_agent is None:
+                    memory_context = ''
+                else:
+                    try:
+                        memory_context = _pre_compress_memory_context(checkpoint_agent, head, checkpoint_required)
+                    except CompressionCheckpointUnavailable as exc:
+                        # The same fail-closed wire code the automatic path raises; the reason
+                        # (capability missing, probe failure, checkpoint error) rides ``detail``.
+                        raise AuthorityRefusal('compression_checkpoint_required', detail=str(exc)) from exc
+            finally:
+                if cold_agent is not None:
+                    with contextlib.suppress(Exception):
+                        cold_agent.release_clients()
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
             if engine is not None:
                 try:

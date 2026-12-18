@@ -216,3 +216,74 @@ def _edit_memory(node_id: str, content: str) -> dict[str, Any]:
     if not body:
         return {"ok": False, "message": "empty memory — use delete to remove it"}
     return _mutate_memory(node_id, body)
+
+
+# ── Correct one phrase ──────────────────────────────────────────────────────
+
+STALE_CORRECTION = "This memory changed since you opened it. Nothing was saved; reopen it to correct the current text."
+
+
+def correct_node(node_id: str, entry: str, start: int | None, selected: str, replacement: str) -> dict[str, Any]:
+    """Replace one selected phrase of the memory *node_id* names; every other character stays.
+
+    *entry* is the full text the user saw and *start* where the phrase sits in it, so a phrase
+    that occurs twice changes only the occurrence picked. The write is refused when the saved
+    entry no longer equals *entry* (an agent or another window changed it), when the phrase is
+    not at *start*, or when *start* is missing and the phrase repeats."""
+    if parse_node_kind(node_id) != "memory":
+        return {"ok": False, "message": "only a memory can be corrected by phrase"}
+    try:
+        return _correct_memory(node_id, entry, start, selected, replacement)
+    except (ValueError, IndexError) as exc:
+        return {"ok": False, "message": str(exc)}
+
+
+def _corrected_text(entry: str, start: int | None, selected: str, replacement: str) -> tuple[str | None, str]:
+    """``(corrected entry, "")`` or ``(None, why)`` for a phrase correction of *entry*."""
+    if not selected or not selected.strip():
+        return None, "select the phrase to correct"
+    if not replacement.strip():
+        return None, "the correction is empty — use delete to remove the whole memory"
+    if start is None:
+        if (count := entry.count(selected)) != 1:
+            return None, (f"'{selected}' appears {count} times in this memory; choose which one to correct"
+                          if count else STALE_CORRECTION)
+        start = entry.index(selected)
+    if start < 0 or entry[start:start + len(selected)] != selected:
+        return None, STALE_CORRECTION
+    corrected = (entry[:start] + replacement + entry[start + len(selected):]).strip()
+    return (corrected, "") if corrected != entry else (None, "the correction leaves the memory unchanged")
+
+
+def _correct_memory(node_id: str, entry: str, start: int | None, selected: str, replacement: str) -> dict[str, Any]:
+    from agent.learning_graph import memory_fingerprint
+    from tools.memory_tool import ENTRY_DELIMITER, load_on_disk_store
+    from tools.memory_tool_store import _error, _scan_memory_content
+
+    source, gidx, _ = _parse_memory_id(node_id)
+    corrected, why = _corrected_text(entry, start, selected, replacement)
+    if corrected is None:
+        return {"ok": False, "message": why}
+    if scan_error := _scan_memory_content(corrected):
+        return {"ok": False, "message": scan_error}
+
+    def _apply(entries, limit):
+        _, chunks, local = _locate_memory(node_id)
+        # The exact version the user corrected, re-read under the lock: anything newer is refused.
+        if chunks[local].strip() != entry or entry not in entries:
+            return {"success": False, "error": STALE_CORRECTION}
+        if corrected in entries:
+            return {"success": False, "error": "That fact already exists. Edit it directly or choose different text."}
+        idx = entries.index(entry)
+        new_entries = entries[:idx] + [corrected] + entries[idx + 1:]
+        if (total := len(ENTRY_DELIMITER.join(new_entries))) > limit:
+            return _error(f"Correction would put memory at {total:,}/{limit:,} chars. Shorten it.", "over_budget")
+        return new_entries, "corrected memory", {LINEAGE_KEY: {corrected: entry}}
+
+    # The user's own change, like a Journey edit: the version it replaced keeps its sources as history.
+    with attributed_to(WriteSource(origin="journey_edit")):
+        result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
+    if not result.get("success"):
+        return {"ok": False, "message": result.get("error", "correction failed")}
+    return {"ok": True, "message": result.get("message", "corrected memory"), "content": corrected,
+            "id": f"memory:{source}:{gidx}:{memory_fingerprint(corrected)}"}

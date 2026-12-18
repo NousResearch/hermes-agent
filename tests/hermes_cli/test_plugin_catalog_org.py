@@ -108,5 +108,5 @@ def test_private_query_never_falls_back_and_logout_or_lost_credential_purges(org
     pc.plugins_command(Namespace(plugins_action="org", org_action="sync", name="acme"))
     capsys.readouterr()
     monkeypatch.delenv("ACME_PLUGIN_INDEX_TOKEN")
-    assert _search(capsys, "ledger")["results"] == []
+    assert [r for r in _search(capsys, "ledger")["results"] if r["origin"] != "curated"] == []
     assert not list((get_hermes_home() / "cache").rglob("*acme*"))

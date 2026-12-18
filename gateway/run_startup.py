@@ -648,24 +648,28 @@ class GatewayStartupMixin:
             # Legacy synthetic resume must not race their restored FIFO.
             from gateway.session_authorities import all_authorities, holds_admission
             if any(holds_admission(authority, entry.session_id) for authority in all_authorities(self)):
+                logger.info("Skipping auto-resume for %s: holds_admission (canonical admission owns it)", entry.session_key)
                 continue
             # Epoch math: the marker was stamped naive-local by the previous process, possibly
             # on the other side of a DST change; wall-clock subtraction is off by the shift.
             marker = entry.last_resume_marked_at or entry.updated_at
             if not _is_fresh_gateway_interruption(marker, window_secs=window):
+                logger.info("Skipping auto-resume for %s: not fresh (marker=%s window=%s)", entry.session_key, marker, window)
                 continue
             # Already being resumed (e.g. scheduled at startup, still in-flight) — no second turn.
             if self._is_session_running(entry.session_key):
+                logger.info("Skipping auto-resume for %s: session already running", entry.session_key)
                 continue
             source = self._restored_source(entry)
             adapter = self._delivery_adapter_for(source)
             if adapter is None:
-                logger.debug(
+                logger.info(
                     "Skipping auto-resume for %s: adapter not ready for %s", entry.session_key,
                     getattr(source.platform, "value", source.platform),
                 )
                 continue
             if not self._resume_owner_authorized(entry.session_key, source):
+                logger.info("Skipping auto-resume for %s: owner not authorized", entry.session_key)
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
             # await queues instead of building a duplicate AIAgent.

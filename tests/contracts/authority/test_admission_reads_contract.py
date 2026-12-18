@@ -72,6 +72,10 @@ def test_pending_targets_and_has_pending_follow_status_and_principal(backend, sc
     assert store.admissions.has_pending(session_ids=("c", "absent"))
     assert not store.admissions.has_pending(session_ids=("c",), statuses=frozenset({"queued", "started"}))
     assert not store.admissions.has_pending(session_ids=("absent",))
+    # CONTRACT: the epoch filter keeps only rows owned by that epoch — a row left behind by a
+    # dead owner epoch (fenced by recover at boot) no longer counts as pending.
+    assert store.admissions.has_pending(session_ids=("a",), epoch=epoch)
+    assert not store.admissions.has_pending(session_ids=("a",), epoch=epoch + 1)
 
 
 def test_ledger_busy_counts_pending_admissions_and_live_workers(backend, scope_a):

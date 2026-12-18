@@ -271,11 +271,16 @@ def admission_owner(authority, session_id):
 def holds_admission(authority, session_id) -> bool:
     """Whether *authority*'s store holds a canonical admission for *session_id*. A parked profile's
     retained (retiring) store that cannot answer counts as holding one: startup auto-resume fails
-    closed for that entry instead of stopping the boot or resuming a turn that FIFO may own."""
+    closed for that entry instead of stopping the boot or resuming a turn that FIFO may own.
+
+    Only the current epoch's rows count: a ``started`` row left by a dead owner (pre-restart) is
+    fenced by ``admissions.recover`` at boot and would otherwise skip auto-resume of every
+    session interrupted by that same restart (holds_admission fired on our own interrupted turn)."""
     from gateway.session_persistence import authority_persistence
     try:
         return authority_persistence(authority).admissions.has_pending(
-            session_ids=(session_id, admission_owner(authority, session_id)))
+            session_ids=(session_id, admission_owner(authority, session_id)),
+            epoch=getattr(authority, 'epoch', None))
     except Exception as exc:
         if not getattr(authority, 'retiring', False):
             raise

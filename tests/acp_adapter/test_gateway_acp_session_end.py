@@ -127,3 +127,45 @@ async def test_acp_session_left_mid_turn_ends_once_its_fifo_drains(tmp_path, mon
         assert session_row(authority.persistence, rows['gui'][1])['ended_at'] is None, 'only ACP sessions end on idle'
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_gateway_stop_sweeps_acp_sessions_off_the_loop_reading_only_acp_receipts(tmp_path, monkeypatch):
+    """#145396: the stop's ACP sweep read every local receipt (cron, kanban, CLI...) inline on the event
+    loop. Through ``settle_gateway_runtime`` it now reads only ACP receipts, on a worker thread."""
+    import threading
+    from gateway import run
+    from gateway.config import GatewayConfig
+    from gateway.run_runtime import settle_gateway_runtime
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+    from persistence.sqlite.authority import _local
+
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'platform_toolsets': {'cli': [], 'acp': []}})
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _cached_agent_for=lambda route: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    authority = await initialize_session_authority(runner, profile_id='fixture', instance_id='owner')
+    db = authority.persistence
+    owner = AuthorityConnection(authority, object(), {'user_id': 'human', 'profile_id': 'fixture'}).actor
+    refs = {rid: create_local_session(authority, owner, {'request_id': rid, 'source': source, 'cwd': str(tmp_path),
+                                                         'model': 'frozen', 'toolsets': []})
+            for rid, source in [('editor', 'acp')] + [(f'cron-{n}', 'cli') for n in range(6)]}
+    acp_row = db.bindings.receipt(refs['editor'].session_id).entry['session_id']
+    real_receipt, reads = _local.local_receipt, []
+
+    def watching(holder, session_id):
+        reads.append((str(session_id), threading.current_thread() is threading.main_thread()))
+        return real_receipt(holder, session_id)
+
+    monkeypatch.setattr(_local, 'local_receipt', watching)
+    try:
+        await settle_gateway_runtime(runner)
+        row = session_row(db, acp_row)
+        assert (row['ended_at'] is not None, row['end_reason']) == (True, 'acp_disconnect')
+        assert reads == [(str(refs['editor'].session_id), False)], reads
+    finally:
+        store.close_all_db_handles()

@@ -13,6 +13,29 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
+class GoalReminder(str):
+    """Only automatic queue entries are revocable; identical user text is still a user message."""
+
+    owner: tuple
+
+    def __new__(cls, text, mgr):
+        item = super().__new__(cls, text)
+        item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
+        return item
+
+    def resolve(self, mgr):
+        from hermes_cli.goals import GoalManager
+        # The gateway reloads the goal during is_waiting(resuming=True). A local
+        # manager still has the state from enqueue, even if another viewer paused it.
+        if isinstance(mgr, GoalManager):
+            mgr.refresh()
+        if mgr is None or mgr.is_waiting(resuming=True) or not mgr.is_active():
+            return None
+        if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
+            return str(self)
+        return None
+
+
 def _fresh_start() -> str:
     """Banner line printed after /clear — resolved at call time so the active language applies."""
     return f"  {t('cli.session.fresh_start')}\n"
@@ -76,31 +99,6 @@ def _goal_blocks_loop_tick(mgr) -> bool:
         return mgr.goal_blocks_tick()
     from hermes_cli.loops import goal_blocks_loop_tick
     return goal_blocks_loop_tick(mgr.session_id)
-
-
-class _GoalContinuation(str):
-    """A synthetic queue entry, distinct from user input even when the text is identical."""
-
-    session_id: str
-    identity: tuple
-
-    def __new__(cls, prompt, mgr):
-        from hermes_cli.goals.manager import _identity
-        item = super().__new__(cls, prompt)
-        item.session_id = mgr.session_id
-        item.identity = _identity(mgr.state)
-        return item
-
-    def is_current(self, cli) -> bool:
-        from hermes_cli.goals.manager import _identity
-        mgr = cli._get_goal_manager()
-        if mgr is None or mgr.session_id != self.session_id:
-            return False
-        if mgr.refresh() is False:  # The gateway could not refresh its cached state.
-            return False
-        state = mgr.state
-        return (state is not None and _identity(state) == self.identity
-                and self == mgr.next_continuation_prompt())
 
 
 class CLILoopsMixin:
@@ -758,13 +756,13 @@ class CLILoopsMixin:
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
                 return  # not parked
-            if mgr.is_waiting():
+            if mgr.is_waiting(resuming=True):
                 return  # barrier still holds (is_waiting() also applies the age cap)
             prompt = mgr.next_continuation_prompt()
             if prompt:
                 from cli import _DIM, _RST, _cprint
                 _cprint(f"  {_DIM}{t('cli.goal.barrier_lifted')}{_RST}")
-                self._pending_input.put(_GoalContinuation(prompt, mgr))
+                self._pending_input.put(GoalReminder(prompt, mgr))
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
 
@@ -923,23 +921,19 @@ class CLILoopsMixin:
             if not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
-        _active_deleg = 0
-        try:
-            from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
-            # Only THIS session's processes: subagents' pollers must not park the parent's goal.
-            _bg_procs = _gather_bg(owner_task_id=getattr(self, "session_id", None) or None)
-            _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
-        except Exception:
-            _bg_procs = None
+        # Live subagents hold the goal (the manager counts them by session id; the agent's id is passed
+        # too in case it rotated). Background processes are never a goal input.
+        from hermes_cli.goals import count_active_delegations
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg,
+            last_response, user_initiated=True,
+            active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
             count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")
             if prompt:
                 try:
-                    self._pending_input.put(_GoalContinuation(prompt, mgr))
+                    self._pending_input.put(GoalReminder(prompt, mgr))
                 except Exception as exc:
                     logging.debug("goal continuation enqueue failed: %s", exc)

@@ -105,6 +105,31 @@ def _copy_dirs(name: str) -> list[str]:
     return _dirs(*location, name) if location is not None else []
 
 
+def git_path_for_children(path: str) -> str:
+    """Keep PATH order, substituting only inherited MSIX Git dirs for their verified copies.
+
+    The kernel can run packaged Git, but an external program it starts cannot. Unlike
+    the terminal, a kernel must not add store tools to a client's own toolchain.
+    """
+    if "windowsapps" not in path.casefold():
+        return path
+    from hermes_platform.resolver.windows_package import package_full_name
+    from pm import paths
+    from pm.install import sealed
+
+    if not sealed() or not package_full_name(str(paths.store_root()), os.environ):
+        return path
+    entries = path.split(os.pathsep)
+    packaged = [Path(d) for d in _sealed_dirs("git")]
+    if not set(packaged).intersection(map(Path, entries)):
+        return path
+    copied = _copy_dirs("git")
+    if len(copied) != len(packaged):
+        return path
+    swap = dict(zip(packaged, copied))
+    return os.pathsep.join(swap.get(Path(d), d) for d in entries)
+
+
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
     sealed Windows payload. A packaged dir stays when PM may not copy it (lazy installs off)."""

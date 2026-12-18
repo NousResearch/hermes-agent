@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+from copy import copy
 
 from gateway.platforms.event import MessageEvent, MessageType
+from plugins.platforms.telegram.telegram_media_fetch import TYPED_ATTR
 
 
 def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEvent:
@@ -24,12 +26,17 @@ def apply_group_observe_attribution(adapter, event: MessageEvent) -> MessageEven
         return event
     observe_prompt = adapter._telegram_group_observe_channel_prompt()
     channel_prompt = f"{event.channel_prompt}\n\n{observe_prompt}" if event.channel_prompt else observe_prompt
+    # dataclasses.replace drops the adapter-private typed answer on replies to voice notes.
+    attributed = copy(event)
+    attributed.channel_prompt = channel_prompt
     if event.message_type == MessageType.COMMAND:
-        return dataclasses.replace(
-            event, source=dataclasses.replace(event.source, shared_session=True), channel_prompt=channel_prompt)
-    return dataclasses.replace(
-        event, text=adapter._telegram_group_observe_attributed_text(event),
-        source=adapter._telegram_group_observe_shared_source(event.source), channel_prompt=channel_prompt)
+        attributed.source = dataclasses.replace(event.source, shared_session=True)
+    else:
+        # A plain chunk can merge with a voice reply; its sender tag isn't part of the answer.
+        attributed.__dict__.setdefault(TYPED_ATTR, (event.text or "").strip())
+        attributed.text = adapter._telegram_group_observe_attributed_text(event)
+        attributed.source = adapter._telegram_group_observe_shared_source(event.source)
+    return attributed
 
 
 # video_analyze is in the opt-in ``video`` toolset, so its hint keeps a fallback the default bundle has.

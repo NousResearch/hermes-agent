@@ -27,6 +27,7 @@ from persistence.authority.coordination import (
 )
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
+from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
@@ -270,8 +271,13 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
     from persistence.authority.coordination import DelegationRecovery
     from agent.subagents.resumable import continuable_of
     now = time.time()
-    records = {sid: record for sid, (record, _stopped) in recovered.items()}
     recoveries, promised_ids = [], set()
+    # Expiry ends manual continuation, not the scheduler's obligation to report once.
+    owed: dict[str, dict[str, Any]] = {}
+    for child in ledger.list_auto_resume_candidates(owed_only=True):
+        unit = child.document.get("unit_id")
+        if isinstance(unit, str):
+            owed.setdefault(unit, {})[child.subagent_id] = child.document
     for row in ledger.list_inflight_delegations():
         if alive(row.owner_pid, row.owner_started_at):
             continue
@@ -293,19 +299,30 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
         if hint := git_state_hint(task.get("owner_cwd")):
             diagnostics["git_state_hint"] = hint
         silent = False
-        if continuable := continuable_of(ledger, delegation_id, recovered):
+        promised = {}
+        if records := continuable_of(ledger, delegation_id, recovered):
+            continuable = list(records)
             diagnostics["resumable_subagent_ids"] = continuable
             from agent.subagents.auto_resume import boot_notice
-            notice, promised = boot_notice(continuable, records)
+            notice, promised = boot_notice(records, recovered)
             promised_ids.update(promised)
             error += notice or (
                 " Its subagents can be continued on their own conversation and worktree: "
                 "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
                 "last tool before re-running side effects.")
+        reports = {**owed.get(delegation_id, {}), **{sid: records[sid] for sid in promised}}
+        if reports:
+            # A child still running at owner exit has no partial to identify its slot.
+            slots = {r["task_index"]: r for r in recovered_results or () if r.get("status") == "unknown"}
+            for sid, record in reports.items():
+                if entry := slots.get(record.get("task_index")):
+                    entry.update(subagent_id=sid, waiting_to_resume=True)
+                    if auto := promised.get(sid):
+                        entry["auto_resume"] = auto
             n_tasks = len(task.get("task_indexes") or task.get("goals") or [0])
-            finished = any(r.get("status") != "unknown" for r in recovered_results or ())
-            silent = len(promised) >= n_tasks and not finished  # the scheduler reports each child: no wake
-            diagnostics.update({"waiting_to_resume": promised} if silent else {})
+            finished = any(r.get("status") != "unknown" and not waiting_on_resume(r) for r in recovered_results or ())
+            silent = len(reports) >= n_tasks and not finished  # the scheduler reports each child: no wake
+            diagnostics.update({"waiting_to_resume": list(reports)} if silent else {})
         event = {
             "type": "async_delegation", "delegation_id": delegation_id, "session_key": row.origin_session,
             "origin_ui_session_id": row.origin_ui_session_id, "origin_session_id": row.origin_session_id or "",
@@ -318,6 +335,13 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
         result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
                   **({"results": recovered_results} if recovered_results else {})}
+        # A concurrent session stop needs the original outcomes, not the notice's waiting labels.
+        if recovered_results:
+            visible = [r for r in recovered_results
+                       if not waiting_on_resume(r) or not r.get("subagent_id") or r["subagent_id"] in promised]
+            # Removing a dismissed or already reported child must not wake the parent just to announce waits.
+            silent = silent or all(waiting_on_resume(r) for r in visible)
+            event["results"] = [{**r, "status": "waiting_to_resume"} if waiting_on_resume(r) else r for r in visible]
         event, result = redact_completion_event(event), redact_child_result(result)
         recoveries.append(DelegationRecovery(
             delegation_id=DelegationId(delegation_id), expected_state=last_state, expected_updated_at=row.updated_at,
@@ -678,7 +702,6 @@ def failed_delegations_for_session(
         task, result = row.task, redact_child_result(row.result)
         goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
         tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
-        from agent.subagents.auto_resume import waiting_on_resume
         if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
             continue
         if not tasks and str(state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
@@ -748,6 +771,14 @@ def _session_records(statuses, session_key: str, origin_ui_session_id: str, pare
                 and any(str(r.get(field) or "") == wanted for field, wanted in selectors)]
 
 
+def owed_result_count(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> int:
+    """Live units of a session whose completion has NOT yet been handed to the delivery queue. A
+    ``finalizing`` record stays live until its status flips, which lands just AFTER the publish; a
+    parent turn that consumed that result must not count it (it would wait for a wake already spent)."""
+    return sum(1 for r in _session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
+               if not r.get("_result_published"))
+
+
 def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> bool:
     """Whether a session still owns any live (running/stalling/finalizing) delegation."""
     return bool(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
@@ -794,6 +825,22 @@ def _batch_status(combined: dict[str, Any]) -> str:
     """Batch status: completed unless every child errored/was interrupted."""
     child_results = combined.get("results") or []
     return "error" if child_results and all(r.get("status") != "completed" for r in child_results) else "completed"
+
+
+def _drop_unsubmitted(delegation_id: str) -> None:
+    """Undo a record inserted BEFORE its worker was submitted: release its capacity slot, then
+    retract the durable row. A failed persist (a full disk) may leave no row to retract, so a
+    retraction failure is not an error — the leaked slot it would otherwise pin is."""
+    with _records_lock:
+        _records.pop(delegation_id, None)
+    try:
+        if remote := worker_ledger():
+            remote.unscheduled(delegation_id)
+        else:
+            with _DB_LOCK, _ledger() as store:
+                store.coordination.delete_unscheduled_delegation(delegation_id=delegation_id)
+    except Exception:  # health: allow BLE001 -- best-effort retraction; the slot is already free
+        logger.debug("Async delegation %s: could not retract its unsubmitted ledger row", delegation_id, exc_info=True)
 
 
 def _dispatch(**kwargs) -> dict[str, Any]:
@@ -852,13 +899,20 @@ def _dispatch_admitted(
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
-    _persist_dispatch(record)
-    # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
-    # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
-    executor = _get_executor(max(max_async_children, live_units))
+    try:
+        _persist_dispatch(record)
+        # Units of one call share a slot, so units can exceed slots: size the pool by units or a
+        # unit queues behind a full pool and the stale monitor kills it before its child ever starts.
+        executor = _get_executor(max(max_async_children, live_units))
 
-    from approval.notify_lease import acquire, run as run_with_notify_lease
-    lease = acquire(session_key)
+        from approval.notify_lease import acquire, run as run_with_notify_lease
+        lease = acquire(session_key)
+    except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection
+        # A full disk (or any storage failure) after the capacity insert must release the slot:
+        # a leaked slot permanently narrows the pool for every later delegation.
+        _drop_unsubmitted(delegation_id)
+        logger.warning("Async delegation%s %s could not be admitted: %s", label, delegation_id, exc)
+        return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     with _records_lock:
         record["_approval_lease"] = lease
 
@@ -899,13 +953,7 @@ def _dispatch_admitted(
     except Exception as exc:  # pragma: no cover — pool submit failure is rare
         retirement.release()
         lease.release()
-        with _records_lock:
-            _records.pop(delegation_id, None)
-        if remote := worker_ledger():
-            remote.unscheduled(delegation_id)
-        else:
-            with _DB_LOCK, _ledger() as store:
-                store.coordination.delete_unscheduled_delegation(delegation_id=delegation_id)
+        _drop_unsubmitted(delegation_id)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     if progress_fn is not None:
         _ensure_stale_monitor()
@@ -1030,7 +1078,6 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         result = {**result, **_stall_meta(record)}
     is_batch = bool(record.get("is_batch"))
     children = result.get("results") or ([] if is_batch else [result])
-    from agent.subagents.auto_resume import waiting_on_resume
     waiting = [r for r in children if waiting_on_resume(r)]
     silent = bool(children) and len(waiting) == len(children)  # every child will resume: the parent hears nothing
     dispatched_at = record.get("dispatched_at") or time.time()
@@ -1067,6 +1114,12 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
     return evt, result, silent
 
 
+def _mark_result_published(delegation_id: Optional[str]) -> None:
+    with _records_lock:
+        if delegation_id in _records:
+            _records[delegation_id]["_result_published"] = True
+
+
 def _push_completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> None:
     """Push a type='async_delegation' event onto the shared completion queue. Batch records
     (``is_batch``) carry the per-task ``results`` list (plus live transcript paths, the
@@ -1093,6 +1146,7 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
         logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
                     record.get("delegation_id"))
         return
+    _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:
         process_registry.completion_queue.put(evt)
     except Exception as exc:  # pragma: no cover

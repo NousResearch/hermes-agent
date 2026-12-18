@@ -273,9 +273,9 @@ _CREDIT_HOLD_RETRY_CAPS = (32_000, 8_000)
 
 
 def credit_limited_retry_cap(exc: Exception, sent_cap: Any, *, credit_hold: bool) -> Optional[int]:
-    """Lower output cap for a credit-limited 402 (the affordable count it names, else the next hold step when
-    the classifier tagged ``credit_hold``); ``None`` when it is neither or no step is left. ``sent_cap``
-    ``None`` = unset, so the provider reserved the model's whole output."""
+    """Lower output cap for a credit-limited 402 (the affordable count it names, else the next hold step for a
+    refused credit hold, ``error_classifier.is_credit_hold_402``); ``None`` when it is neither or no step is
+    left. ``sent_cap`` ``None`` = unset, so the provider reserved the model's whole output."""
     affordable = _affordable_max_tokens_from_error(exc)
     if affordable is not None or not credit_hold:
         return affordable

@@ -24,7 +24,7 @@ from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
 from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import credit_limited_retry_cap, is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
-from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error, is_credit_hold_402
 from agent.error_surface import auth_kind
 from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
@@ -581,8 +581,7 @@ def _clamp_to_affordable_budget(
         return False
     sent = sent_kwargs if isinstance(sent_kwargs, dict) else {}
     sent_cap = sent.get("max_tokens") or sent.get("max_completion_tokens") or sent.get("max_output_tokens")
-    hold = bool((getattr(classified, "error_context", None) or {}).get("credit_hold"))
-    cap = credit_limited_retry_cap(api_error, sent_cap, credit_hold=hold)
+    cap = credit_limited_retry_cap(api_error, sent_cap, credit_hold=is_credit_hold_402(api_error))
     if cap is None or (isinstance(sent_cap, (int, float)) and 0 < sent_cap <= cap):
         return False
     _retry.credit_402_clamps += 1

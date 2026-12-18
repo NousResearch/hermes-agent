@@ -1486,13 +1486,11 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         # No fallback: another model is the user's call (the limit card offers it), never automatic.
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
     # Text needs usage-limit wording AND a transient marker ("try again" alone is billing copy); a reset
-    # field or Retry-After in the body/headers counts alone. A refused credit hold (OpenRouter reserves the
-    # whole output cap first) is tagged: a smaller cap fits, so recovery steps it down before any wait.
+    # field or Retry-After in the body/headers counts alone.
     transient = (any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
         p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)) or _has_usage_limit_transient_signal(
         "", body if isinstance(body, dict) else {}, headers)
-    hold = {"credit_hold": True} if any(p in f"{error_msg} {body}".lower() for p in _CREDIT_HOLD_402_PATTERNS) else {}
-    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING), error_context=hold)
+    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING))
 
 
 def _usage_window_display_message(body: Any) -> str:
@@ -1927,6 +1925,13 @@ def _extract_status_code(error: Exception) -> Optional[int]:
     if status is None:
         status = _status_code_from_body(_from_cause_chain(error, _body_of, {}))
     return status
+
+
+def is_credit_hold_402(error: Exception) -> bool:
+    """A 402 refusing to reserve credit for the whole output cap (OpenRouter ``weight_exceeds_budget`` /
+    ``in_flight_budget_exhausted``): the account has credit and a smaller cap fits, though no count is named."""
+    text = f"{error} {_extract_error_body(error)}".lower()
+    return _extract_status_code(error) == 402 and any(p in text for p in _CREDIT_HOLD_402_PATTERNS)
 
 
 def _extract_error_body(error: Exception) -> dict:

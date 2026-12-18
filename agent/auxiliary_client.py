@@ -30,6 +30,7 @@ from agent.local_prompt_progress import (
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
 from agent.error_classifier import (
     FailoverReason,
+    is_credit_hold_402,
     UNSUPPORTED_PARAM_MARKERS,
     is_reasoning_field_rejection,
     is_reasoning_required_rejection,
@@ -6769,9 +6770,7 @@ def _credit_limited_retry_kwargs(
     """The request kwargs to resend after a credit-limited 402; re-raises anything else (a lowered
     retry's own failure propagates as-is when it cannot lower further)."""
     existing_cap = kwargs.get("max_tokens") or kwargs.get("max_completion_tokens")
-    verdict = aux_errors.classify_attempt(exc, _classification_provider(client, provider or "", None), client,
-                                          kwargs.get("model"), None)
-    hold = bool(verdict.error_context.get("credit_hold"))
+    hold = is_credit_hold_402(exc)
     affordable = credit_limited_retry_cap(exc, existing_cap, credit_hold=hold)
     if affordable is None:
         raise exc

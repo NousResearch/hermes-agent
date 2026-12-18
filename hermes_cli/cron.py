@@ -948,6 +948,10 @@ def _run_outcome(job: dict[str, Any]) -> str:
         return f"Running in background (delegation {job['delegation_id']})."
     if job.get("execution_mode") == "background":
         return "Running in background."
+    if reason := job.get("agent_skip_reason"):
+        from cron.constants import describe_agent_skip
+
+        return describe_agent_skip(reason)
     if job.get("executed"):
         if not job.get("execution_success") and job.get("last_status") == "cancelled":
             return "Ran now: cancelled."

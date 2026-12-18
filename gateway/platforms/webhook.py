@@ -710,7 +710,7 @@ class WebhookAdapter(BasePlatformAdapter):
     def _release_delivery_id(self, profile: Optional[str], route_name: str, delivery_id: str) -> None:
         self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id), None)
 
-    async def _handle_batch_control(self, request: web.Request) -> web.Response:
+    async def _handle_batch_control(self, request):
         return await handle_batch_control(self, request)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:

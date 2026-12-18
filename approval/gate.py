@@ -1185,8 +1185,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     shown = f"{description}; {model_reason}" if model_reason else description
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
-    # A manual-only class (an osascript program that can discard unsaved work) is one run too.
-    one_shot = smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
+    # A manual-only class (an osascript program that can discard unsaved work) is one run too, and so is
+    # the decision model's own key: the model asked for a person on this command's score, a score no
+    # later command shares, so an answer on that key covers this run and persists nothing.
+    one_shot = (smart_denied or manual_only or _SCAN_INCOMPLETE_DESCRIPTION in pattern_keys
+                or _DECISION_MODEL_KEY in pattern_keys)
     allow_permanent = not one_shot
 
     def deny(template: str, outcome: str, **fmt) -> dict:
@@ -1767,8 +1770,8 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
             description = "; ".join(text for _, text in findings)
             return ask(keys, f"{description}; {model_reason}" if model_reason else description,
                        by_model=True)
-        if _approval_scope(session_key, "decision_model") is None:
-            return ask(["decision_model"], model_reason or "decision model asked for a human",
+        if _approval_scope(session_key, _DECISION_MODEL_KEY) is None:
+            return ask([_DECISION_MODEL_KEY], model_reason or "decision model asked for a human",
                         by_model=True)
     if pending is None:
         return _approved_with_provenance(findings, scopes)
@@ -1782,6 +1785,10 @@ _EXECUTE_CODE_DESCRIPTION = (
     "execute_code script execution. The script can spawn subprocesses or "
     "mutate files without passing through terminal command approval; approval is one-shot for this run."
 )
+
+# The synthetic pattern key of a prompt the decision model forced on a command no pattern class
+# flagged. It is one-run only in _ask_human: nothing persists under it.
+_DECISION_MODEL_KEY = "decision_model"
 
 
 def _is_local_viewer_turn() -> bool:

@@ -26,7 +26,9 @@ from session_rules.legacy_local import same_owner
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
 from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
 from ._receipt import apply_worker_receipt
-from ._runtime_workers import compact_terminal_receipts, descendant_range, declare_detached_worker
+from ._runtime_workers import (
+    compact_terminal_receipts, declare_detached_worker, descendant_range, hold_unverified_loss,
+)
 
 
 def verify_claim(holder, params, claim):
@@ -112,8 +114,9 @@ def lose_admission_worker(holder, row, scope):
                               (scope['execution_id'],)).fetchone()
         if worker is None or worker['generation'] != scope['generation'] or worker['owner_epoch'] != scope['epoch']:
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
-        compact_terminal_receipts(conn, scope['execution_id'])
+        if not hold_unverified_loss(conn, scope['execution_id']):
+            conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
+            compact_terminal_receipts(conn, scope['execution_id'])
         # The worker ran every member of its execution: none may stay started behind the loss.
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",

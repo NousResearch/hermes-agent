@@ -520,10 +520,11 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         if type(generation) is not int or row['status'] != 'unknown' or row['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
         from ..workers._runtime_workers import detached_hold_for_admission
-        if detached_hold_for_admission(conn, admission_id) is not None:
+        members = [member for member in _execution_rows(conn, row) if member['status'] == 'unknown']
+        # The hold is keyed on the group's head: a sibling's id must not resolve the held group.
+        if any(detached_hold_for_admission(conn, member['admission_id']) is not None for member in members):
             raise AuthorityRefusal('unknown_execution', detail='detached_worker_unverified')
         outcome = 'interrupted'
-        members = [member for member in _execution_rows(conn, row) if member['status'] == 'unknown']
         if _captured is not None and row['owner_epoch'] == epoch:
             outcome, stored = _captured
             if outcome not in ('completed', 'interrupted', 'failed'):

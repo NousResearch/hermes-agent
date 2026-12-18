@@ -18,9 +18,11 @@ def _repository_type(home, name):
         return type(getattr(persistence, name))
 
 
+@pytest.mark.parametrize("combined", [True, False], ids=["one-read-prefix", "separate-prefix-fallback"])
 @pytest.mark.parametrize("source,omit_messages", [("desktop", True), ("desktop", False), ("tui", True)])
 @pytest.mark.parametrize("profile", [None, "work"])
-def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monkeypatch, source, omit_messages, profile):
+def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monkeypatch, source, omit_messages, profile,
+                                                                   combined):
     home = tmp_path / "work"
     home.mkdir()
     db = open_persistence(profile_scope(home=home), eager=True)
@@ -71,7 +73,12 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
             opened.close = close_dedicated
         return opened, owns
 
-    def read_display(repository, sid):
+    def read_display(repository, sid, **kwargs):
+        # The real combined seam: the gateway opts into the one-read prefix. The fallback leg drops the flag,
+        # as a backend without it would, so the prefix must come from the separate read.
+        if combined and kwargs.get("with_ancestor_prefix"):
+            display_reads.append("display+prefix")
+            return original_display(repository, sid, **kwargs)
         display_reads.append("display")
         return original_display(repository, sid)
 
@@ -104,7 +111,7 @@ def test_deferred_resume_preserves_model_history_and_db_ownership(tmp_path, monk
         assert session["resume_history_ready"].wait(5)
         assert built.wait(5)
         model_only = source == "desktop" and omit_messages
-        assert display_reads == ([] if model_only else ["display", "prefix"])
+        assert display_reads == ([] if model_only else ["display+prefix"] if combined else ["display", "prefix"])
         assert session["history"] == expected
         assert session["display_history_prefix"] == ([] if model_only else prefix)
         count = stored_count if model_only else len(display)

@@ -1,5 +1,6 @@
 """Bounded retry for replay-safe transcript reads during session resume."""
 
+import inspect
 import time
 from typing import Callable, TypeVar
 
@@ -31,6 +32,27 @@ def child_history(persistence, target: str, *, repair: bool) -> list:
         target, ConversationRequest(repair_alternation=repair, include_row_ids=True))]
 
 
+def _accepts_prefix_flag(read) -> bool:
+    try:
+        params = inspect.signature(read).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "with_ancestor_prefix" or p.kind is p.VAR_KEYWORD for p in params)
+
+
+def resume_with_prefix(persistence, target: str) -> tuple[list, list, list]:
+    """``(model, display, ancestor_prefix)`` as message dicts for a gateway resume. Opts into the backend's
+    one-read prefix (``with_ancestor_prefix``); a backend without the flag, or one that leaves
+    ``ancestor_prefix`` None, gets the separate ``ancestor_display_prefix`` read."""
+    read = persistence.messages.read_resume_conversations
+    resume = read(target, with_ancestor_prefix=True) if _accepts_prefix_flag(read) else read(target)
+    prefix = getattr(resume, "ancestor_prefix", None)
+    if prefix is None:
+        prefix = persistence.lineage.ancestor_display_prefix(target)
+    return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
+            [m.as_openai_message() for m in prefix])
+
+
 def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list, list, list]:
     """Retire abandoned queue rows on ``persistence``, then restore the model/display projections and the ancestor
     display prefix (model-fed history drops a dangling tool-call tail; display keeps it) as one retryable read. The
@@ -43,10 +65,5 @@ def read_history(persistence, target: str, *, omit_messages: bool) -> tuple[list
         with open_long_read(persistence) as reader:
             if omit_messages:
                 return child_history(reader, target, repair=True), [], []
-            history = reader.messages.read_resume_conversations(target)
-            prefix = getattr(history, "ancestor_prefix", None)
-            if prefix is None:  # a backend whose resume read does not carry the prefix
-                prefix = reader.lineage.ancestor_display_prefix(target)
-        return ([m.as_openai_message() for m in history.model], [m.as_openai_message() for m in history.display],
-                [m.as_openai_message() for m in prefix])
+            return resume_with_prefix(reader, target)
     return read_with_retry(read)

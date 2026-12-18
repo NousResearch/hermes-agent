@@ -54,6 +54,25 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     project_sub("bind-board", "Bind a kanban board to a project").add_argument(
         "board", nargs="?", default="", help="Board slug (omit to unbind)"
     )
+    p_merge = sub.add_parser(
+        "merge", help="Preview (default) or apply folding one project into another",
+        description="Without --apply this only prints what would change. Applying archives the "
+                    "source (never deletes it); `hermes project unmerge <source>` undoes it.")
+    p_merge.add_argument("source", help="Project to fold in (id or slug)")
+    p_merge.add_argument("target", help="Project that keeps going (id or slug)")
+    p_merge.add_argument("--keep", action="append", default=[], metavar="FIELD=source|target",
+                         help="Resolve a conflicting field (description, icon, color, board_slug)")
+    p_merge.add_argument("--apply", action="store_true", help="Apply the merge instead of previewing it")
+    project_sub("unmerge", "Undo a merge: restore the source and the target's own folders and fields")
+    p_suggest = sub.add_parser(
+        "suggest", help="Review suggested projects for chats no project owns",
+        description="Matches each unfiled chat's title against project names, slugs and folder "
+                    "names on this machine; no transcript is read and no model is called. Listing "
+                    "moves nothing; only the chats you name with --file are filed.")
+    p_suggest.add_argument("--dismiss", nargs=2, metavar=("CHAT_ID", "PROJECT"),
+                           help="Stop suggesting PROJECT for CHAT_ID")
+    p_suggest.add_argument("--file", action="append", default=[], metavar="CHAT_ID=PROJECT",
+                           help="File this suggested chat under one of its suggested projects (repeatable)")
     parser.set_defaults(_project_parser=parser)
     return parser
 
@@ -225,6 +244,159 @@ def _cmd_bind_board(args, conn, proj) -> str:
     return f"Bound {proj.slug} -> board {args.board}"
 
 
+def _parse_keep(pairs: list[str]) -> dict[str, str]:
+    keep = {}
+    for pair in pairs:
+        name, sep, choice = pair.partition("=")
+        if not sep or name not in pdb.MERGE_FIELDS or choice not in pdb.MERGE_KEEP_CHOICES:
+            raise ValueError(f"--keep expects FIELD=source|target with FIELD one of {', '.join(pdb.MERGE_FIELDS)}: {pair!r}")
+        keep[name] = choice
+    return keep
+
+
+def _with_chat_store(read):
+    """``read(store, resolve)`` against this profile's chat store (read-only), or None when the
+    profile has no chat history yet."""
+    from persistence_assembly import open_persistence_reader, profile_scope
+    from tui_gateway import git_probe
+
+    scope = profile_scope()
+    if not (scope.profile_dir / "state.db").is_file():
+        return None
+    with open_persistence_reader(scope.profile_dir) as store:
+        return read(store, git_probe.resolve)
+
+
+def _merge_memberships(conn, source: str, target: str) -> list[dict] | None:
+    """The chat-level dry run, or None when this profile has no chat store yet."""
+    from tui_gateway.methods_projects import merge_preview
+
+    return _with_chat_store(
+        lambda store, resolve: merge_preview(pdb, conn, store, source, target, resolve)["memberships"])
+
+
+def _print_merge_plan(plan, memberships: list[dict] | None, names: dict[str, str], keep: dict[str, str]) -> None:
+    print(f"Merge {plan.source.slug} -> {plan.target.slug}")
+    for f in plan.added_folders:
+        print(f"  folder added:   {f.path}{f' ({f.label})' if f.label else ''}")
+    for path in plan.shared_folders:
+        print(f"  folder shared:  {path} (kept once)")
+    for name, value in plan.inherited:
+        print(f"  inherits:       {name} = {value}")
+    for c in plan.conflicts:
+        label = f"keeps {keep[c.field]}:" if c.field in keep else "needs a choice:"
+        print(f"  {label:<16}{c.field}\n      target: {c.target_value}\n      source: {c.source_value}")
+    if memberships is None:
+        print("  chats:          none yet (no chat history in this profile)")
+        return
+    print(f"  chats:          {len(memberships)}")
+    for row in memberships:
+        before, after = names.get(row["before"], row["before"]), names.get(row["after"], row["after"])
+        verb = "stays" if before == after else "moves"
+        where = after if before == after else f"{before} -> {after}"
+        print(f"      {verb}  {row['title'] or row['id']}  [{where}]")
+
+
+@_db_command
+def _cmd_merge(args, conn) -> int:
+    keep = _parse_keep(args.keep)
+    names = {p.id: p.slug for p in pdb.list_projects(conn, include_archived=True)}
+    names["__no_project__"] = "Home"
+    if not args.apply:
+        plan = pdb.plan_merge(conn, args.source, args.target)
+        _print_merge_plan(plan, _merge_memberships(conn, args.source, args.target), names, keep)
+        missing = [c.field for c in plan.conflicts if c.field not in keep]
+        hint = "".join([*(f" --keep {name}={choice}" for name, choice in keep.items()),
+                        *(f" --keep {name}=CHOICE" for name in missing)])
+        print(f"\nPreview only, nothing changed. To apply:\n"
+              f"  hermes project merge {plan.source.slug} {plan.target.slug}{hint} --apply")
+        if missing:
+            print("  (replace each CHOICE with source or target)")
+        return 0
+    plan = pdb.merge_projects(conn, args.source, args.target, keep=keep)
+    print(f"Merged {plan.source.slug} into {plan.target.slug}; {plan.source.slug} is archived, not deleted.")
+    print(f"Undo: hermes project unmerge {plan.source.slug}")
+    return 0
+
+
+@_db_command
+def _cmd_unmerge(args, conn) -> str:
+    restored = pdb.unmerge_project(conn, args.project)
+    return f"Restored {restored.slug}; its merge target has its own folders and fields back."
+
+
+@_db_command
+def _cmd_suggest(args, conn) -> int:
+    from tui_gateway.methods_projects import filing_review
+
+    if args.dismiss:
+        chat, project = args.dismiss
+        pdb.dismiss_filing_suggestion(conn, chat, project)
+        print(f"Won't suggest {project} for {chat} again.")
+        return 0
+    if args.file:
+        return _file_suggested(conn, _parse_picks(args.file))
+    rows = _with_chat_store(lambda store, resolve: filing_review(pdb, conn, store, resolve)) or []
+    if not rows:
+        print("No suggestions: every chat is in a project, or no title matches a project name.")
+        return 0
+    print(f"{len(rows)} unfiled chat(s) with a likely project (title match only, nothing moved):")
+    for row in rows:
+        picks = ", ".join(f"{c['name']} (matched: {', '.join(c['matched'])})" for c in row["candidates"])
+        print(f"  {row['title'] or row['id']}  [{row['id']}]")
+        print(f"      {'unclear, pick one of' if row['ambiguous'] else 'suggest'}: {picks}")
+    print("\nNothing was moved. File the chats you choose (others stay where they are):\n"
+          "  hermes project suggest --file CHAT_ID=PROJECT [--file CHAT_ID=PROJECT ...]\n"
+          "Stop suggesting a project for a chat:\n"
+          "  hermes project suggest --dismiss CHAT_ID PROJECT")
+    return 0
+
+
+def _parse_picks(pairs: list[str]) -> dict[str, str]:
+    picks = {}
+    for pair in pairs:
+        chat, sep, project = pair.partition("=")
+        if not sep or not chat.strip() or not project.strip():
+            raise ValueError(f"--file expects CHAT_ID=PROJECT: {pair!r}")
+        picks[chat.strip()] = project.strip()
+    return picks
+
+
+def _file_suggested(conn, picks: dict[str, str]) -> int:
+    """File each picked chat through the gateway's ``session.mutate`` (the write Move to project
+    makes), after every pick checked out against the current review."""
+    from tui_gateway.methods_projects import filing_choices
+
+    choices = _with_chat_store(lambda store, resolve: filing_choices(pdb, conn, store, picks, resolve))
+    if choices is None:
+        raise ValueError("this profile has no chats yet")
+    import asyncio
+
+    from websockets.exceptions import WebSocketException
+
+    from hermes_cli.gateway_client import GatewayClientError
+    try:
+        asyncio.run(_send_memberships(choices))
+    except (GatewayClientError, OSError, TimeoutError, WebSocketException) as exc:
+        print(f"project: filing stopped, chats not listed above were not moved: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+async def _send_memberships(choices: list[dict]) -> None:
+    import uuid
+
+    from hermes_cli.gateway_client import connect_gateway
+
+    async with connect_gateway() as client:
+        for choice in choices:
+            await client.rpc(
+                "session.mutate", session_id=choice["session_id"], request_id=f"file-{uuid.uuid4().hex}",
+                expected_revision=choice["expected_revision"], operation="sidebar",
+                payload={"project_membership": {"state": "assigned", "project_id": choice["project_id"]}})
+            print(f"Filed \"{choice['title'] or choice['session_id']}\" under {choice['project']}.")
+
+
 _HANDLERS = {
     "create": _cmd_create,
     "list": _cmd_list,
@@ -238,4 +410,7 @@ _HANDLERS = {
     "archive": _flag_command("archive_project", "Archived"),
     "restore": _flag_command("restore_project", "Restored"),
     "bind-board": _cmd_bind_board,
+    "merge": _cmd_merge,
+    "unmerge": _cmd_unmerge,
+    "suggest": _cmd_suggest,
 }

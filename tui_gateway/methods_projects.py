@@ -117,7 +117,52 @@ def _(rid, params, pdb, conn) -> dict:
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
     pdb.delete_project(conn, _require_project(pdb, conn, params).id)
-    return _ok(rid, _projects_payload(conn))
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.merge_preview")
+def _(rid, params, pdb, conn) -> dict:
+    from persistence_assembly import open_long_read
+    source, target = str(params.get("source") or ""), str(params.get("target") or "")
+    # _profile_db / _ok / git_probe are server.py globals this body is rebound onto.
+    with _profile_db(params) as db:  # ty: ignore[unresolved-reference]
+        if db is None:  # no chat store yet: nothing to move, the plan alone is the preview
+            result = {"plan": pdb.plan_merge(conn, source, target).to_dict(), "memberships": []}
+        else:
+            with open_long_read(db) as reader:
+                resolve = git_probe.resolve  # ty: ignore[unresolved-reference]
+                result = merge_preview(pdb, conn, reader, source, target, resolve)
+    return _ok(rid, result)  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.merge")
+def _(rid, params, pdb, conn) -> dict:
+    plan = pdb.merge_projects(
+        conn, str(params.get("source") or ""), str(params.get("target") or ""), keep=params.get("keep") or {})
+    return _ok(rid, {**_projects_payload(conn), "plan": plan.to_dict()})  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.unmerge")
+def _(rid, params, pdb, conn) -> dict:
+    pdb.unmerge_project(conn, str(params.get("id") or ""))
+    return _ok(rid, _projects_payload(conn))  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.filing_suggestions")
+def _(rid, params, pdb, conn) -> dict:
+    from persistence_assembly import open_long_read
+    suggestions: list[dict] = []
+    with _profile_db(params) as db:  # ty: ignore[unresolved-reference]
+        if db is not None:
+            with open_long_read(db) as reader:
+                suggestions = filing_review(pdb, conn, reader, git_probe.resolve)  # ty: ignore[unresolved-reference]
+    return _ok(rid, {"suggestions": suggestions})  # ty: ignore[unresolved-reference]
+
+
+@_projects_method("projects.dismiss_filing_suggestion")
+def _(rid, params, pdb, conn) -> dict:
+    pdb.dismiss_filing_suggestion(conn, str(params.get("session_id") or ""), str(params.get("project_id") or ""))
+    return _ok(rid, {"ok": True})  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.set_active")
@@ -389,6 +434,87 @@ def _project_tree_row(entry) -> dict:
         "project_id": s.project_id}
 
 
+def _tree_session_entries(
+    persistence, session_limit: int | None, *, include_pinned: bool = False, include_preview: bool = True,
+):
+    """The session list entries the project tree groups (compact: selecting the system-prompt blob
+    only to drop it costs tens of MB of reads)."""
+    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    return persistence.sessions.list_sessions(
+        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
+                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
+                     include_pinned=include_pinned),
+        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
+
+
+def _tree_session_rows(
+    persistence, session_limit: int | None, *, include_pinned: bool = False, include_preview: bool = True,
+) -> list[dict]:
+    return [_project_tree_row(r) for r in _tree_session_entries(
+        persistence, session_limit, include_pinned=include_pinned, include_preview=include_preview)]
+
+
+def _tree_projects(pdb, conn) -> list[dict]:
+    """Live projects for ``build_tree``, each with ``merged_ids``: the projects merged into it,
+    whose filed chats it now shows."""
+    merged: dict[str, list[str]] = {}
+    for source_id, target_id in pdb.merge_aliases(conn).items():
+        merged.setdefault(target_id, []).append(source_id)
+    return [{**p.to_dict(), "merged_ids": merged.get(p.id, [])} for p in pdb.list_projects(conn)]
+
+
+def merge_preview(pdb, conn, persistence, source: str, target: str, resolve=None) -> dict:
+    """Dry run of folding ``source`` into ``target``: the field/folder plan plus every chat whose
+    project changes or that sits in either project, from the sidebar's own grouping. Writes nothing."""
+    from tui_gateway import project_tree
+    plan = pdb.plan_merge(conn, source, target).to_dict()
+    before = _tree_projects(pdb, conn)
+    sessions = _tree_session_rows(persistence, None, include_pinned=True, include_preview=False)
+    memberships = project_tree.membership_changes(
+        before, project_tree.projects_after_merge(before, plan), sessions, resolve,
+        watch=(plan["source"]["id"], plan["target"]["id"]))
+    return {"plan": plan, "memberships": memberships}
+
+
+def filing_review(pdb, conn, persistence, resolve=None) -> list[dict]:
+    """Suggested projects for unfiled chats, matched locally on titles and project names;
+    nothing is moved and no transcript is read."""
+    return _filing_snapshot(pdb, conn, persistence, resolve)[0]
+
+
+def _filing_snapshot(pdb, conn, persistence, resolve) -> tuple[list[dict], dict[str, int]]:
+    """The review plus each listed chat's ``runtime_revision``, both from ONE session listing: a
+    revision read later could already include a move the user made after this review."""
+    from tui_gateway import project_tree
+    entries = _tree_session_entries(persistence, None, include_pinned=True, include_preview=False)
+    review = project_tree.filing_suggestions(
+        _tree_projects(pdb, conn), [_project_tree_row(e) for e in entries], pdb.filing_dismissals(conn), resolve)
+    return review, {e.session.session_id: e.session.runtime_revision for e in entries}
+
+
+def filing_choices(pdb, conn, persistence, picks: dict[str, str], resolve=None) -> list[dict]:
+    """Validate the user's picks (``{chat id: project id or slug}``) against the current review and
+    return one ``{session_id, expected_revision, project_id, project, title}`` per pick. Each chat
+    must still be suggested and each project one of ITS candidates (a tie is settled only by the
+    user naming one); any bad pick raises ``ValueError`` naming every problem, so nothing is filed."""
+    rows, revisions = _filing_snapshot(pdb, conn, persistence, resolve)
+    review = {row["id"]: row for row in rows}
+    choices, problems = [], []
+    for chat, ref in picks.items():
+        row, project = review.get(chat), pdb.get_project(conn, ref)
+        candidates = {c["project_id"]: c["name"] for c in (row or {}).get("candidates", ())}
+        if row is None:
+            problems.append(f"{chat} is not an unfiled chat with a suggestion")
+        elif project is None or project.id not in candidates:
+            problems.append(f"{ref} is not suggested for {chat} (suggested: {', '.join(candidates.values())})")
+        else:
+            choices.append({"session_id": chat, "expected_revision": revisions[chat],
+                            "project_id": project.id, "project": project.name, "title": row["title"]})
+    if problems:
+        raise ValueError("nothing filed: " + "; ".join(problems))
+    return choices
+
+
 def _project_tree_inputs(
     persistence, session_limit: int | None, *, include_discovered: bool, include_pinned: bool = False,
     include_preview: bool = True,
@@ -396,14 +522,8 @@ def _project_tree_inputs(
     """Gather (sessions, projects, discovered_repos, active_id) for build_tree.
     ``include_discovered`` is the zero-session-repo overview tier; drill-in skips it (and
     the distinct-cwd scan + git probes) on that per-turn path."""
-    # compact_rows: selecting the system-prompt blob only to drop it costs tens of MB of reads.
-    from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-    rows = persistence.sessions.list_sessions(
-        SessionQuery(order=SessionOrder.LAST_ACTIVE, min_message_count=1, include_children=False,
-                     exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES), include_archived=False,
-                     include_pinned=include_pinned),
-        SessionWindow(limit=session_limit, offset=0), compact_rows=True, include_preview=include_preview)
-    sessions = [_project_tree_row(r) for r in rows]
+    sessions = _tree_session_rows(
+        persistence, session_limit, include_pinned=include_pinned, include_preview=include_preview)
     # Parallel-warm the git cache so build_tree's resolver doesn't cold-probe each cwd in turn.
     git_probe.warm_roots(s["cwd"] for s in sessions if s.get("cwd"))
     from hermes_cli import projects_db as pdb
@@ -413,7 +533,7 @@ def _project_tree_inputs(
         if include_discovered:
             pdb.reconcile_discovered_repos_policy(
                 conn, policy_key, preserve_unversioned=_repo_discovery_policy_is_default(policy))
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        projects = _tree_projects(pdb, conn)
         active_id = pdb.get_active_id(conn)
         # backfill stays off the hot tree path — grouping uses the live resolver.
         discovered = []

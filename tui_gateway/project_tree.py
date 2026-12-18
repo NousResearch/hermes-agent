@@ -483,6 +483,8 @@ def build_tree(
         resolve = cache(resolve)
     active_projects = [p for p in projects if not p.get("archived")]
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
+    # A chat filed under a project that was merged away belongs to the project it merged into.
+    merged_into = {mid: p["id"] for p in active_projects for mid in (p.get("merged_ids") or ())}
     _junk = is_junk_root or (lambda _root: False)
     _junk_cwd = is_junk_cwd or (lambda _cwd: False)
     _exists = exists or (lambda _path: True)
@@ -492,6 +494,7 @@ def build_tree(
     detached: list[dict] = []
     for session in sessions:
         explicit_id = session.get("project_id")
+        explicit_id = merged_into.get(explicit_id, explicit_id) if isinstance(explicit_id, str) else explicit_id
         if explicit_id == "":
             detached.append(session)
             continue
@@ -589,3 +592,94 @@ def build_tree(
     if only_project_id is not None:
         result = [p for p in result if p["id"] == only_project_id][:1]
     return {"projects": result, "scoped_session_ids": scoped_ids}
+
+
+_WORD_RE = re.compile(r"[^\W_]+", re.UNICODE)
+# Words too common in chat titles and project names to say anything about where a chat belongs.
+_FILING_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "into", "about", "this", "that", "new", "chat", "notes",
+    "project", "projects", "work", "help", "draft", "fix", "update", "untitled", "session",
+})
+
+
+def _filing_words(text: str) -> set[str]:
+    # Normalize before splitting: a decomposed accent is a combining mark the word pattern drops.
+    words = (w.casefold() for w in _WORD_RE.findall(unicodedata.normalize("NFKC", text or "")))
+    return {w for w in words if len(w) >= 3 and w not in _FILING_STOPWORDS}
+
+
+def filing_suggestions(
+    projects: list[dict], sessions: list[dict], dismissed: set[tuple[str, str]],
+    resolve: Optional[Resolve] = None, *, limit: int = 3, **tree_kwargs: Any,
+) -> list[dict]:
+    """Suggested projects for chats no project owns, from the chat TITLE and each project's name,
+    slug and folder names only (no transcript, no model). A chat the user detached from every
+    project is left alone; a dismissed (chat, project) pair is never offered again. Each row:
+    ``{id, title, candidates: [{project_id, name, matched}], ambiguous}``; ``ambiguous`` marks a
+    tie at the top, where no single project should be preselected."""
+    live = [p for p in projects if not p.get("archived")]
+    collected: dict[str, list[dict]] = {}
+    build_tree(projects, sessions, [], resolve, preview_limit=0, collect_sessions=collected, **tree_kwargs)
+    explicit = {p["id"] for p in live}
+    filed = {str(s.get("id")) for group, rows in collected.items() if group in explicit for s in rows}
+    vocab = {
+        p["id"]: _filing_words(" ".join([
+            p.get("name") or "", (p.get("slug") or "").replace("-", " "),
+            *(base_name(str(f.get("path") or "")) for f in p.get("folders") or ())]))
+        for p in live
+    }
+    rows = []
+    for session in sorted(sessions, key=session_order_key, reverse=True):
+        sid = str(session.get("id") or "")
+        if not sid or sid in filed or session.get("project_id") == "":
+            continue
+        words = _filing_words(session.get("title") or "")
+        # A dismissal names the row the user saw; compression later lists the chat under a new id.
+        ids = {sid, *(i for i in session.get("_lineage_ids") or () if isinstance(i, str))}
+        scored = sorted(
+            ((len(words & vocab[p["id"]]), p) for p in live
+             if not any((i, p["id"]) in dismissed for i in ids) and words & vocab[p["id"]]),
+            key=lambda item: -item[0])[:limit]
+        if scored:
+            rows.append({
+                "id": sid, "title": session.get("title") or "",
+                "candidates": [{"project_id": p["id"], "name": p.get("name") or p["id"],
+                                "matched": sorted(words & vocab[p["id"]])} for _n, p in scored],
+                "ambiguous": len(scored) > 1 and scored[0][0] == scored[1][0]})
+    return rows
+
+
+def projects_after_merge(projects: list[dict], plan: dict) -> list[dict]:
+    """``projects`` (live, with ``merged_ids``) as they read once ``plan`` (a
+    ``projects_db.MergePlan.to_dict()``) applies: the source gone, its folders and its own merged
+    projects carried by the target."""
+    source_id, target_id = plan["source"]["id"], plan["target"]["id"]
+    source = next((p for p in projects if p.get("id") == source_id), {})
+    merged_ids = [source_id, *(source.get("merged_ids") or ())]
+    return [
+        {**p, "folders": [*(p.get("folders") or ()), *plan["added_folders"]],
+         "merged_ids": [*(p.get("merged_ids") or ()), *merged_ids]} if p.get("id") == target_id else p
+        for p in projects if p.get("id") != source_id
+    ]
+
+
+def membership_changes(
+    before: list[dict], after: list[dict], sessions: list[dict], resolve: Optional[Resolve] = None,
+    *, watch: tuple[str, ...] = (), **tree_kwargs: Any,
+) -> list[dict]:
+    """Rows ``{id, title, before, after}`` for every session the two project sets place in a
+    different group, plus every session either set places in a ``watch`` group (unchanged ones
+    too), grouped by the same builder as the sidebar so a preview cannot disagree with it."""
+    def owners(projects: list[dict]) -> dict[str, str]:
+        collected: dict[str, list[dict]] = {}
+        build_tree(projects, sessions, [], resolve, preview_limit=0, collect_sessions=collected, **tree_kwargs)
+        return {str(s["id"]): group for group, rows in collected.items() for s in rows if s.get("id")}
+
+    was, now = owners(before), owners(after)
+    rows = []
+    for session in sorted(sessions, key=session_order_key, reverse=True):
+        sid = str(session.get("id") or "")
+        old, new = was.get(sid, NO_PROJECT_ID), now.get(sid, NO_PROJECT_ID)
+        if sid and (old != new or old in watch or new in watch):
+            rows.append({"id": sid, "title": session.get("title") or "", "before": old, "after": new})
+    return rows

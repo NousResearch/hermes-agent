@@ -134,6 +134,96 @@ method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
 
 
+class ProjectsMergeParams(ProfileParams):
+    """``source`` folds into ``target`` (ids or slugs). ``keep`` answers each conflicting field
+    (``description`` / ``icon`` / ``color`` / ``board_slug``) with ``source`` or ``target``."""
+
+    source: str
+    target: str
+    keep: dict[str, Literal["source", "target"]] | None = None
+
+
+class ProjectMergeConflict(Result):
+    field: str
+    target_value: str
+    source_value: str
+
+
+class ProjectMergeInherited(Result):
+    field: str
+    value: str
+
+
+class ProjectMergePlan(Result):
+    """``hermes_cli/projects_db.py::MergePlan.to_dict``: folders the target gains, folders both
+    already own (kept once), fields the target inherits, and the conflicts that need a choice."""
+
+    source: ProjectInfo
+    target: ProjectInfo
+    added_folders: list[ProjectFolder]
+    shared_folders: list[str]
+    inherited: list[ProjectMergeInherited]
+    conflicts: list[ProjectMergeConflict]
+
+
+class ProjectMergeMembership(Result):
+    """One chat whose group changes, or that sits in either project: group ids before and after
+    (an explicit project id, an auto-project root, or ``__no_project__``)."""
+
+    id: str
+    title: str
+    before: str
+    after: str
+
+
+class ProjectsMergePreviewResult(Result):
+    plan: ProjectMergePlan
+    memberships: list[ProjectMergeMembership]
+
+
+class ProjectsMergeResult(ProjectsPayload):
+    plan: ProjectMergePlan
+
+
+method("projects.merge_preview", params=ProjectsMergeParams, result=ProjectsMergePreviewResult,
+       doc="Dry run of a merge: the plan plus every chat it moves or keeps; writes nothing.")
+method("projects.merge", params=ProjectsMergeParams, result=ProjectsMergeResult,
+       doc="Fold source into target (source archived, never deleted); 5063 while a conflict lacks a keep choice.")
+method("projects.unmerge", params=ProjectIdParams, result=ProjectsPayload,
+       doc="Undo a merge for an archived source: target folders and fields restored, source unarchived.")
+
+
+class FilingCandidate(Result):
+    project_id: str
+    name: str
+    #: Title words that matched the project's name, slug or folder names.
+    matched: list[str]
+
+
+class FilingSuggestion(Result):
+    """One unfiled chat with up to three candidate projects; ``ambiguous`` = a tie at the top."""
+
+    id: str
+    title: str
+    candidates: list[FilingCandidate]
+    ambiguous: bool
+
+
+class ProjectsFilingSuggestionsResult(Result):
+    suggestions: list[FilingSuggestion]
+
+
+class ProjectsDismissFilingParams(ProfileParams):
+    session_id: str
+    project_id: str
+
+
+method("projects.filing_suggestions", params=ProfileParams, result=ProjectsFilingSuggestionsResult,
+       doc="Suggested projects for chats no project owns, matched locally on titles; moves nothing.")
+method("projects.dismiss_filing_suggestion", params=ProjectsDismissFilingParams, result=OkResult,
+       doc="Never suggest this project for this chat again.")
+
+
 class ProjectsSetActiveParams(ProfileParams):
     """No ``id`` (or null) clears the active project."""
 

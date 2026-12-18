@@ -2,7 +2,6 @@
 
 from typing import get_args
 
-from agent.browser_page_backend import BrowserPageBackend
 from agent.browser_provider import BrowserProvider
 from agent.context_engine import ContextEngine
 from agent.context_references import ContextCompletionItem, ContextReferenceProvider
@@ -21,7 +20,6 @@ from agent.video_gen_provider import VideoGenProvider, success_response as video
 from providers.base import ProviderProfile
 
 __all__ = [
-    "BrowserPageBackend",
     "BrowserProvider",
     "ContextCompletionItem",
     "ContextEngine",
@@ -46,8 +44,7 @@ __all__ = [
 ]
 
 Provider = (
-    BrowserPageBackend
-    | BrowserProvider
+    BrowserProvider
     | ImageGenProvider
     | TTSProvider
     | TerminalEnvironmentProvider

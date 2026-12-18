@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from agent import (
-    browser_page_registry,
     context_references,
     delegation_registry,
     memory_manager,
@@ -74,7 +73,7 @@ _SOUND = """
 import json, os
 from pathlib import Path
 from hermes_sdk import Plugin, CliArgument, CliResult, CommandContext
-from hermes_sdk.providers import BrowserPageBackend, TTSProvider, TranscriptionProvider
+from hermes_sdk.providers import TTSProvider, TranscriptionProvider
 
 plugin = Plugin()
 controls = Plugin()
@@ -115,12 +114,6 @@ class Listener(TranscriptionProvider):
         error = self.services.policy.check_read(Path(file_path))
         return {'success': not error, 'speaker': self.services.settings.get('speaker')}
 
-class Page(BrowserPageBackend):
-    name = 'sdk-page'
-    def has_page(self, task_id): return task_id == "sdk-demo"
-    def evaluate(self, task_id, expression, *, secret): raise AssertionError('no live page')
-
-controls.provider(Page())
 controls.speech(Voice)
 controls.speech(Listener)
 plugin.include(controls)
@@ -180,7 +173,6 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
             parser.parse_args(invalid)
         assert rejected.value.code == 2
     assert manager.find_plugin_skill("soundcheck:listen") == skill
-    assert browser_page_registry.backend_for_task("sdk-demo") is None
     voice = voices.get_provider("sdk-voice")
     assert voice is not None
     audio = folder / "result"

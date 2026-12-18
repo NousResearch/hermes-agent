@@ -6,7 +6,7 @@ from pathlib import Path
 from threading import Event
 from typing import Literal
 
-from .events import CommandContext
+from .invocation import CommandContext
 from .services import Services
 
 __all__ = [

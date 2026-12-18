@@ -33,6 +33,7 @@ from pathlib import Path
 from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
+from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
@@ -312,10 +313,9 @@ def _why(request: Optional[str]) -> str:
 
 
 def proactive_enabled() -> bool:
-    """``cron.proactive`` (default on): whether the model is told to propose jobs on its own."""
-    cron_cfg = load_config_readonly().get("cron")
-    value = cron_cfg.get("proactive", True) if isinstance(cron_cfg, dict) else True
-    return str(value).strip().lower() not in ("off", "false", "0", "no")
+    """``cron.proactive`` (default on): whether the model is told to propose jobs on its own. Off or an
+    unreadable value both mean no, the same answer the suggestion store gives (``suggestion_policy``)."""
+    return suggestion_policy() == "on"
 
 
 # ---- asking -------------------------------------------------------------------------------------

@@ -791,7 +791,7 @@ def test_a_job_pinned_to_a_model_never_skips_its_card(cron_store, monkeypatch):
     assert len(asked) == 1 and not cron_store.load_jobs()
 
 
-@pytest.mark.parametrize("value, shown", [("false", False), ("off", False), ("true", True)])
+@pytest.mark.parametrize("value, shown", [("false", False), ("off", False), ("true", True), ("maybe", False)])
 def test_cron_proactive_in_config_yaml_decides_the_line(cron_store, monkeypatch, value, shown):
     """Loader-backed: the real config.yaml the prompt builder reads, not a patched helper."""
     from agent import system_prompt

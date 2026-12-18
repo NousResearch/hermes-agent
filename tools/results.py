@@ -925,12 +925,18 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
 
 def spill_session_text(content: str) -> str | None:
     """Best effort, only to this turn's existing per-session container."""
-    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
-    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- same import cycle
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
 
     task = bound_terminal_task()
-    env = get_active_env(task) if task else None
-    if not getattr(env, "_session_scoped", False):
+    if not task:
+        return None
+    # The raw task id may belong to a different profile. Never fall back to it on a miss.
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    if getattr(env, "env_type", None) != "docker" or not getattr(env, "_session_scoped", False):
         return None
     path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
     return path if _write_to_sandbox(content, path, env) else None

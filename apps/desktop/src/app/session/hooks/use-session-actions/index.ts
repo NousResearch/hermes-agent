@@ -41,6 +41,7 @@ import { $gatewaySwitching } from '@/store/gateway-switch'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { flushPresenceForSubmit } from '@/store/presence'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -763,12 +764,7 @@ export function useSessionActions({
             ...state,
             messages: [
               ...state.messages,
-              {
-                id: firstMessageId,
-                role: 'user',
-                parts: [textPart(text.trim())],
-                timestamp: Date.now() / 1000
-              }
+              { id: firstMessageId, role: 'user', parts: [textPart(text.trim())], timestamp: Date.now() / 1000 }
             ],
             awaitingResponse: true,
             busy: true,
@@ -780,6 +776,7 @@ export function useSessionActions({
         // Submit the exact runtime id returned by session.create so this
         // atomic path cannot fall back to a route token (#85590).
         try {
+          flushPresenceForSubmit()
           await requestGateway('prompt.submit', { session_id: created.session_id, text })
         } catch (error) {
           // A refused prompt leaves no turn behind, so its bubble and spinner go too.

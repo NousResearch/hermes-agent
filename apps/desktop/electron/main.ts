@@ -158,7 +158,6 @@ import {
   apiRequestRegistryConnectionId,
   authModeFromStatus,
   buildGatewayWsUrl,
-  buildGatewayWsUrlWithTicket,
   connectionScopeKey,
   cookiesHaveLiveSession,
   cookiesHaveSession,
@@ -568,6 +567,7 @@ import {
   revalidateRemoteConnection,
   revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
+import { RemoteLogins } from './remote-logins'
 import {
   resolveRemoteOauthTicket,
   rosterSourceEnumerationTimeoutMs,
@@ -7039,6 +7039,7 @@ function _nativeTokenStoreIo(): NativeTokenStoreIo {
 // Cache by normalized URL. A refresh checks the shared sign-in before
 // publishing a rotation, even when it can keep it only in memory.
 const _nativeTokenCache = createNativeTokenCache(_nativeTokenStoreIo(), normalizeRemoteBaseUrl)
+const remoteLogins = new RemoteLogins(id => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:remote-logout', id))
 
 function _loadNativeTokens(baseUrl: string): NativeTokenSet | null {
   return _nativeTokenCache.load(baseUrl)
@@ -7292,7 +7293,7 @@ async function readGatewayFileDataUrl(connection: GatewayFileConnection, request
 // never take a cookie-session recovery: their only credential is the bearer
 // exchanged from the desktop's portal session.
 async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false): Promise<string> {
-  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
+  return remoteLogins.mint(baseUrl, () => mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake))
 }
 
 // Build a fresh WS URL for the *current* connection. Critical for reconnects:
@@ -7317,7 +7318,7 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 
   if (connection.authMode === 'oauth') {
     const ticket = await mintGatewayWsTicket(connection.baseUrl, connection.headers)
-    const wsUrl = buildGatewayWsUrlWithTicket(connection.baseUrl, ticket)
+    const wsUrl = remoteLogins.dial(connection.baseUrl, ticket)
 
     rememberRemoteWsHeaders(wsUrl, connection.headers)
 
@@ -8424,7 +8425,7 @@ async function buildRemoteConnection(
       mintGatewayWsTicket
     })
 
-    const wsUrl = buildGatewayWsUrlWithTicket(baseUrl, ticket)
+    const wsUrl = remoteLogins.dial(baseUrl, ticket)
 
     rememberRemoteWsHeaders(wsUrl, remoteHeaders)
 
@@ -14142,7 +14143,7 @@ ipcMain.handle('hermes:agents:roster', async () => {
 const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
   ensureBackend: ensureRegistryBackend,
   mintTicket: mintGatewayWsTicket,
-  buildTicketUrl: buildGatewayWsUrlWithTicket,
+  buildTicketUrl: remoteLogins.dial,
   rememberHeaders: rememberRemoteWsHeaders
 })
 
@@ -14385,6 +14386,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       }
 
       nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens)
+      remoteLogins.change(baseUrl, true)
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
@@ -14426,28 +14428,18 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   if (connected) {
     // A confirmed cookie login supersedes any older native identity.
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
+    remoteLogins.change(baseUrl, true)
     remoteReauthFailure = null
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
 })
-ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl) => {
-  const baseUrl = normalizeRemoteBaseUrl(rawUrl)
-
-  // Also drop any native (RFC 8252) bearer tokens for this gateway so a
-  // logout clears BOTH auth shapes.
-  // Clear before awaiting cookie I/O: a pending login/refresh cannot restore
-  // logout, and a later login must not be erased when cookie clearing settles.
-  nativeAccessTokenCoordinator.clearTokens(baseUrl)
-  await clearOauthSession(baseUrl)
-
-  // Report against the SAME liveness notion the Settings indicator uses
-  // (AT-or-RT cookie, or a native token) so a logout that left any session
-  // behind is reflected as still-connected rather than silently signed-out.
-  const connected = (await hasLiveOauthSession(baseUrl)) || hasNativeSession(baseUrl)
-
-  return { ok: true, connected }
-})
+ipcMain.handle('hermes:connection-config:oauth-logout', (_event, rawUrl) =>
+  remoteLogins.logout(normalizeRemoteBaseUrl(rawUrl), {
+    cloud: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url),
+    load: _loadNativeTokens, clear: nativeAccessTokenCoordinator.clearTokens, post: postJsonNoAuth,
+    clearCookies: clearOauthSession, liveCookies: hasLiveOauthSession
+  }))
 
 // --- Hermes Cloud ---
 // One system-browser sign-in (client `hermes-desktop`) powers discovery and the

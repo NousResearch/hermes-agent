@@ -28,6 +28,17 @@ afterEach(() => {
 })
 
 describe('remote setup owner', () => {
+  it('distinguishes local sign-out from gateway confirmation', async () => {
+    const onNotice = vi.fn()
+    const oauthLogoutConnectionConfig = vi.fn().mockResolvedValue({ ok: true, connected: false, remoteConfirmed: false })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { oauthLogoutConnectionConfig } })
+    const { result } = renderHook(() => useRemoteSetup({ host: 'settings', onNotice }))
+    act(() => result.current.reset({ url: 'https://a.example', authMode: 'oauth', oauthConnected: true }))
+    await act(() => result.current.signOut())
+    expect(result.current.credentials.oauthConnected).toBe(false)
+    expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning', message: expect.stringContaining('not confirmed') }))
+  })
+
   it.each<RemoteSetupHost>(['first-run', 'settings', 'registry'])(
     'rejects stale probe results in %s despite fresh host callbacks',
     async (host: RemoteSetupHost): Promise<void> => {

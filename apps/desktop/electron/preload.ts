@@ -30,7 +30,21 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
+// Remember notifications even while the renderer is still booting with an old descriptor.
+const endedLogins = new Map<string, boolean>()
+const logoutListeners = new Set<(id: string, paused: boolean) => void>()
+ipcRenderer.on('hermes:remote-logout', (_event, { id, paused }) => {
+  endedLogins.set(id, paused)
+  logoutListeners.forEach(listener => listener(id, paused))
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
+  onRemoteLogout: callback => {
+    endedLogins.forEach((paused, id) => callback(id, paused))
+    logoutListeners.add(callback)
+
+    return () => logoutListeners.delete(callback)
+  },
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may

@@ -14,7 +14,7 @@
 
 import type { ReadableAtom } from 'nanostores'
 
-import { pluginRest, type PluginRestOptions, pluginSocket } from '@/hermes'
+import { pluginFrameUrl, pluginRest, type PluginRestOptions, pluginSocket } from '@/hermes'
 import { createPluginI18n, type PluginI18n } from '@/i18n'
 import {
   listPluginAppActions,
@@ -32,7 +32,7 @@ import { type GatewayEventListener, onGatewayEvent } from './events'
 import { createPluginFiles, type PluginFiles } from './plugin-files'
 import { createPluginPreview, type PluginPreview } from './plugin-preview'
 import { type PluginRequestHandler, registerPluginRequestHandler } from './plugin-requests'
-import { $pluginRecords } from './plugins-store'
+import { $pluginDecisions, $pluginRecords } from './plugins-store'
 import { registry } from './registry'
 import { type PluginSettingsPage, settingsPageContribution } from './settings-pages'
 
@@ -160,6 +160,15 @@ export interface PluginContext {
    *  `plugin_api.py` — profile-aware, namespace-scoped by construction. Use
    *  `host.request` for gateway JSON-RPC. */
   rest: <T>(path: string, opts?: PluginRestOptions) => Promise<T>
+  /** Absolute `hermes-plugin://<id>/<path>` URL of this plugin's own backend
+   *  document — the `src` a `SandboxedFrame` embeds (default `'/panel'`, the
+   *  panel document; `'assets/xterm.js'`-style relative assets resolve inside
+   *  the same namespace). Main serves that scheme and attaches the plugin
+   *  grant itself, so the URL carries no credential and works without
+   *  hardcoding host or port. The id is bound to THIS plugin by construction;
+   *  an unknown/disabled plugin or a path outside the namespace throws.
+   *  Feature-detect on older hosts: `ctx.frameUrl?.('/panel')`. */
+  frameUrl: (path?: string) => string
   /** Live twin of `rest`: a WebSocket to this plugin's own namespace
    *  ('/events'), JSON frames to `onMessage`, auto-reconnect, disposer
    *  returned. Resolves to a no-op on OAuth remotes — treat it as an
@@ -403,6 +412,17 @@ export function createPluginContext(
     onRequest: (name, handler) => track(registerPluginRequestHandler(pluginId, name, handler)),
     ...createPluginLifetime(track),
     rest: <T>(path: string, opts?: PluginRestOptions) => pluginRest<T>(pluginId, path, opts),
+    // Bound to this plugin's id by the loader's closure: a caller cannot ask
+    // for another plugin's namespace here. Off the inventory (never published,
+    // or the user's persisted disable) the door refuses instead of handing
+    // back a URL nothing will serve.
+    frameUrl: (path = '/panel') => {
+      if ($pluginDecisions.get()[pluginId] === false || !(pluginId in $pluginRecords.get())) {
+        throw new Error(`frameUrl: plugin "${pluginId}" is disabled or not registered`)
+      }
+
+      return pluginFrameUrl(pluginId, path)
+    },
     socket: (path, onMessage) => track(pluginSocket(pluginId, path, onMessage)),
     os: createPluginOs(pluginId),
     pet: createPluginPet(pluginId, track),

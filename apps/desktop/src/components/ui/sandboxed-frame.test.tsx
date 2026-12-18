@@ -123,17 +123,38 @@ describe('SandboxedFrame', () => {
     }
   })
 
-  it('renders nothing for a src outside http(s)/data and says why', () => {
+  it('embeds a plugin frame URL — main serves that scheme with the plugin-backend grant', () => {
+    // The document comes from the plugin's own backend through main's
+    // `hermes-plugin://` handler: same sandbox posture as any other embed,
+    // and the guest never holds a credential (main attaches the grant).
+    const { container } = render(<SandboxedFrame src="hermes-plugin://terminal/panel" title="Terminal" />)
+    const frame = container.querySelector('iframe')!
+
+    expect(frame.getAttribute('src')).toBe('hermes-plugin://terminal/panel')
+    expect(frame.getAttribute('sandbox')).toBe(SANDBOXED_FRAME_DEFAULT_SANDBOX)
+    expect(frame.getAttribute('referrerpolicy')).toBe('no-referrer')
+    expect(frame.getAttribute('title')).toBe('Terminal')
+  })
+
+  it('renders nothing for a src outside http(s)/data/hermes-plugin and says why', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    for (const src of ['file:///etc/passwd', 'blob:https://example.com/x', 'javascript:1', '/relative']) {
+    // A near-miss custom scheme must not ride the plugin scheme through: only
+    // the one scheme main registers is accepted.
+    for (const src of [
+      'file:///etc/passwd',
+      'blob:https://example.com/x',
+      'javascript:1',
+      '/relative',
+      'hermes-other://terminal/panel'
+    ]) {
       const { container, unmount } = render(<SandboxedFrame src={src} title="Feed" />)
 
       expect(container.querySelector('iframe'), src).toBeNull()
       unmount()
     }
 
-    expect(warn).toHaveBeenCalledTimes(4)
+    expect(warn).toHaveBeenCalledTimes(5)
     warn.mockRestore()
   })
 })

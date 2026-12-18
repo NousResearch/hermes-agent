@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { dispatchPluginNativeNotification } from '@/store/native-notifications'
 
 import { emitGatewayEvent } from './events'
 import { createPluginContext } from './plugin'
+import { $pluginDecisions, $pluginRecords, publishPlugin } from './plugins-store'
 
 vi.mock('@/store/native-notifications', () => ({ dispatchPluginNativeNotification: vi.fn() }))
 
@@ -122,5 +123,54 @@ describe('createPluginContext.os', () => {
     } finally {
       delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
     }
+  })
+})
+
+// The plugin's own door to its backend document: the URL it embeds through
+// SandboxedFrame. Bound to the plugin's namespace by construction (the ctx
+// closure owns the id), refused while the plugin is off the inventory.
+describe('createPluginContext.frameUrl', () => {
+  afterEach(() => {
+    $pluginRecords.set({})
+    $pluginDecisions.set({})
+  })
+
+  it('resolves the panel document and its relative assets in this plugin namespace', () => {
+    publishPlugin({ id: 'terminal', name: 'Terminal', kind: 'bundled', status: 'loaded' })
+    const ctx = createPluginContext('terminal')
+
+    // Default document, explicit path, and the asset a plugin document
+    // references relatively — all inside `terminal`'s own namespace.
+    expect(ctx.frameUrl()).toBe('hermes-plugin://terminal/panel')
+    expect(ctx.frameUrl('/panel')).toBe('hermes-plugin://terminal/panel')
+    expect(ctx.frameUrl('/assets/xterm.js')).toBe('hermes-plugin://terminal/assets/xterm.js')
+
+    // A ctx never addresses another plugin: the id is the loader's, not a
+    // caller's argument.
+    expect(ctx.frameUrl('/panel')).not.toContain('kanban')
+  })
+
+  it('refuses while the plugin is disabled', () => {
+    // The live disable path (Settings ▸ Plugins): the record stays in the
+    // inventory and the persisted decision flips to false.
+    publishPlugin({ id: 'terminal', name: 'Terminal', kind: 'bundled', status: 'disabled' })
+    $pluginDecisions.set({ terminal: false })
+    const ctx = createPluginContext('terminal')
+
+    expect(() => ctx.frameUrl('/panel')).toThrow(/disabled/)
+  })
+
+  it('refuses for a plugin the inventory has never published', () => {
+    const ctx = createPluginContext('ghost')
+
+    expect(() => ctx.frameUrl('/panel')).toThrow(/not registered/)
+  })
+
+  it('refuses a path that escapes the namespace', () => {
+    publishPlugin({ id: 'terminal', name: 'Terminal', kind: 'bundled', status: 'loaded' })
+    const ctx = createPluginContext('terminal')
+
+    expect(() => ctx.frameUrl('/../kanban/board')).toThrow()
+    expect(() => ctx.frameUrl('https://evil.example/panel')).toThrow()
   })
 })

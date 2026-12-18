@@ -95,6 +95,107 @@ function pluginPathSuffix(caller: string, path: string): string {
   return suffix
 }
 
+/** The scheme Electron's main process serves a plugin's own backend document
+ *  (its panel) and that document's relative assets under. Main resolves
+ *  `hermes-plugin://<id>/<path>` to `/api/plugins/<id>/<path>` and attaches
+ *  the native grant to the upstream call itself — no credential, token or
+ *  sensitive header ever appears in the URL or in the served page. */
+export const PLUGIN_FRAME_SCHEME = 'hermes-plugin'
+
+/** Plugin ids that can be a URL host. Lower-case only: a host is case-folded
+ *  on the wire, so an upper-case id would be requested as its lower-case twin
+ *  and miss the namespace. `..` is excluded even though dots are legal, so no
+ *  id can read as a traversal segment. */
+const PLUGIN_FRAME_ID = /^[a-z0-9][a-z0-9_.-]{0,127}$/
+
+/** Absolute `hermes-plugin://<pluginId>/<path>` URL for a plugin document or
+ *  one of its relative assets — the value `SandboxedFrame` accepts as `src`
+ *  (`ctx.frameUrl` is the plugin-facing door; this is its builder).
+ *
+ *  `path` is relative to the plugin's own namespace: `/panel` is the document
+ *  (`.../panel` → `/api/plugins/<id>/panel`) and `assets/xterm.js` resolves
+ *  against that document's directory to `.../assets/xterm.js`, so a panel that
+ *  references its assets relatively keeps working inside the frame.
+ *
+ *  The boundary rules are the same ones main re-applies through `pluginWsPath`
+ *  before dialing a backend — no traversal raw (`..`) or percent-encoded
+ *  (`%2e%2e`, `..%2f`), no backslash, no path that escapes the host into
+ *  another scheme or namespace, id/path length capped. It throws rather than
+ *  returning a URL the main-side gate would refuse. */
+export function pluginFrameUrl(pluginId: string, path: string): string {
+  if (!PLUGIN_FRAME_ID.test(pluginId) || pluginId.includes('..')) {
+    throw new Error(`pluginFrameUrl: invalid plugin id ${JSON.stringify(pluginId)}`)
+  }
+
+  assertNamespaceRelativePath(path)
+
+  // The author's path BEFORE the URL parser normalizes `.`/`..` (and their
+  // percent-encoded forms) away: a traversal that would silently collapse
+  // into an innocent-looking path is still a refusal — main's gate refuses
+  // the same raw form, and no plugin needs one. Query and fragment are not
+  // path: they never reach the backend gate.
+  const suffix = path.startsWith('/') ? path : `/${path}`
+  assertNoIllegalSegments(suffix.split(/[?#]/, 1)[0], path)
+
+  // The fragment (hash routing) stays with the guest document; only the
+  // pathname + search ever reach main.
+  let url: URL
+
+  try {
+    url = new URL(suffix, `${PLUGIN_FRAME_SCHEME}://${pluginId}`)
+  } catch {
+    throw new Error(`pluginFrameUrl: invalid path ${JSON.stringify(path)}`)
+  }
+
+  assertPluginFrameUrl(url, pluginId, path)
+  assertNoIllegalSegments(url.pathname, path)
+
+  if (url.pathname.length > 2048) {
+    throw new Error('pluginFrameUrl: path too long')
+  }
+
+  return url.href
+}
+
+function assertNamespaceRelativePath(path: string): void {
+  // A path is namespace-relative: an absolute URL (any scheme, including
+  // another plugin's or this one's) is a caller mistake, not a path — refuse
+  // it loudly instead of burying it as a literal segment that 404s later.
+  try {
+    new URL(path)
+    throw new Error(`pluginFrameUrl: path must be relative, got ${JSON.stringify(path)}`)
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('pluginFrameUrl:')) {
+      throw error
+    }
+    // No scheme — the expected namespace-relative path.
+  }
+}
+
+function assertNoIllegalSegments(rawPath: string, originalPath: string): void {
+  for (const segment of rawPath.split('/')) {
+    let decoded: string
+
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      throw new Error(`pluginFrameUrl: illegal percent-encoding in ${JSON.stringify(originalPath)}`)
+    }
+
+    if (decoded === '.' || decoded === '..' || /[/\\%]/.test(decoded)) {
+      throw new Error(`pluginFrameUrl: illegal path segment in ${JSON.stringify(originalPath)}`)
+    }
+  }
+}
+
+function assertPluginFrameUrl(url: URL, pluginId: string, path: string): void {
+  if (url.protocol !== `${PLUGIN_FRAME_SCHEME}:` || url.host !== pluginId) {
+    throw new Error(`pluginFrameUrl: path leaves the "${pluginId}" namespace`)
+  }
+
+  void path
+}
+
 /** The plugin REST door. Every call is scoped BY CONSTRUCTION to the plugin's
  *  own backend namespace — `path` is relative to `/api/plugins/<pluginId>`
  *  ('/board' → `/api/plugins/kanban/board`), so a plugin can't address another

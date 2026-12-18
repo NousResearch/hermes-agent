@@ -96,8 +96,14 @@ function keepsSiteOrigin(src: string): boolean {
 
 /** Schemes an embed may point at. `file:` would read the user's disk into a
  *  scripted frame, `blob:`/`javascript:` are host-realm content, and a
- *  relative path resolves against the app's own origin. */
-const ALLOWED_SRC_SCHEMES = new Set(['data:', 'http:', 'https:'])
+ *  relative path resolves against the app's own origin.
+ *
+ *  `hermes-plugin:` is this app's own protocol: main serves it and resolves
+ *  it to the asking plugin's backend namespace (`/api/plugins/<id>/…`),
+ *  attaching the native grant itself — the page never holds a credential, and
+ *  the frame still gets the opaque-origin sandbox below. Only that one custom
+ *  scheme is accepted; every other custom scheme stays out. */
+const ALLOWED_SRC_SCHEMES = new Set(['data:', 'http:', 'https:', 'hermes-plugin:'])
 
 /** Explicit allowlist, NOT `ComponentProps<'iframe'>`: an iframe's attribute
  *  surface is how a frame gains authority — `allow` delegates
@@ -118,7 +124,9 @@ export interface SandboxedFrameProps {
    *  `src`. For embedded web apps that crash in an opaque origin. See
    *  {@link frameSandboxFor}. */
   siteOrigin?: boolean
-  /** Absolute `http(s):` or `data:` URL to embed. Anything else renders nothing. */
+  /** Absolute `http(s):`, `data:` or `hermes-plugin:` URL to embed (the last
+   *  one is main-served plugin-backend content — see `ctx.frameUrl`). Anything
+   *  else renders nothing. */
   src: string
   style?: React.CSSProperties
   /** Accessible title (required — an untitled frame is unlabelled in the a11y tree). */
@@ -152,7 +160,7 @@ export function SandboxedFrame({
   title
 }: SandboxedFrameProps) {
   if (!hasAllowedScheme(src)) {
-    console.warn(`[SandboxedFrame] refusing to embed ${JSON.stringify(src)}: only http(s): and data: URLs are allowed`)
+    console.warn(`[SandboxedFrame] refusing to embed ${JSON.stringify(src)}: only http(s):, data: and hermes-plugin: URLs are allowed`)
 
     return null
   }

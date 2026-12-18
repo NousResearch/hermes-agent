@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS } from '@/lib/with-timeout'
 
-import { activeConnection, pluginSocket, setPluginRequestOwner } from './plugins'
+import { activeConnection, pluginFrameUrl, pluginSocket, setPluginRequestOwner } from './plugins'
 
 // desktop.getConnection/getConnectionFor are IPC round-trips into the main
 // process with no timeout of their own (#93454). A wedged main-process
@@ -471,5 +471,56 @@ describe('pluginSocket credentials and refusals (PLG-1)', () => {
     expect(mint).toHaveBeenCalledTimes(2)
     expect(FakeSocket.all).toHaveLength(1)
     dispose()
+  })
+})
+
+// The renderer half of the plugin frame contract: ctx.frameUrl hands a plugin
+// the absolute `hermes-plugin://` URL of its own backend document. Main
+// resolves that scheme to `/api/plugins/<id>/<path>` and re-applies the same
+// boundary rules (pluginWsPath) before dialing anything — these cases pin the
+// URL shape and the refusals the plugin must see here, at the door it calls.
+describe('pluginFrameUrl', () => {
+  it('builds the absolute frame URL inside the plugin namespace', () => {
+    // The panel document and its relative assets are one namespace: the
+    // document at /panel resolves `assets/xterm.js` against its directory,
+    // landing on /assets/xterm.js — both must be addressable.
+    expect(pluginFrameUrl('terminal', '/panel')).toBe('hermes-plugin://terminal/panel')
+    expect(pluginFrameUrl('terminal', '/assets/xterm.js')).toBe('hermes-plugin://terminal/assets/xterm.js')
+    expect(pluginFrameUrl('terminal', '/assets/xterm.css')).toBe('hermes-plugin://terminal/assets/xterm.css')
+
+    // A path without a leading slash is normalized, not resolved elsewhere.
+    expect(pluginFrameUrl('terminal', 'panel')).toBe('hermes-plugin://terminal/panel')
+
+    // Query rides to the backend; a fragment stays with the guest document
+    // (hash routing) and never reaches main.
+    expect(pluginFrameUrl('terminal', '/panel?board=1')).toBe('hermes-plugin://terminal/panel?board=1')
+    expect(pluginFrameUrl('terminal', '/panel#/home')).toBe('hermes-plugin://terminal/panel#/home')
+
+    // Legal percent-encoding in a segment survives (spaces in asset names).
+    expect(pluginFrameUrl('terminal', '/assets/my%20term.js')).toBe('hermes-plugin://terminal/assets/my%20term.js')
+  })
+
+  it('refuses paths that escape the plugin namespace', () => {
+    for (const [id, path] of [
+      ['terminal', '/../gateway/secret'],
+      ['terminal', '/assets/../../kanban/board'],
+      ['terminal', '/%2e%2e/kanban/board'],
+      ['terminal', '/assets/%2e%2e/%2e%2e/other/panel'],
+      ['terminal', '/assets/..%2fescape'],
+      ['terminal', 'https://evil.example/panel'],
+      ['terminal', '//evil.example/panel'],
+      ['terminal', '/assets\\..\\x']
+    ] as const) {
+      expect(() => pluginFrameUrl(id, path), `${id} ${path}`).toThrow()
+    }
+  })
+
+  it('refuses a plugin id that cannot be a URL host', () => {
+    // Hosts are case-folded on the wire: an upper-case id would be requested
+    // as its lower-case twin and miss the namespace. Empty, leading-dot,
+    // spaced and traversal ids are never valid plugin ids either.
+    for (const id of ['', 'UPPER', 'a b', '.dots', 'x..y', '-lead', 'term:inal']) {
+      expect(() => pluginFrameUrl(id, '/panel'), id).toThrow()
+    }
   })
 })

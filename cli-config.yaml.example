@@ -886,6 +886,7 @@ compression:
 #
 # prompt_caching:
 #   cache_ttl: "auto"   # or pin "5m" / "1h" for every session, or "off"
+#   implicit_ttl: {}    # automatic cache lifetime per provider or per model, e.g. {deepseek: "72h"} or {openrouter: {"deepseek/deepseek-chat": "24h"}}
 
 # =============================================================================
 # Auxiliary Models (Advanced — Experimental)

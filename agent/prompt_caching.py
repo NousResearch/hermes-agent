@@ -8,6 +8,7 @@ breakpoint plus the last 3 messages). All markers share one TTL (5m or 1h).
 import copy
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -230,11 +231,43 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
     return "5m" if clamped == "5m" or route_ttl_ceiling(provider, base_url) == "5m" else "1h"
 
 
-# Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
-TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200}
+# Known wire/protocol tier names (Anthropic markers 5m/1h, OpenAI prompt_cache_options 30m/12h,
+# Responses 12h proof, and the DeepSeek default 72h). Configured ``implicit_ttl`` values are not
+# restricted to this table: :func:`ttl_seconds` accepts any ``<number><s|m|h|d|w>`` duration.
+TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200, "72h": 259200}
 _CEILING_TIERS = ("5m", "1h")
 #: The prompt-cache clock's specs a provider profile may declare (``prompt_cache_spec``).
 _CACHE_SPECS = ("anthropic_spec", "openai_spec")
+_TTL_PATTERN = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([smhdw])\s*$", re.IGNORECASE)
+_TTL_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def _parse_ttl_name(value: Any) -> tuple[int, str] | None:
+    if not isinstance(value, str):
+        return None
+    match = _TTL_PATTERN.match(value)
+    if match is None:
+        return None
+    seconds = float(match.group(1)) * _TTL_UNIT_SECONDS[match.group(2).lower()]
+    if not math.isfinite(seconds) or seconds < 1:
+        return None
+    return round(seconds), f"{match.group(1)}{match.group(2).lower()}"
+
+
+def ttl_seconds(value: Any) -> int | None:
+    """Parse a cache-lifetime duration (``24h``, ``72h``, ``90m``, ``2d``, ``1w``) into seconds.
+
+    Configured ``prompt_caching.implicit_ttl`` values are durations, not only the built-in names in
+    :data:`TTL_SECONDS`; ``None`` when the value is not a positive duration.
+    """
+    parsed = _parse_ttl_name(value)
+    return parsed[0] if parsed is not None else None
+
+
+def normalize_ttl_name(value: Any) -> str | None:
+    """Canonical tier label for a valid duration (``"24 H"`` -> ``"24h"``), or ``None``."""
+    parsed = _parse_ttl_name(value)
+    return parsed[1] if parsed is not None else None
 
 
 def _route_names(provider: str, base_url: str) -> list[str]:
@@ -328,6 +361,53 @@ def declared_cache_spec(provider: str, base_url: str = "") -> str | None:
         spec = getattr(get_provider_profile(name), "prompt_cache_spec", None)
         if spec in _CACHE_SPECS:
             return spec
+    return None
+
+
+def _implicit_ttl_entry(entry: Any, model: str) -> str | None:
+    """Resolve one ``implicit_ttl`` provider entry: a duration string for the whole provider, or a
+    model -> duration mapping (with optional ``"*"`` fallback) for per-model lifetimes."""
+    if isinstance(entry, dict):
+        if model:
+            wanted = model.strip()
+            for key in (wanted, wanted.lower()):
+                if key in entry:
+                    label = normalize_ttl_name(entry[key])
+                    if label is not None:
+                        return label
+            lowered = {str(k).strip().lower(): v for k, v in entry.items() if isinstance(k, str)}
+            if wanted.lower() in lowered:
+                label = normalize_ttl_name(lowered[wanted.lower()])
+                if label is not None:
+                    return label
+        return normalize_ttl_name(entry.get("*"))
+    return normalize_ttl_name(entry)
+
+
+def route_implicit_ttl(provider: str, base_url: str = "", model: str = "") -> str | None:
+    """How long an automatic (marker-less) prefix cache on this route/model keeps entries, when the
+    route declares it beyond the OpenAI-spec 30-minute floor.
+
+    Data, not code: config ``prompt_caching.implicit_ttl`` accepts a provider-wide duration
+    ``{<provider>: <duration>}`` (e.g. ``{deepseek: 24h}``) or a per-model mapping
+    ``{<provider>: {<model>: <duration>, "*": <duration>}}`` (e.g.
+    ``{openrouter: {"anthropic/claude-sonnet-4.6": 1h, "deepseek/deepseek-chat": 24h}}``). The lookup
+    uses the session's provider/base-url aliases and its model; durations are parsed by
+    :func:`ttl_seconds`. Returns the normalized duration label, or ``None`` when unconfigured/invalid
+    (the clock keeps its 30-minute assumption).
+    """
+    from hermes_cli.config import load_config_readonly
+
+    section = load_config_readonly().get("prompt_caching")
+    # Runs on every send: a malformed (non-mapping) section or override table counts as absent.
+    overrides = section.get("implicit_ttl") if isinstance(section, dict) else None
+    if not isinstance(overrides, dict):
+        return None
+    normalized = {str(k).strip().lower(): v for k, v in overrides.items() if isinstance(k, str)}
+    for name in _route_names(provider, base_url):
+        label = _implicit_ttl_entry(normalized.get(name.strip().lower()), model)
+        if label is not None:
+            return label
     return None
 
 

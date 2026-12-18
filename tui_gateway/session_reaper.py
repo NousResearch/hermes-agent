@@ -606,8 +606,9 @@ def _schedule_startup_orphan_sweep() -> None:
 # (busy claim, snapshot fence, lease) with an automatic trigger, so a prompt arriving meanwhile queues
 # behind it as it does behind ``/compress``, and a job still queued when its chat closes (``_closing``)
 # is refused at that claim. The idle reapers above release through :func:`_compact_then_close`: a budget
-# ends at its keep-alives or at the release, whichever comes first, so a due chat is compacted (or, past its
-# window, offloaded) before it is closed.
+# ends at its keep-alives, or at the release once the cache edge it was scheduled for has arrived, so a
+# due chat is compacted (or, past its window, offloaded) before it is closed; a release before the edge
+# leaves the still-warm cache window alone.
 
 _cache_expiry_started = False
 _cache_expiry_lock = threading.Lock()
@@ -755,7 +756,8 @@ def _pending_release_closes() -> int:
 
 def _compact_then_close(sid: str, session: dict, *, end_reason: str, still_due=None):
     """A reaper's release: when the cache edge is due at release (``claim_edge(releasing=True)`` ends the
-    budget now, so nothing is warmed after it), compact or offload on the bounded pool first and close
+    budget if its scheduled edge has arrived, so nothing is warmed after it; an earlier release leaves
+    the still-warm window alone and closes as before), compact or offload on the bounded pool first and close
     afterwards if the session is still reapable then and ``still_due()`` (the session cap: other closes
     may have brought it under) still holds. Returns that job's future, or None when the caller closes
     the session now as before. A ticker job already queued for *sid* is waited for, never pre-empted:

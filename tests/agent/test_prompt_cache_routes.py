@@ -89,6 +89,23 @@ def test_d_an_early_dying_automatic_cache_with_a_reading_explicit_one_prefers_ma
     assert routes.marker_preference("nous", _NOUS, "qwen/qwen3.7-plus") is True
 
 
+def test_d2_marker_preference_judges_misses_against_the_configured_implicit_ttl(home, monkeypatch):
+    """On a 72h implicit route (DeepSeek), a miss past the 30-minute floor is still early: the
+    implicit-dies-early rule must compare gaps with the configured tier, not the hardcoded floor."""
+    monkeypatch.setattr(routes.time, "time", lambda: _T0)
+    prof = home / "deep"
+    prof.mkdir(parents=True)
+    (prof / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(prof))
+    base = "https://api.deepseek.com/v1"
+    for gap in (3600, 3700):  # 1h after the last touch: past 30m, well inside the 72h tier
+        routes.observe(provider="deepseek", base_url=base, model="deepseek-chat", explicit=False,
+                       read=0, write=0, gap_s=gap, tier_s=259200, now=_T0, session_id=f"d{gap}")
+    routes.observe(provider="deepseek", base_url=base, model="deepseek-chat", explicit=True,
+                   read=8785, write=14, gap_s=780, tier_s=3600, now=_T0, session_id="dexplicit")
+    assert routes.marker_preference("deepseek", base, "deepseek-chat") is True
+
+
 def test_a_single_miss_never_downgrades_a_route(home, monkeypatch):
     monkeypatch.setattr(routes.time, "time", lambda: _T0)
     _obs("qwen/qwen3.7-plus", read=8585, gap=2)

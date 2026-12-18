@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
@@ -139,17 +139,17 @@ def _window_gate(agent: Any, spent: _Spent, now: float) -> Optional[str]:
 def _compaction_reason(agent: Any, warmer: PromptCacheWarmer, releasing: bool, now: float) -> str:
     """Why step 2 does not run now (``"due"`` when it does). Caller holds ``warmer._lock``.
 
-    Due only when this chat's warm budget is over (spent or missed; at a release, a live budget ends
-    now) on a proven/declared window of any tier (a 5m chat compacts once its keep-alives stop covering
-    the pause, never before), its context is at least half the compaction threshold and grew since the
-    last compaction, and no compaction ran this stretch."""
+    Due only when this chat's warm budget is over (spent or missed) on a proven/declared window of
+    any tier (a 5m chat compacts once its keep-alives stop covering the pause, never before), its
+    context is at least half the compaction threshold and grew since the last compaction, and no
+    compaction ran this stretch. A release ends a live budget only once the edge it was scheduled
+    for has arrived: evicting an idle agent from memory must not rewrite a prefix whose window is
+    still warm (a 72h implicit cache evicted after the 1h agent TTL keeps its full remaining life)."""
     spent, run = warmer._spent, warmer._run
-    if spent is None and releasing and run is not None:
+    if spent is None and releasing and run is not None and now >= run.next_warm_at:
         spent = _Spent(now, run.ttl_s, run.witness)
     if spent is None:
         return "compacted_this_stretch" if warmer._compacted else "budget_not_spent"
-    if releasing:
-        spent = replace(spent, due_at=min(spent.due_at, now))
     reason = _session_gate(agent) or _window_gate(agent, spent, now)
     if reason is None and not _grew_enough(agent):  # last: the estimate walks the transcript
         reason = "no_growth"

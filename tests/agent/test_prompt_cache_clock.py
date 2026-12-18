@@ -118,6 +118,189 @@ def test_openai_spec_routes_hold_30_minutes_renewed_by_a_read(monkeypatch):
         assert cache_window(agent).guaranteed_until == 3_800.0
 
 
+def test_configured_implicit_ttl_holds_a_route_at_its_real_cache_lifetime(tmp_path, monkeypatch):
+    """DeepSeek's automatic prefix cache lives 72 hours: ``prompt_caching.implicit_ttl: {deepseek: 72h}``
+    replaces the 30-minute floor for that route only — a read renews the 72 hours — while other
+    OpenAI-spec routes keep the unconfigured 30-minute assumption."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert (window.tier, window.confidence, window.guaranteed_until, window.estimated_until) == (
+        "72h", "declared", 1_000.0 + 259_200, 1_000.0 + 259_200)
+    assert window.reason == "openai_spec_72h"
+    assert not cache_certainly_cold(window, now=1_000.0 + 71 * 3600)
+    _turn(agent, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)  # a read renews the 72h too
+    assert cache_window(agent).guaranteed_until == 2_000.0 + 259_200
+
+    other = _agent("openai-api", "https://api.openai.com/v1", "gpt-4.1-mini")
+    other._use_prompt_caching = False
+    _turn(other, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(other) == ("30m", "declared", 2_800.0, 2_800.0)  # control: unconfigured route unchanged
+
+
+def test_a_carried_30m_entry_is_relabelled_to_the_configured_implicit_ttl(tmp_path, monkeypatch):
+    """A session whose stored clock was written before the config existed (tier 30m) carries its
+    entry at the configured tier on the next read, with the 72-hour deadline."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(agent)[0] == "30m"  # recorded before the config was set
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    _turn(agent, request, usage, sent_at=1_060.0, monkeypatch=monkeypatch)  # a read inside the old window
+    window = cache_window(agent)
+    assert window is not None
+    assert (window.tier, window.guaranteed_until) == ("72h", 1_060.0 + 259_200)
+    assert (window.confidence, window.reason) == ("declared", "openai_spec_72h")
+
+
+def test_configured_implicit_ttl_accepts_any_parsed_duration(tmp_path, monkeypatch):
+    """``implicit_ttl`` is a duration, not a fixed tier enum: ``24h`` reaches the clock as 86,400s,
+    and ``1.5h``/``2d`` work the same way without adding names to ``TTL_SECONDS``."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 24h\n",
+                                          encoding="utf-8")
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert (window.tier, window.confidence, window.guaranteed_until, window.estimated_until) == (
+        "24h", "declared", 1_000.0 + 86_400, 1_000.0 + 86_400)
+    assert window.reason == "openai_spec_24h"
+    assert not cache_certainly_cold(window, now=1_000.0 + 23 * 3600)
+    assert cache_certainly_cold(window, now=1_000.0 + 24 * 3600)
+    _turn(agent, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)  # a read renews the 24h too
+    assert cache_window(agent).guaranteed_until == 2_000.0 + 86_400
+
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 2d\n",
+                                          encoding="utf-8")
+    _turn(agent, request, usage, sent_at=3_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert (window.tier, window.guaranteed_until) == ("2d", 3_000.0 + 172_800)
+
+
+def test_implicit_ttl_supports_per_model_maps_and_independent_sessions(tmp_path, monkeypatch):
+    """One profile can serve several models at once: ``implicit_ttl`` records a provider default or a
+    model -> duration map, and each session's clock follows the lifetime of its own model/route."""
+    from agent.prompt_caching import route_implicit_ttl
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "prompt_caching:\n"
+        "  implicit_ttl:\n"
+        "    DeepSeek: 72h\n"
+        "    openrouter:\n"
+        "      \"anthropic/claude-sonnet-4.6\": 1h\n"
+        "      \"deepseek/deepseek-chat\": 24h\n"
+        "      \"  MiXeD/Case-Model \": 7h\n"
+        "      \"bad/model\": nonsense\n"
+        "      \"*\": 30m\n", encoding="utf-8")
+    assert route_implicit_ttl("deepseek", "https://api.deepseek.com/v1", "deepseek-chat") == "72h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.6") == "1h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat") == "24h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "mixed/case-model") == "7h"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "bad/model") == "30m"
+    assert route_implicit_ttl("openrouter", "https://openrouter.ai/api/v1", "other/model") == "30m"
+    assert route_implicit_ttl("deepseek", "https://deepseek.com/v1") == "72h"
+
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    claude = _agent("openrouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4.6")
+    deepseek = _agent("openrouter", "https://openrouter.ai/api/v1", "deepseek/deepseek-chat")
+    for agent in (claude, deepseek):
+        agent._use_prompt_caching = False
+        _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    w_claude, w_deepseek = cache_window(claude), cache_window(deepseek)
+    assert (w_claude.tier, w_claude.guaranteed_until) == ("1h", 1_000.0 + 3_600)
+    assert (w_deepseek.tier, w_deepseek.guaranteed_until) == ("24h", 1_000.0 + 86_400)
+    assert cache_certainly_cold(w_claude, now=5_000.0) and not cache_certainly_cold(w_deepseek, now=5_000.0)
+    from agent.prompt_cache_lifecycle import cache_warming_delay_s, guaranteed_window
+    assert guaranteed_window(deepseek) == (1_000.0 + 86_400, 86_400.0)
+    assert cache_warming_delay_s(86_400) == 72_000  # warm edge stays 5/6 of this session's TTL
+
+    claude.model = "deepseek/deepseek-chat"  # same provider, model switch: old 1h window must not carry over
+    _turn(claude, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)
+    w_switched = cache_window(claude)
+    assert (w_switched.tier, w_switched.guaranteed_until) == ("24h", 2_000.0 + 86_400)
+
+
+def test_an_openai_spec_implicit_1h_is_not_priced_as_an_anthropic_1h_write(tmp_path, monkeypatch):
+    from agent.prompt_cache_clock import declared_write_tier, request_write_tier
+    from agent.turn_usage import _with_declared_write_tier
+    from agent.usage_pricing import CanonicalUsage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 1h\n", encoding="utf-8")
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    agent._prompt_cache_clock_restored = True
+    usage = CanonicalUsage(cache_write_tokens=3_000)
+    agent._prompt_cache_attempt = {"sent_at": 1_000.0, "marker_ttl": None}
+    event = record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                  base_url=agent.base_url, api_mode=agent.api_mode)
+    assert (event.route_class, event.tier) == ("openai_spec", "1h")
+    assert declared_write_tier(event) is None
+    assert request_write_tier({"messages": [{"role": "user", "content": "hi"}]}, usage,
+                              provider="deepseek", base_url=agent.base_url, api_mode="chat_completions",
+                              model=agent.model) is None
+    assert _with_declared_write_tier(usage, event).cache_write_by_ttl == ()
+
+
+def test_a_mixed_declared_tier_and_proven_12h_write_keeps_the_proven_tier(monkeypatch):
+    """A response can carry an earlier declared automatic tier and prove a 12h write at once (aggregate
+    confidence then reads declared). The next read must relabel only the automatic tier and keep the
+    proven 12h coverage/deadline instead of collapsing it to the 30m floor."""
+    agent = _agent("openai-api", "https://api.openai.com/v1", "gpt-5.6-luna", api_mode="codex_responses")
+    read = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 3000}}
+    _turn(agent, _openai_request("12h"), read, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(agent)[:3] == ("30m", "declared", 2_800.0)
+    mixed = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {
+        "cached_tokens": 3000, "cache_write_tokens": 3640,
+        "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 3640}}}
+    _turn(agent, _openai_request("12h"), mixed, sent_at=2_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert window is not None
+    assert (window.coverage, window.confidence) == ({"30m": 3_800.0, "12h": 45_200.0}, "declared")
+    _turn(agent, _openai_request("12h"), read, sent_at=2_300.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert window is not None
+    assert window.coverage == {"30m": 4_100.0, "12h": 45_200.0}
+    assert window.estimated_until == 45_200.0
+
+
+def test_a_carried_configured_ttl_entry_is_relabelled_and_shortened_on_config_change(tmp_path, monkeypatch):
+    """Changing ``implicit_ttl`` from 72h to 24h: a stored 72h coverage entry is relabelled to 24h on
+    the next read and its deadline restarted at read + 24h (not kept at the old 72h deadline)."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+                                          encoding="utf-8")
+    usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    agent = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+    agent._use_prompt_caching = False
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(agent) == ("72h", "declared", 1_000.0 + 259_200, 1_000.0 + 259_200)
+
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 24h\n",
+                                          encoding="utf-8")
+    _turn(agent, request, usage, sent_at=2_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert (window.tier, window.confidence, window.guaranteed_until, window.estimated_until) == (
+        "24h", "declared", 2_000.0 + 86_400, 2_000.0 + 86_400)
+    assert window.reason == "openai_spec_24h"
+
+
 def test_the_cache_moves_with_the_full_route_and_dies_at_compaction(monkeypatch):
     agent = _agent("custom", "http://10.0.0.5:8000/v1", "anthropic/claude-sonnet-4.6")
     usage = {"prompt_tokens": 5000, "completion_tokens": 3,

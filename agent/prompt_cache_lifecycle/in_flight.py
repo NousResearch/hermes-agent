@@ -13,7 +13,7 @@ def in_flight_window(agent: Any, api_kwargs: dict[str, Any]) -> Optional[tuple[f
     automatic cache must have proven itself on the clock first (a proven or declared window, expired or
     not). ``None`` otherwise."""
     from agent.prompt_cache_clock import DECLARED, PROVEN, attempt_facts, cache_window, requested_cache_tier
-    from agent.prompt_caching import TTL_SECONDS
+    from agent.prompt_caching import ttl_seconds
 
     window = cache_window(agent)
     facts = getattr(agent, "_prompt_cache_attempt", None) or attempt_facts(api_kwargs) or {}
@@ -24,7 +24,7 @@ def in_flight_window(agent: Any, api_kwargs: dict[str, Any]) -> Optional[tuple[f
         api_kwargs, provider=getattr(agent, "provider", "") or "", base_url=getattr(agent, "base_url", "") or "",
         api_mode=getattr(agent, "api_mode", "") or "", model=getattr(agent, "model", "") or "",
     ) or getattr(window, "tier", None)
-    ttl_s = TTL_SECONDS.get(tier or "")
+    ttl_s = ttl_seconds(tier or "")
     if not ttl_s:
         return None
     return float(facts.get("sent_at") or time.time()) + ttl_s, float(ttl_s)

@@ -162,8 +162,9 @@ def test_a_chat_past_its_window_is_offloaded_by_the_ticker(server, monkeypatch):
 
 
 def test_the_idle_reaper_compacts_a_due_chat_before_it_closes_it(server, monkeypatch):
-    """A budget ends at its keep-alives or at the release: the TTL reaper's close of a chat whose step 2 is
-    due compacts it first (nothing is warmed after a release), then closes it."""
+    """A budget ends at its keep-alives, or at the release once its cache edge has arrived: the TTL
+    reaper's close of a chat whose step 2 is due compacts it first (nothing is warmed after a release),
+    then closes it."""
     order = []
     monkeypatch.setattr(server, "_close_session_by_id", lambda sid, **kw: order.append(("closed", sid)))
     monkeypatch.setattr(server, "_session_is_reapable", lambda sid, session: True)

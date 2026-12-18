@@ -24,9 +24,10 @@ When a chat's cache is about to expire the controller makes ONE decision, in thi
    does not change its cost and is not checked. Nothing is sent after it until the next user message.
    The surface that owns the chat (TUI ticker, gateway watcher: the CLI's turns run in the gateway) polls
    ``PromptCacheWarmer.claim_edge`` and runs the action it returns through the normal pipeline. A
-   budget ends at whichever comes first: its keep-alives, or the owner releasing the agent (gateway
-   idle/LRU eviction, TUI idle reap); at release the owner asks ``claim_edge(releasing=True)`` and acts
-   on the answer first.
+   budget ends at its keep-alives, or at the owner releasing the agent (gateway idle/LRU eviction, TUI
+   idle reap) once the cache edge it was scheduled for has arrived; a release before the edge leaves
+   the still-warm window alone. At release the owner asks ``claim_edge(releasing=True)`` and acts on
+   the answer first.
 3. EXPIRE + OFFLOAD: otherwise the entry dies, and ``claim_edge`` answers ``"offload"``: the owner
    offloads old tool output right then (the same cold offload as a return after expiry), so the chat is
    already small when the person comes back. A release past the window offloads before it releases.
@@ -42,7 +43,8 @@ reason is logged at INFO (once per change).
 
 Requests are replayed on the Anthropic Messages wire and on the Chat Completions wire (Nous Portal,
 OpenRouter and other gateways): Claude by its ``cache_control`` markers, every other model as an
-OpenAI-spec automatic cache the clock declares at 30 minutes, renewed by a read. A request whose
+OpenAI-spec automatic cache the clock declares at 30 minutes (or the route's configured
+``prompt_caching.implicit_ttl``), renewed by a read. A request whose
 thinking is budget-based is skipped because the replay's small output cap would change ``budget_tokens``.
 """
 

@@ -1,9 +1,11 @@
-"""A warm budget ends at whichever comes first: its 3 keep-alives, or the owner releasing the agent.
+"""A warm budget ends at its keep-alives, or at the owner releasing the agent once its scheduled cache
+edge has arrived.
 
-On a 1h route the gateway evicts an idle agent after an hour, long before 3 keep-alives at ~54
-minutes each run out, and eviction cancels the warmer: compaction at the cache edge would never fire.
-So an eviction (idle TTL, LRU cap) of a chat whose step 2 is due at release compacts it first, through
-the same claim-gated cache-expiry job, then releases the agent; nothing is warmed after the release.
+On a 1h route the gateway evicts an idle agent after an hour, past the ~50-minute edge its run was
+scheduled for, and eviction cancels the warmer: compaction at the cache edge would never fire. So an
+eviction (idle TTL, LRU cap) of a chat whose step 2 is due at release compacts it first, through the
+same claim-gated cache-expiry job, then releases the agent; nothing is warmed after the release. An
+eviction before the edge (a 72h implicit cache after the 1h idle TTL) releases without compacting.
 """
 
 import asyncio

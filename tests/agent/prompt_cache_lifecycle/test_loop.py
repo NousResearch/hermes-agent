@@ -259,24 +259,32 @@ def test_an_unknown_clock_makes_nothing_act():
     assert agent._anthropic_client.calls == []
 
 
-def test_a_release_ends_a_live_budget_and_decides_step_two_then():
-    """The owner releasing the agent ends the budget even with keep-alives left (the gateway evicts an
-    idle 1h chat after an hour, before 3 keep-alives at ~54 minutes run out): step 2 is decided now and
-    the release cancels warming, so no keep-alive follows; the stretch never compacts twice."""
+def test_a_release_compacts_only_once_the_scheduled_cache_edge_arrives():
+    """The gateway evicts an idle 1h chat after an hour, after the ~50-minute edge its live run was
+    scheduled for: that release ends the budget and step 2 decides now, cancelling warming so no
+    keep-alive follows; the stretch never compacts twice. A release before the edge (an agent evicted
+    while its window is still warm, e.g. a 72h implicit cache after the 1h idle TTL) leaves the run and
+    the warm window alone."""
     agent = _chat()
     warmer = pcl.get_prompt_cache_warmer(agent)
     assert _respond(agent, _request(), _WRITE_1H) is None
     pcl.end_turn_prompt_cache_warming(agent)
-    assert warmer._run is not None and warmer._run.warm_count == 0  # three keep-alives still to go
+    run = warmer._run
+    assert run is not None and run.warm_count == 0  # three keep-alives still to go
     assert pcl.get_prompt_cache_warmer(agent).edge_decision().compact == "budget_not_spent"  # the tick alone would wait ~3h
+    assert pcl.get_prompt_cache_warmer(agent).edge_decision(
+        releasing=True, now=run.next_warm_at - 1).compact == "budget_not_spent"
+    assert warmer._run is run and agent._anthropic_client.calls == []  # before the edge: still warm
 
-    assert pcl.get_prompt_cache_warmer(agent).claim_edge(releasing=True) == "compact"
+    assert pcl.get_prompt_cache_warmer(agent).claim_edge(releasing=True, now=run.next_warm_at) == "compact"
     assert warmer._run is None and agent._anthropic_client.calls == []
     assert pcl.get_prompt_cache_warmer(agent).edge_decision(releasing=True).compact == "compacted_this_stretch"
 
-    small = _chat(tokens=50_000)  # under half the threshold: released as before, nothing compacted
+    small = _chat(tokens=50_000)  # under half the threshold: released at its edge, nothing compacted
     assert _respond(small, _request(), _WRITE_1H) is None
-    assert pcl.get_prompt_cache_warmer(small).edge_decision(releasing=True).compact == "small_context"
+    small_warmer = pcl.get_prompt_cache_warmer(small)
+    assert small_warmer._run is not None
+    assert small_warmer.edge_decision(releasing=True, now=small_warmer._run.next_warm_at).compact == "small_context"
 
 
 def test_cheap_routes_warm_with_no_dollar_floor_but_never_below_the_cacheable_minimum():

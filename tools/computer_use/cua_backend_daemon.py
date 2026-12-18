@@ -146,7 +146,9 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
         if _standard_daemon_running(driver_cmd, env, remaining):
             logger.info("started the cua-driver daemon from %s", app_path)
             return True
-        time.sleep(0.1)
+        if (remaining := left()) <= 0:
+            break
+        time.sleep(min(0.1, remaining))
     logger.warning("the cua-driver daemon from %s did not become ready within %.0fs", app_path,
                    _STANDARD_DAEMON_START_TIMEOUT_SECONDS)
     return False

@@ -152,6 +152,24 @@ def test_unattended_activation_with_python_deps_never_reads_terminal(world, monk
 
 
 @pytest.mark.parametrize("world", ["subdir"], indirect=True)
+def test_interactive_reclone_asks_only_for_dependency_preparation(world, monkeypatch):
+    from hermes_cli.plugins_cmd_update import cmd_update
+
+    _write_version(world.tree, "2", "model-provider", world.marker)
+    with (world.tree / "plugin.yaml").open("a", encoding="utf-8") as manifest:
+        manifest.write("python_dependencies: [kind-switch-dep==1]\n")
+    _commit(world.origin, "v2")
+    written = _terminal(monkeypatch, "n")
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_update("quiet")
+    assert exc.value.code == 1
+    output = "".join(written)
+    assert output.count("[y/N]") == 1 and "Prepare these" in output
+    assert _version(world.target) == "1"
+
+
+@pytest.mark.parametrize("world", ["subdir"], indirect=True)
 @pytest.mark.parametrize("surface", ["cli", "dashboard"])
 def test_reclone_reports_invalid_python_dependencies(world, surface, capsys):
     from hermes_cli import plugins_cmd

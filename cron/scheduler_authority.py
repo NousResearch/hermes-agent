@@ -123,7 +123,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         if booked is not None:
             state = await call('recover', params)
             if state['status'] == 'missing':
-                return tuple(booked)
+                return tuple(record.get('refusal') or booked)
             return await poll(call, {'session_id': state['session_id'], 'admission_id': state['admission_id']})
         attempted = True
         await save()
@@ -182,14 +182,15 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             if pregate is not None and not attempted and booked is None:
                 # Negotiated on the connection that will receive the submission: an owner that does
                 # not affirm it reads forwarded output would run the gates again, so it gets none.
-                marker = journal.with_suffix('.pregate')  # proves the owner reads this journal
+                # A fresh nonce in a marker beside this journal; an owner that echoes it reads this journal.
+                marker, nonce = journal.with_suffix('.pregate'), uuid.uuid4().hex
                 marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.touch()
+                marker.write_text(nonce, encoding='utf-8')
                 try:
                     probe = await call('recover', params)
                 finally:
                     marker.unlink(missing_ok=True)
-                if probe.get('status') == 'missing' and probe.get('consumes_prepared'):
+                if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
                     early = gate(await asyncio.to_thread(pregate))
                     if early is not None:
                         return tuple(early)

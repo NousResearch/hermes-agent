@@ -49,8 +49,11 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     script_path = job.get("script")
     if prepared is not None and prepared["monitor_ok"]:
         monitor_context = prepared["monitor_context"]
-        if prepared["monitor_state"] is not None:
-            commit_staged_monitor_state(job_id, prepared["monitor_state"])
+        if prepared["monitor_state"] is not None and not commit_staged_monitor_state(job_id, prepared["monitor_state"]):
+            # A newer run already published this change (overlapping fires after a claim expiry).
+            s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
+            s.note_cron_skipped(job)
+            return (True, "", s.SILENT_MARKER, None), None, None
     else:
         early, _extra, monitor_context = s._apply_monitor_gate(job, job_id, job_name, extra_prompt, staged)
         if early is not None:
@@ -110,9 +113,9 @@ def pregate_and_submit(job: dict, *, extra_prompt: Optional[str], cancel_event, 
     request_id = execution_id or job.get("execution_id")
     admitted = bool(request_id) and journal_path(job["id"], request_id).exists()
     row = get_execution(request_id) if request_id else None
-    if row is not None and row["status"] in FIRER_FINISHED_STATES and not admitted:
-        # Already booked: observe its admission if it has one, else return what it booked. Never
-        # rerun its gates or start an agent for it.
+    if row is not None and row["status"] in FIRER_FINISHED_STATES:
+        # Already booked (even with its journal retained): observe its admission if it has one,
+        # else return the refusal or result it booked. Never rerun its gates or start an agent.
         from cron.scheduler import SILENT_MARKER  # health: allow PLC0415 -- scheduler imports this module
         completed = row["status"] == "completed"
         kwargs["booked"] = (completed, "", SILENT_MARKER if completed else "", row["error"])

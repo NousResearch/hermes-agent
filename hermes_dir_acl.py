@@ -27,6 +27,7 @@ either; the icacls fallback passes ``/L``. :func:`grant_tree_user_access` is the
 """
 from __future__ import annotations
 
+import contextvars
 import functools
 import logging
 import os
@@ -326,6 +327,15 @@ def grant_user_access(path: str | Path, *, elevated: bool | None = None, repair_
     return True
 
 
+# The tree grant's deadline, read by the walk between children: a directory's listing is checked
+# without a yield, so the consumer's per-entry check alone could not stop it (#143124).
+_walk_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar("_walk_deadline", default=None)
+
+
+def _past(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
 def iter_tree_without_reparse_points(root: str | Path, skipped: list[Path]) -> Iterator[tuple[Path, bool]]:
     """Yield ``(path, is_dir)`` for *root* and everything under it, never entering or yielding a
     junction, symlink or other reparse point (each one is appended to *skipped* instead).
@@ -345,7 +355,10 @@ def iter_tree_without_reparse_points(root: str | Path, skipped: list[Path]) -> I
                 children = [Path(entry.path) for entry in entries]
         except OSError:
             continue
+        deadline = _walk_deadline.get()
         for child in sorted(children):
+            if _past(deadline):  # a huge directory (of links) must not outlive the repair's budget
+                raise AclGrantDeferred(0, skipped, [])
             if is_reparse_point(child):
                 skipped.append(child)
             elif child.is_dir():
@@ -387,24 +400,22 @@ def grant_tree_user_access(root: str | Path, *, pin_root: bool = False,
     # writer turns out to be missing (pywin32 absent or its extension fails to load) on the very
     # first entry, the icacls fallback materialises the rest of the same walk.
     walk = iter_tree_without_reparse_points(root, skipped)
+    token = _walk_deadline.set(deadline)
     try:
         granted, skipped, failed = _grant_entries_streaming(
             root, real_root, walk, skipped, deadline=deadline, progress=progress)
     except _NativeWriterMissing as missing:
         # The icacls fallback writes with propagation and refuses a dir holding a link, so it
         # still needs the whole-tree link map one materialised walk provides. That walk is the
-        # first thing a large home pays for, so it is bounded like the grants are: running out of
-        # budget here defers the repair with nothing granted (the walk wrote no ACE, and the
-        # entries it collected are dropped) instead of materialising every entry past the deadline
-        # -- which is the wedged launch #143124 reported. The grants below are bounded too, so a
-        # host whose pywin32 extension does not load owes the caller the same promise as the
-        # streaming path rather than an unbounded run.
-        entries: list[tuple[Path, bool]] = [missing.entry]
-        for entry in walk:
-            entries.append(entry)
-            if deadline is not None and time.monotonic() >= deadline:
-                raise AclGrantDeferred(0, skipped, []) from None
-        granted, skipped, failed = _grant_entries(root, real_root, entries, skipped, deadline=deadline)
+        # first thing a large home pays for, so it is bounded like the grants are (the walk
+        # itself stops at the deadline): running out of budget here defers the repair with
+        # nothing granted instead of materialising every entry past the deadline -- the wedged
+        # launch #143124 reported.
+        entries = [missing.entry, *walk]
+        granted, skipped, failed = _grant_entries(root, real_root, entries, skipped,
+                                                  deadline=deadline, progress=progress)
+    finally:
+        _walk_deadline.reset(token)
     if skipped:
         log.warning("Elevated ACL repair skipped %d junction/symlink/hard-link entr%s under %s (never "
                     "granted through): %s", len(skipped), "y" if len(skipped) == 1 else "ies", root,
@@ -456,33 +467,52 @@ def _grant_native(path: Path, is_dir: bool, expected: str) -> None:
 def _grant_entries_streaming(root: Path, real_root: str, walk: Iterator[tuple[Path, bool]],
                              skipped: list[Path], *, deadline: float | None = None, progress=None,
                              ) -> tuple[int, list[Path], list[tuple[Path, str]]]:
-    """Grant each entry of *walk* as it yields, never materialising the tree first.
+    """Grant each entry of *walk* as it yields, never materialising the tree first, with the
+    non-propagating writer (no link map needed). Raises :class:`_NativeWriterMissing` when the
+    writer cannot be imported on the first entry, before anything was granted."""
+    first = [True]
 
-    Same contract as :func:`_grant_entries` for the non-propagating writer, minus the link map
-    it only needs for the icacls fallback. Stops between entries at *deadline* and raises
-    :class:`AclGrantDeferred` with the counts it reached. Raises :class:`_NativeWriterMissing`
-    when the writer cannot be imported on the first entry, before anything was granted.
-    """
-    granted, failed, first = 0, [], True
-    for path, is_dir in walk:
-        if deadline is not None and time.monotonic() >= deadline:
+    def grant(path: Path, is_dir: bool, expected: str) -> None:
+        was_first, first[0] = first[0], False
+        try:
+            _grant_native(path, is_dir, expected)
+        except ImportError as exc:
+            if was_first:
+                raise _NativeWriterMissing((path, is_dir)) from exc
+            raise
+
+    return _grant_each(root, real_root, walk, skipped, grant, deadline=deadline, progress=progress)
+
+
+def _grant_each(root: Path, real_root: str, entries, skipped: list[Path], grant, *,
+                deadline: float | None, progress) -> tuple[int, list[Path], list[tuple[Path, str]]]:
+    """The one grant loop both writers share: *grant* each entry at its pinned real path, count
+    refusals into *skipped* and failures like ``icacls /C``, report progress every
+    ``_TREE_GRANT_PROGRESS_EVERY`` grants, and stop at *deadline* (also when the walk feeding
+    *entries* stops there) with :class:`AclGrantDeferred` carrying the counts reached."""
+    granted, failed = 0, []
+    iterator = iter(entries)
+    while True:
+        try:
+            path, is_dir = next(iterator)
+        except StopIteration:
+            return granted, skipped, failed
+        except AclGrantDeferred:
+            raise AclGrantDeferred(granted, skipped, failed) from None
+        if _past(deadline):
             raise AclGrantDeferred(granted, skipped, failed)
         try:
-            _grant_native(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
+            grant(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts))
         except ReparsePointRefused:
             skipped.append(path)
-        except ImportError as exc:
-            if first:
-                raise _NativeWriterMissing((path, is_dir)) from exc
-            failed.append((path, str(exc) or type(exc).__name__))
+        except _NativeWriterMissing:
+            raise
         except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; keep going like /C
             failed.append((path, str(exc) or type(exc).__name__))
         else:
             granted += 1
             if progress is not None and not granted % _TREE_GRANT_PROGRESS_EVERY:
                 progress(granted, skipped, failed)
-        first = False
-    return granted, skipped, failed
 
 
 def _link_ancestor_dirs(root: Path, linked: set[Path]) -> set[Path]:
@@ -501,34 +531,26 @@ def _link_ancestor_dirs(root: Path, linked: set[Path]) -> set[Path]:
 
 
 def _grant_entries(root: Path, real_root: str, entries: list[tuple[Path, bool]],
-                   skipped: list[Path], *, deadline: float | None = None,
+                   skipped: list[Path], *, deadline: float | None = None, progress=None,
                    ) -> tuple[int, list[Path], list[tuple[Path, str]]]:
     """Grant each walked entry on its own (the pywin32 write does not propagate). The ONE walk
     that produced *entries* and *skipped* also decides which dirs hold a link, so the icacls
     fallback never re-walks a subtree per directory (it refuses exactly those dirs, as before).
-
-    Stops between entries at *deadline* and raises :class:`AclGrantDeferred` with the counts it
-    reached, the same contract :func:`_grant_entries_streaming` keeps: the icacls fallback owes
-    the caller the same bound as the streaming path, not an unbounded run."""
+    Bounded by *deadline* like the streamed grants, the link scan included."""
     linked = {root, *skipped}  # a skipped link, or the root itself when it was skipped
-    linked.update(p for p, is_dir in entries if not is_dir and _hard_linked_file(p))
+    for path, is_dir in entries:
+        if _past(deadline):
+            raise AclGrantDeferred(0, skipped, [])
+        if not is_dir and _hard_linked_file(path):
+            linked.add(path)
     holds_link = _link_ancestor_dirs(root, linked)
     if root in skipped:
         holds_link.add(root)
-    granted, failed = 0, []
-    for path, is_dir in entries:
-        if deadline is not None and time.monotonic() >= deadline:
-            raise AclGrantDeferred(granted, skipped, failed)
-        try:
-            _grant(path, is_dir, os.path.join(real_root, *path.relative_to(root).parts),
-                   subtree_has_link=is_dir and path in holds_link)
-        except ReparsePointRefused:
-            skipped.append(path)
-        except Exception as exc:  # health: allow BLE001 -- pywintypes.error is not an OSError; keep going like /C
-            failed.append((path, str(exc) or type(exc).__name__))
-        else:
-            granted += 1
-    return granted, skipped, failed
+
+    def grant(path: Path, is_dir: bool, expected: str) -> None:
+        _grant(path, is_dir, expected, subtree_has_link=is_dir and path in holds_link)
+
+    return _grant_each(root, real_root, entries, skipped, grant, deadline=deadline, progress=progress)
 
 
 # Dir OBJECTS this elevated process already granted, as ``(path, volume serial, file id)`` from

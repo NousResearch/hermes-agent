@@ -562,3 +562,23 @@ def test_malformed_install_precedes_malformed_bundle(plugin_home, tmp_path, caps
     captured = capsys.readouterr()
     assert [(row["source"], row["status"]) for row in json.loads(captured.out)] == [("user", "invalid manifest")]
     assert "double" in captured.err and "mapping" in captured.err
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_enable_refusal_keeps_literal_alias(plugin_home, monkeypatch, capsys, conflict):
+    from hermes_cli.plugins_admission import AdmissionRefused, DependencyConflict
+
+    home, _, _ = plugin_home
+    alias = "[/help]x:rocket:"
+    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
+    refusal = DependencyConflict("unavailable", plugin=alias) if conflict else AdmissionRefused("unavailable")
+
+    def refuse(*args, **kwargs):
+        raise refusal
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", refuse)
+    with pytest.raises(type(refusal)) as exc:
+        plugins_cmd.cmd_enable(alias)
+    assert exc.value is refusal
+    out = capsys.readouterr().out
+    assert alias in out and "unavailable" in out

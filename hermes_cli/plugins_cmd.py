@@ -558,8 +558,6 @@ def _admit_and_save_plugin_sets(
     stay exactly in place. Raises :class:`AdmissionRefused` (UI callers
     catch and surface it — admission never auto-disables to fit); a resolver
     conflict raises its :class:`DependencyConflict` subclass naming *plugin*."""
-    from rich.markup import escape
-
     from hermes_cli.plugins_admission import AdmissionRefused, DependencyConflict, admit_plugin_set_change
 
     try:
@@ -570,14 +568,14 @@ def _admit_and_save_plugin_sets(
     except DependencyConflict as exc:
         # `hermes pm install` cannot fix a conflict, so the retry hint below would mislead here.
         if console is not None:
-            console.print(f"[red]✗[/red] {escape(str(exc))}")
+            console.print("[red]✗[/red]", _literal(exc))
             console.print("[dim]config.yaml and the active environment are unchanged.[/dim]")
         raise
     except AdmissionRefused as exc:
         if console is not None:
             from pm.nix_admission import nix_package
 
-            console.print(f"[red]✗[/red] {action} refused: {escape(str(exc))}")
+            console.print("[red]✗[/red]", _literal(f"{action} refused: {exc}"))
             # A Nix refusal names its own remedy; `hermes pm install` cannot add to the package.
             retry = "" if nix_package() is not None else " Run `hermes pm install` to resolve dependencies, then retry."
             console.print(f"[dim]config.yaml and the active environment are unchanged.{retry}[/dim]")

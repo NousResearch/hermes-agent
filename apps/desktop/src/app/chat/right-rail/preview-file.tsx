@@ -12,11 +12,11 @@ import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, u
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
 
 import { getApiRequestConnection } from '@/api/client'
-import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
+import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { HERMES_PATHS_MIME } from '@/app/chat/hooks/use-composer-actions'
 import { RichCodeBlock } from '@/components/assistant-ui/embeds'
-import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
+import { CodeEditor } from '@/components/chat/code-editor'
 import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { chunkTextLines, useFixedRowWindow } from '@/components/chat/fixed-row-window'
 import { LazyShiki as ShikiHighlighter } from '@/components/chat/shiki-highlighter'
@@ -61,8 +61,8 @@ import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
-import { lastSentSelection, recordSentSelection, selectionComposerText, selectionDenied, selectionStale } from './editor-selection'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { type EditorSelectionSend, SelectionNotice, useEditorSelectionSend } from './use-editor-selection-send'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
 const TEXT_PREVIEW_MAX_BYTES = 512 * 1024
@@ -578,17 +578,21 @@ function EditControls({
   dirty,
   onCancel,
   onSave,
-  saving
+  saving,
+  selection
 }: {
   dirty: boolean
   onCancel: () => void
   onSave: () => void
   saving: boolean
+  selection: EditorSelectionSend
 }) {
   const { t } = useI18n()
 
   return (
     <>
+      <SelectionNotice notice={selection.notice} />
+      <SelectionControls onReveal={selection.reveal} onSend={() => void selection.send()} />
       <button
         className="flex items-center gap-1 rounded-md px-1.5 text-[0.625rem] font-bold text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         onClick={onCancel}
@@ -917,11 +921,6 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const [saveError, setSaveError] = useState<null | string>(null)
   const [conflict, setConflict] = useState(false)
   const [selfReload, setSelfReload] = useState(0)
-  // Explicit selection send: the editor's live API, an edit counter (buffer version) and the
-  // last send/reveal outcome shown beside the controls.
-  const editorApiRef = useRef<CodeEditorApi | null>(null)
-  const bufferVersionRef = useRef(0)
-  const [selectionNotice, setSelectionNotice] = useState<null | 'denied' | 'sent' | 'stale'>(null)
   // For the bare-`e` shortcut: the read-view root (to detect focus-within) and a
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
@@ -929,6 +928,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const connection = useStore($connection)
   const fsCacheKey = desktopFsCacheKey(connection)
   const filePath = filePathForTarget(target)
+  const selection = useEditorSelectionSend({ baselineRef, draftRef, editing, filePath })
   const filePathRef = useRef(filePath)
   filePathRef.current = filePath
   const renameAbortErrorRef = useRef(false)
@@ -1113,7 +1113,6 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   // triggers a single re-render at most.
   const handleEditorChange = useCallback((value: string) => {
     draftRef.current = value
-    bufferVersionRef.current += 1
     const next = value !== baselineRef.current
     setDirty(prev => (prev === next ? prev : next))
   }, [])
@@ -1177,66 +1176,6 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [canEdit, editing])
-
-  const sendSelection = () => {
-    const range = editorApiRef.current?.getSelection()
-
-    if (!range || !filePath) {
-      return false
-    }
-
-    if (selectionDenied(filePath)) {
-      setSelectionNotice('denied')
-
-      return true
-    }
-
-    const sent = {
-      ...range,
-      path: filePath,
-      unsaved: draftRef.current !== baselineRef.current,
-      version: bufferVersionRef.current,
-      workspace: $currentCwd.get() || ''
-    }
-
-    recordSentSelection(sent)
-    requestComposerInsert(selectionComposerText(sent), { mode: 'block', target: 'active' })
-    setSelectionNotice('sent')
-
-    return true
-  }
-
-  const sendSelectionRef = useRef(sendSelection)
-  sendSelectionRef.current = sendSelection
-
-  // ⌘/Ctrl+L inside the editor sends the selected buffer text (unsaved edits included).
-  useEffect(() => {
-    if (!editing) {
-      return
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isComposerChord(event) && sendSelectionRef.current()) {
-        event.preventDefault()
-        event.stopPropagation()
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown, { capture: true })
-
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [editing])
-
-  const revealSelection = () => {
-    const sent = filePath ? lastSentSelection(filePath) : undefined
-
-    if (!sent) {
-      return
-    }
-
-    editorApiRef.current?.selectRange(sent.fromOffset, sent.toOffset)
-    setSelectionNotice(selectionStale(sent, draftRef.current) ? 'stale' : 'sent')
-  }
 
   const cancelEdit = () => {
     setEditing(false)
@@ -1319,30 +1258,8 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           active="source"
           modes={[]}
           onSelect={() => {}}
-          trailing={
-            <>
-              <SelectionControls onReveal={revealSelection} onSend={() => void sendSelection()} />
-              <EditControls dirty={dirty} onCancel={cancelEdit} onSave={() => void saveEdit()} saving={saving} />
-            </>
-          }
+          trailing={<EditControls dirty={dirty} onCancel={cancelEdit} onSave={() => void saveEdit()} saving={saving} selection={selection} />}
         />
-        {selectionNotice && (
-          <div
-            className={cn(
-              'shrink-0 border-b px-3 py-1 text-[0.7rem]',
-              selectionNotice === 'sent'
-                ? 'border-border text-muted-foreground'
-                : 'border-ds-warning/40 bg-ds-warning/10 text-ds-warning'
-            )}
-            data-selection-notice={selectionNotice}
-          >
-            {selectionNotice === 'denied'
-              ? t.preview.selectionDenied
-              : selectionNotice === 'stale'
-                ? t.preview.selectionStale
-                : t.preview.selectionSent}
-          </div>
-        )}
         {conflict && (
           <div className="shrink-0 border-b border-ds-warning/40 bg-ds-warning/10 px-3 py-2 text-[0.7rem] text-ds-warning">
             <div className="font-semibold">{t.preview.diskChangedTitle}</div>
@@ -1372,12 +1289,12 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         )}
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
-            apiRef={editorApiRef}
+            apiRef={selection.editorApiRef}
             filePath={filePath}
             initialValue={baselineRef.current}
             key={editorKey}
             onCancel={cancelEdit}
-            onChange={handleEditorChange}
+            onChange={value => selection.track(handleEditorChange, value)}
             onSave={() => void saveEdit()}
           />
         </div>

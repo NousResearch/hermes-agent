@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,7 +48,12 @@ def producer_identity(runner, event):
     return json.dumps(identity, separators=(',', ':'))
 
 
-def completion_admission(runner, event):
+def _completion_admission_sync(runner, event):
+    """Blocking body of :func:`completion_admission`: reads the adjacency ledger synchronously.
+
+    Kept separate so the coroutine can hand it to a worker thread; the gateway calls this on the
+    event loop and a slow SQLite read there stalls every profile's loop and fires the liveness
+    watchdog (#167319)."""
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     if authority is None:
@@ -64,6 +70,16 @@ def completion_admission(runner, event):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
+
+
+async def completion_admission(runner, event):
+    """Whether this completion's input was already admitted, without blocking the event loop.
+
+    The ledger read runs in a worker thread (#167319): under host IO pressure a synchronous
+    ``list_session_admissions`` on the loop can exceed the liveness watchdog's threshold and take
+    the whole gateway down. The context the caller scoped (profile home, authority registry) is
+    copied into the thread by :func:`asyncio.to_thread`."""
+    return await asyncio.to_thread(_completion_admission_sync, runner, event)
 
 
 async def deliver_heartbeat(runner, event):

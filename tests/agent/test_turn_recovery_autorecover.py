@@ -709,6 +709,43 @@ def test_a_hop_answering_at_the_wait_limit_resumes_and_a_silent_one_gives_up(mon
 
 
 @pytest.mark.real_retry_backoff
+@pytest.mark.parametrize("recovered", [True, False])
+def test_final_poll_rechecks_a_peer_verdict_from_before_the_limit(_probe_tables, monkeypatch, recovered):
+    """Another turn's check finishes inside the share window just before the limit, then the route
+    flips. The check at the limit connects again instead of reusing that stale verdict: a hop that
+    came back resumes the call, one that went down gives up."""
+    ar, net = _probe_tables
+    now = 0.0
+    hop = ("example.test", 443)
+
+    def sleep(agent, seconds, retry, **kwargs):
+        nonlocal now
+        now = seconds - 0.4
+        if not recovered:
+            net.up.set()
+        assert ar.hop_reachable(_Agent(), hop) is not recovered  # the peer's verdict, 0.4 s before the limit
+        if recovered:
+            net.up.set()
+        else:
+            net.up.clear()
+        now = seconds
+
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    monkeypatch.setattr(ar, "first_hop", lambda agent: hop)
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", sleep)
+    retry = TurnRetryState(offline_waited_s=58.0, auto_recovery_cycles_used=5)
+    err = _connect_error(443)
+    verdict = ar.auto_recover_after_exhaustion(
+        _Agent(), err, classify_api_error(err, provider="custom"), retry,
+        messages=[], conversation_history=None, api_call_count=1,
+    )
+    assert verdict == ({"action": "continue"} if recovered else None)
+    assert [up for _, up in net.connects] == [False, not recovered, recovered]
+    assert retry.offline_waited_s == 60.0
+
+
+@pytest.mark.real_retry_backoff
 def test_offline_poll_intervals_are_bounded():
     from agent.turn_recovery_autorecover import poll_slice
     for polls, (low, high) in enumerate(((4, 6), (8, 12), (12, 18), (12, 18))):

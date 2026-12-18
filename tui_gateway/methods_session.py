@@ -105,7 +105,7 @@ def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=
     return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
             "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
             "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
-            "source": row.get("source") or "",
+            "source": row.get("source") or "", "cwd": row.get("cwd") or "",
             # Durable lineage root for compressed conversations — the same field REST
             # projects (api_server._session_response); RPC consumers (desktop pinning /
             # lineage dedup) group on it. #66663.
@@ -231,6 +231,11 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     transcript server-side and omits it from the reply."""
     # ``profile`` (app-global remote mode): stored so the build and every turn re-bind HERMES_HOME.
     profile_home = _profile_home(profile := (params.get("profile") or "").strip() or None)
+    from tui_gateway.session_mcp import normalize_servers
+    try:
+        normalize_servers(params.get("mcp_servers"))  # validate before any state exists; tagged below
+    except ValueError as exc:
+        return _err(rid, -32602, f"mcp_servers: {exc}")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     # Reject an incoherent model×provider pair BEFORE any state exists: minting it only defers the
     # failure to the first turn's provider 404 (#96817). Custom/unknown providers stay permissive.
     from .methods_session_model_guard import model_override_conflict
@@ -274,6 +279,10 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
                 # fall through and create a fresh one under the same key.
                 _idempotency_keys.pop(idem_key, None)
     (sid, source), key = _new_runtime_ids(params), _new_session_key()
+    # Tagged with the durable session id (the same tag every later resume derives from it): the
+    # servers own registry slots private to this session.
+    from tui_gateway.session_mcp import session_tag
+    session_mcp_servers = normalize_servers(params.get("mcp_servers"), tag=session_tag(key))
     history = _coerce_seed_history(params.get("messages"))
     # Branch: links back so list_sessions_rich keeps it visible and the sidebar nests it.
     parent_session_id = _str_param(params, "parent_session_id") or None
@@ -322,6 +331,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
             "seeded": bool(history),  # gates _persist_branch_seed: only create-time history is unpersisted
             "cwd": session_cwd, "inflight_turn": None, "last_active": now,
             "model_override": session_model_override,
+            "session_mcp_servers": session_mcp_servers,
             "composer_override_profile": composer_override_profile,
             "create_reasoning_override": create_reasoning_override,
             "create_service_tier_override": create_service_tier_override,
@@ -393,59 +403,12 @@ def _(rid, params: dict) -> dict:
     return _create_session(rid, params, copy_parent_history=True)
 
 
-def _unarchive_recoverable(persistence, session_id: str) -> bool:
-    """``unarchive_recoverable`` that works on a read-only listing handle (foreign profile):
-    the rare write escalates to a short-lived writer handle instead of writing on the reader."""
-    if not persistence.read_only:
-        return persistence.sessions.unarchive_recoverable(session_id)
-    from persistence_assembly import open_persistence
-    try:
-        writer = open_persistence(persistence.scope, eager=True)
-    except Exception:
-        logger.warning("Bot Chat unarchive skipped: writer unavailable for %s", persistence.scope.profile_dir,
-                       exc_info=True)
-        return False
-    try:
-        return writer.sessions.unarchive_recoverable(session_id)
-    finally:
-        with contextlib.suppress(Exception):
-            writer.close()
-
-
-def _session_list_by_title(rid, persistence, title_lookup: str) -> dict:
-    """EXACT-title lookup (title as identity), window-free on purpose (a busy profile's windowed listing can
-    push the row out). Hidden rows resolve (canonical chats are born hidden); archived / deny-listed do not;
-    lineages resolve to the live tip (``resolved_id``)."""
-    row = _row_of(persistence.sessions.get_by_title(title_lookup))
-    if row and row.get("archived"):
-        from bots.roster_probe import BOT_CHAT_TITLE
-        # A Bot Chat archived by the ws-orphan reaper / agent_close is an accident (the desktop would mint
-        # replacements forever): resurrect recoverable reasons only. Re-fetch by ID — title is not UNIQUE.
-        if title_lookup == BOT_CHAT_TITLE and _unarchive_recoverable(persistence, row["id"]):
-            # The canonical Bot Chat is identity-scoped: an archive stamped by the ws-orphan reaper or older
-            # agent cleanup (ws_orphan_reap / agent_close) is an accident, not user intent, and hiding the
-            # row here makes the desktop mint transient replacements forever (#92687). Resurrect it — same
-            # recoverable-reason set as stale-route recovery. Deliberate archives (no/explicit end_reason)
-            # still hide. Re-fetch by ID: title has no DB-level UNIQUE, so a title re-query could grab a
-            # different (still-archived) duplicate row.
-            row = _row_of(persistence.sessions.get(row["id"]))
-    if not row or row.get("archived") or _denied_source(row):
-        return _ok(rid, {"sessions": []})
-    tip = row["id"]
-    with contextlib.suppress(Exception):
-        # Real compression continuation only: the resolver's unmarked-child fallback could redirect Bot Chat.
-        tip = persistence.lineage.tip(row["id"]) or row["id"]
-    tip_row = (_row_of(persistence.sessions.get(tip)) or row) if tip != row["id"] else row
-    return _ok(rid, {"sessions": [_session_row_summary(row, tip_row=tip_row, resolved_id=tip,
-                                                       persistence=persistence)]})
-
-
 @method("session.list")
 @_with_db(5006, session_scoped=False)
 def _(rid, params: dict, persistence) -> dict:
     try:
         if title_lookup := _str_param(params, "title"):
-            return _session_list_by_title(rid, persistence, title_lookup)
+            return _session_list_by_title(rid, persistence, title_lookup)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         limit = int(params.get("limit", 200) or 200)
         # Over-fetch: per-source filtering + tip merging must not leave us short. ``include_hidden`` is for
         # surfaces that OWN hidden sessions (Bots pane, pickers).
@@ -526,6 +489,15 @@ class _Resume:
         self.omit_messages, self.eager_build = _flag(params, "omit_messages"), _flag(params, "eager_build")
         # inline_images=False renders image parts as "[image]" (#116511); default keeps data URIs.
         self.inline_images = "inline_images" not in params or _flag(params, "inline_images")
+        # Client-supplied session MCP servers; an invalid list fails the resume before any DB work.
+        # Tagged with the session id being resumed (the same tag ``session.create`` derived from
+        # the stored id) so the servers keep the slots they were created under.
+        from tui_gateway.session_mcp import normalize_servers, session_tag
+        self.mcp_error = None
+        try:
+            self.mcp_servers = normalize_servers(params.get("mcp_servers"), tag=session_tag(target))
+        except ValueError as exc:
+            self.mcp_error, self.mcp_servers = str(exc), None
 
     def mint(self, prompts: bool = True) -> tuple:
         """``(runtime sid, source, cwd)`` for the live record this resume registers (+ gateway prompts on)."""
@@ -550,6 +522,7 @@ class _Resume:
         if follows_profile:
             record.update(follow_profile_config=True, composer_override_profile=(
                 model_config.get("composer_override_profile") if overrides and overrides.get("model_override") else None))
+        record["session_mcp_servers"] = self.mcp_servers
         return record
 
     def claim(self, sid: str, record: dict) -> dict | None:
@@ -765,10 +738,24 @@ def _resume_reuse_live(ctx: _Resume, sid: str, session: dict) -> dict:
         return _resume_reuse_live_locked(ctx, sid, session)
 
 
+def _apply_resume_mcp_servers_live(ctx: _Resume, session: dict) -> None:
+    """``session.resume`` on a live session: attach its client-supplied MCP servers before the reply."""
+    if not ctx.mcp_servers:
+        return
+    from tui_gateway.session_mcp import apply_live_servers
+    tokens = _set_session_context(session.get("session_key") or "", cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    try:
+        with _profile_build_scope(session.get("profile_home")):
+            apply_live_servers(session, ctx.mcp_servers)
+    finally:
+        _clear_session_context(tokens)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
 def _resume_reuse_live_locked(ctx: _Resume, sid: str, session: dict) -> dict:
     """Reuse with _session_resume_lock already held (including the eager double-check)."""
     if (refusal := _reattach_refusal(ctx.rid, sid, session)) is not None:
         return refusal
+    _apply_resume_mcp_servers_live(ctx, session)
     _cancel_ws_orphan_reap(sid)  # unconditionally: the fast path must never race the reap Timer
     payload = _live_session_payload(sid, session, cols=ctx.cols, touch=True, omit_messages=ctx.omit_messages,
                                     transport=current_transport() or _stdio_transport,
@@ -890,7 +877,8 @@ def _resume_eager(ctx: _Resume) -> dict:
                 platform_override=source,
                 cwd_override=ctx.profile_resume_cwd or None,
                 context_cwd_is_launch_artifact=(source in _LAUNCH_CWD_NOT_A_WORKSPACE and not ctx.profile_resume_cwd),
-                auth_user_id=_transport_auth_user_id(current_transport()), **stored_runtime_overrides)
+                auth_user_id=_transport_auth_user_id(current_transport()), mcp_servers=ctx.mcp_servers,
+                **stored_runtime_overrides)
         except Exception as e:
             return _err(ctx.rid, 5000, resume_failed_message(e))
     with _session_resume_lock:
@@ -902,7 +890,8 @@ def _resume_eager(ctx: _Resume) -> dict:
         try:
             with _profile_build_scope(ctx.profile_home):
                 _init_session(sid, ctx.target, agent, history, cols=ctx.cols, cwd=ctx.profile_resume_cwd, session_db=ctx.db,
-                              source=source, profile_home=ctx.profile_home, explicit_cwd=bool(ctx.profile_resume_cwd))
+                              source=source, profile_home=ctx.profile_home, explicit_cwd=bool(ctx.profile_resume_cwd),
+                              session_mcp_servers=ctx.mcp_servers)
                 # Ownership TRANSFER: the agent holds the handle for life (AIAgent.close() releases it). The
                 # owns_db drop is UNCONDITIONAL — the session is registered against the handle, so the finally
                 # must not close it even if the transfer was refused (a leak beats "closed database" every
@@ -942,6 +931,8 @@ def _(rid, params: dict) -> dict:
     if not (target := params.get("session_id", "")):
         return _err(rid, 4006, "session_id required")
     ctx = _Resume(rid, params, target)
+    if ctx.mcp_error:
+        return _err(rid, -32602, f"mcp_servers: {ctx.mcp_error}")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     # Profile scope: a DEDICATED handle we own until the agent takes it; else the shared launch db.
     ctx.db, ctx.owns_db = _profile_session_db(ctx.profile_home)
     ctx.persistence = _persistence_beside(ctx.db)

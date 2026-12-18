@@ -661,7 +661,8 @@ def _make_agent(
     model_override: dict | str | None = None, provider_override: str | None = None,
     reasoning_config_override: dict | None = None, service_tier_override: str | None = None,
     platform_override: str | None = None, context_cwd_is_launch_artifact: bool | None = None,
-    cwd_override: str | None = None, auth_user_id: str | None = None, persistence=None):
+    cwd_override: str | None = None, auth_user_id: str | None = None, persistence=None,
+    mcp_servers: dict[str, dict] | None = None):
     # AC-4 test seam: dead unless armed by the isolated certify harness.
     from tui_gateway.synthetic_turn import maybe_build_synthetic_agent
     synthetic = maybe_build_synthetic_agent(session_id or key, model_override)
@@ -688,6 +689,23 @@ def _make_agent(
         session = _sessions.get(sid)
     # Built for the user's computer a Desktop connection declared (tui_gateway/user_device_sidecar.py).
     with user_device_sidecar.build_scope(sid, (session or {}).get("transport") or current_transport()):
+        # Client-supplied per-session MCP servers (session.create / session.resume): registered here,
+        # inside the build's profile+cwd scope, and named on THIS agent's toolsets only.
+        if mcp_servers is None and session is not None:
+            mcp_servers = session.get("session_mcp_servers")
+        mcp_server_names: list[str] = []
+        if mcp_servers:
+            from tui_gateway.session_mcp import register_session_servers
+
+            mcp_server_names = register_session_servers(mcp_servers)
+        enabled_toolsets = onboarding_toolsets(
+            _load_enabled_toolsets(platform),
+            session_db if session_db is not None else _get_db(), session_id or key,
+            persistence=persistence if session_db is not None else _launch_persistence())  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        if mcp_server_names:
+            from tui_gateway.session_mcp import extend_toolsets
+
+            enabled_toolsets = extend_toolsets(enabled_toolsets, mcp_server_names)
         agent = AIAgent(
             model=model, max_iterations=_cfg_max_turns(cfg), provider=runtime.get("provider"),
             requested_provider=runtime.get("requested_provider"),
@@ -698,9 +716,7 @@ def _make_agent(
             reasoning_config=(
                 reasoning_config_override if reasoning_config_override is not None else _load_reasoning_config(str(model or ""))),
             service_tier=service_tier_override if service_tier_override is not None else _load_service_tier(),
-            enabled_toolsets=onboarding_toolsets(_load_enabled_toolsets(platform),
-                                                 session_db if session_db is not None else _get_db(), session_id or key,
-                                                 persistence=persistence if session_db is not None else _launch_persistence()),
+            enabled_toolsets=enabled_toolsets,
             disabled_toolsets=_load_disabled_toolsets(),
             # OpenRouter provider_routing prefs (gateway + CLI parity).
             providers_allowed=_pr.get("only"), providers_ignored=_pr.get("ignore"), providers_order=_pr.get("order"),
@@ -711,7 +727,7 @@ def _make_agent(
             # Builds that run before the record exists (branch, eager resume, compute host) pass it explicitly.
             user_id=auth_user_id if auth_user_id is not None else _session_auth_user_id(session),
             session_db=session_db if session_db is not None else _get_db(),
-            persistence=persistence if session_db is not None else _launch_persistence(),
+            persistence=persistence if session_db is not None else _launch_persistence(),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             ephemeral_system_prompt=system_prompt or None,
             checkpoints_enabled=_resolve_checkpoints_enabled(cfg),
             pass_session_id=is_truthy_value(os.environ.get("HERMES_TUI_PASS_SESSION_ID")),

@@ -5,6 +5,8 @@ listing/browsing stored rows, spawn-tree snapshots, event replay and the statele
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -115,10 +117,29 @@ class SeedMessage(Params):
     display_kind: str | None = None
 
 
+class SessionMcpServer(Params):
+    """One MCP server supplied for this session only (the ``mcp_servers`` config entry shape).
+
+    ``command`` (stdio) or ``url`` (http/sse) — exactly one. Session-scoped: registered for
+    this session's agent only and added to its toolsets as ``mcp-<name>``; never written to the
+    profile's config."""
+
+    name: str = Field(min_length=1, max_length=128)
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    transport: Literal["sse"] | None = None
+
+
 class SessionCreateParams(ProfileParams):
     cols: int | None = None
     source: str | None = None
     cwd: str | None = None
+    # Per-session MCP servers: registered when this session's agent builds and added to its
+    # enabled toolsets as ``mcp-<name>`` (the ACP editor-MCP path for any gateway client).
+    mcp_servers: list[SessionMcpServer] | None = None
     # #52589: provenance for ``cwd`` — true only for a deliberate workspace pick;
     # an inherited app-global workspace must yield to a named profile's terminal.cwd.
     cwd_explicit: bool | None = None
@@ -184,6 +205,9 @@ class SessionResumeParams(SessionParams):
 
     cols: int | None = None
     source: str | None = None
+    # Per-session MCP servers (``session.create``'s shape): applied to a resumed live session
+    # immediately, or stored for the deferred/eager build of a cold resume.
+    mcp_servers: list[SessionMcpServer] | None = None
     lazy: bool = False
     defer_history: bool = False
     omit_messages: bool = False
@@ -236,6 +260,7 @@ class SessionListRow(Result):
     message_count: int = 0
     live_message_count: int | None = None
     source: str = ""
+    cwd: str = ""
     # Durable lineage root of a compressed conversation (REST parity, #66663); None on
     # rows that are not projected compression tips.
     lineage_root_id: str | None = Field(default=None, alias="_lineage_root_id")

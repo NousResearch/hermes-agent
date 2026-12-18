@@ -33,6 +33,9 @@ class MCPRuntimeStore:
     servers: dict[ServerKey, MCPServerTask] = field(default_factory=dict)
     scope_keys: dict[ServerKey, Optional[str]] = field(default_factory=dict)
     tool_scopes: dict[ServerKey, set[Optional[str]]] = field(default_factory=dict)
+    # (registry scope, server name) pairs supplied by a gateway session's own ``mcp_servers``:
+    # the profile config is not their allowlist, so reconciliation must preserve their overlay.
+    session_server_scopes: set = field(default_factory=set)
     adopted_identities: dict[ServerKey, dict[Optional[str], Optional[str]]] = field(default_factory=dict)
     connecting: set[ServerKey] = field(default_factory=set)
     connect_errors: dict[ServerKey, str] = field(default_factory=dict)

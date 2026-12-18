@@ -41621,6 +41621,21 @@
             "default": null,
             "title": "Cwd"
           },
+          "mcp_servers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SessionMcpServer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Servers"
+          },
           "cwd_explicit": {
             "anyOf": [
               {
@@ -42860,6 +42875,11 @@
             "title": "Source",
             "type": "string"
           },
+          "cwd": {
+            "default": "",
+            "title": "Cwd",
+            "type": "string"
+          },
           "_lineage_root_id": {
             "anyOf": [
               {
@@ -43116,6 +43136,81 @@
           }
         },
         "title": "SessionLiveInfo",
+        "type": "object"
+      },
+      "SessionMcpServer": {
+        "additionalProperties": false,
+        "description": "One MCP server supplied for this session only (the ``mcp_servers`` config entry shape).\n\n``command`` (stdio) or ``url`` (http/sse) \u2014 exactly one. Session-scoped: registered for\nthis session's agent only and added to its toolsets as ``mcp-<name>``; never written to the\nprofile's config.",
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Args",
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Env",
+            "type": "object"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Url"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Headers",
+            "type": "object"
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "const": "sse",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transport"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SessionMcpServer",
         "type": "object"
       },
       "SessionMostRecentParams": {
@@ -43588,6 +43683,21 @@
             ],
             "default": null,
             "title": "Source"
+          },
+          "mcp_servers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SessionMcpServer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Servers"
           },
           "lazy": {
             "default": false,

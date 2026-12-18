@@ -3465,6 +3465,7 @@ export interface SessionCreateParams {
   cols?: number | null
   source?: string | null
   cwd?: string | null
+  mcp_servers?: SessionMcpServer[] | null
   cwd_explicit?: boolean | null
   messages?: SeedMessage[] | null
   parent_session_id?: string | null
@@ -3479,6 +3480,16 @@ export interface SessionCreateParams {
   room_plumbing?: boolean
   follow_profile_config?: boolean
   idempotency_key?: string | null
+}
+/** One MCP server supplied for this session only (the ``mcp_servers`` config entry shape). ``command`` (stdio) or ``url`` (http/sse) — exactly one. Session-scoped: registered for this session's agent only and added to its toolsets as ``mcp-<name>``; never written to the profile's config. */
+export interface SessionMcpServer {
+  name: string
+  command?: string | null
+  args?: string[]
+  env?: Record<string, string>
+  url?: string | null
+  headers?: Record<string, string>
+  transport?: 'sse' | null
 }
 /** One create-time transcript row (``session_history._coerce_seed_history``); ``text`` is the legacy alias of ``content``; only ``display_kind: "hidden"`` is accepted from the wire. Clients forward stored rows verbatim (``_row_id``, ``timestamp``, …) and the coercer drops what it does not use, so the row stays open. */
 export interface SeedMessage {
@@ -3545,6 +3556,7 @@ export interface SessionResumeParams {
   profile?: string | null
   cols?: number | null
   source?: string | null
+  mcp_servers?: SessionMcpServer[] | null
   lazy?: boolean
   defer_history?: boolean
   omit_messages?: boolean
@@ -3668,6 +3680,7 @@ export interface SessionListRow {
   message_count?: number
   live_message_count?: number | null
   source?: string
+  cwd?: string
   _lineage_root_id?: string | null
 }
 export interface SessionMostRecentParams {

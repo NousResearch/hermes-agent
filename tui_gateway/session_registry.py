@@ -364,7 +364,7 @@ def _sess_building(params, rid):
 def _init_session(
     sid: str, key: str, agent, history: list, cols: int = 80, cwd: str | None = None,
     session_db=None, source: str | None = None, profile_home: str | None = None,
-    explicit_cwd: bool = False):
+    explicit_cwd: bool = False, session_mcp_servers: dict[str, dict] | None = None):
     now = time.time()
     with _sessions_lock:
         _sessions[sid] = {
@@ -376,6 +376,8 @@ def _init_session(
             "tool_progress_mode": _load_tool_progress_mode(), "edit_snapshots": {}, "tool_started_at": {},
             # Profile-scoped HERMES_HOME (None = launch); SessionBranch copies the parent's (same state.db).
             "profile_home": profile_home,
+            # Client-supplied per-session MCP servers (already built into `agent` from _make_agent).
+            "session_mcp_servers": session_mcp_servers,
             # In-session /model switch, honored on rebuild (/new, resume) — never leaks to siblings via env vars.
             "model_override": None,
             # Async events go to the transport that created the session (stdio for Ink, WS for the dashboard).

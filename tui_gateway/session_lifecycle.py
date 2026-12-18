@@ -675,6 +675,10 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
     with contextlib.suppress(Exception), _session_profile_runtime_scope(session):
         if hasattr(agent := session.get("agent"), "close"):
             agent.close()
+        # The client-supplied session MCP servers die with the session: their ledger entries and
+        # connections are private to it and no other session can reach the tagged names.
+        from tui_gateway.session_mcp import release_session_servers
+        release_session_servers(session)
 
 
 def _attach_worker(sid: str, session: dict, worker) -> None:

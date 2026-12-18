@@ -245,6 +245,8 @@ async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(
 @pytest.mark.asyncio
 async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_agent(owner, monkeypatch):
     from agent import system_prompt
+    from agent.context_compressor import ContextCompressor
+    from gateway.session_usage import tui_usage, usage_stats
 
     sid, stored = await _agentless_session(owner, 'resident', {'version': 'v', 'tools': []})
     seed_messages(owner.authority.persistence, stored,
@@ -257,8 +259,15 @@ async def test_resident_meter_refreshes_the_owners_policy_without_mutating_the_a
                             base_url='https://chatgpt.com/backend-api/codex', codex_responses_native_compaction=True)
     owner.authority.runner._cached_agent_for = lambda route: agent
     monkeypatch.setattr(system_prompt, 'build_system_prompt_parts', lambda a: {'stable': 'frozen identity'})
+    comp = agent.context_compressor = ContextCompressor(model='fixture', config_context_length=32000, quiet_mode=True)
+    comp.update_from_response({'prompt_tokens': 31000})
+    assert (await owner.call('session.context_breakdown', session_id=sid))['context_used'] == 31000
+    comp.note_native_compaction_checkpoint()
     compact = await owner.call('session.context_breakdown', session_id=sid)
-    assert 0 < compact['estimated_total'] < 8000
+    assert 0 < compact['context_used'] == compact['estimated_total'] < 8000
+    assert 'context_used' not in tui_usage(usage_stats(agent))
+    comp.update_from_response({'prompt_tokens': 31000})
+    assert (await owner.call('session.context_breakdown', session_id=sid))['context_used'] == 31000
     (owner.home / 'config.yaml').write_text('compression:\n  codex_responses_native: false\n')
     full = await owner.call('session.context_breakdown', session_id=sid)
     assert full['estimated_total'] > 32000

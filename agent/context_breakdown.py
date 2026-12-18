@@ -130,9 +130,16 @@ def context_display_source(compressor: Any) -> str:
     return "local_estimate" if isinstance(real, (int, float)) and shown > 0 and shown != real else "provider_usage"
 
 
+def display_prompt_tokens(compressor: Any) -> int:
+    """A checkpoint-producing response priced the old prompt. Keep that ledger out of current occupancy."""
+    if getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+        return 0
+    return max(0, int(getattr(compressor, "last_prompt_tokens", 0) or 0))
+
+
 def context_usage_fields(compressor: Any) -> dict[str, Any]:
     """Current occupancy only; lifetime throughput is never a context fallback."""
-    used = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
+    used = display_prompt_tokens(compressor)
     maximum = getattr(compressor, "context_length", 0) or 0
     if not used or not maximum:
         return {}
@@ -226,7 +233,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
                or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
     if reading is None:
-        measured_used = int(getattr(comp, "last_prompt_tokens", 0) or 0) if comp else 0
+        measured_used = display_prompt_tokens(comp)
         context_used = measured_used if measured_used > 0 else estimated_total
         source = context_display_source(comp) if measured_used > 0 else "local_estimate"
     else:

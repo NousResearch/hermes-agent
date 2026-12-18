@@ -98,6 +98,26 @@ def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the
     assert rejected["estimated_total"] == foreign["estimated_total"] > compact["estimated_total"] * 2
 
 
+def test_checkpoint_invalidates_the_pre_compaction_meter_until_usage_arrives():
+    from agent.context_breakdown import context_usage_fields
+    from agent.context_compressor import ContextCompressor
+
+    comp = ContextCompressor(model="fixture", config_context_length=100_000, quiet_mode=True)
+    agent = _codex_agent(context_compressor=comp)
+    messages = _history_with_checkpoint()
+    comp.update_from_response({"prompt_tokens": 98_000})
+    comp.note_native_compaction_checkpoint()
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        waiting = compute_session_context_breakdown(agent, messages)
+        assert waiting["context_used"] == waiting["estimated_total"] < 8000
+        assert waiting["context_source"] == "local_estimate"
+        assert "context_used" not in context_usage_fields(comp)
+        comp.update_from_response({"prompt_tokens": 12_345})
+        measured = compute_session_context_breakdown(agent, messages)
+        assert measured["context_used"] == 12_345
+        assert measured["context_source"] == "provider_usage"
+
+
 def test_context_estimate_never_refreshes_the_account_catalog_for_a_priority_request():
     agent = _codex_agent(api_key="fixture", request_overrides={"service_tier": "priority"})
     messages = _history_with_checkpoint()

@@ -591,7 +591,7 @@ def apply_portable_server_overrides(
         entry["tools"] = tools_override
     if (enabled_override := get_mcp_enabled_override(user_cfg, name)) is not None:
         entry["enabled"] = enabled_override
-    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name):
+    if entry.get("url") and not entry.get("auth") and not entry.get("headers") and _oauth_tokens_saved(name, entry["url"]):
         entry["auth"] = "oauth"
     return entry
 
@@ -837,7 +837,7 @@ def _oauth_tokens_present(name: str) -> bool:
         return True
 
 
-def _oauth_tokens_saved(name: str) -> bool:
+def _oauth_tokens_saved(name: str, server_url: str) -> bool:
     """True only on positive evidence of a saved OAuth token for ``name``.
 
     Used to infer ``auth: oauth`` on a portable server that configures no auth of its own: a token
@@ -847,7 +847,7 @@ def _oauth_tokens_saved(name: str) -> bool:
     """
     try:
         from tools.mcp.auth import HermesTokenStorage
-        return HermesTokenStorage(name).has_cached_tokens()
+        return HermesTokenStorage(name, server_url=server_url).has_cached_tokens()
     except (ImportError, OSError) as exc:
         logger.debug("Could not check OAuth tokens for '%s': %s", name, exc)
         return False

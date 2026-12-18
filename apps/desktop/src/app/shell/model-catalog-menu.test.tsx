@@ -986,6 +986,44 @@ describe('the catalog renders per-model pricing', () => {
     expect(screen.getByText('free')).not.toBeNull()
   })
 
+  it('adds per-Mtok prices beside the multiplier on a usage-window plan only when the setting is on', async () => {
+    setShowModelPricing(false)
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          authenticated: true,
+          models: ['example/model-b', 'example/model-free:free'],
+          name: 'Nous',
+          plan_usage: {
+            gauges: [{ label: 'day', left_fraction: 0.5, scope: 'all', style: 'green' }],
+            kind: 'usage_window'
+          },
+          pricing: {
+            'example/model-b': { input: '$1.60', output: '$8.00', cache: null, free: false },
+            'example/model-free:free': { input: 'Free', output: 'Free', cache: null, free: true }
+          },
+          slug: 'nous',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-b': 3 }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    // Off (the default): the plan's multiplier stays and no price paints.
+    await screen.findByText('3×')
+    expect(screen.queryByText('$1.60/$8.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    await screen.findByText('$1.60/$8.00')
+    // Both facts sit on the row: the plan multiplier never cedes the slot.
+    expect(screen.getByText('3×')).toBeTruthy()
+    // A free row is labelled once, by the multiplier chip — the price column does not repeat it.
+    expect(screen.getAllByText(/^free$/i)).toHaveLength(1)
+  })
+
   it('shows $/Mtok input/output and the sale tag when the provider ships pricing', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [

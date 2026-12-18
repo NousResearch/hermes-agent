@@ -129,13 +129,12 @@ def _model_flow_custom(config):
     print("Custom OpenAI-compatible endpoint configuration:")
     if current_url:
         print(f"  Current URL: {current_url}")
-    if current_key:
-        print(f"  Current key: {current_key[:8]}...")
     print()
 
     try:
         base_url = line_input(f"API base URL [{current_url or 'e.g. https://api.example.com/v1'}]: ").strip()
-        api_key = masked_secret_prompt(f"API key [{current_key[:8] + '...' if current_key else 'optional'}]: ").strip()
+        key_hint = "saved" if current_key else "optional"
+        api_key = masked_secret_prompt(f"API key [{key_hint}]: ").strip()
     except (KeyboardInterrupt, EOFError):
         print("\nCancelled.")
         return

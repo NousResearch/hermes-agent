@@ -218,6 +218,21 @@ def test_an_oauth_socket_ticket_is_minted_with_the_bearer(remote, monkeypatch):
     assert ticket_call["authorization"] == "Bearer at-1"
 
 
+def test_failed_oauth_callback_keeps_exception_details_off_the_page(monkeypatch):
+    monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    def fail(**kwargs):
+        raise oauth.OAuthSignInError("internal diagnostic marker")
+
+    monkeypatch.setattr(oauth, "complete_sign_in", fail)
+    page = TestClient(web_server.app).get(oauth.CALLBACK_PATH)
+    assert page.status_code == 400
+    assert "Sign-in failed" in page.text
+    assert "try signing in again" in page.text
+    assert "internal diagnostic marker" not in page.text
+
+
 def test_the_routes_serve_only_the_webapp_and_the_callback_never_shows_a_token(remote, monkeypatch):
     monkeypatch.setattr(web_server.app.state, "auth_required", False, raising=False)
     monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)

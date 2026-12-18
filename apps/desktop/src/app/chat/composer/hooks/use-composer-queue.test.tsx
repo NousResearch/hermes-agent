@@ -238,6 +238,36 @@ describe('useComposerQueue park integration', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
   })
 
+  it('sends every entry waiting at a pop as one message with all attachments; a command and a lone entry go unchanged', async () => {
+    const shot = { id: 'img-a', kind: 'image', label: 'a.png', path: '/home/u/a.png' } as const
+    const doc = { id: 'file-b', kind: 'file', label: 'b.md', path: '/home/u/b.md' } as const
+    const one = enqueueQueuedPrompt(SESSION_KEY, { attachments: [shot], text: 'one' })!
+    const two = enqueueQueuedPrompt(SESSION_KEY, { attachments: [doc], text: 'two' })!
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: '/usage' })
+    const three = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'three' })!
+
+    const { hook, onSubmit } = renderQueueHook()
+
+    // Each pop starts a turn; the next pop happens when that turn settles.
+    for (const calls of [1, 2, 3]) {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(calls))
+      hook.rerender({ busy: true })
+      hook.rerender({ busy: false })
+    }
+
+    const [batch, command, lone] = onSubmit.mock.calls
+
+    expect(batch?.[0]).toBe('one\n\ntwo')
+    expect(batch?.[1]?.attachments?.map(a => a.id)).toEqual(['img-a', 'file-b'])
+    expect(batch?.[1]?.submission_id).toMatch(new RegExp(`^${one.id}\\+1\\.`))
+    expect(batch?.[1]?.submission_id).not.toBe(two.id)
+    expect(command?.[0]).toBe('/usage')
+    expect(lone?.[0]).toBe('three')
+    expect(lone?.[1]).toMatchObject({ attachments: [], fromQueue: true, submission_id: three.id })
+    expect(lone?.[1]?.displayText).toBeUndefined()
+    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
+  })
+
   it('holds a parked queue at the idle settle (the Stop edge)', async () => {
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'halted' })
     parkQueuedPrompts(SESSION_KEY)

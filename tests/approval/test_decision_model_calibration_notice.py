@@ -16,11 +16,10 @@ RECORD = {
 def test_the_notice_names_the_rule_by_its_text_and_carries_the_id():
     text = notice_calibration(RECORD, {"policy": POLICY})
     lines = text.splitlines()
-    assert lines[0] == "**Decision model: ran without asking you**"
-    assert lines[1:4] == ["**Command:**", "```", "mkdir -p build"]
-    assert lines[4:6] == ["```", "**Score:** 0.02, low (the prompt line is 0.50)"]
-    assert lines[6] == ('**Why:** nothing in the policy applied; the closest rule "Read-only checks are allowed." scored 0.08')
-    assert lines[7] == "**Record:** `ab12cd34` in logs/decision_gate.jsonl"
+    assert lines[0] == "**Decision model 0.02 (low, asks at 0.50): ran without asking you**"
+    assert lines[1:4] == ["```", "mkdir -p build", "```"]
+    assert lines[4] == '**Why:** no rule applied; nearest "Read-only checks are allowed." scored 0.08'
+    assert lines[5] == "**Log:** `ab12cd34` in decision_gate.jsonl"
 
 
 def test_an_unscored_or_rule_less_record_still_renders():

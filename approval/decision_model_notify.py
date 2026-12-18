@@ -51,23 +51,23 @@ def _number(value, default: str = "unscored") -> str:
 
 
 def _card(head: str, command: str, lines: list[str], hint: str) -> str:
-    """One notice: a bold headline, the command in a block, one fact per line, the reply line."""
-    return "\n".join([head, t("gateway.gate.notice_command"), f"```\n{_excerpt(command)}\n```", *lines, hint])
+    """One notice: a bold headline carrying the score, the command in a block, the reason, the log line."""
+    return "\n".join([head, f"```\n{_excerpt(command)}\n```", *lines, hint])
 
 
-def _score_line(score, config: dict) -> str:
+def _score_head(score, config: dict) -> str:
+    """The headline: what the model scored, which band that is, where the ask line sits."""
     from approval.decision_model import DEFAULT_PASS_THRESHOLD, DEFAULT_PROMPT_THRESHOLD
 
     try:
         value = float(score)
     except (TypeError, ValueError):
-        return t("gateway.gate.notice_score", score="unscored", band="unscored",
-                 prompt=_number(config.get("prompt_threshold", DEFAULT_PROMPT_THRESHOLD)))
+        return t("gateway.gate.notice_head_unscored")
     prompt_threshold = float(config.get("prompt_threshold", DEFAULT_PROMPT_THRESHOLD) or DEFAULT_PROMPT_THRESHOLD)
     pass_threshold = float(config.get("pass_threshold", DEFAULT_PASS_THRESHOLD) or DEFAULT_PASS_THRESHOLD)
     band = "low" if value < pass_threshold else ("high" if value >= prompt_threshold else "mid")
-    return t("gateway.gate.notice_score", score=f"{value:.2f}", band=t(f"gateway.gate.notice_band_{band}"),
-             prompt=f"{prompt_threshold:.2f}")
+    return t("gateway.gate.notice_head", score=f"{value:.2f}", band=t(f"gateway.gate.notice_band_{band}"),
+            prompt=f"{prompt_threshold:.2f}")
 
 
 def notice_calibration(record: dict, config: dict) -> str:
@@ -91,8 +91,8 @@ def notice_calibration(record: dict, config: dict) -> str:
         why = t("gateway.gate.notice_why_rule", policy=policy_line, score=f"{rule_score:.2f}")
     else:
         why = t("gateway.gate.notice_why_none", policy=policy_line, score=f"{rule_score:.2f}")
-    return _card(t("gateway.gate.notice_calibration_head"), str(record.get("command") or ""),
-                  [_score_line(gate_score, config), why],
+    return _card(_score_head(gate_score, config), str(record.get("command") or ""),
+                  [why],
                   t("gateway.gate.notice_calibration_hint", verdict_id=str(record.get("id") or "?")))
 
 

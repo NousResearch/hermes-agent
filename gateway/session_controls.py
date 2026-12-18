@@ -431,6 +431,9 @@ class AuthorityConnection:
             unknown_method_message,
         )
         contract = CANONICAL_METHODS.get(method)
+        if method == 'session.create' and isinstance(params.get('source'), str):
+            from gateway.session_policy import CREATE_SOURCE_ALIASES
+            params = {**params, 'source': CREATE_SOURCE_ALIASES.get(params['source'], params['source'])}
         if contract is not None and (problems := canonical_param_problems(contract, params)):
             # The declared wire contract (``tui_gateway/contracts/canonical.py``) is the closed
             # key set: an unknown or missing key never reaches the handler.

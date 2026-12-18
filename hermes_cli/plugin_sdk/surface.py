@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from hermes_cli.approval_transport import ApprovalDecision, ApprovalPresentFn, ApprovalRequest
-    from hermes_cli.plugin_sdk import _Registrar
+    from hermes_cli.plugin_sdk.activation import Registrar
     from hermes_sdk import Plugin
     from hermes_sdk.surface import ApprovalDecision as SdkDecision
     from hermes_sdk.surface import Presenter, PromptSession, Resolver
@@ -107,7 +107,7 @@ def _env_resolver(resolve: "Resolver") -> "Resolver":
     return values
 
 
-def bind_surfaces(ctx: "_Registrar", declaration: "Plugin") -> None:
+def bind_surfaces(ctx: "Registrar", declaration: "Plugin") -> None:
     from hermes_sdk.surface import (
         ApprovalTransport,
         RedactionPatterns,

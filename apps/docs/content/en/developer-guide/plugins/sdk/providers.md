@@ -11,62 +11,6 @@ description: "Provider interfaces in the Python plugin SDK."
 
 Use `Plugin.provider(instance)` for provider instances and `Plugin.memory(factory)` for memory. See [`ProviderProfile`](./provider-profile.md#provider-profile) for model providers.
 
-## BrowserPageBackend [#browser-page-backend]
-
-A plugin browser whose live page `browser_vault` can evaluate JavaScript on.
-
-`from hermes_sdk.providers import BrowserPageBackend`
-
-```python
-class BrowserPageBackend(ProviderBase): ...
-```
-
-### BrowserPageBackend.name [#browser-page-backend-name]
-
-Stable short identifier used as the provider's config-key value.
-
-Required in subclasses.
-
-```python
-BrowserPageBackend.name: str
-```
-
-### BrowserPageBackend.display_name [#browser-page-backend-display-name]
-
-Human-readable label shown in `hermes tools`. Defaults to `name`.
-
-```python
-BrowserPageBackend.display_name: str
-```
-
-### BrowserPageBackend.get_setup_schema [#browser-page-backend-get-setup-schema]
-
-Provider row for the `hermes tools` picker.
-
-```python
-BrowserPageBackend.get_setup_schema() -> dict[str, Any]
-```
-
-### BrowserPageBackend.has_page [#browser-page-backend-has-page]
-
-True when this backend already holds a live page for `task_id` (the agent navigated it).
-
-Required in subclasses.
-
-```python
-BrowserPageBackend.has_page(task_id: str) -> bool
-```
-
-### BrowserPageBackend.evaluate [#browser-page-backend-evaluate]
-
-Evaluate `expression` on the task's current page and return its value; raise on failure.
-
-Required in subclasses.
-
-```python
-BrowserPageBackend.evaluate(task_id: str, expression: str, *, secret: bool) -> Any
-```
-
 ## BrowserProvider [#browser-provider]
 
 Abstract base class for a cloud browser backend.

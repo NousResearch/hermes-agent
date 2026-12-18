@@ -764,5 +764,5 @@ CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | No
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc
 DirectHandler = Callable[[DirectMessage], Awaitable[None]]
 GraphHandler = Callable[[GraphNotification], Awaitable[None]]
-Provider = BrowserPageBackend | BrowserProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
+Provider = BrowserProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource
 ```

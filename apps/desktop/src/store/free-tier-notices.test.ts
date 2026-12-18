@@ -427,6 +427,25 @@ describe('experiment-gated notices', () => {
     expect($trayFreeTierNotice.get()?.id).toBe('recoverable')
   })
 
+  it('keeps the ordinary experience for control even when a notice names control, and ignores inherited keys', async () => {
+    setFreeTierNotices(
+      [
+        notice({ id: 'control-copy', placement: 'limit_card', experiment: 'key-a', experimentVariant: 'control' }),
+        notice({ id: 'proto', placement: 'limit_card', experiment: 'constructor' })
+      ],
+      'cloud-1'
+    )
+
+    // `constructor` is unresolved (never an inherited Object member), so it waits for evaluation.
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
+
+    await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluate({ 'key-a': 'control' }))
+    expect(pendingLimitCardExperimentForOwner('cloud-1').get()).toBe('constructor')
+    await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluate({ constructor: 'control' }))
+
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
+  })
+
   it('keeps a control answer across status reads until the retry window passes', async () => {
     vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
 

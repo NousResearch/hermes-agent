@@ -173,18 +173,19 @@ describe('the read-only composer bar over an existing chat (4.2b/4.2c, Figma 753
     expect(screen.queryByText('This chat is read-only')).toBeNull()
   })
 
-  it('never puts away a non-dismissible notice from a secondary action with no destination', () => {
+  it('hides a secondary action that has neither a destination nor a dismissal on a non-dismissible notice', () => {
     stubDesktop()
     setFreeTierNotices([
       trialEndedNotice({
         dismissible: false,
-        secondaryCtaLabel: 'Continue on local free model (Desktop)'
+        secondaryCtaLabel: 'Continue on local free model (Desktop)',
+        secondaryCtaUrl: 'https://evil.example/desktop'
       })
     ])
 
     render(<FreeTierTrialEndedSurface empty={false} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Continue on local free model (Desktop)' }))
 
+    expect(screen.queryByRole('button', { name: 'Continue on local free model (Desktop)' })).toBeNull()
     expect($dismissedFreeTierNoticeIds.get()).toEqual([])
     expect(screen.getByText('This chat is read-only')).toBeTruthy()
   })

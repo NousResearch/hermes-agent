@@ -102,7 +102,11 @@ export function FreeTierTrialEndedSurface({
 
   const tone = notice.tone ?? 'danger'
   const primary = notice.ctaLabel ?? t.freePlanLimit.viewPlans
-  const secondary = notice.secondaryCtaLabel ?? null
+  // A secondary action needs somewhere to go: a Portal link, or putting a dismissible notice away.
+  const secondary =
+    notice.secondaryCtaLabel && (notice.secondaryCtaUrl || notice.dismissible !== false)
+      ? notice.secondaryCtaLabel
+      : null
   const openPrimary = () => noticeAction(notice, notice.ctaUrl, openFreeTierSignIn)
   const openSecondary = () =>
     noticeAction(notice, notice.secondaryCtaUrl, () => {

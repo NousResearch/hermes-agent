@@ -328,14 +328,17 @@ function noticeVariantState(
     return 'eligible'
   }
 
-  const assigned = variants[notice.experiment]
+  // Own string answers only: a key like `constructor` must never read an inherited member.
+  const assigned = Object.hasOwn(variants, notice.experiment) ? variants[notice.experiment] : undefined
 
-  if (assigned === undefined) {
+  if (typeof assigned !== 'string') {
     return 'unresolved'
   }
 
+  // `control` is also what an offline or signed-out evaluation reports: it always keeps the
+  // ordinary experience, even for a notice that names `control` as its variant.
   const variant = assigned || 'control'
-  const matched = notice.experimentVariant ? variant === notice.experimentVariant : variant !== 'control'
+  const matched = variant !== 'control' && (!notice.experimentVariant || variant === notice.experimentVariant)
 
   return matched ? 'eligible' : 'ineligible'
 }

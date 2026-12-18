@@ -230,6 +230,8 @@ def _build_child_agent(
     override_reasoning_effort: Any = None,
     profile_home: Optional[Path] = None,
     override_service_tier: Optional[str] = None,  # a route's checked speed tier (agent/subagents/tuning.py)
+    instructions: Optional[str] = None,
+    route_toolsets: Optional[list[str]] = None,
     # action='continue' rebuilds a finished child under its own id and session (agent/subagents/continuation.py).
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
@@ -259,9 +261,15 @@ def _build_child_agent(
     # as auxiliary.review.
     delegation_cfg = delegate_tool_config._load_config()
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(parent_agent, toolsets, effective_role)
+    if route_toolsets is not None:
+        allowed = _expand_parent_toolsets(set(child_toolsets))
+        child_toolsets = [name for name in route_toolsets if name in allowed]
+        if effective_role == "orchestrator" and "delegation" not in _expand_parent_toolsets(set(child_toolsets)):
+            effective_role = "leaf"
     child_prompt = _build_child_system_prompt(
         workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
+        **({"instructions": instructions} if instructions is not None else {}),
     )
     parent_api_key = getattr(parent_agent, "api_key", None)
     if (not parent_api_key) and hasattr(parent_agent, "_client_kwargs"):
@@ -496,6 +504,8 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     return {
         **_credential_overrides(route.creds, route.routing_cfg),
         "override_reasoning_effort": route.reasoning_effort, "profile_home": route.profile_home,
+        **({"instructions": route.instructions} if route.instructions is not None else {}),
+        **({"route_toolsets": route.toolsets} if route.toolsets is not None else {}),
     }
 
 
@@ -529,7 +539,8 @@ def _build_children(
             if _task_schema is not None:
                 _child_context = append_output_contract(_child_context, _task_schema)
             child = _build_child_preserving_parent_tools(
-                task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
+                task_index=i, goal=t["goal"], context=_child_context,
+                max_iterations=min(max_iterations, route.max_iterations) if route.max_iterations is not None else max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
                 **_route_overrides(route),
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.

@@ -30,8 +30,12 @@ class DefaultDelegationProvider(DelegationProvider):
         return "Every subagent uses delegation.model / delegation.provider, else the parent's model."
 
     def route_task(self, task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-        # The delegation section has no speed tier: an unknown key there never becomes one.
-        return {k: v for k, v in config.items() if k != "service_tier"}
+        # Route-only keys never come from the delegation config section (delegation.max_iterations is a global
+        # budget read by _get_max_iterations, including "unlimited", not a per-route override).
+        return {k: v for k, v in config.items() if k not in _ROUTE_ONLY_KEYS}
+
+
+_ROUTE_ONLY_KEYS = frozenset({"service_tier", "instructions", "toolsets", "max_iterations"})
 
 
 def register(ctx) -> None:

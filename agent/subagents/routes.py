@@ -43,12 +43,24 @@ class TaskRoute:
     # The task's provider-declared parameters this route came from (no secrets): what a continue after a restart
     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
     request: Optional[dict[str, Any]] = None
+    instructions: Optional[str] = None
+    toolsets: Optional[list[str]] = None
+    max_iterations: Optional[int] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
-        if self.backend == "default" and not self.label:
+        options: dict[str, Any] = (
+            {"instructions": bool(self.instructions and self.instructions.strip())}
+            if self.instructions is not None
+            else {}
+        )
+        if self.toolsets is not None:
+            options["toolsets"] = list(self.toolsets)
+        if self.max_iterations is not None:
+            options["max_iterations"] = self.max_iterations
+        if self.backend == "default" and not self.label and not options:
             return None
-        return {"backend": self.backend, **({"label": self.label} if self.label else {})}
+        return {"backend": self.backend, **({"label": self.label} if self.label else {}), **options}
 
     def refused_entry(self, index: int) -> dict[str, Any]:
         """Result entry for a task this route refused: no child was built for it."""
@@ -250,15 +262,37 @@ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> Ta
     return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
 
 
+_ROUTE_CACHE_SKIP = frozenset({"label", "instructions", "toolsets", "max_iterations"})
+
+
+def _agent_options(route: Mapping[str, Any], config: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Only operator routes carry these child settings; malformed settings refuse that task."""
+    instructions, toolsets, limit = (route.get(k) for k in ("instructions", "toolsets", "max_iterations"))
+    if instructions is not None and not isinstance(instructions, str):
+        raise DelegationRouteError("Route instructions must be text.")
+    if toolsets is not None and (not isinstance(toolsets, list) or not all(isinstance(t, str) for t in toolsets)):
+        raise DelegationRouteError("Route toolsets must be a list of names.")
+    if limit is not None and (type(limit) is not int or limit < 1):
+        # A backend falling back to ``dict(config)`` inherits delegation.max_iterations (e.g. "unlimited", 0, -1):
+        # treat the config section's own non-positive/sentinel value as unset rather than refusing the task.
+        if config is not None and limit == config.get("max_iterations"):
+            limit = None
+        else:
+            raise DelegationRouteError("Route max_iterations must be a positive integer.")
+    return {"instructions": instructions, "toolsets": list(toolsets) if toolsets is not None else None,
+            "max_iterations": limit}
+
+
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
                          config: Optional[Mapping[str, Any]] = None, backend: str = "default") -> TaskRoute:
+    options = _agent_options(route, config)
     label = route.get("label") if isinstance(route.get("label"), str) else None
     route = _with_inherited_fallback(route, config or {})
-    # The label is display-only: two labels on one route (or one profile) resolve once.
-    key = json.dumps({k: v for k, v in route.items() if k != "label"}, sort_keys=True, default=str)
+    # Display and child-surface keys do not affect credential/profile resolution: resolve once per endpoint/profile.
+    key = json.dumps({k: v for k, v in route.items() if k not in _ROUTE_CACHE_SKIP}, sort_keys=True, default=str)
     if key not in cache:
         cache[key] = _resolve_route(route, parent_agent, backend)
-    return replace(cache[key], label=label)
+    return replace(cache[key], label=label, **options)
 
 
 def _check_backend_effort(index: int, route: Mapping[str, Any], config: Mapping[str, Any]) -> None:

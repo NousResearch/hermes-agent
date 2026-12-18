@@ -282,9 +282,6 @@ def _exc_status_code(exc: Exception) -> Any:
     return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
 
 
-MICRO_COMPACT_MARKER_KEY = _turns.MICRO_COMPACT_MARKER_KEY
-MODEL_ONLY_DISPLAY_METADATA_KEY = _turns.MODEL_ONLY_DISPLAY_METADATA_KEY
-
 # Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
 # they don't duplicate live copies in recall; never persisted (unknown column).
 _COMPACTION_TAIL_MARKER = "_compaction_tail"

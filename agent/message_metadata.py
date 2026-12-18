@@ -5,14 +5,12 @@ from __future__ import annotations
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
-from session_rules import turns as _turns
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
     _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
 )
 
-PRE_LLM_BLOCK_WITHHELD_PROMPT = _turns.PRE_LLM_BLOCK_WITHHELD_PROMPT
 
 # These fields describe Hermes' durable record and timeline display, not
 # provider-visible message content. The request builder strips them from every

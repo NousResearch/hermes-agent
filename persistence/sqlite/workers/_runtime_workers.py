@@ -2,14 +2,12 @@
 
 import json
 
-from persistence.core.errors import AuthorityRefusal
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 
 
 def runtime_lineage(conn, session_id):
     from ..authority._local import local_physical_target
     from ..conversation._store.local import POLICY_PREFIX
-    from ..conversation._store.compression import _CHAIN_CAP
     from ..conversation._store.sessions import _expand_compression_lineage_ids
     targets = {session_id, local_physical_target(conn, session_id)}
     row = conn.execute('SELECT chat_id FROM sessions WHERE id=?', (session_id,)).fetchone()
@@ -18,12 +16,10 @@ def runtime_lineage(conn, session_id):
         if saved is not None and session_id in json.loads(saved[0]).get('lineage', [row['chat_id']]):
             targets.update({row['chat_id'], local_physical_target(conn, row['chat_id'])})
     frontier = list(targets)
-    for _ in range(_CHAIN_CAP):
+    while frontier:
         frontier = [sid for sid in _expand_compression_lineage_ids(conn, frontier) if sid not in targets]
-        if not frontier:
-            return targets
         targets.update(frontier)
-    raise AuthorityRefusal('storage_unavailable')
+    return targets
 
 
 def worker_states(conn, session_id):

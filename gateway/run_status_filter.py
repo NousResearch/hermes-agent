@@ -41,6 +41,17 @@ EMPTY_LADDER_STATUS_PATTERN = (
     r"|repeatedly\s+returning\s+empty\s+content\s+[—-]+\s+skipping\s+further\s+retries"
 )
 
+# Fallback-chain switches are plumbing: the recovered reply itself is the user-visible outcome; the
+# switch notice belongs in logs. Covers both continuation-exhaustion fallback wording and the
+# try_activate_fallback notice ("Model fallback: <old> via <prov> unavailable (<reason>); using ...").
+FALLBACK_SWITCH_STATUS_PATTERN = (
+    r"switched\s+to\s+fallback\s+model"
+    r"|fallback\s+activated"
+    r"|switching\s+to\s+fallback\s+provider"
+    r"|activating\s+fallback\s+provider"
+    r"|model\s+fallback\s*:"
+)
+
 _DM_ONLY_STATUS_RES = (_template_regex(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE),)
 
 

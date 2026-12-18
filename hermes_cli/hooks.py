@@ -125,7 +125,7 @@ _DEFAULT_PAYLOADS = {
     },
     "pre_finish": {
         "session_id": "test-session", "platform": "cli", "model": "gpt-4", "coding": False,
-        "attempt": 0, "final_response": "Here is the answer.", "changed_paths": [],
+        "attempt": 0, "final_response": "Here is the answer.", "changed_paths": [], "is_subagent": False,
     },
     "on_session_start": {"session_id": "test-session"},
     "on_session_open": {"session_id": "test-session", "platform": "cli", "reason": "create"},

@@ -57,9 +57,13 @@ def _connector_client(client: Any) -> Any:
 def resolve_account(connector: str, account: Optional[str], *, accounts: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
     """The viewer's connected account to attach with: named by alias, label or id, or the only one there is."""
     if accounts is None:
+        from tools.connectors.gateway.errors import ToolGatewayError
         from tools.connectors.managed import portal_accounts
 
-        accounts = portal_accounts()
+        try:
+            accounts = portal_accounts()
+        except ToolGatewayError as exc:
+            raise ValueError(f"could not list your connected accounts ({exc.code}); sign in and try again") from exc
     mine = [a for a in accounts if a.get("connector") == connector and not a.get("disabled") and a.get("status") == "active"]
     if account:
         hits = [a for a in mine if account in (a.get("alias"), a.get("connectionId"))] or \

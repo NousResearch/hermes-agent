@@ -11,6 +11,7 @@ Now the wait loop polls the interrupt flag every
 synthesizes a cancelled tool result and abandons the worker.
 """
 
+import contextlib
 import threading
 import time
 
@@ -20,6 +21,7 @@ from agent import tool_executor
 from agent.tool_executor import (
     _ManagedToolResult,
     _ToolCancelledResult,
+    _ToolTimeoutResult,
     _run_sequential_tool_execution_middleware,
 )
 
@@ -127,3 +129,59 @@ def test_interrupt_prefers_real_result_from_cooperative_tool(
 
     assert managed.result == "real result"
     assert not isinstance(managed.result, _ToolCancelledResult)
+
+def test_worker_registering_after_a_timeout_never_starts_the_tool(
+    monkeypatch, fake_agent, _fast_polls
+):
+    """A worker still unregistered when the deadline passes is missed by the
+    interrupt fan-out; it must not start the tool after the call was reported
+    as timed out."""
+
+    release, left, ran = threading.Event(), threading.Event(), threading.Event()
+    register = tool_executor._registered_tool_worker
+
+    @contextlib.contextmanager
+    def _held_before_registering(agent_arg):
+        release.wait(10)
+        try:
+            with register(agent_arg) as tid:
+                yield tid
+        finally:
+            left.set()
+
+    def _fake_middleware(agent_arg, **kwargs):
+        ran.set()
+        return _ManagedToolResult(
+            result="late result", args={}, middleware_trace=[],
+            blocked=False, dispatched=True,
+        )
+
+    def _emit(agent_arg, **kw):
+        # Observers hear of the timeout while the worker is only now registering.
+        _fast_polls.append(kw)
+        release.set()
+        left.wait(10)
+
+    monkeypatch.setattr(
+        tool_executor, "_registered_tool_worker", _held_before_registering
+    )
+    monkeypatch.setattr(
+        tool_executor, "_run_agent_tool_execution_middleware", _fake_middleware
+    )
+    monkeypatch.setattr(
+        tool_executor, "_resolve_sequential_tool_timeout", lambda: 0.2
+    )
+    monkeypatch.setattr(tool_executor, "_emit_terminal_post_tool_call", _emit)
+
+    managed = _run_sequential_tool_execution_middleware(
+        fake_agent,
+        function_name="slow_tool",
+        function_args={},
+        effective_task_id="t",
+        tool_call_id="call_3",
+        execute=lambda a: "unused",
+    )
+
+    assert isinstance(managed.result, _ToolTimeoutResult)
+    assert [kw.get("status") for kw in _fast_polls] == ["timeout"]
+    assert left.is_set() and not ran.is_set()

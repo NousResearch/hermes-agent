@@ -40,6 +40,7 @@ import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
+import { isTouchInteraction } from '@/lib/touch-interaction'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
@@ -758,7 +759,7 @@ function StoredSessionRow({
 
   const onStatusClick = (event: MouseEvent<HTMLButtonElement>) => {
     const { nativeEvent, currentTarget: tapTrigger } = event
-    if (event.detail !== 0 && (!('pointerType' in nativeEvent) || nativeEvent.pointerType !== 'touch')) {
+    if (event.detail !== 0 && !isTouchInteraction(nativeEvent)) {
       return
     }
 

@@ -19,6 +19,7 @@ import pytest
 
 from approval import decision_model
 from approval.decision_model import (
+    DEFAULT_TIMEOUT_MS,
     GATE_ANSWER_NAME,
     GATE_QUESTION,
     Verdict,
@@ -408,6 +409,43 @@ def test_a_disabled_block_is_skipped():
 ])
 def test_read_only_command(command, prefixes, expected):
     assert read_only_command(command, prefixes) is expected
+
+
+@pytest.mark.parametrize("config", [
+    {},
+    {"timeout_ms": None},
+    {"timeout_ms": 0},
+    {"timeout_ms": 0.0},
+    {"timeout_ms": "soon"},
+    {"timeout_ms": [2000]},
+    {"timeout_ms": True},
+    {"timeout_ms": -5},
+])
+def test_a_timeout_that_is_missing_or_unusable_is_the_documented_default(config):
+    """An absent key is 2000 ms, not a one-millisecond window that fails every call."""
+    assert decision_model._timeout_seconds(config) == pytest.approx(DEFAULT_TIMEOUT_MS / 1000.0)
+
+
+def test_an_explicit_timeout_keeps_its_value_and_the_window_clamp():
+    assert decision_model._timeout_seconds({"timeout_ms": 2000}) == pytest.approx(2.0)
+    assert decision_model._timeout_seconds({"timeout_ms": 250}) == pytest.approx(0.25)
+    # A positive value below one millisecond is clamped up, as before.
+    assert decision_model._timeout_seconds({"timeout_ms": 0.1}) == pytest.approx(0.001)
+    assert decision_model._timeout_seconds({"timeout_ms": 10_000_000}) == pytest.approx(600.0)
+
+
+def test_a_config_without_a_timeout_is_sent_with_the_default_window(monkeypatch):
+    seen: list[float] = []
+
+    def fake_post(url, body, headers, timeout_s):
+        seen.append(timeout_s)
+        return _answer(body)
+
+    monkeypatch.setattr(decision_model, "_post_json", fake_post)
+    assert score_command("make", {"base_url": PUBLIC_BASE, "model": MODEL,
+                                  "policy": list(POLICY)}) is not None
+
+    assert seen == [pytest.approx(DEFAULT_TIMEOUT_MS / 1000.0)]
 
 
 def test_new_record_carries_the_contract_keys(monkeypatch):

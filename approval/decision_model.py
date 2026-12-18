@@ -40,6 +40,9 @@ DEFAULT_PROMPT_THRESHOLD = 0.5
 # request must stay bounded.
 COMMAND_LIMIT = 4000
 RECORD_COMMAND_LIMIT = 500
+# The request window a config that never set ``timeout_ms`` gets: the documented default, not a
+# one-millisecond timeout that would fail every call.
+DEFAULT_TIMEOUT_MS = 2000
 _TIMEOUT_MS_MAX = 600_000
 
 _DOCUMENTATION_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
@@ -120,11 +123,21 @@ def _policy_lines(config: dict) -> list[str]:
 
 
 def _timeout_seconds(config: dict) -> float:
-    """``timeout_ms`` as seconds, clamped to a bounded request window."""
-    try:
-        milliseconds = float(config.get("timeout_ms") or 0)
-    except (TypeError, ValueError):
-        milliseconds = 0.0
+    """``timeout_ms`` as seconds, clamped to a bounded request window.
+
+    A key that is absent, null, a bool or not a positive number is the documented default rather
+    than a timeout so short that every call fails; an explicit positive value keeps its own window,
+    clamped to ``[1, _TIMEOUT_MS_MAX]``.
+    """
+    value = config.get("timeout_ms") if isinstance(config, dict) else None
+    milliseconds = float(DEFAULT_TIMEOUT_MS)
+    if value is not None and not isinstance(value, bool):
+        try:
+            requested = float(value)
+        except (TypeError, ValueError):
+            requested = milliseconds
+        if requested > 0:  # NaN fails the comparison and keeps the default
+            milliseconds = requested
     milliseconds = min(max(milliseconds, 1.0), float(_TIMEOUT_MS_MAX))
     return milliseconds / 1000.0
 

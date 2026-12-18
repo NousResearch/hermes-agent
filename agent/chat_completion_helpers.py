@@ -48,7 +48,7 @@ from session_rules.turns import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
-    normalize_finish_reason as _normalize_finish_reason, sanitize_outbound_kwargs, strip_images_for_rejecting_model,
+    normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
@@ -2147,14 +2147,13 @@ def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
 
 
 def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
-    # Replayed signed thinking is bound to the system prompt, tools and messages the loop sent, so plan and build
-    # the request as turn_api_request.build_request_payload does (its tool_choice too: "auto", as on the chat path).
+    # Keep tools and tool_choice: changing them invalidates the prefix and can break signed thinking.
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
-    api_messages, _, tools_for_api = _redecorate_prompt_cache_for_provider(agent, api_messages, tools_for_api=agent.tools)
+    from agent.turn_api_request import build_planned_kwargs
+    api_messages, _, tools = _redecorate_prompt_cache_for_provider(agent, api_messages)
 
     def _attempt(retry_count: int) -> str:
-        ant_kw = agent._build_api_kwargs(api_messages, tools_for_api=tools_for_api)
-        sanitize_outbound_kwargs(agent, ant_kw)
+        ant_kw = build_planned_kwargs(agent, api_messages, tools)
         response = _managed_summary_call(
             agent, api_request_id, ant_kw, agent._interruptible_api_call, retry_count=retry_count)
         return _summary_text(agent, response, strip_tool_prefix=agent._is_anthropic_oauth)
@@ -2162,17 +2161,16 @@ def _anthropic_summary_attempt(agent, api_messages: list, api_request_id: str):
 
 
 def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
-    # Same kwargs builder as the main loop so the summary keeps the cached prefix (tools,
-    # prompt_cache_key, xAI alias, Moonshot sanitization). Do not omit tools or force
-    # tool_choice="none" here: SGLang renders the prompt with tools=None in that mode and the KV
-    # prefix diverges. (cache_control breakpoint decoration is not re-applied on this path.)
-    summary_kwargs = agent._build_api_kwargs(api_messages)
-    # The summary now carries ``tools``; on cache-planned routes the main loop scrubbed a deep
-    # copy, so ``agent.tools`` may still hold bytes the provider 400s on.
-    sanitize_outbound_kwargs(agent, summary_kwargs)
-    from agent.conversation_loop import _moa_client_consumes_prepared_request
-    if agent.provider == "moa" and _moa_client_consumes_prepared_request(agent.client):  # transport strips data_use
-        summary_kwargs["_moa_prepared_request"] = agent.client.chat.completions.prepare(api_messages)
+    from agent.turn_api_request import build_planned_kwargs
+    from agent.conversation_loop import _moa_client_consumes_prepared_request, _redecorate_prompt_cache_for_provider
+    prepared = None
+    if agent.provider == "moa":
+        from agent.turn_request_assembly import _prepare_moa_request
+        prepared, api_messages, _ = _prepare_moa_request(agent, api_messages, None)
+    api_messages, prepared, tools = _redecorate_prompt_cache_for_provider(agent, api_messages, moa_prepared=prepared)
+    summary_kwargs = build_planned_kwargs(agent, api_messages, tools)
+    if prepared is not None and _moa_client_consumes_prepared_request(agent.client):
+        summary_kwargs["_moa_prepared_request"] = prepared
 
     def _attempt(retry_count: int) -> str:
         # Use the ordinary request-local lifecycle: a summary can be interrupted

@@ -111,6 +111,42 @@ class TestSummaryPrefixParity:
         assert history == snapshot
 
 
+@pytest.mark.parametrize("route", ["openrouter", "moa-fallback", "moa-prepared"])
+def test_chat_summary_keeps_cache_breakpoints_off_stored_history(make_agent, monkeypatch, route):
+    agent = make_agent("https://openrouter.ai/api/v1", "openrouter", model="anthropic/claude-sonnet-4-5")
+    assert agent.api_mode == "chat_completions" and agent._use_prompt_caching
+    if route.startswith("moa"):
+        agent.provider = "moa"
+        completions = SimpleNamespace()
+        if route == "moa-prepared":
+            def prepare(messages):
+                rows = copy.deepcopy(messages)
+                rows[0]["cache_control"] = {"type": "ephemeral"}
+                return {"messages": rows}
+
+            completions.prepare = prepare
+            from agent.moa_loop import MoAChatCompletions
+            completions.rebase_prepared_request = MoAChatCompletions.rebase_prepared_request.__get__(completions)
+        agent.client = SimpleNamespace(chat=SimpleNamespace(completions=completions))
+    sent = []
+
+    def capture(request, callback, **kwargs):
+        sent.append(request)
+        return SimpleNamespace(choices=[SimpleNamespace(
+            message=SimpleNamespace(content="Summary", tool_calls=None), finish_reason="stop")])
+
+    monkeypatch.setattr("agent.relay_llm.execute_current", capture)
+    history = copy.deepcopy(_HISTORY)
+    assert agent._handle_max_iterations(history, 60) == "Summary"
+    prepared = route == "moa-prepared"
+    assert ("_moa_prepared_request" in sent[0]) == prepared
+    if prepared:
+        assert '"cache_control"' not in json.dumps(sent[0]["_moa_prepared_request"]["messages"])
+    else:
+        assert '"cache_control"' in json.dumps(sent[0]["messages"])
+    assert history[:len(_HISTORY)] == _HISTORY
+
+
 def _texts(content):
     """Block texts, or the string itself: block boundaries are compared, cache markers are not."""
     return [content] if isinstance(content, str) else [block["text"] for block in content]

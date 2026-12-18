@@ -187,6 +187,36 @@ compromise you accept.
 
 </div>
 
+### Read-only apps
+
+You can let the agent look at an app without letting it control that app. In
+Desktop, open **Capabilities → Tools → Computer Use** and add the app under
+**App access**, or set it in the profile's `config.yaml`:
+
+```yaml
+computer_use:
+  app_access:
+    Notes: read        # capture only; interact (or no entry) = unchanged
+```
+
+With `read`, the agent can still capture the app and read its accessibility
+tree. Every click, keystroke, scroll, drag, value change or focus change aimed
+at it is refused by Hermes before an approval prompt appears and before the
+driver sees it. If Hermes can't tell which app an input would reach, it refuses
+the input while any read-only rule exists. Any value other than `read` or
+`interact` is treated as `read`.
+
+- **Per profile.** Each profile keeps its own list.
+- **Tightening is immediate, relaxing is not.** A rule you add applies to running
+  chats right away. Switching an app back to interaction only applies to a new
+  computer-use session: start a new chat or restart Hermes.
+- **Separate from OS permissions.** macOS Accessibility and Screen Recording
+  still decide whether the driver can see and control anything. App access only
+  narrows what Hermes lets the agent do through `computer_use`.
+- **Other tools can bypass it.** Terminal and code execution can control apps
+  directly (for example with `osascript` or `xdotool`). Desktop only offers to add
+  a read-only app while both are off for that profile, and names them otherwise.
+
 ## `hermes computer-use doctor` — your first triage stop
 
 `hermes computer-use doctor` runs cua-driver's structured
@@ -489,6 +519,7 @@ Permission mode and manifest (see
 computer_use:
   permission_mode: standard        # standard (default) | bounded
   capability_manifest: ""          # capability manifest path, required for bounded
+  app_access: {}                   # e.g. {Notes: read}; see Read-only apps above
 ```
 
 On Linux, native Wayland support remains an explicit opt-in. Hermes passes the

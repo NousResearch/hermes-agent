@@ -93,7 +93,11 @@ def test_create_passes_valid_and_absent_tags(isolated_kanban_home, monkeypatch):
 
 # -- claim-time: no silent dispatch of a doomed worker ------------------------
 
-def _phantom_card(kb, skills):
+def _phantom_card(kb, skills, monkeypatch, resolve=None):
+    """Create a card with the resolver patched from the start — create-time
+    validation would (correctly) refuse these cards otherwise."""
+    if skills:
+        _patch_resolver(monkeypatch, resolve or (lambda profile, tags: []))
     from hermes_cli import kanban_db_connect as kbc
     with kbc.connect_closing() as conn:
         kb.create_board(slug="default", name="Test")
@@ -102,7 +106,7 @@ def _phantom_card(kb, skills):
 
 def test_claim_of_phantom_card_surfaces_named_reason_and_never_spawns(isolated_kanban_home, monkeypatch):
     kb, _home = isolated_kanban_home
-    task_id = _phantom_card(kb, ["ghost-skill"])
+    task_id = _phantom_card(kb, ["ghost-skill"], monkeypatch)
     _patch_resolver(monkeypatch, lambda profile, skills: sorted(skills))
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_dispatch as kbd
@@ -121,7 +125,7 @@ def test_claim_of_phantom_card_surfaces_named_reason_and_never_spawns(isolated_k
 
 def test_phantom_event_is_written_once_across_ticks(isolated_kanban_home, monkeypatch):
     kb, _home = isolated_kanban_home
-    task_id = _phantom_card(kb, ["ghost-skill"])
+    task_id = _phantom_card(kb, ["ghost-skill"], monkeypatch)
     _patch_resolver(monkeypatch, lambda profile, skills: sorted(skills))
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_dispatch as kbd
@@ -136,7 +140,7 @@ def test_partial_miss_still_spawns_and_warns_by_name(isolated_kanban_home, monke
     """One good tag among phantoms: the launch loads the good one and warns,
     as the CLI does — the card must dispatch, with the miss on the record."""
     kb, _home = isolated_kanban_home
-    task_id = _phantom_card(kb, ["good-skill", "ghost-skill"])
+    task_id = _phantom_card(kb, ["good-skill", "ghost-skill"], monkeypatch)
     _patch_resolver(monkeypatch, lambda profile, skills: [s for s in skills if s == "ghost-skill"])
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_dispatch as kbd
@@ -154,7 +158,7 @@ def test_card_without_tag_dispatches_untouched(isolated_kanban_home, monkeypatch
     """Regression pin: the resolver never runs and no event appears for a card
     with no skills tag."""
     kb, _home = isolated_kanban_home
-    task_id = _phantom_card(kb, None)
+    task_id = _phantom_card(kb, None, monkeypatch)
 
     def _never(profile, skills):
         raise AssertionError("resolver must not run for a card without a skills tag")
@@ -170,7 +174,7 @@ def test_card_without_tag_dispatches_untouched(isolated_kanban_home, monkeypatch
 
 def test_valid_tags_dispatch_untouched(isolated_kanban_home, monkeypatch):
     kb, _home = isolated_kanban_home
-    task_id = _phantom_card(kb, ["sdlc-review"])
+    task_id = _phantom_card(kb, ["sdlc-review"], monkeypatch)
     _patch_resolver(monkeypatch, lambda profile, skills: [])
     from hermes_cli import kanban_db_connect as kbc
     from hermes_cli import kanban_db_dispatch as kbd
@@ -183,12 +187,12 @@ def test_valid_tags_dispatch_untouched(isolated_kanban_home, monkeypatch):
 
 def test_review_lane_still_force_loads_sdlc_review(isolated_kanban_home, monkeypatch):
     kb, _home = isolated_kanban_home
+    _patch_resolver(monkeypatch, lambda profile, skills: [])
     from hermes_cli import kanban_db_connect as kbc
     with kbc.connect_closing() as conn:
         kb.create_board(slug="default", name="Test")
         task_id = kb.create_task(conn, title="review me", assignee="default", skills=["pdf"])
         claimed = kb.claim_task(conn, task_id)
-    _patch_resolver(monkeypatch, lambda profile, skills: [])
     from hermes_cli import kanban_db_dispatch as kbd
     from hermes_cli.kanban_worker_preflight import guard_launch_skills
     result = kbd.DispatchResult()

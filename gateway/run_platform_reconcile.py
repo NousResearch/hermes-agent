@@ -650,6 +650,7 @@ class GatewayPlatformReconcileMixin:
             # the reconcile and reads "retrying" until the install's task starts it.
             slot = self._failed_platforms[platform] = self._reconnect_queue_entry(  # ty: ignore[missing-attribute]
                 platform, None, platform_config, attempts=0, delay=float("inf"))
+            slot["deferred_install"] = True  # the watcher skips it even after a pause/resume re-arms next_retry
             tasks = getattr(self, "_deferred_install_tasks", None)
             if tasks is None:
                 tasks = self._deferred_install_tasks = set()
@@ -872,7 +873,8 @@ class GatewayPlatformReconcileMixin:
             # Under the reconcile's lock, as every other platform change: a reconcile never sees this
             # platform neither queued nor connected, and a slot it retired or replaced stays retired.
             async with self._reconcile_lock():  # ty: ignore[missing-attribute]
-                if self._failed_platforms.get(platform) is not slot:  # ty: ignore[missing-attribute]
+                # Paused (`/platforms pause`) while it installed: it stays queued and paused, for resume.
+                if self._failed_platforms.get(platform) is not slot or slot.get("paused"):  # ty: ignore[missing-attribute]
                     return
                 del self._failed_platforms[platform]  # ty: ignore[missing-attribute]
                 takeovers = getattr(self, "_deferred_takeover_platforms", None)
@@ -880,18 +882,27 @@ class GatewayPlatformReconcileMixin:
                     takeovers = self._deferred_takeover_platforms = set()
                 if takeover:
                     takeovers.add(platform)
+                verdicts = getattr(self, "_deferred_deps_verdicts", None)
+                if verdicts is None:
+                    verdicts = self._deferred_deps_verdicts = {}
+                # For this platform's adapter build only (consumed there), never a context the connect,
+                # its tasks or a watcher started here would inherit for every other platform's check.
+                verdicts[platform] = deps_ok
                 try:
-                    with platform_registry.deps_resolved_off_loop(deps_ok):
-                        await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
+                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
                 finally:
                     takeovers.discard(platform)
+                    verdicts.pop(platform, None)
         except Exception:
             logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
         finally:
             # Not started here (a restart pending that may yet be cancelled, an error): the watcher owns
-            # the slot from now on, as for any queued platform, instead of holding it forever.
+            # the slot from now on, as for any queued platform, instead of holding it forever. A paused
+            # slot keeps its pause: only `/platforms resume` re-arms it.
             if self._failed_platforms.get(platform) is slot:  # ty: ignore[missing-attribute]
-                slot["next_retry"] = time.monotonic()
+                slot.pop("deferred_install", None)
+                if not slot.get("paused"):
+                    slot["next_retry"] = time.monotonic()
 
     def _primary_claim_refused(self, platform, adapter) -> bool:
         """A secondary profile already polls this bot / binds this listener: never a second consumer."""

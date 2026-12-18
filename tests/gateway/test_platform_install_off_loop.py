@@ -7,6 +7,8 @@ liveness watchdog exited the gateway with code 75.
 
 import asyncio
 import threading
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -50,9 +52,13 @@ async def test_install_runs_off_loop_and_is_not_retried_on_it(tmp_path, monkeypa
 
 class _Adapter(BasePlatformAdapter):
     takeover_seen: dict = {}
+    other_check_seen: dict = {}
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         _Adapter.takeover_seen[self.platform.value] = self._platform_lock_takeover_allowed
+        if "faildeps" in platform_registry._entries:  # another platform's check, from inside this connect
+            _Adapter.other_check_seen[self.platform.value] = await asyncio.to_thread(
+                platform_registry.ensure_deps, "faildeps")
         self._mark_connected()
         return True
 
@@ -66,12 +72,8 @@ class _Adapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-@pytest.mark.asyncio
-async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(tmp_path, monkeypatch):
-    """#147606: boot built the platforms one by one and connected none before the last, so one
-    platform's dependency install (up to uv's 30-minute timeout on a slow link) held every other
-    platform offline. The install now runs in the background; its platform starts once it lands,
-    with boot's ``--replace`` authority for that first connect."""
+def _boot_with_slow_install(tmp_path, monkeypatch, extra=()):
+    """A gateway booting ``slowdeps`` (its install blocks until ``release``) and ``healthydeps``."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     release, installed, installs = threading.Event(), threading.Event(), []
 
@@ -81,7 +83,8 @@ async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(t
         installed.set()
         return True
 
-    for name, check, ensure in (("slowdeps", installed.is_set, ensure_deps), ("healthydeps", lambda: True, None)):
+    for name, check, ensure in (("slowdeps", installed.is_set, ensure_deps), ("healthydeps", lambda: True, None),
+                                *extra):
         monkeypatch.setitem(platform_registry._entries, name, PlatformEntry(
             name=name, label=name, check_fn=check, ensure_deps_fn=ensure, source="plugin",
             adapter_factory=lambda cfg, n=name: _Adapter(PlatformConfig(enabled=True, token="t"), Platform(n))))
@@ -90,8 +93,20 @@ async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(t
         platforms={slow: PlatformConfig(enabled=True, token="t"), healthy: PlatformConfig(enabled=True, token="t")},
         sessions_dir=tmp_path / "sessions"))
     monkeypatch.setattr(runner, "_start_secondary_profile_adapters", AsyncMock(return_value=0))
+    _Adapter.takeover_seen, _Adapter.other_check_seen = {}, {}
+    return runner, release, installed, installs, slow, healthy
+
+
+@pytest.mark.asyncio
+async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(tmp_path, monkeypatch):
+    """#147606: boot built the platforms one by one and connected none before the last, so one
+    platform's dependency install (up to uv's 30-minute timeout on a slow link) held every other
+    platform offline. The install now runs in the background; its platform starts once it lands,
+    with boot's ``--replace`` authority for that first connect. Its verdict is for its own adapter
+    build only: another platform's dependency check made from inside the connect still runs."""
+    runner, release, installed, installs, slow, healthy = _boot_with_slow_install(
+        tmp_path, monkeypatch, extra=(("faildeps", lambda: False, None),))
     runner._platform_lock_takeover_on_start = True  # `gateway run --replace`
-    _Adapter.takeover_seen = {}
 
     await asyncio.wait_for(runner.start(), timeout=60)
 
@@ -102,4 +117,36 @@ async def test_boot_serves_other_platforms_while_one_installs_its_dependencies(t
     assert installs == [True], "the install ran again"
     assert slow in runner.adapters and slow not in runner._failed_platforms
     assert _Adapter.takeover_seen == {"healthydeps": True, "slowdeps": True}
+    assert _Adapter.other_check_seen == {"healthydeps": False, "slowdeps": False}, \
+        "the deferred install's verdict answered another platform's dependency check"
+    await runner.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume_mid_install", [False, True])
+async def test_platform_paused_during_its_boot_install_stays_paused(tmp_path, monkeypatch, resume_mid_install):
+    """`/platforms pause` on a platform still installing: the finished install neither connects it nor
+    drops its queue slot; `/platforms resume` then starts it. Resumed mid-install, the reconnect watcher
+    leaves it to the install still running (no second install) and the install starts it."""
+    runner, release, _installed, installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
+    await asyncio.wait_for(runner.start(), timeout=60)
+
+    def command(text):
+        return runner._handle_platform_command(SimpleNamespace(content=text))
+
+    await command("/platforms pause slowdeps")
+    assert runner._failed_platforms[slow]["paused"]
+    if resume_mid_install:
+        await command("/platforms resume slowdeps")
+        await runner._reconnect_failed_platform(slow, time.monotonic())  # a watcher tick during the install
+        assert installs == [True], "the watcher ran a second install beside the running one"
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks), timeout=30)
+    if not resume_mid_install:
+        assert slow not in runner.adapters, "a paused platform was connected"
+        assert runner._failed_platforms[slow]["paused"] and runner._failed_platforms[slow]["next_retry"] == float("inf")
+        await command("/platforms resume slowdeps")
+        await runner._reconnect_failed_platform(slow, time.monotonic())
+    assert slow in runner.adapters and slow not in runner._failed_platforms
+    assert installs == [True]
     await runner.stop()

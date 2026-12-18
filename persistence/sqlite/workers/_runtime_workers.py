@@ -222,7 +222,7 @@ def _promote_hold_to_reservation(conn, epoch, key, record, old_epoch, worker_sta
 
 def transfer_detached_workers(conn, epoch):
     """After the owner fence rotates, carry verified survivors and hold unverified ones."""
-    # Step 1: re-evaluate any durable hold from an earlier restart without resetting its deadline.
+    # A durable hold from an earlier restart is re-evaluated first, without resetting its deadline.
     for key, record, link in list(_detached_hold_records(conn)):
         if link is None:
             conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
@@ -235,7 +235,6 @@ def transfer_detached_workers(conn, epoch):
         # 'unverified': preserve hold record (including original first_detected_at / check_deadline_at)
         # without granting write authority to the old worker.
 
-    # Step 2: evaluate active declarations from the previous owner epoch.
     now = time.time()
     for key, record, link in list(_detached_records(conn)):
         if link is not None and link[0] == epoch:
@@ -279,7 +278,6 @@ def recheck_detached_hold(holder, *, epoch: int, execution_id: str) -> DetachedH
             record = None
         if record is None or _detached_hold_link(conn, key, record) is None:
             return DetachedHoldVerdict(status='missing')
-    # Probe the OS process outside SQLite's write lock.
     verdict = _detached_worker_liveness(record['pid'], record['birth'])
     now = time.time()
 

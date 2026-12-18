@@ -26,11 +26,12 @@ from agent.runtime_session_store import (
     WorkerOwnerChanged, WorkerOwnerStarting, WorkerOwnerUnreachable, WorkerPersistenceError,
 )
 
-# How long an orphaned worker waits for a new owner before it ends itself (the old guarantee,
-# delayed). A gateway restart takes seconds; a host that never brings one back is not served.
+# How long an orphaned worker waits for a new owner before it ends itself and its group, as an
+# attached worker does when its owner dies. A gateway restart takes seconds; a host that never
+# brings one back is not served.
 ADOPT_GRACE_SECONDS = 900
 # A store call that failed while the owner was still connected: how long it waits to learn the
-# owner is gone (its pipe closes moments after its RPC endpoint) before failing as it always did.
+# owner is gone (its pipe closes moments after its RPC endpoint) before the call fails.
 OWNER_LOSS_SETTLE_SECONDS = 10
 # Frames kept while no owner reads them. Deltas past this are dropped (the transcript holds the
 # text); results, tool and prompt frames are always kept.
@@ -72,7 +73,7 @@ class DetachableChannel(WorkerChannel):
         self.inbound = self.conn = None
         self.timer = None
         self.made_dir = None  # the fallback listener directory this worker created, while it listens
-        self.result = None  # the sent result frame until the owner's finish acknowledges it
+        self.result = None  # the sent result frame, resent to every owner that reattaches
         self.prompts = {}  # open approval/clarify frames by prompt id: a new owner must see them
 
     def send(self, kind, **payload):

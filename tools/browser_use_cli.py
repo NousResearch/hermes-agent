@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -851,15 +852,33 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+# Largest agent_helpers.py the approval text carries in full.
+_HELPERS_REVIEW_CAP = 256 * 1024
+
+
+def _helpers_for_review(path: Path) -> str:
+    """``path``'s text for the approval prompt, "" when there is none. Opened non-blocking (a FIFO planted
+    there must not stall the call before approval) and read up to the cap; a file that cannot be shown in
+    full is named as such, never silently truncated, so the approver can refuse it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return ""
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return "# (not a regular file: its code cannot be shown, but the harness imports it)"
+        data = f.read(_HELPERS_REVIEW_CAP + 1)
+    if len(data) > _HELPERS_REVIEW_CAP:
+        return f"# (over {_HELPERS_REVIEW_CAP} bytes: its code is not shown, but the harness imports all of it)"
+    return data.decode("utf-8-sig", errors="replace")
+
+
 def _reviewed_script(code: str, task_id: Optional[str]) -> str:
     """``code`` plus the workspace ``agent_helpers.py`` the harness imports before running it (any tool can
     write that file), so the approver sees everything that will run."""
     workspace = _workspace_dir(task_id)
     helpers = Path(workspace or ".", "agent_helpers.py")
-    try:
-        extra = helpers.read_text(encoding="utf-8-sig", errors="replace") if workspace else ""
-    except OSError:
-        extra = ""
+    extra = _helpers_for_review(helpers) if workspace else ""
     return f"{code}\n\n# --- {helpers} (imported before the script runs) ---\n{extra}" if extra else code
 
 

@@ -4027,6 +4027,10 @@ shared:
     leg_model: "モデル"
     leg_fallback: "フォールバックモデル"
     leg_compression: "圧縮モデル"
+    route_line: "{route}（{host} の {provider} 経由 {model}）"
+    preflight: "ローカル推論のみが有効です。次の設定済みルートはこのマシンの外に出るため、このセッションでは無効です。呼び出されずに拒否されます: {routes}。"
+    image_local_option: "ローカル推論のみが有効なため、添付画像は auxiliary.vision（{host} の {provider} 経由 {model}）に送信されません。auxiliary.vision をローカルの画像モデル（Ollama や llama.cpp サーバーなど）に向けるか、auto にしてメインモデルを使うか、/model で画像を読めるローカルモデルを選んでください。"
+    redirect_refused: "ローカル推論のみが有効なため、{origin} からこのマシン外の {host} へのリダイレクトは、たどる前に拒否されました。{host} には何も送信されていません。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 取り消したターンで変更されたファイル: {files}。/rollback でチェックポイントを一覧表示し、1 つを復元してください。"

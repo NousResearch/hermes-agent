@@ -4027,6 +4027,10 @@ shared:
     leg_model: "模型"
     leg_fallback: "回退模型"
     leg_compression: "压缩模型"
+    route_line: "{route}（{host} 上通过 {provider} 的 {model}）"
+    preflight: "已开启仅本地推理。以下已配置的路由会离开本机，在本会话中已停用；它们将被拒绝，不会被调用：{routes}。"
+    image_local_option: "已开启仅本地推理，因此附加的图片不会发送到 auxiliary.vision（{host} 上通过 {provider} 的 {model}）。请将 auxiliary.vision 指向本地视觉模型（例如 Ollama 或 llama.cpp 服务器），或设为 auto 以使用主模型，或用 /model 选择能读取图片的本地模型。"
+    redirect_refused: "已开启仅本地推理，因此从 {origin} 到本机之外的 {host} 的重定向在跟随前被拒绝。没有向 {host} 发送任何内容。"
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ 已撤销回合中更改的文件：{files}。运行 /rollback 列出检查点并恢复其中一个。"

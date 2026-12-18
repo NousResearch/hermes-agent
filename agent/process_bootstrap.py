@@ -299,7 +299,8 @@ def close_shared_transports() -> int:
 
 
 def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False, verify: Any = True) -> Optional[Any]:
-    """httpx client for OpenAI SDK calls with env-only proxy policy (None on failure).
+    """httpx client for OpenAI SDK calls with env-only proxy policy (None on failure: the SDK default
+    client; under local inference only, that default client with the redirect guard).
 
     Explicit no-proxy mounts disable httpx's ``trust_env`` path so macOS system
     proxies (which omit the ExceptionsList) are never applied. ``keepalive_expiry``
@@ -327,6 +328,7 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
         client_cls = httpx.AsyncClient if async_mode else httpx.Client
         mounts = None
         from agent.codex_headers import codex_request_compression_hooks, codex_zstd_replay_client_cls
+        from agent.local_inference import guard_redirects
         hooks = codex_request_compression_hooks(base_url, async_mode=async_mode)
         if hooks:
             client_cls = functools.partial(codex_zstd_replay_client_cls(async_mode), event_hooks=hooks)
@@ -357,10 +359,13 @@ def build_keepalive_http_client(base_url: str = "", *, async_mode: bool = False,
                 }
                 # Default transport = the https view; otherwise httpx builds a third, never-used
                 # direct transport (pool + SSL context) per client.
-                return client_cls(limits=limits, timeout=timeout, transport=mounts["https://"], mounts=mounts)
-        return client_cls(limits=limits, timeout=timeout, proxy=proxy, mounts=mounts or None, verify=verify)
+                return guard_redirects(
+                    client_cls(limits=limits, timeout=timeout, transport=mounts["https://"], mounts=mounts))
+        return guard_redirects(client_cls(limits=limits, timeout=timeout, proxy=proxy, mounts=mounts or None, verify=verify),
+                               async_mode=async_mode)
     except Exception:
-        return None
+        from agent.local_inference import locked_sdk_http_client
+        return locked_sdk_http_client(async_mode=async_mode)
 
 
 def _install_safe_stdio() -> None:

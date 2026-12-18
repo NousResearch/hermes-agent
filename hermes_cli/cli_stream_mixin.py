@@ -654,12 +654,15 @@ class CLIStreamMixin:
         from cli import _DIM, _RST, _cprint
         import asyncio as _asyncio
         from gateway.warning_notifications import render_notification
+        from agent.local_inference import image_local_option
         from tools.vision_tools import vision_analyze_tool
         analysis_prompt = (
             "Describe everything visible in this image in thorough detail. "
             "Include any text, code, data, objects, people, layout, colors, "
             "and any other notable visual information.")
         enriched_parts = []
+        if images and (local_option := image_local_option()):
+            _cprint(f"  {_DIM}{local_option}{_RST}")
         for img_path in images:
             if not img_path.exists():
                 continue

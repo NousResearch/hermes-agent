@@ -4340,6 +4340,10 @@ shared:
     leg_model: "modèle"
     leg_fallback: "modèle de secours"
     leg_compression: "modèle de compression"
+    route_line: "{route} ({model} via {provider} sur {host})"
+    preflight: "L'inférence locale uniquement est activée. Ces routes configurées quittent cette machine et sont désactivées pour cette session ; elles seront refusées, pas appelées : {routes}."
+    image_local_option: "L'inférence locale uniquement est activée, donc les images jointes ne sont pas envoyées à auxiliary.vision ({model} via {provider} sur {host}). Pointez auxiliary.vision vers un modèle de vision local (par exemple un serveur Ollama ou llama.cpp), réglez-le sur auto pour utiliser votre modèle principal, ou choisissez avec /model un modèle local qui lit les images."
+    redirect_refused: "L'inférence locale uniquement est activée, donc une redirection de {origin} vers {host}, hors de cette machine, a été refusée avant d'être suivie. Rien n'a été envoyé à {host}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Fichiers modifiés dans les tours annulés : {files}. Lancez /rollback pour lister les checkpoints et en restaurer un."

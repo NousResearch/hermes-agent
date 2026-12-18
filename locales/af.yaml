@@ -4027,6 +4027,10 @@ shared:
     leg_model: "model"
     leg_fallback: "terugvalmodel"
     leg_compression: "kompressiemodel"
+    route_line: "{route} ({model} via {provider} by {host})"
+    preflight: "Slegs plaaslike inferensie is aan. Hierdie gekonfigureerde roetes verlaat hierdie masjien en is af vir hierdie sessie; hulle sal geweier word, nie geroep nie: {routes}."
+    image_local_option: "Slegs plaaslike inferensie is aan, dus word aangehegte beelde nie na auxiliary.vision gestuur nie ({model} via {provider} by {host}). Wys auxiliary.vision na 'n plaaslike visiemodel (byvoorbeeld 'n Ollama- of llama.cpp-bediener), stel dit op auto om jou hoofmodel te gebruik, of kies met /model 'n plaaslike model wat beelde lees."
+    redirect_refused: "Slegs plaaslike inferensie is aan, dus is 'n herleiding van {origin} na {host}, buite hierdie masjien, geweier voordat dit gevolg is. Niks is na {host} gestuur nie."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."

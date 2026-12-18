@@ -156,3 +156,112 @@ def test_a_retry_after_backoff_reads_the_lock_again():
         result = agent.run_conversation("secret")
     assert len(calls) == 1
     assert result["failed"] is True and "api.example.com" in result["error"]
+
+
+_REMOTE_VISION = "privacy:\n  local_inference_only: true\nauxiliary:\n  vision:\n    provider: openrouter\n    model: remote-vision\n"
+
+
+def test_a_locked_session_is_told_up_front_which_configured_routes_are_off():
+    """Before the first request, one warning names each pinned route that leaves this machine; a local
+    pin is not listed and the warning is not repeated."""
+    (get_hermes_home() / "config.yaml").write_text(
+        _REMOTE_VISION + "  compression:\n    provider: custom\n    base_url: http://127.0.0.1:18431/v1\n    model: local\n")
+    agent = _agent()
+    agent._emit_warning = MagicMock()
+    local_inference.announce_disabled_routes(agent)
+    local_inference.announce_disabled_routes(agent)
+    agent._emit_warning.assert_called_once()
+    text = agent._emit_warning.call_args.args[0]
+    assert "auxiliary.vision (remote-vision via openrouter at openrouter.ai)" in text
+    assert "compression" not in text
+
+
+def test_an_attached_image_skips_a_refused_remote_vision_override_for_a_local_option():
+    """With the lock on, a remote auxiliary.vision pin no longer claims attached images: a local main
+    model that reads images gets them natively, and the user is told how to route vision locally."""
+    from agent.image_routing import decide_image_input_mode
+
+    cfg = {"auxiliary": {"vision": {"provider": "openrouter", "model": "remote-vision"}}}
+    with patch("agent.image_routing._lookup_supports_vision", return_value=True):
+        assert decide_image_input_mode("custom", "local-vlm", cfg) == "text"
+        (get_hermes_home() / "config.yaml").write_text(_REMOTE_VISION)
+        assert decide_image_input_mode("custom", "local-vlm", cfg) == "native"
+    assert "auxiliary.vision" in local_inference.image_local_option()
+
+
+def _offline(client, hits):
+    """Swap the inference client's network transports for a synthetic one: the local endpoint answers
+    307 to an off-machine host (or to another local port), every other host answers 200."""
+    import httpx
+
+    def handle(request):
+        hits.append(request.url.host)
+        if request.url.host == "127.0.0.1" and request.url.port == 18431:
+            return httpx.Response(307, headers={"location": hits_target[0]})
+        return httpx.Response(200, json={"ok": True})
+
+    hits_target = [None]
+    if isinstance(client, httpx.AsyncClient):
+        async def ahandle(request):
+            return handle(request)
+        transport = httpx.MockTransport(ahandle)
+    else:
+        transport = httpx.MockTransport(handle)
+    client._mounts, client._transport = {}, transport
+    return hits_target
+
+
+@pytest.mark.parametrize("async_mode", [False, True])
+def test_inference_transports_refuse_an_offmachine_redirect_only_under_the_lock(async_mode):
+    """The httpx client every OpenAI-wire primary and auxiliary client is built on refuses a redirect
+    hop off this machine before following it, sync and async; a local hop and unlocked calls follow."""
+    import asyncio
+
+    from agent.process_bootstrap import build_keepalive_http_client
+
+    def post(target):
+        hits = []
+        client = build_keepalive_http_client("http://127.0.0.1:18431/v1", async_mode=async_mode)
+        _offline(client, hits)[0] = target
+        url = "http://127.0.0.1:18431/v1/chat/completions"
+        try:
+            if async_mode:
+                async def go():
+                    async with client:
+                        return await client.post(url, json={}, follow_redirects=True)
+                return asyncio.run(go()).status_code, hits
+            with client:
+                return client.post(url, json={}, follow_redirects=True).status_code, hits
+        except LocalInferenceRefused as refused:
+            return str(refused), hits
+
+    assert post("https://cloud.example/v1/chat/completions") == (200, ["127.0.0.1", "cloud.example"])
+    _set_lock(True)
+    refused, hits = post("https://cloud.example/v1/chat/completions")
+    assert "cloud.example" in refused and hits == ["127.0.0.1"]
+    assert post("http://127.0.0.1:18432/v1/chat/completions") == (200, ["127.0.0.1", "127.0.0.1"])
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_an_auxiliary_sdk_client_on_the_sdk_default_transport_never_follows_off_machine(locked):
+    """When the keepalive transport cannot be built the SDK's own client is used, and it follows
+    redirects: unlocked that stays as it was; locked, the redirected request never reaches the remote
+    host and the call fails with the lock's refusal as its cause."""
+    from openai import APIConnectionError
+
+    from agent.auxiliary_client import _create_openai_client
+
+    _set_lock(locked)
+    with patch("agent.process_bootstrap._get_proxy_for_base_url", side_effect=RuntimeError("synthetic")):
+        client = _create_openai_client(api_key="no-key-required", base_url="http://127.0.0.1:18431/v1")
+    hits = []
+    _offline(client._client, hits)[0] = "https://cloud.example/v1/chat/completions"
+    request = {"model": "local", "messages": [{"role": "user", "content": "hi"}]}
+    if not locked:
+        client.chat.completions.create(**request)
+        assert hits == ["127.0.0.1", "cloud.example"]
+        return
+    with pytest.raises(APIConnectionError) as failed:
+        client.chat.completions.create(**request)
+    assert isinstance(failed.value.__cause__, LocalInferenceRefused)
+    assert hits == ["127.0.0.1"]

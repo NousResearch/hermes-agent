@@ -4027,6 +4027,10 @@ shared:
     leg_model: "samhail"
     leg_fallback: "samhail chúltaca"
     leg_compression: "samhail chomhbhrúite"
+    route_line: "{route} ({model} trí {provider} ag {host})"
+    preflight: "Tá tátal áitiúil amháin ar siúl. Fágann na bealaí cumraithe seo an meaisín seo agus tá siad múchta don seisiún seo; diúltófar iad, ní ghlaofar orthu: {routes}."
+    image_local_option: "Tá tátal áitiúil amháin ar siúl, mar sin ní sheoltar íomhánna ceangailte chuig auxiliary.vision ({model} trí {provider} ag {host}). Dírigh auxiliary.vision ar mhúnla físe áitiúil (freastalaí Ollama nó llama.cpp, mar shampla), socraigh é ar auto chun do phríomh-mhúnla a úsáid, nó roghnaigh múnla áitiúil a léann íomhánna le /model."
+    redirect_refused: "Tá tátal áitiúil amháin ar siúl, mar sin diúltaíodh atreorú ó {origin} go {host}, lasmuigh den mheaisín seo, sular leanadh é. Níor seoladh aon rud chuig {host}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Comhaid a athraíodh sna seal a cealaíodh: {files}. Rith /rollback chun seicphointí a liostú agus ceann a athchóiriú."

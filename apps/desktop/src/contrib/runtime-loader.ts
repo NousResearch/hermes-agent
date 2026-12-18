@@ -654,38 +654,39 @@ interface PackageMarker {
   version?: string
 }
 
-/** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
- *  listing of the folder. */
+/** Only a successful listing can establish that a marker is absent. */
 async function readFolderJson(
   desktop: Window['hermesDesktop'],
   folder: string,
   names: readonly string[]
 ): Promise<(null | Record<string, unknown>)[]> {
-  let entries: Awaited<ReturnType<Window['hermesDesktop']['readDir']>>['entries']
+  const { entries, error } = await desktop.readDir(folder)
 
-  try {
-    ;({ entries } = await desktop.readDir(folder))
-  } catch {
-    return names.map(() => null)
+  if (error || !entries.some(entry => entry.name === 'plugin.js' && !entry.isDirectory)) {
+    throw new Error('plugin folder unavailable')
   }
 
   return Promise.all(
     names.map(async name => {
-      const file = entries.find(entry => entry.name === name && !entry.isDirectory)
+      const file = entries.find(entry => entry.name === name)
 
-      try {
-        const read = file ? await desktop.readFileText(file.path) : null
-
-        if (!read || isReadFileErrorResult(read)) {
-          return null
-        }
-
-        const parsed: unknown = JSON.parse(read.text)
-
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-      } catch {
+      if (!file) {
         return null
       }
+
+      const read = !file.isDirectory && (await desktop.readFileText(file.path))
+
+      if (!read || isReadFileErrorResult(read) || read.truncated) {
+        throw new Error(`cannot read ${name}`)
+      }
+
+      const parsed: unknown = JSON.parse(read.text)
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`invalid ${name}`)
+      }
+
+      return parsed as Record<string, unknown>
     })
   )
 }
@@ -714,20 +715,19 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
     : null
 }
 
-/** What a plugin folder is, from the files its installer wrote: a package's desktop half (the marker), or a
- *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
- *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
-async function readFolderIdentity(
-  desktop: Window['hermesDesktop'],
-  folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
-  const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+/** Recheck after reading the source, including on watch events and toggle retries: a folder swap
+ *  can replace a standalone plugin with a package half at the same path. */
+async function readFolderIdentity(folder: string) {
+  const files = await readFolderJson(window.hermesDesktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN]).catch(() => null)
+  const [markerJson, originJson] = files ?? [null, null]
   const marker = packageMarker(markerJson)
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
+  const metadataUnavailable = !files || (markerJson !== null && !marker) || (!marker && originJson !== null && !standalone)
 
   return {
+    metadataUnavailable,
     // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker ? false : undefined,
+    defaultEnabled: marker || metadataUnavailable ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
     packageVersion: marker?.version,
@@ -736,6 +736,8 @@ async function readFolderIdentity(
 }
 
 interface DiskPlugin {
+  directory: string
+  metadataUnavailable?: boolean
   /** Root posture, forwarded on every (re)load of this entry. */
   defaultEnabled?: boolean
   file: string
@@ -860,13 +862,15 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
   try {
     const text = await readPluginSourceText(entry.file)
+    const identity = await readFolderIdentity(entry.directory)
 
     if (!isCurrent()) {
       return true
     }
 
-    // Only the folder is known before import. Check after the read, which a switch-off can overtake.
-    if (!isWanted()) {
+    // An explicit enable can override opt-in, but never a failed metadata read.
+    Object.assign(entry, identity)
+    if (identity.metadataUnavailable || !isWanted()) {
       publishInertDiskPlugin(entry)
 
       return true
@@ -948,7 +952,11 @@ async function resolveDiskPluginEntry(
   let currentDir = folderPath
 
   for (let index = 0; index < segments.length; index += 1) {
-    const { entries } = await desktop.readDir(currentDir)
+    const { entries, error } = await desktop.readDir(currentDir)
+    if (error) {
+      throw new Error(error)
+    }
+
     const entry = entries.find(candidate => candidate.name === segments[index])
 
     if (!entry) {
@@ -1118,12 +1126,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         const known = disk.get(file)
 
         if (known) {
-          if (reloadKnown) {
-            // An install can change what a loaded folder is after it loaded (a catalog install adopting a
-            // copy an older build left, a Force reinstall that makes it a package's half or a standalone
-            // plugin): re-read it, or the card keeps offering Install until restart.
-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
-
+          if (reloadKnown || known.metadataUnavailable) {
             if (await loadDiskPlugin(known)) {
               await watchDiskPluginFile(desktop, known)
               await watchDiskPluginSource(desktop, known)
@@ -1134,11 +1137,11 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
         }
 
         const record: DiskPlugin = {
+          directory: dir.path,
           file,
           id: null,
           grantId: diskGrantId(file),
           origin: dir.name,
-          ...(await readFolderIdentity(desktop, dir.path)),
           sourceWatchId: null,
           watchId: null
         }

@@ -65,3 +65,38 @@ def ordered_results(calls, results):
         return min((order[key] for key in keys if key in order), default=len(calls))
 
     return sorted(results, key=position)
+
+
+def project_partial_batches(messages: list[dict]) -> tuple[list[dict], int]:
+    """Check the original batch before an assistant fold invalidates its persistence stamp."""
+    from session_rules.turns import (
+        _DB_PERSISTED_MARKER, _is_codex_interim, tool_call_id_variants, tool_result_id_variants,
+    )
+
+    projected = []
+    repairs = 0
+    cursor = 0
+    for i, msg in enumerate(messages):
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get(_DB_PERSISTED_MARKER)
+                and msg.get("tool_calls") and not _is_codex_interim(msg)):
+            continue
+        calls = msg["tool_calls"]
+        answered, count = immediate_results(messages, i + 1)
+        if not answered or all(tool_call_id_variants(call) & answered for call in calls):
+            continue
+        results = messages[i + 1:i + 1 + count]
+        # A stray or live result is not evidence this batch was partially recorded.
+        keys = set().union(*(tool_call_id_variants(call) for call in calls))
+        if not any(row.get(_DB_PERSISTED_MARKER) and keys & tool_result_id_variants(row.get("tool_call_id"))
+                   for row in results):
+            continue
+        pending = list(partial_batch_results(calls, answered))
+        if pending:
+            repairs += len(pending)
+            projected.extend(messages[cursor:i + 1])
+            projected.extend(ordered_results(calls, [*results, *pending]))
+            cursor = i + 1 + count
+    if not repairs:
+        return messages, 0
+    projected.extend(messages[cursor:])
+    return projected, repairs

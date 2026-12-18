@@ -738,7 +738,12 @@ def _build_result_entry(
         # text — and keep the placeholder as the error.
         from session_rules.turns import flatten_message_text
         placeholders = {"", summary.strip(), "Operation interrupted."}
-        partial = next((t for m in reversed(result.get("messages") or []) if m.get("role") == "assistant"
+        # A continue's messages start with the saved transcript: its answers belong to the earlier run, so a
+        # continue stopped before it said anything must not hand one back as this run's partial result.
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None) or []
+        if isinstance(prior, list) and messages[:len(prior)] == prior:
+            messages = messages[len(prior):]
+        partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
         if partial:
             interrupt_note, summary = summary.strip(), partial

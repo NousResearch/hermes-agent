@@ -30,7 +30,8 @@ class TestOpenZooProfile:
         assert p.env_vars == ("OPENZOO_API_KEY", "OPENZOO_BASE_URL")
         assert p.default_aux_model == "openzoo/auto"
         assert p.fallback_models[0] == "openzoo/auto"
-        assert "anthropic/claude-sonnet-5" in p.fallback_models
+        assert "claude-sonnet-5" in p.fallback_models
+        assert "anthropic/claude-sonnet-5" not in p.fallback_models
 
     @pytest.mark.parametrize("alias", ["open-zoo", "zoo"])
     def test_aliases_resolve(self, alias):

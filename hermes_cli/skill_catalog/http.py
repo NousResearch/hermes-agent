@@ -1,6 +1,7 @@
 """Request-bound provider routing around unchanged stock Skills handlers."""
 import asyncio
 import json
+import re
 import threading
 from pathlib import Path
 
@@ -130,9 +131,13 @@ def _search_source(source):
 
 
 def _provider_reference(value):
-    # Stock require() strips whitespace. Reserve that spelling too, without
-    # silently normalizing the identity used for a reviewed operation.
-    return type(value) is str and value.lstrip().startswith('plugin.')
+    # Dotted names and repo paths are stock. Reserve the item separator or a
+    # source digest even on malformed references. Trim only for classification:
+    # stock require() strips whitespace, reviewed identities must stay exact.
+    if type(value) is not str:
+        return False
+    text = value.lstrip()
+    return text.startswith('plugin.') and (':' in text or re.match(r'plugin\.[0-9a-fA-F]{64}', text) is not None)
 
 
 async def delegate(request, stock):

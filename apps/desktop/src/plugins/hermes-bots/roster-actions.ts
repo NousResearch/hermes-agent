@@ -26,14 +26,11 @@ import { openGroupChat } from './group-chat-view'
 import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab, groupOpenOrigin } from './group-panes'
 import { displayName } from './labels'
+import { botUnreadConnection, botUnreadProfile, remoteReadThrough } from './remote-roster'
 import { botRosterMeta, botWorkspaceOwnerKey, setBotsWorkspaceOwner } from './routing'
 import { botCanonicalSessionId, hydrateRosterBot } from './row-helpers'
 import { bumpBotOpenGeneration, getBotOpenGeneration, getPluginCtx } from './shared'
 import type { RosterRow } from './types'
-
-// last_active watermark per source-qualified bot, seeded on first poll so a
-// fresh mount doesn't mark ancient history unread.
-let watermarksSeeded = false
 
 /** User pref: toast on every new bot activity. Default OFF — a busy roster
  *  (cron runs, bot-to-bot chatter) turns the toasts into a firehose, and the
@@ -51,21 +48,21 @@ export function setActivityToasts(enabled: boolean) {
   }
 }
 
-/** Profile bucket used by core's unread store and Portal's hidden-agent attention:
- *  remote aliases resolve to their backend `targetProfile` when present. */
-function botUnreadProfile(bot: RosterRow): string {
-  return bot.route?.targetProfile || bot.targetProfile || bot.name
-}
-
 /** Retire every distinct canonical session id under the bot's owning profile. */
 function ackBotCanonicalIds(bot: RosterRow, ids: readonly (null | string | undefined)[]) {
   const profile = botUnreadProfile(bot)
+  const connection = botUnreadConnection(bot)
   const seen = new Set<string>()
 
   for (const id of ids) {
     if (id && !seen.has(id)) {
       seen.add(id)
-      ackStoredSessionId(id, profile)
+      if (connection) {
+        ackStoredSessionId(id, profile, connection)
+      }
+      if (!bot.remoteSource) {
+        ackStoredSessionId(id, profile)
+      }
     }
   }
 }
@@ -108,6 +105,25 @@ function isActivitySessionFocused(bot: RosterRow, activity: ReturnType<typeof bo
   return ownerProfile === botUnreadProfile(bot) || ownerProfile === bot.name
 }
 
+/** A tab can focus the resolved tip without a roster click. Retire the
+ * stable root marker only when both the session and its owner match. */
+export function bindRosterReads() {
+  const acknowledge = () => {
+    const row = $lastRoster.get().find(bot => isActivitySessionFocused(bot, bot.canonical_session ?? null))
+    const connection = row && botUnreadConnection(row)
+    if (row?.canonical_session?.id && connection) {
+      ackStoredSessionId(row.canonical_session.id, botUnreadProfile(row), connection)
+    }
+  }
+  const stopOwner = host.state.focusedSessionOwner?.listen?.(acknowledge)
+  const stopRoster = $lastRoster.subscribe(acknowledge)
+
+  return () => {
+    stopOwner?.()
+    stopRoster()
+  }
+}
+
 /** Session id for the exact conversation returned by `botActivitySession`:
  *  uses the lineage tip (`resolved_id`) when present, else `id`, and returns
  *  `null` when the advancing row carries no usable id (older gateway) rather
@@ -136,36 +152,54 @@ function isActivityOnScreen(
     : isCanonicalActivity && $selectedBot.get() === key
 }
 
-/** Detect new inbound activity from a fresh roster: last_active moved past
- *  the watermark for a bot whose chat isn't on screen -> unread + toast.
- *  Watermarks follow botActivitySession (canonical Bot Chat included) —
- *  last_session alone never sees the hidden Bot Chat, so DMs delivered
- *  there would neither badge nor toast. The MARK, though, goes on whichever of
- *  the two actually moved: a dot on the canonical Bot Chat means that chat has
- *  something new, never that some other session of the same bot did.
- *
- *  This poll is the ONLY unread signal a canonical Bot Chat can have: it is
- *  unconditionally hidden, so it never reaches the session list the backend's
- *  own unread watermark iterates, and deliveries from the CLI, cron, another
- *  bot, or another machine never touch this window's live turn edge either. */
-export function trackInboundActivity(roster: RosterRow[]) {
-  const seeding = !watermarksSeeded
-  watermarksSeeded = true
+// Discovery can finish after the active roster paints. Seed each owner on
+// its first real answer, never from a missing field or a retained row.
+function advancedActivity(bot: RosterRow, key: string) {
+  if (
+    bot.remoteSource &&
+    (bot.retained ||
+      bot.sourceError ||
+      bot.sourceReachable === false ||
+      bot.canonical_session === undefined ||
+      bot.remoteTurn === 'unknown')
+  ) {
+    return null
+  }
 
+  const prev = rosterWatermarks.get(key)
+
+  // A prompt can advance last_active before its reply. Leave the edge for
+  // the first finished poll, including a turn already running at discovery.
+  if (bot.remoteTurn) {
+    rosterWatermarks.set(key, prev ?? 0)
+
+    return null
+  }
+
+  // The active source also tracks visible sessions. An inactive source
+  // supplies only the Bot Chat's dot, even when a side chat is newer.
+  const activity = bot.remoteSource ? bot.canonical_session : botActivitySession(bot)
+  const ts = activity?.last_active || 0
+  rosterWatermarks.set(key, Math.max(prev ?? 0, ts))
+
+  if (prev === undefined || ts <= prev) {
+    lastToastedPreview.set(key, (activity?.preview || '').trim())
+
+    return null
+  }
+
+  return activity
+}
+
+/** The canonical Bot Chat is hidden from the ordinary session list, and a
+ *  delivery from another machine never touches this window's live turn edge.
+ *  Polling is the only unread signal for that conversation. */
+export function trackInboundActivity(roster: RosterRow[]) {
   for (const bot of roster) {
     const key = botSelectionKey(bot)
-    const activity = botActivitySession(bot)
-    const ts = activity?.last_active || 0
-    const prev = rosterWatermarks.get(key) || 0
-    rosterWatermarks.set(key, Math.max(prev, ts))
+    const activity = advancedActivity(bot, key)
 
-    if (seeding || ts <= prev) {
-      // Seed (or refresh) the last-toasted preview so a fresh mount, or a row
-      // whose activity hasn't advanced, treats current content as already-seen
-      // rather than replaying it — or a busy bridge's unchanged preview — as a
-      // duplicate toast.
-      lastToastedPreview.set(key, (activity?.preview || '').trim())
-
+    if (!activity) {
       continue
     }
 
@@ -198,7 +232,13 @@ export function trackInboundActivity(roster: RosterRow[]) {
       // Straight into core's unread store, keyed by the same id the matching
       // row's SessionStatusDot reads — a parallel map here would be a second
       // badge that drifts from the dot.
-      markSessionUnreadFinished(advancedSessionId, botUnreadProfile(bot))
+      const connection = isCanonicalActivity && botUnreadConnection(bot)
+      if (connection) {
+        // Compression can rotate the focused tip several times before the first read.
+        markSessionUnreadFinished(bot.canonical_session?.id || advancedSessionId, botUnreadProfile(bot), connection)
+      } else {
+        markSessionUnreadFinished(advancedSessionId, botUnreadProfile(bot))
+      }
     }
 
     // Roster-hidden bots stay quiet: the mark above accumulates silently
@@ -234,6 +274,33 @@ export function trackInboundActivity(roster: RosterRow[]) {
   }
 }
 
+// session.list proves identity but carries no last_active. A reply can
+// finish between polls, so sample before reopening the transcript.
+async function openAndObserve(bot: RosterRow, generation: number, intent: BotChatOpenIntent | 'fronted') {
+  const openingStillCurrent = () => generation === getBotOpenGeneration()
+  const observed = bot.remoteSource ? await remoteReadThrough(bot) : null
+  if (!openingStillCurrent()) {
+    return null
+  }
+
+  const opened = await openBotCanonicalChat(
+    bot,
+    intent === 'fronted' ? { background: true, openingStillCurrent } : { intent, openingStillCurrent }
+  )
+  if (
+    opened &&
+    openingStillCurrent() &&
+    observed?.last_active &&
+    (intent !== 'fronted' || isActivitySessionFocused(bot, observed)) &&
+    (observed.resolved_id || observed.id) === opened.openedId
+  ) {
+    const key = botSelectionKey(bot)
+    rosterWatermarks.set(key, Math.max(rosterWatermarks.get(key) ?? 0, observed.last_active))
+  }
+
+  return opened
+}
+
 /** The open Bot Chat's canonical session moved on the gateway (a cron
  *  `bot-chat:` delivery, a teammate's `message_agent`, a group round, a CLI
  *  turn) — none of those arrive on this window's live stream, so the pane
@@ -256,11 +323,13 @@ function refreshOpenBotChat(bot: RosterRow, { allowWhileBusy = false }: { allowW
     return
   }
 
+  // Only a user open can read through a newer snapshot. An automatic
+  // refresh may be a no-op if another tab takes focus during the request.
   const generation = getBotOpenGeneration()
-  void openBotCanonicalChat(bot, {
-    background: true,
-    openingStillCurrent: () => generation === getBotOpenGeneration()
-  }).catch(() => {
+  const refresh = allowWhileBusy
+    ? openAndObserve(bot, generation, 'fronted')
+    : openBotCanonicalChat(bot, { background: true, openingStillCurrent: () => generation === getBotOpenGeneration() })
+  void refresh.catch(() => {
     /* the next click or reclaim event re-resolves it */
   })
 }
@@ -446,10 +515,7 @@ export async function openRosterBot(
   }
 
   try {
-    const opened = await openBotCanonicalChat(bot, {
-      intent,
-      openingStillCurrent: () => generation === getBotOpenGeneration()
-    })
+    const opened = await openAndObserve(bot, generation, intent)
 
     if (generation !== getBotOpenGeneration()) {
       settlePendingBotOpen(generation)

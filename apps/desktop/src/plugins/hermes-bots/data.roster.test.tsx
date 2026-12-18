@@ -124,6 +124,7 @@ const identities = (rows: RowFixture[]) => rows.map(row => `${row.connectionId}:
 
 beforeEach(() => {
   vi.clearAllMocks()
+  hostMock.requestProfile.mockReset()
   hostMock.state.profile.get.mockReturnValue('default')
   hostMock.state.gatewayProfile.get.mockReturnValue('default')
   $lastRoster.set([])
@@ -174,7 +175,12 @@ describe('the active source annotates; other sources append', () => {
               { name: 'older', last_session: side }
             ]
           }
-        : { sessions: [] }
+        : {
+            sessions: [
+              { session_key: 'side', status: 'waiting' },
+              { session_key: 'tip', status: 'working' }
+            ]
+          }
     })
     const rows = await mergedRoster(
       { profiles: [{ name: 'research', canonical_session: { id: 'local-chat' } }] },
@@ -199,13 +205,47 @@ describe('the active source annotates; other sources append', () => {
 
     expect(rows.find(row => row.connectionId === 'local')?.canonical_session?.id).toBe('local-chat')
     expect(rows.find(row => row.handle === 'studio-research' && row.connectionId === 'studio')).toMatchObject({
-      name: 'research', canonical_session: canonical, last_session: side, worker_session: worker
+      name: 'research',
+      canonical_session: canonical,
+      last_session: side,
+      worker_session: worker,
+      remoteTurn: 'working'
     })
     expect(rows.find(row => row.name === 'empty')?.canonical_session).toBeNull()
     expect(rows.find(row => row.name === 'older')?.canonical_session).toBeUndefined()
     expect(hostMock.requestProfile.mock.calls.filter(([, method]) => method === 'profiles.list')).toHaveLength(1)
+    expect(
+      hostMock.requestProfile.mock.calls
+        .filter(([, method]) => method === 'session.active_list')
+        .map(([, , params]) => params)
+    ).toEqual([{ profile: 'lab' }])
     expect(hostMock.requestProfile.mock.calls.every(([route]) => route.connectionId === 'studio')).toBe(true)
   })
+
+  it.each([undefined, { sessions: [{ id: 'old' }] }, { sessions: [{ session_key: 'old', status: 'future' }] }])(
+    'does not infer a finished turn if the owning gateway lacks live status: %j',
+    async live => {
+      hostMock.requestProfile
+        .mockResolvedValueOnce({ profiles: [{ name: 'lab', canonical_session: { id: 'old' } }] })
+        .mockImplementationOnce(async () => {
+          if (!live) {
+            throw new Error('method not found')
+          }
+          return live
+        })
+      const rows = await mergedRoster(
+        { profiles: [{ name: 'local' }] },
+        {
+          agents: [{ connectionId: 'old', connectionKind: 'remote', profile: 'lab', handle: 'lab' }],
+          sources: [{ connectionId: 'old', kind: 'remote', reachable: true }]
+        }
+      )
+      expect(rows.find(row => row.name === 'lab')).toMatchObject({
+        canonical_session: { id: 'old' },
+        remoteTurn: 'unknown'
+      })
+    }
+  )
 
   it('keeps rich fields on the annotated row and tags the rest by source', async () => {
     const rows = await mergedRoster(

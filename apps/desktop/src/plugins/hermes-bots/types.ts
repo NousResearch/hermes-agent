@@ -118,6 +118,8 @@ export interface RosterRow {
   installId?: string
   last_session?: SessionPreview | null
   remoteSource?: boolean
+  /** Live owner signal for the canonical chat, absent from the active socket's poll. */
+  remoteTurn?: 'needs-input' | 'unknown' | 'working'
   /** Kept from an earlier paint because its source did not answer this
    *  fetch: shown, but never evidence of what the backend holds now. */
   retained?: boolean

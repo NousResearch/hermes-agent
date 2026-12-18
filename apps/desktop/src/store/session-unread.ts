@@ -10,6 +10,7 @@ import { $projectTree } from './project-tree'
 import {
   $cronSessions,
   $lastReadAtBySessionId,
+  $markAllReadVersion,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
@@ -449,13 +450,41 @@ export function isMessagingCompletion(storedSessionId: string, profile?: string)
   return isMessagingSource(row ? row.source : polled)
 }
 
+// A hidden chat can have the same profile AND stored id on different
+// gateways. Qualify only the marker, never a route or a session request.
+const OWNER_MARKER = '\u0000owner:'
+
+export function ownerUnreadId(id: string, profile: string, connectionId: string) {
+  return OWNER_MARKER + JSON.stringify([connectionId, profile, id])
+}
+
+function ackOwnerMarkers() {
+  for (const [profile, ids] of Object.entries($unreadFinishedMarkers.get())) {
+    const kept = ids.filter(id => !id.startsWith(OWNER_MARKER))
+    if (kept.length !== ids.length) {
+      setMarkerBucket(profile, kept)
+    }
+  }
+}
+
 /** UNREAD WRITER — the live busy→idle edge (session-states.ts) and any surface
  *  that learns out-of-band that a session produced something the user hasn't
  *  seen. Flags the transient atom (immediate paint) AND persists the marker so
  *  the dot survives a restart. The marker lands in the row's own profile; with
  *  no loaded row it lands in `profileHint`'s, falling back to the active
  *  gateway's — the only place a live edge can come from. */
-export function markSessionUnreadFinished(storedSessionId: string, profileHint?: null | string): void {
+export function markSessionUnreadFinished(
+  storedSessionId: string,
+  profileHint?: null | string,
+  connectionId?: string
+): void {
+  if (connectionId && profileHint) {
+    const id = ownerUnreadId(storedSessionId, profileHint, connectionId)
+    writeUnread(id, profileHint, id)
+
+    return
+  }
+
   const hint = (profileHint ?? '').trim() || undefined
   const row = resolveOwnedRow(storedSessionId, hint)
 
@@ -502,13 +531,21 @@ function ackSessionRow(row: SessionInfo): void {
  *  untouched. Pass the hint whenever the caller knows the owner — a hidden
  *  session can be opened without the gateway ever moving onto its profile,
  *  which would otherwise ack a bucket that never held the marker. */
-export function ackStoredSessionId(storedSessionId: null | string, profileHint?: null | string): void {
+export function ackStoredSessionId(
+  storedSessionId: null | string,
+  profileHint?: null | string,
+  connectionId?: string
+): void {
   if (!storedSessionId) {
     return
   }
 
+  if (connectionId && profileHint) {
+    storedSessionId = ownerUnreadId(storedSessionId, profileHint, connectionId)
+  }
+
   const hint = (profileHint ?? '').trim() || undefined
-  const row = resolveOwnedRow(storedSessionId, hint)
+  const row = connectionId && hint ? undefined : resolveOwnedRow(storedSessionId, hint)
 
   if (row) {
     ackSessionRow(row)
@@ -548,7 +585,7 @@ type OwnerHintTarget =
   | undefined
   | {
       ownerProfile?: string
-      ownerRoute?: { profile?: string; targetProfile?: string }
+      ownerRoute?: { connectionId?: string; profile?: string; targetProfile?: string }
     }
 
 /** Ack from a selection/focus/tile listener: explicit owner wins, a single
@@ -566,6 +603,9 @@ export function ackSessionWithOwnerHints(storedSessionId: null | string, explici
   const owner = (rawOwner ?? '').trim()
 
   if (owner) {
+    if (typeof explicitOwner === 'object' && explicitOwner?.ownerRoute?.connectionId) {
+      ackStoredSessionId(storedSessionId, owner, explicitOwner.ownerRoute.connectionId)
+    }
     ackStoredSessionId(storedSessionId, owner)
 
     return
@@ -577,7 +617,11 @@ export function ackSessionWithOwnerHints(storedSessionId: null | string, explici
     return
   }
 
-  ackStoredSessionId(storedSessionId, hints[0]?.targetProfile || hints[0]?.profile)
+  const profile = hints[0]?.targetProfile || hints[0]?.profile
+  if (hints[0]?.connectionId) {
+    ackStoredSessionId(storedSessionId, profile, hints[0].connectionId)
+  }
+  ackStoredSessionId(storedSessionId, profile)
 }
 
 export interface AckAllSessionsReadOptions {
@@ -624,8 +668,13 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
  *  and from the transient atom. Same-id sessions in other profiles survive. */
 export function forgetSessionUnread(
   candidateIds: readonly (null | string | undefined)[],
-  profile?: null | string
+  profile?: null | string,
+  connectionId?: string
 ): void {
+  if (connectionId && profile) {
+    candidateIds = candidateIds.map(id => id && ownerUnreadId(id, profile, connectionId))
+  }
+
   const ids = new Set(candidateIds.filter((id): id is string => Boolean(id)))
 
   if (!ids.size) {
@@ -770,7 +819,9 @@ function recomputeUnread(): void {
   const onScreen = onScreenIds()
   const markers = $unreadFinishedMarkers.get()
   const seen = $sessionSeenCounts.get()
-  const unread: string[] = []
+  // Unlisted owner markers don't need a session row. Restore their count
+  // too: otherwise a switch preserves the dot but disables Mark all as read.
+  const unread = Object.values(markers).flatMap(ids => ids.filter(id => id.startsWith(OWNER_MARKER)))
 
   const isMarked = (row: SessionInfo, durableId: string): boolean => {
     const bucket = markers[profileKeyForRow(row)]
@@ -809,6 +860,9 @@ function recomputeUnread(): void {
   const loadedRows = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
 
   for (const id of $unreadFinishedSessionIds.get()) {
+    if (id.startsWith(OWNER_MARKER)) {
+      continue
+    }
     if (!onScreen.includes(id) && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
       unread.push(id)
     }
@@ -881,6 +935,7 @@ function onListChange(): void {
 // letting it seed/ack against that partial view would clobber the primary's
 // whole-record writes — same isolation rule as the persisted session tiles.
 if (!isSecondaryWindow() && !isBrowserWindow()) {
+  $markAllReadVersion.listen(ackOwnerMarkers)
   $sessions.listen(onListChange)
   $cronSessions.listen(onListChange)
   $messagingSessions.listen(onListChange)

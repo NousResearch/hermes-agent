@@ -5,6 +5,7 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $sessionColorById, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $unreadFinishedMarkers, ownerUnreadId } from '@/store/session-unread'
 import type { SessionInfo } from '@/types/hermes'
 
 // A pure lookup table: each state maps to its className, aria-label, and title.
@@ -113,6 +114,11 @@ export interface SessionStatusDotProps {
    *  Null on a new chat that has yet to reach the backend — no id to key by,
    *  and no turn behind it, which is the draft state by definition. */
   storedSessionId: null | string
+  /** Turn status for a gateway outside the active socket's live feed, or
+   *  idle when that owner could not identify the chat. Unread stays in core. */
+  remoteStatus?: 'idle' | 'needs-input' | 'working'
+  /** Hidden chats have no session-list row to restore their durable unread marker. */
+  ownerMarker?: { connectionId: string; profile: string; id: string }
   /** The session row for color resolution — recents OR the project tree. Both
    *  call sites already hold it; passing it lets the idle dot inherit the
    *  project color even for a session older than the paginated recents page
@@ -134,7 +140,14 @@ export interface SessionStatusDotProps {
  * An idle session shows its project color; the active states own the dot with
  * their semantic color so an attention cue is never masked by the tint.
  */
-export function SessionStatusDot({ storedSessionId, session, branchStem, className }: SessionStatusDotProps) {
+export function SessionStatusDot({
+  storedSessionId,
+  session,
+  branchStem,
+  className,
+  ownerMarker,
+  remoteStatus
+}: SessionStatusDotProps) {
   // Subscribe to the shared color map for reactivity; sessionColorFor falls
   // back to the resolver for a session outside the recents page.
   useStore($sessionColorById)
@@ -146,7 +159,20 @@ export function SessionStatusDot({ storedSessionId, session, branchStem, classNa
     storedSessionId ? (states[storedSessionId] ?? 'idle') : 'draft'
   )
 
-  return <SessionStatusDotView branchStem={branchStem} className={className} color={color} state={dotState} />
+  const marker = ownerMarker && ownerUnreadId(ownerMarker.id, ownerMarker.profile, ownerMarker.connectionId)
+  const marked = useStoreSelector($unreadFinishedMarkers, markers =>
+    Boolean(marker && ownerMarker && markers[ownerMarker.profile]?.includes(marker))
+  )
+  const state = remoteStatus ?? dotState
+
+  return (
+    <SessionStatusDotView
+      branchStem={branchStem}
+      className={className}
+      color={color}
+      state={marked && state === 'idle' ? 'unread' : state}
+    />
+  )
 }
 
 export interface SessionStatusDotViewProps extends Pick<SessionStatusDotProps, 'branchStem' | 'className'> {

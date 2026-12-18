@@ -1433,6 +1433,10 @@ gateway:
   worker is reattached, a gone one leaves the turn `unknown` as below. After that `gateway.log`
   names the session and the worker's pid; end that process if it is not a running Hermes worker,
   then restart the gateway.
+- **Downgrading.** A release without detached workers neither reattaches a handed-over turn nor
+  honours a held one: before you downgrade, Stop detached turns or wait for them to end, or an
+  orphaned worker keeps running for up to 15 minutes beside the older gateway, which may let its
+  turn be discarded meanwhile.
 - **Still `unknown`.** The turn is recorded `unknown`, as without the setting, when no gateway
   reattaches the worker within 15 minutes (it then ends itself and its process group), when it
   crashed or was killed first, or when its identity check fails. A worker killed while it waits can

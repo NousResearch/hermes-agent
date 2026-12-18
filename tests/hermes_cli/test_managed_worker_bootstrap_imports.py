@@ -30,7 +30,6 @@ import sys
 
 repo = Path(sys.argv[1])
 root = Path(sys.argv[2])
-mode = sys.argv[3]
 sys.path.insert(0, str(repo))
 
 # Stage a realistic self-managed source root with a leased committed generation,
@@ -67,21 +66,16 @@ def staged_prepare_launch(_project_root, argv):
     return None
 vs.prepare_launch = staged_prepare_launch
 
-if mode == "import":
-    import agent.managed_worker  # noqa: F401
-elif mode == "module_main":
-    # Mirror `python -m agent.managed_worker` where __main__.__spec__.name == 'agent.managed_worker'
-    # without blocking on stdin inside main().
-    import importlib.util
-    spec = importlib.util.find_spec("agent.managed_worker")
-    assert spec is not None
-    main_mod = types.ModuleType("__main__") if "types" in globals() else __import__("types").ModuleType("__main__")
-    main_mod.__spec__ = spec
-    main_mod.__file__ = spec.origin
-    sys.modules["__main__"] = main_mod
-    import hermes_bootstrap  # noqa: F401
-else:
-    raise ValueError(mode)
+# Mirror `python -m agent.managed_worker` (__main__.__spec__.name == 'agent.managed_worker')
+# without blocking on stdin inside main().
+import importlib.util
+import types
+spec = importlib.util.find_spec("agent.managed_worker")
+main_mod = types.ModuleType("__main__")
+main_mod.__spec__ = spec
+main_mod.__file__ = spec.origin
+sys.modules["__main__"] = main_mod
+import hermes_bootstrap  # noqa: F401
 
 from agent.safe_worker_policy import _RUNTIME_IMPORTS, _bind_worker_config
 
@@ -109,10 +103,9 @@ def _stage_self_managed_root(tmp_path: Path) -> Path:
     return root
 
 
-@pytest.mark.parametrize("mode", ["import", "module_main"])
-def test_managed_worker_bootstrap_leaves_runtime_imports_unloaded(tmp_path, mode):
-    """Importing or launching agent.managed_worker on a self-managed source install must not
-    import any safe_worker_policy._RUNTIME_IMPORTS module before bind_worker_policy runs."""
+def test_managed_worker_bootstrap_leaves_runtime_imports_unloaded(tmp_path):
+    """Launching agent.managed_worker on a self-managed source install must not import any
+    safe_worker_policy._RUNTIME_IMPORTS module before bind_worker_policy runs."""
     repo = Path(__file__).resolve().parents[2]
     root = _stage_self_managed_root(tmp_path)
     home = tmp_path / "home"
@@ -131,7 +124,7 @@ def test_managed_worker_bootstrap_leaves_runtime_imports_unloaded(tmp_path, mode
         "PYTHONDONTWRITEBYTECODE": "1",
     })
     proc = subprocess.run(
-        [sys.executable, "-I", "-c", _SUBPROCESS_PROBE, str(repo), str(root), mode],
+        [sys.executable, "-I", "-c", _SUBPROCESS_PROBE, str(repo), str(root)],
         cwd=str(tmp_path),
         env=env,
         capture_output=True,
@@ -144,28 +137,6 @@ def test_managed_worker_bootstrap_leaves_runtime_imports_unloaded(tmp_path, mode
     assert payload["leaked"] == [], f"forbidden runtime imports leaked during bootstrap: {payload['leaked']}"
     assert payload["bind_error"] is None, f"bind_worker_policy failed: {payload['bind_error']}"
     assert payload["worker_calls"] == [str(root.resolve())]
-
-
-def test_direct_script_path_managed_worker_uses_external_worker(tmp_path, monkeypatch):
-    """Launching agent/managed_worker.py directly by file path also bypasses the in-process check."""
-    import pm
-
-    root = tmp_path / "repo"
-    worker_script = root / "agent" / "managed_worker.py"
-    worker_script.parent.mkdir(parents=True)
-    worker_script.write_text("", encoding="utf-8")
-
-    monkeypatch.setattr(sys, "argv", [str(worker_script)])
-    monkeypatch.setattr(
-        venv_sync,
-        "_in_process_venv_is_current",
-        lambda _root: pytest.fail("managed_worker script ran in-process currency check"),
-    )
-    asked = []
-    monkeypatch.setattr(pm, "venv_is_current", lambda **kwargs: asked.append(kwargs) or True)
-
-    assert venv_sync._launch_venv_is_current(root) is True
-    assert asked == [{"project_root": root}]
 
 
 def test_ordinary_launch_keeps_in_process_fast_path_even_if_managed_worker_imported(tmp_path, monkeypatch):
@@ -195,4 +166,3 @@ def test_ordinary_launch_keeps_in_process_fast_path_even_if_managed_worker_impor
     assert venv_sync._launch_venv_is_current(root) is True
     assert in_process_calls == [root]
     assert venv_sync._LAUNCH_CURRENCY == {root: True}
-    assert isinstance(_RUNTIME_IMPORTS, frozenset)

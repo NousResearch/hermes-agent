@@ -547,42 +547,18 @@ def forget_launch_currency() -> None:
     _LAUNCH_CURRENCY.clear()
 
 
-def _is_managed_worker_launch(root: Path) -> bool:
-    """True while ``agent.managed_worker`` is booting before ``bind_worker_policy`` runs.
+def _is_managed_worker_launch() -> bool:
+    """True while ``python -m agent.managed_worker`` boots, before it binds its worker policy.
 
-    Managed workers freeze their session config through ``agent.safe_worker_policy`` before any
-    module in ``_RUNTIME_IMPORTS`` (such as ``hermes_cli.env_loader`` or ``hermes_cli.config``)
-    enters ``sys.modules``. The in-process currency check imports those to inspect the config
-    backend and plugin selection, so a managed-worker boot asks the external PM worker instead.
+    That worker freezes its session config (``agent.safe_worker_policy``) before any module in
+    ``_RUNTIME_IMPORTS`` (``hermes_cli.env_loader``, ``hermes_cli.config``) may load, and the
+    in-process currency check imports them to read the config backend, so its boot asks the
+    PM worker instead. The gateway spawns it only as ``-m`` (``gateway.session_managed_worker``).
     """
     import sys
 
-    main_mod = sys.modules.get("__main__")
-    main_spec = getattr(main_mod, "__spec__", None)
-    if getattr(main_spec, "name", None) == "agent.managed_worker":
-        return True
-    worker_mod = sys.modules.get("agent.managed_worker")
-    if getattr(getattr(worker_mod, "__spec__", None), "_initializing", False):
-        return True
-    candidates: list[str] = []
-    main_file = getattr(main_mod, "__file__", None)
-    if isinstance(main_file, str) and main_file:
-        candidates.append(main_file)
-    if sys.argv and sys.argv[0]:
-        candidates.append(sys.argv[0])
-    if not candidates:
-        return False
-    try:
-        worker_path = (root / "agent" / "managed_worker.py").resolve()
-    except OSError:
-        return False
-    for candidate in candidates:
-        try:
-            if Path(candidate).resolve() == worker_path:
-                return True
-        except OSError:
-            continue
-    return False
+    main_spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return getattr(main_spec, "name", None) == "agent.managed_worker"
 
 
 def _launch_venv_is_current(root: Path) -> bool:
@@ -602,7 +578,7 @@ def _launch_venv_is_current(root: Path) -> bool:
     """
     import pm
 
-    if _is_managed_worker_launch(root):
+    if _is_managed_worker_launch():
         return pm.venv_is_current(project_root=root)
     current = _in_process_venv_is_current(root)
     if current is None:

@@ -523,6 +523,25 @@ class TestInstallIntegration:
         for name in names:
             assert sink.getvalue().count(name + ":1") == 2
 
+    def test_reviewed_note_keeps_shortcode_and_escape_spelling(self, tmp_path, monkeypatch):
+        from io import StringIO
+
+        from rich.console import Console
+
+        from hermes_cli import plugins_cmd as pc, plugins_install_scan as scan
+        from tools.skills_guard import ScanResult
+
+        result = ScanResult("demo", "external", "community", "safe")
+        result.scan_provenance = {"reviewed_findings": [dict(
+            file="demo.py", line=1, pattern_id="demo", severity="low", reason=r"ok :rocket: \n",
+        )]}
+        sink = StringIO()
+        monkeypatch.setattr(pc, "_console", lambda: Console(file=sink, width=240, color_system=None))
+        monkeypatch.setattr(pc, "_scan_on_install_enabled", lambda: True)
+        monkeypatch.setattr(scan, "scan_plugin", lambda *a, **kw: result)
+        pc._scan_plugin_tree(tmp_path, "demo", force=False)
+        assert r"ok :rocket: \\n" in sink.getvalue()
+
     def test_scan_disabled_via_config(self, tmp_path, monkeypatch):
         from hermes_cli import plugins_cmd as pc
 

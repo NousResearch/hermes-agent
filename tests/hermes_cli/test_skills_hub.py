@@ -561,6 +561,41 @@ def _install_mocks(monkeypatch, tmp_path, source_factory, category_hint=""):
     return install_calls
 
 
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("command", ["audit", "publish"])
+def test_scan_distinguishes_controls_from_literal_escapes(monkeypatch, tmp_path, hub_env, command):
+    from hermes_cli import skills_hub as cli
+    from tools import skills_hub as hub
+
+    root = tmp_path / "skills" / "demo"
+    root.mkdir(parents=True)
+    (root / "SKILL.md").write_text("---\nname: demo\ndescription: Hello\n---\n", encoding="utf-8")
+    for suffix in ("\n", r"\n", "\t", r"\t", "\x07", r"\x07"):
+        (root / f"a{suffix}b.py").write_text("eval('1 + 1')\n", encoding="utf-8")
+    monkeypatch.setattr(hub, "HubLockFile", lambda: _DummyLockFile([
+        {"name": "demo", "install_path": "demo", "source": "github"},
+    ]))
+    sink = StringIO()
+    console = Console(file=sink, width=240, color_system=None)
+    if command == "audit":
+        cli.do_audit(console=console)
+    else:
+        cli.do_publish(str(root), target="clawhub", console=console)
+    for suffix in (r"\n", r"\\n", r"\t", r"\\t", r"\x07", r"\\x07"):
+        assert sink.getvalue().count(f"a{suffix}b.py:1") == 1
+
+
+def test_install_preserves_backslash_before_closing_tag(monkeypatch):
+    from hermes_cli import skills_hub as hub
+    from tools.skills_hub_models import SkillBundle
+
+    bundle = SkillBundle("demo", {}, "official", "official/demo", "trusted", {"upstream_repo": "owner/demo\\"})
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    sink = StringIO()
+    hub._confirm_install(Console(file=sink, width=240, color_system=None), bundle, "", True)
+    assert r"https://github.com/owner/demo\\ (live default branch)" in sink.getvalue()
+
+
 def test_do_install_prints_scan_report_as_plain_text(monkeypatch, tmp_path, hub_env):
     import tools.skills_guard as guard
 

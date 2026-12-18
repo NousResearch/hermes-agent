@@ -58,6 +58,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_delivery import capture_stream_hook_identity, stream_hook_identity
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
@@ -2637,8 +2638,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.worker = None  # request thread; None in inline mode
         self.result: dict[str, Any] = {"response": None, "error": None, "partial_tool_names": []}
         self.clients = _RequestClientRegistry(agent)
-        # Request-local cancel flag: the worker recognizes its own interrupt
-        # force-close (RemoteProtocolError) and exits instead of retrying (#6600).
+        # Request-local cancel flag: the worker recognizes its own interrupt force-close (RemoteProtocolError) and exits instead of retrying (#6600).
         self._request_cancelled = {"value": False}
         self.first_delta_fired = {"done": False}
         self.deltas_were_sent = {"yes": False}  # for the partial-delivery fallback
@@ -2646,8 +2646,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
         self.last_chunk_time = {"t": time.time()}
         self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
-        # Shared by the socket read timeout (``_stream_timeouts``) and the stale
-        # detector (``_resolve_stale_timeout``); None until resolved.
+        # Shared by the socket read timeout (``_stream_timeouts``) and the stale detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
         self.stream_attempt_lock = threading.Lock()
         self.stream_attempt_state: dict[str, Any] = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
@@ -3715,7 +3714,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _run_call(self):
         try:
-            self._call()
+            with stream_hook_identity(self.agent, getattr(self, "_hook_identity", None)):
+                self._call()
         finally:
             self._call_done.set()
 
@@ -3795,13 +3795,13 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _drive_stream(self):
         self._resolve_stale_timeout()
-        # Delegated children and cron turns run the request INLINE (a worker inside
-        # their nested pools wedges before the socket opens) but must still STREAM
-        # (edge proxies kill silent POSTs). Only the poll loop moves to a monitor
+        # Delegated children and cron turns run the request INLINE (a worker inside their nested pools wedges before the
+        # socket opens) but must still STREAM (edge proxies kill silent POSTs). Only the poll loop moves to a monitor
         # thread, which never issues a request, so the no-worker deadlock fix holds.
         self._call_done = threading.Event()
         self._monitor_interrupted = {"yes": False}
         self._monitor_error = None
+        self._hook_identity = capture_stream_hook_identity(self.agent)  # owner thread, before dispatch
         if should_use_direct_api_call(self.agent):
             self.worker = None
             monitor = threading.Thread(

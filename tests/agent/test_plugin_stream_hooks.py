@@ -310,6 +310,73 @@ def test_chat_completion_stream_emits_lifecycle_hooks(_mock_close, mock_create, 
     assert end_call[1]["finished"] is True
 
 
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_stream_hooks_keep_dispatching_turn_when_next_turn_starts(_mock_close, mock_create, monkeypatch):
+    """A request's start/delta/end stay stamped with the turn that dispatched it, even once
+    /stop returns and the next turn begins while its worker is still streaming."""
+    from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
+
+    shutdown_plugin_stream_hook_dispatcher()
+    calls = []
+    hooks = ("on_stream_start", "on_stream_delta", "on_stream_end")
+    callbacks = {n: [lambda n=n, **kwargs: calls.append((n, kwargs))] for n in hooks}
+    monkeypatch.setattr("hermes_cli.plugins.iter_hook_callbacks", _callbacks(callbacks))
+    agent = _agent()
+    agent.api_mode = "chat_completions"
+    agent._current_turn_id = "turn-1"
+
+    def create(**_kwargs):
+        agent._current_turn_id = "turn-2"  # the next turn began before this worker emitted
+        return iter([_make_stream_chunk(content="late"), _make_stream_chunk(finish_reason="stop")])
+
+    mock_create.return_value = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    agent._interruptible_streaming_api_call({})
+    agent._emit_stream_start()  # outside any request: the live turn, nothing left bound
+    _wait_for(lambda: len(calls) == 4, timeout=5.0)
+    shutdown_plugin_stream_hook_dispatcher()
+
+    turns = sorted((name, kwargs["turn_id"]) for name, kwargs in calls)
+    assert turns == [("on_stream_delta", "turn-1"), ("on_stream_end", "turn-1"),
+                     ("on_stream_start", "turn-1"), ("on_stream_start", "turn-2")]
+    assert getattr(agent._stream_writer_tls, "hook_identity", None) is None
+
+
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_stream_hook_identity_fault_still_streams_and_never_borrows_later_turn(_mock_close, mock_create, monkeypatch):
+    """An identity that cannot be read at dispatch never aborts the request, and a later turn's
+    identity (valid again mid-request) is never stamped on this request's hooks."""
+    from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
+
+    shutdown_plugin_stream_hook_dispatcher()
+    calls = []
+    hooks = ("on_stream_start", "on_stream_delta", "on_stream_end")
+    callbacks = {n: [lambda n=n, **kwargs: calls.append((n, kwargs))] for n in hooks}
+    monkeypatch.setattr("hermes_cli.plugins.iter_hook_callbacks", _callbacks(callbacks))
+    agent = _agent()
+    agent.api_mode = "chat_completions"
+    agent._current_turn_id, agent._api_call_count = "turn-1", "invalid"  # payload capture raises
+
+    def create(**_kwargs):
+        agent._current_turn_id, agent._api_call_count = "turn-2", 2  # next turn: readable again
+        return iter([_make_stream_chunk(content="late"), _make_stream_chunk(finish_reason="stop")])
+
+    mock_create.return_value = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    response = agent._interruptible_streaming_api_call({})
+    # Controls outside the request use the live identity; each hook's queue is FIFO, so once all
+    # three arrive any hook the request had queued has arrived too.
+    agent._emit_stream_start()
+    agent._enqueue_stream_hook("on_stream_delta", delta="control")
+    agent._emit_stream_end(final_text="control", finished=True, error=None)
+    _wait_for(lambda: len(calls) >= 3, timeout=5.0)
+    shutdown_plugin_stream_hook_dispatcher()
+
+    assert response.choices[0].message.content == "late"
+    assert sorted((name, kwargs["turn_id"]) for name, kwargs in calls) == [
+        ("on_stream_delta", "turn-2"), ("on_stream_end", "turn-2"), ("on_stream_start", "turn-2")]
+
+
 def test_bedrock_reasoning_delta_reaches_plugin_only_observer(monkeypatch):
     from agent.plugin_stream_hooks import shutdown_plugin_stream_hook_dispatcher
 

@@ -51,19 +51,31 @@ def test_wake_readiness_is_the_served_profiles(served, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
-def test_wake_stop_config_mode(served, monkeypatch, managed, expected):
+@pytest.mark.parametrize("launch, target, expected", [
+    ("home-manager", "nixos", 0o660), ("true", "home-manager", 0o600),
+    ("", "home-manager", 0o600), ("true", "nixos", 0o660), ("true", None, 0o600),
+])
+def test_wake_stop_config_mode(tmp_path, monkeypatch, launch, target, expected):
     from speech.wake_word import listener
-    _launch, worker = served
-    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    from tui_gateway import server
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "personal"
+    named.mkdir(parents=True)
+    home, worker, profile = (named, root, "default") if target == "nixos" else (root, named, "personal")
+    monkeypatch.setattr(server, "_hermes_home", home)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    (home / ".managed").write_text(launch or "home-manager")
     monkeypatch.setattr(listener, "load_wake_word_config", lambda: {"enabled": True})
-    if managed:
-        (worker / ".managed").write_text(managed)
+    if target is not None:
+        (worker / ".managed").write_text(target)
     path = worker / "config.yaml"
     path.write_text("wake_word:\n  enabled: true\n")
     path.chmod(0o660)
 
-    resp = _call("wake.stop", persist=True, profile="b")["result"]
+    assert server._profile_home(profile) == worker
+    resp = _call("wake.stop", persist=True, profile=profile)["result"]
 
     assert resp["disabled_persisted"] is True
     assert "enabled: false" in path.read_text()

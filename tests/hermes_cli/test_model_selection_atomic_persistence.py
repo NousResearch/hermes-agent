@@ -66,17 +66,22 @@ def profile_config(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
-def test_global_model_save_config_mode(profile_config, monkeypatch, managed, expected):
-    monkeypatch.delenv("HERMES_MANAGED", raising=False)
-    if managed:
-        (profile_config.parent / ".managed").write_text(managed)
+@pytest.mark.parametrize("launch, target, expected", [
+    ("", "nixos", 0o660), ("", None, 0o600),
+    ("home-manager", "nixos", 0o660), ("true", "home-manager", 0o600),
+    ("true", None, 0o600), ("home-manager", "", 0o660),
+])
+def test_global_model_save_config_mode(profile_config, monkeypatch, launch, target, expected):
+    monkeypatch.setenv("HERMES_MANAGED", launch)
+    if target is not None:
+        (profile_config.parent / ".managed").write_text(target)
     profile_config.chmod(0o660)
 
-    persist_model_selection(_RESULT, config_path=profile_config)
-
-    assert yaml.safe_load(profile_config.read_text())["model"]["default"] == _RESULT.new_model
-    assert profile_config.stat().st_mode & 0o777 == expected
+    for model in ("test/one", "test/two"):
+        selection = ModelSwitchResult(success=True, new_model=model, target_provider="openrouter", is_global=True)
+        persist_model_selection(selection, config_path=profile_config)
+        assert yaml.safe_load(profile_config.read_text())["model"]["default"] == model
+        assert profile_config.stat().st_mode & 0o777 == expected
 
 
 def test_persist_publishes_only_a_complete_model_route(profile_config, monkeypatch):

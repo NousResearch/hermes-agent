@@ -124,10 +124,10 @@ def test_prompt_text_normalizes_none_str_list():
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
-def test_persist_personality_config_mode(tmp_path, monkeypatch, managed, expected):
+@pytest.mark.parametrize("managed, launch, expected", [("nixos", "", 0o660), ("", "", 0o600), ("", "true", 0o660)])
+def test_persist_personality_config_mode(tmp_path, monkeypatch, managed, launch, expected):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    monkeypatch.setenv("HERMES_MANAGED", launch)
     if managed:
         (tmp_path / ".managed").write_text(managed)
     config = tmp_path / "config.yaml"

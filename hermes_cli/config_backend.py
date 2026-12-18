@@ -200,8 +200,13 @@ def refuse_ignored_write() -> None:
 
 def nixos_manages_config_mode(path: Path) -> bool:
     """Use the destination home: a save can target a different profile."""
+    from hermes_cli.profile_env import is_process_home
     from hermes_constants import get_managed_system
-    return path.name == CONFIG_FILENAME and get_managed_system(path.parent) == "nixos"
+    if path.name != CONFIG_FILENAME:
+        return False
+    home = path.parent
+    # HERMES_MANAGED belongs to the launcher, not to every profile it serves.
+    return get_managed_system(home, use_process_env=is_process_home(home)) == "nixos"
 
 
 def finish_interactive_config_save(path: Path) -> None:

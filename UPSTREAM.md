@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `35d95cbeab5c316a23f74a6f1e67a51edf90770f`
+Pinned commit: `e74fcb0b9108c723762081cbc92b3d59f41c68aa`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `e74fcb0b9108`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **5 non-merge commits** (**5 total** including **0 merge commits**) in `35d95cbeab5c316a23f74a6f1e67a51edf90770f..e74fcb0b9108c723762081cbc92b3d59f41c68aa`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..e74fcb0b9108c723762081cbc92b3d59f41c68aa` to **1143 non-merge commits** (**1281 total** including **138 merge commits**).
+
+`git diff 35d95cbeab5c..e74fcb0b9108 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `9980f8f36822`<br>`7b0803c65faf`<br>`cbb7cd3f9847`<br>`c084d9b5abad`<br>`e74fcb0b9108` | N/A — Electron desktop only | `apps/desktop/e2e/at-rest-connection-token.spec.ts`<br>`apps/desktop/electron/desktop-installation.ts`<br>`apps/desktop/electron/gateway-connections-store.test.ts`<br>`apps/desktop/electron/gateway-connections-store.ts`<br>`apps/desktop/electron/hardening.test.ts`<br>`apps/desktop/electron/hardening.ts`<br>`apps/desktop/src/app/chat/pane-mirror.ts`<br>`apps/desktop/src/app/chat/session-tile-tab-lead.test.tsx`<br>`apps/desktop/src/app/chat/session-tile-tab-status.test.tsx`<br>`apps/desktop/src/app/chat/session-tile.tsx`<br>`apps/desktop/src/app/chat/sidebar/portal/portal-live-mark.test.tsx`<br>`apps/desktop/src/app/chat/sidebar/portal/portal-live-mark.tsx`<br>`apps/desktop/src/app/chat/sidebar/portal/portal-row-indicator.test.tsx`<br>`apps/desktop/src/app/chat/sidebar/portal/portal-row-indicator.ts`<br>`apps/desktop/src/app/chat/sidebar/simplified-agent-sidebar.test.tsx`<br>`apps/desktop/src/app/chat/sidebar/simplified-session-list.test.tsx`<br>`apps/desktop/src/app/chat/sidebar/use-agent-sidebar.ts`<br>`apps/desktop/src/app/chat/sidebar/use-simplified-pin-writes.test.tsx`<br>`apps/desktop/src/app/chat/sidebar/use-simplified-pin-writes.ts`<br>`apps/desktop/src/app/contrib/controller.tsx`<br>`apps/desktop/src/app/contrib/sessions-pane-tab-title.test.tsx`<br>`apps/desktop/src/app/redesign/portal-shell.css`<br>`apps/desktop/src/components/assistant-ui/thread/list-restore-composer-resize.test.tsx`<br>`apps/desktop/src/components/assistant-ui/thread/list.tsx`<br>`apps/desktop/src/components/assistant-ui/thread/use-thread-resize-pin.test.tsx`<br>`apps/desktop/src/components/assistant-ui/thread/use-thread-resize-pin.ts`<br>`apps/desktop/src/components/pane-shell/tree/renderer/track-model.ts`<br>`apps/desktop/src/components/pane-shell/tree/renderer/tree-group.tsx`<br>`apps/desktop/src/components/ui/pane-tab.test.tsx`<br>`apps/desktop/src/components/ui/pane-tab.tsx`<br>`apps/desktop/src/store/portal-session-rows.ts`<br>`apps/desktop/src/store/session-pin-sync.test.ts`<br>`apps/desktop/src/store/session-pin-sync.ts` | These commits change only Electron desktop code and tests: preserving collapsed device and agent groups when opening a pinned chat (`9980f8f36822`), synchronizing Portal pin state and normalizing local owner keys (`7b0803c65faf`), eliminating forced synchronous layout on chat open and session switch (`cbb7cd3f9847`), leading Portal chat tabs with the live status mark (`c084d9b5abad`), and enforcing owner-only Windows DACLs on secret files (`e74fcb0b9108`). No `apps/desktop/` tree or Electron/TypeScript runtime exists in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. No Rust behavior was changed. |
 
 ## Synchronization through `35d95cbeab5c`
 

@@ -1831,7 +1831,7 @@ def _provider_models_cache_path() -> Path:
     return get_hermes_home() / "provider_models_cache.json"
 
 
-_AUTH_JSON_VOLATILE_FIELDS = frozenset({
+_AUTH_JSON_VOLATILE_COUNTERS = frozenset({
     "updated_at",
     "last_used",
     "last_used_at",
@@ -1840,35 +1840,25 @@ _AUTH_JSON_VOLATILE_FIELDS = frozenset({
     "rate_limited_until",
     "consecutive_errors",
     "failure_count",
-    "last_status",
-    "last_status_at",
-    "last_error_code",
-    "last_error_reason",
-    "last_error_message",
-    "last_error_reset_at",
-    "status_cleared_at",
 })
 
 
-def _strip_volatile_auth_fields(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {k: v for k, v in value.items() if k not in _AUTH_JSON_VOLATILE_FIELDS}
-    if isinstance(value, list):
-        return [_strip_volatile_auth_fields(item) for item in value]
-    return value
-
-
 def _auth_json_provider_identity(provider: str) -> str:
-    """Stable slice of ``auth.json`` belonging to *provider* (excluding volatile counters/status).
+    """Stable slice of ``auth.json`` belonging to *provider* (excluding volatile counters/status)."""
+    from hermes_cli.auth import _POOL_STATUS_FIELDS, _load_auth_store, _load_provider_state, read_credential_pool
 
-    Hashing the whole ``auth.json`` file invalidates every provider's cached catalog whenever
-    another provider refreshes tokens or writes routine status/usage metadata.
-    """
-    from hermes_cli.auth import _load_auth_store, _load_provider_state, read_credential_pool
+    volatile = _AUTH_JSON_VOLATILE_COUNTERS.union(_POOL_STATUS_FIELDS)
+
+    def _strip(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: v for k, v in value.items() if k not in volatile}
+        if isinstance(value, list):
+            return [_strip(item) for item in value]
+        return value
 
     auth_store = _load_auth_store()
-    state = _strip_volatile_auth_fields(_load_provider_state(auth_store, provider))
-    pool = _strip_volatile_auth_fields(read_credential_pool(provider))
+    state = _strip(_load_provider_state(auth_store, provider))
+    pool = _strip(read_credential_pool(provider))
     return json.dumps({"state": state, "pool": pool}, sort_keys=True, default=str)
 
 
@@ -1964,14 +1954,9 @@ def _credential_fingerprint(provider: str) -> str:
             _mtime_part("credentials.json", get_hermes_home() / "credentials.json")
         except Exception:
             pass
-        from providers import get_provider_profile
-        own_profile = get_provider_profile(provider)
-        external_files: list[str] = list(getattr(own_profile, "catalog_credential_files", ()) or ())
-        if provider == "anthropic" or "claude" in provider:
-            external_files.append("~/.claude/.credentials.json")
-        if provider in ("minimax", "minimax-oauth", "minimax-cn"):
-            external_files.append("~/.minimax/credentials.json")
-        for rel in dict.fromkeys(external_files):
+        from providers import list_providers
+        profile_files = [rel for profile in list_providers() for rel in profile.catalog_credential_files]
+        for rel in ("~/.codex/auth.json", "~/.claude/.credentials.json", *profile_files, "~/.minimax/credentials.json"):
             path = os.path.expanduser(rel)
             _mtime_part(path, path)
 

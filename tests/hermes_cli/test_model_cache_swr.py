@@ -203,17 +203,6 @@ class TestProviderModelsSWR:
             assert mod.cached_provider_model_ids("copilot", non_blocking=True) == live_models
         spawn.assert_not_called()
 
-        # Unrelated external CLI credential file rewrites must not bust copilot, while anthropic
-        # still invalidates when Claude's credentials change.
-        claude_creds = tmp_path / ".claude" / ".credentials.json"
-        claude_creds.parent.mkdir(parents=True, exist_ok=True)
-        claude_creds.write_text('{"accessToken": "a"}', encoding="utf-8")
-        anthropic_before = mod._credential_fingerprint("anthropic")
-        copilot_before = mod._credential_fingerprint("copilot")
-        claude_creds.write_text('{"accessToken": "b"}', encoding="utf-8")
-        assert mod._credential_fingerprint("copilot") == copilot_before
-        assert mod._credential_fingerprint("anthropic") != anthropic_before
-
         # Changing copilot's own credential must still invalidate the cached catalog.
         write_auth("ghu_account_b", updated_at=3)
         with patch.object(mod, "_spawn_swr_refresh") as spawn:

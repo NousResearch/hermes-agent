@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 
 from scripts import check_plugin_sdk_usage as guard
 
@@ -53,3 +54,21 @@ def test_sdk_contract_and_new_packages_are_checked_against_git(tmp_path, monkeyp
         "plugins/new" in message and "register(ctx)" in message for message in failures
     )
     assert all("plugins/old" not in message for message in failures)
+
+
+def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
+    command = [sys.executable, "-IB", guard.__file__, "--plugin-dir", str(tmp_path)]
+
+    def inspect_plugin():
+        return subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+
+    assert inspect_plugin().returncode == 2
+    (tmp_path / "plugin.yaml").write_text("name: example")
+    source = tmp_path / "__init__.py"
+    declaration = "from hermes_sdk import Plugin\nplugin = Plugin()\n"
+    source.write_text(declaration + "raise RuntimeError('do not import')\n")
+    clean = inspect_plugin()
+    assert clean.returncode == 0 and not clean.stdout and not clean.stderr
+    source.write_text(declaration + "import hermes_cli.plugins_loader\n")
+    failure = inspect_plugin()
+    assert failure.returncode == 1 and "hermes_cli.plugins_loader" in failure.stdout

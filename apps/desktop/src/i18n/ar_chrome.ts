@@ -394,6 +394,8 @@ export const arChrome = {
     appControls: 'تحكم التطبيق',
     modelMenu: {
       pickDeferred: (model: string) => `سيُطبَّق ${model} بدءًا من رسالتك التالية`,
+      pickRereads: (model: string, tokens: string, cost: string) =>
+        `التبديل إلى ${model}: سيعيد الرد التالي قراءة ~${tokens} رمز من السياق دون ذاكرة مؤقتة` + (cost ? ` (${cost})` : ''),
       search: 'البحث عن نموذج...',
       noModels: 'لا توجد نماذج',
       editModels: 'تحرير النماذج',

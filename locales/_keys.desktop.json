@@ -6374,6 +6374,7 @@
     "shell.modelMenu.modelShares",
     "shell.modelMenu.noModels",
     "shell.modelMenu.pickDeferred",
+    "shell.modelMenu.pickRereads",
     "shell.modelMenu.poolAccount",
     "shell.modelMenu.poolAccounts",
     "shell.modelMenu.poolLimited",

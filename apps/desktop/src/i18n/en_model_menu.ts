@@ -2,6 +2,8 @@ import type { Translations } from './types'
 
 export const enModelMenu: Translations['shell']['modelMenu'] = {
   pickDeferred: (model: string) => `${model} applies from your next message`,
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `Switching to ${model}: the next reply re-reads ~${tokens} tokens of context uncached` + (cost ? ` (${cost})` : ''),
   search: 'Search models',
   noModels: 'No models found',
   editModels: 'Edit models…',

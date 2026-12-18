@@ -291,6 +291,8 @@ export const zhHantChrome = {
     appControls: '應用程式控制項',
     modelMenu: {
       pickDeferred: (model: string) => `${model} 將從你的下一則訊息開始生效`,
+      pickRereads: (model: string, tokens: string, cost: string) =>
+        `切換到 ${model}：下一則回覆將在無快取的情況下重新讀取約 ${tokens} 個上下文權杖` + (cost ? `（${cost}）` : ''),
       search: '搜尋模型',
       noModels: '找不到模型',
       editModels: '編輯模型…',

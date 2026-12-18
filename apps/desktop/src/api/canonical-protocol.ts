@@ -5,6 +5,8 @@
 
 import { randomUuid } from '@hermes/shared'
 
+import { prefixAtRiskMessage } from '@/lib/model-pick-cache-notice'
+
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
@@ -103,7 +105,11 @@ export function pickerModelMutation(value: unknown): { model: string; provider: 
 function mutationSummary(operation: string, value: Record<string, unknown>): string {
   if (operation === 'model') {
     // `/model reset` already on the configured default answers with the owner's note.
-    return typeof value.note === 'string' ? value.note : `model: ${value.model}${value.provider ? ` (${value.provider})` : ''}`
+    if (typeof value.note === 'string') { return value.note }
+
+    const rereads = prefixAtRiskMessage(value, String(value.model))
+
+    return `model: ${value.model}${value.provider ? ` (${value.provider})` : ''}${rereads ? `\n${rereads}` : ''}`
   }
 
   if (operation === 'branch') { return `branch: ${value.branched_session_id}` }

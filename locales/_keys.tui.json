@@ -834,6 +834,7 @@
   "session.main.clarifyQuestionsOther",
   "session.main.failedToStartLiveSession",
   "session.main.invalidModelSwitchResponse",
+  "session.main.modelRereads",
   "session.main.modelSwitched",
   "session.main.skipped",
   "session.main.voiceOff",

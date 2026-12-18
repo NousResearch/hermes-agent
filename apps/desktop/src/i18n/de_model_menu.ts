@@ -1,5 +1,8 @@
 export const deModelMenu = {
   pickDeferred: (model: string) => `${model} gilt ab deiner nächsten Nachricht`,
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `Wechsel zu ${model}: Die nächste Antwort liest ~${tokens} Tokens Kontext ohne Cache neu` +
+    (cost ? ` (${cost})` : ''),
   search: 'Modelle durchsuchen',
   noModels: 'Keine Modelle gefunden',
   editModels: 'Modelle bearbeiten…',

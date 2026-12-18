@@ -1,5 +1,8 @@
 export const ruModelMenu = {
   pickDeferred: (model: string) => `${model} применится со следующего сообщения`,
+  pickRereads: (model: string, tokens: string, cost: string) =>
+    `Переход на ${model}: следующий ответ заново прочитает ~${tokens} токенов контекста без кэша` +
+    (cost ? ` (${cost})` : ''),
   search: 'Поиск моделей',
   noModels: 'Модели не найдены',
   editModels: 'Изменить модели…',

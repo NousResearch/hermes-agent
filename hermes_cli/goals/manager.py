@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals.evidence import user_action_evidence
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS
 
@@ -169,6 +170,30 @@ JUDGE_SYSTEM_PROMPT = (
     '{"verdict": "wait", "wait_for_seconds": <int>, "reason": "<one sentence>"}\n'
     "The legacy shape {\"done\": <true|false>, \"reason\": \"...\"} is still "
     "accepted (true=done, false=continue)."
+)
+
+# A blocker check asks a yes/no question about the USER's action, not goal completion: the strict
+# deliverable rule of JUDGE_SYSTEM_PROMPT would reject a plain "approved" / "done" reply.
+BLOCKER_JUDGE_SYSTEM_PROMPT = (
+    "You check whether the user has cleared the blocker a paused goal is waiting on. "
+    "You receive the blocker, the user's latest message, the agent's latest response, and any "
+    "recorded user actions from this turn (approval/denial taps, answered questions, entered "
+    "one-time codes).\n"
+    "DONE — the evidence shows the user did or answered what the blocker asked for. A plain "
+    "\"done\", \"yes\", \"approved\" or \"continue\" reply counts when it answers the blocker; "
+    "a recorded approval or accepted one-time code counts when it matches. Do not require proof "
+    "of the overall goal or a deliverable; only the awaited user action.\n"
+    "NEEDS_USER — the user has not done or answered it yet; say what is still missing.\n\n"
+    "Reply ONLY with a single JSON object on one line:\n"
+    '{"verdict": "done", "reason": "<one sentence>"}\n'
+    '{"verdict": "needs_user", "reason": "<one sentence>"}'
+)
+
+BLOCKER_JUDGE_USER_PROMPT_TEMPLATE = (
+    "{goal}\n\n"
+    "{response}\n\n"
+    "Current time: {current_time}\n\n"
+    "Has the user done or answered what the goal was waiting on — done, or needs_user?"
 )
 
 JUDGE_USER_PROMPT_TEMPLATE = (
@@ -535,6 +560,7 @@ class GoalState:
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
     blocker_verify_pending: bool = False
+    paused_at: float = 0.0              # when the current needs-user pause began; filters blocker evidence
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
@@ -547,7 +573,7 @@ class GoalState:
         data = json.loads(raw)
         raw_subgoals = data.get("subgoals") or []
         ints = {k: int(data.get(k) or 0) for k in ("turns_used", "consecutive_parse_failures", "consecutive_transport_failures", "waiting_on_delegations", "blocker_checks", "round")}
-        floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at")}
+        floats = {k: float(data.get(k) or 0.0) for k in ("created_at", "last_turn_at", "waiting_until", "waiting_since", "next_blocker_check_at", "paused_at")}
         return cls(
             goal=data.get("goal", ""),
             status=data.get("status", "active"),
@@ -936,6 +962,7 @@ def judge_goal(
     timeout: Optional[float] = None,
     subgoals: Optional[list[str]] = None,
     contract: Optional[GoalContract] = None,
+    blocker_check: bool = False,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -955,7 +982,7 @@ def judge_goal(
         from agent.auxiliary_unavailable import AuxiliaryClientUnavailable
     except Exception as exc:
         logger.debug("goal judge: auxiliary client import failed: %s", exc)
-        return "continue", "auxiliary client unavailable", False, None, False
+        return "continue", "auxiliary client unavailable", False, None, True
 
     # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
     # block as extra criteria so the judge sees a single source of truth.
@@ -965,19 +992,25 @@ def judge_goal(
         response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
-    if contract is not None and not contract.is_empty():
-        contract_block = contract.render_block()
-        if clean_subgoals:
-            contract_block = f"{contract_block}\n{_render_extra_criteria(clean_subgoals)}"
-        prompt = JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE.format(contract_block=_truncate(contract_block, 2500), **common)
-    elif clean_subgoals:
-        subgoals_block = "\n".join(f"- {i}. {text}" for i, text in enumerate(clean_subgoals, start=1))
-        prompt = JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE.format(subgoals_block=_truncate(subgoals_block, 2000), **common)
+    if blocker_check:
+        system_prompt = BLOCKER_JUDGE_SYSTEM_PROMPT
+        prompt = BLOCKER_JUDGE_USER_PROMPT_TEMPLATE.format(
+            goal=common["goal"], response=common["response"], current_time=common["current_time"])
     else:
-        prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
+        system_prompt = JUDGE_SYSTEM_PROMPT
+        if contract is not None and not contract.is_empty():
+            contract_block = contract.render_block()
+            if clean_subgoals:
+                contract_block = f"{contract_block}\n{_render_extra_criteria(clean_subgoals)}"
+            prompt = JUDGE_USER_PROMPT_WITH_CONTRACT_TEMPLATE.format(contract_block=_truncate(contract_block, 2500), **common)
+        elif clean_subgoals:
+            subgoals_block = "\n".join(f"- {i}. {text}" for i, text in enumerate(clean_subgoals, start=1))
+            prompt = JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE.format(subgoals_block=_truncate(subgoals_block, 2000), **common)
+        else:
+            prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
 
     try:
-        raw = _call_goal_judge_llm(call_llm, JUDGE_SYSTEM_PROMPT, prompt, timeout)
+        raw = _call_goal_judge_llm(call_llm, system_prompt, prompt, timeout)
     except AuxiliaryClientUnavailable as exc:
         # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
         # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
@@ -1312,6 +1345,9 @@ class GoalManager:
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
         self._state.blocker_verify_pending = False
+        self._state.paused_at = 0.0
+        self._state.consecutive_parse_failures = 0
+        self._state.consecutive_transport_failures = 0
         if reset_budget:
             self._state.turns_used = 0
             self._state.round += 1
@@ -1682,16 +1718,38 @@ class GoalManager:
                 user = " ".join(str(b.get("text", "")) for b in user if isinstance(b, dict))
             evidence = (f"User's latest message:\n{_truncate(str(user or ''), 2000)}\n\n"
                         f"Agent's latest response:\n{last_response}")
+        actions = user_action_evidence(self.session_id, since=state.paused_at)
+        if actions:
+            evidence += f"\n\nRecorded user actions (not transcript messages):\n{actions}"
         # The goal judge itself: is "the blocker is cleared" DONE by this evidence?
-        verdict, reason, *_ = judge_goal(
-            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence)
+        verdict, reason, parse_failed, _wait, transport_failed = judge_goal(
+            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})",
+            evidence, blocker_check=True)
         current = load_goal(self.session_id)
         if current is None or (current.created_at, current.goal, current.status, current.paused_reason) != snapshot:
             self._state, self.superseded = current, True
             return _decision(current.status if current else None, False, None, "superseded",
                              "the goal changed while its blocker was checked", "")
         with self.unless_replaced():
+            if parse_failed or transport_failed:
+                return self._blocker_unavailable(state, reason, verify=verify)
             return self._apply_blocker_verdict(state, blocker, verdict, reason, verify=verify, count_miss=count_miss)
+
+    def _blocker_unavailable(self, state: GoalState, reason: str, *, verify: bool) -> dict[str, Any]:
+        """The judge did not answer (parse/transport failure): stay paused, leave blocker_checks alone
+        so a flaky judge never turns a waiting pause into a hold, and surface the skipped check."""
+        if verify:
+            state.blocker_verify_pending = False
+            state.turns_used, state.last_turn_at = state.turns_used + 1, time.time()
+        state.last_reason = reason
+        self._save()
+        if self.superseded:
+            return _decision(None, False, None, "superseded", "the goal changed while its blocker was checked", "")
+        return _decision(
+            "paused", False, None, "needs_user", reason,
+            f"⏸ Still waiting on you — the blocker check did not count: the judge did not answer ({reason}). "
+            "Reply again or use /goal resume.",
+        )
 
     def _apply_blocker_verdict(self, state: GoalState, blocker: str, verdict: str, reason: str, *,
                                verify: bool, count_miss: bool) -> dict[str, Any]:
@@ -1776,6 +1834,7 @@ class GoalManager:
         # BLOCKED / NEEDS_USER are NOT done: pause with the judge's reason instead of burning turns or
         # waving the goal through (#100954). Only a needs-user pause re-checks its blocker by itself.
         if verdict == "needs_user":
+            state.paused_at = time.time()
             state.blocker_checks, state.next_blocker_check_at = 0, time.time() + BLOCKER_RECHECK_DELAYS[0]
             return self._pause_decision(
                 f"{NEEDS_USER_PAUSE_PREFIX}{reason}", verdict, reason,

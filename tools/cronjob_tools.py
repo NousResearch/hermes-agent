@@ -1275,7 +1275,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "jitter_seconds": {
                 "type": "integer",
-                "description": "Optional: each scheduled run starts after a random 0..N second delay (max 3600), so jobs sharing a schedule don't all fire at once. Manual runs don't wait. On update, 0 clears."
+                "description": "Optional: each cron slot starts a fixed 0..N seconds late (max 3600), so jobs sharing a schedule don't all fire at once. One-shots and manual runs stay exact. On update, 0 clears."
             },
             "attach_to_session": {
                 "type": "boolean",

@@ -1827,8 +1827,8 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). jitter_seconds: each scheduled run starts after a random 0..N second
-    delay (None/0 = no delay; manual runs never wait). wrap_response: None inherits
+    (0 = never catch up). jitter_seconds: each cron slot starts a fixed 0..N seconds late
+    (None/0 = on time; one-shots and manual runs are exact). wrap_response: None inherits
     cron.wrap_response, a bool overrides it."""
     validate_pause_options(paused, paused_reason)
     parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
@@ -3214,7 +3214,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # into both fields, and any rewrite of next_run_at (edit, re-anchor, fire-claim advance) must
     # invalidate the marker. Do not "fix" this with _ensure_aware normalization.
     manual_run = job.get("manual_run_at") == next_run
-    from cron.occurrences import completed_occurrence, scheduled_instant
+    from cron.occurrences import completed_occurrence, scheduled_instant, spread_holds
 
     if not manual_run and completed_occurrence(job, next_run):
         new_next = d.recompute_next() if recurring else None
@@ -3227,7 +3227,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     if kind == "cron" and not manual_run and zone is None and _repair_timezone_shifted_cron(d):
         return False
     d.next_run_dt = _rearm_stale_error_recurring(d)
-    if _instant_after(d.next_run_dt, now):
+    if _instant_after(d.next_run_dt, now) or spread_holds(job, d.next_run_dt, now):
         return False
 
     # Only the dispatch snapshot carries this field; never infer it from a later stamp.
@@ -3263,7 +3263,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
             "scheduled_at": next_run,
             "dispatched_at": now.isoformat(),
             "lateness_seconds": round(lateness, 1),
-            "kind": _classify_dispatch_lateness(lateness, grace),
+            "kind": _classify_dispatch_lateness(lateness - job.get("_spread_seconds", 0), grace),
         }
         job["last_dispatch"] = dispatch_stamp
         # The tick advances next_run_at past this occurrence before any fire claim exists; the

@@ -1,9 +1,8 @@
-"""Per-job ``jitter_seconds``: a scheduled run starts after a random 0..N second delay."""
+"""Per-job ``jitter_seconds``: a cron slot starts a fixed 0..N seconds late, deterministically."""
 
 from __future__ import annotations
 
-import threading
-import time
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -22,17 +21,6 @@ def hermes_env(tmp_path, monkeypatch):
     import cron.scheduler
     importlib.reload(cron.scheduler)
     return home
-
-
-class _Flag:
-    def __init__(self) -> None:
-        self._set = False
-
-    def is_set(self) -> bool:
-        return self._set
-
-    def set(self) -> None:
-        self._set = True
 
 
 # -- validation ----------------------------------------------------------------------------------
@@ -98,90 +86,76 @@ def test_cronjob_tool_create_and_update(hermes_env):
     assert "jitter_seconds" not in get_job(job_id)
 
 
-# -- the wait ------------------------------------------------------------------------------------
+# -- the spread ----------------------------------------------------------------------------------
 
-def _scheduled(jitter):
-    return {"id": "j1", "name": "digest", "jitter_seconds": jitter,
-            "_scheduled_instant": "2026-12-16T09:00:00+00:00"}
+SLOT = datetime(2026, 12, 17, 9, 0, tzinfo=UTC)
 
 
-def test_no_jitter_starts_immediately(monkeypatch):
-    from cron import scheduler
+def _clock(monkeypatch, start):
+    import cron.jobs
 
-    monkeypatch.setattr(scheduler.random, "uniform", lambda *a: pytest.fail("no draw without jitter"))
-    assert scheduler._wait_for_jitter(_scheduled(None), None) is True
-
-
-def test_manual_run_never_waits(monkeypatch):
-    from cron import scheduler
-
-    monkeypatch.setattr(scheduler.random, "uniform", lambda *a: pytest.fail("manual runs must not wait"))
-    manual = dict(_scheduled(300), _scheduled_instant=None)
-    assert scheduler._wait_for_jitter(manual, None) is True
+    clock = {"now": start}
+    monkeypatch.setattr(cron.jobs, "_hermes_now", lambda: clock["now"])
+    return clock
 
 
-def test_scheduled_run_waits_the_drawn_delay(monkeypatch):
-    from cron import scheduler
+def _restart():
+    """Fresh module state over the same store, as after a gateway restart."""
+    import importlib
 
-    draws = []
-    monkeypatch.setattr(scheduler.random, "uniform", lambda lo, hi: draws.append((lo, hi)) or 0.2)
-    monkeypatch.setattr(scheduler, "_JITTER_POLL_SECONDS", 0.01)
-    started = time.monotonic()
-    assert scheduler._wait_for_jitter(_scheduled(300), _Flag()) is True
-    assert time.monotonic() - started >= 0.2
-    assert draws == [(0, 300)]
+    import cron.jobs
+    import cron.occurrences
+    importlib.reload(cron.occurrences)
+    return importlib.reload(cron.jobs)
 
 
-def test_cancel_during_the_wait_stops_the_run(monkeypatch):
-    from cron import scheduler
+def test_a_synchronized_slot_spreads_late_only_with_offsets_stable_across_restart(hermes_env, monkeypatch):
+    from cron import jobs
+    from cron.occurrences import spread_offset_seconds
 
-    monkeypatch.setattr(scheduler.random, "uniform", lambda lo, hi: 30.0)
-    monkeypatch.setattr(scheduler, "_JITTER_POLL_SECONDS", 0.01)
-    cancel = _Flag()
-    threading.Timer(0.1, cancel.set).start()
-    started = time.monotonic()
-    assert scheduler._wait_for_jitter(_scheduled(300), cancel) is False
-    assert time.monotonic() - started < 5
+    clock = _clock(monkeypatch, SLOT - timedelta(minutes=2))
+    fleet = [jobs.create_job(prompt=f"digest {i}", schedule="0 9 * * *", timezone="UTC", jitter_seconds=300)
+             for i in range(8)]
+    offsets = {j["id"]: spread_offset_seconds(jobs.get_job(j["id"]), SLOT.isoformat()) for j in fleet}
+    assert all(0 <= o <= 300 for o in offsets.values()) and len(set(offsets.values())) > 1
 
+    jobs = _restart()
+    monkeypatch.setattr(jobs, "_hermes_now", lambda: clock["now"])
+    from cron.occurrences import spread_offset_seconds as after_restart
+    assert {jid: after_restart(jobs.get_job(jid), SLOT.isoformat()) for jid in offsets} == offsets
 
-# -- end to end through the run body -------------------------------------------------------------
-
-def _fire(hermes_env, monkeypatch, *, cancel_before=False):
-    from cron import scheduler
-    from cron.cancellation import request_cancel
-    from cron.executions import create_execution, get_execution
-    from cron.jobs import claim_job_for_fire, create_job
-
-    job = create_job(prompt="digest", schedule="every 5m", jitter_seconds=60)
-    claimed = claim_job_for_fire(job["id"], return_job=True, force=True)
-    execution = create_execution(job["id"], source="test")
-    claimed = dict(claimed, execution_id=execution["id"], _scheduled_instant="2026-12-16T09:00:00+00:00")
-
-    calls = []
-    monkeypatch.setattr(scheduler, "run_job", lambda j, **kw: calls.append(j["id"]) or (True, "doc", "ok", None))
-    monkeypatch.setattr(scheduler.random, "uniform", lambda lo, hi: 0.3 if not cancel_before else 30.0)
-    monkeypatch.setattr(scheduler, "_JITTER_POLL_SECONDS", 0.01)
-    if cancel_before:
-        threading.Timer(0.1, lambda: request_cancel(execution["id"], reason="operator")).start()
-    started = time.monotonic()
-    scheduler._run_one_job_body(claimed)
-    return calls, time.monotonic() - started, get_execution(execution["id"])
+    fired: dict[str, list[int]] = {}
+    for step in range(-15, 331, 15):
+        clock["now"] = SLOT + timedelta(seconds=step)
+        for job in jobs.get_due_jobs():
+            fired.setdefault(job["id"], []).append(step)
+            assert job["_scheduled_instant"] == SLOT.isoformat()  # nominal identity kept
+            assert job["last_dispatch"]["kind"] == "on_time"
+            assert jobs.claim_job_for_fire(job["id"])
+            jobs.mark_job_run(job["id"], True)
+    # One claim per nominal slot, never early, at most one tick after its own offset.
+    assert set(fired) == set(offsets)
+    for jid, steps in fired.items():
+        assert len(steps) == 1 and offsets[jid] <= steps[0] < offsets[jid] + 15
 
 
-def test_a_scheduled_run_waits_then_runs(hermes_env, monkeypatch, tmp_path):
-    from cron import cancellation
+def test_one_shots_manual_runs_and_provider_fires_are_never_spread(hermes_env, monkeypatch):
+    from cron import jobs
+    from cron.scheduler_provider import InProcessCronScheduler
 
-    monkeypatch.setattr(cancellation, "_cancels_dir", lambda: tmp_path / "cancels")
-    calls, elapsed, _execution = _fire(hermes_env, monkeypatch)
-    assert len(calls) == 1
-    assert elapsed >= 0.3
+    clock = _clock(monkeypatch, SLOT - timedelta(minutes=2))
+    once = jobs.create_job(prompt="remind", schedule=SLOT.isoformat(), jitter_seconds=300)
+    manual = jobs.create_job(prompt="digest", schedule="0 9 * * *", timezone="UTC", jitter_seconds=300)
+    provider = jobs.create_job(prompt="digest", schedule="0 9 * * *", timezone="UTC", jitter_seconds=300)
 
+    jobs.trigger_job(manual["id"])
+    assert {j["id"] for j in jobs.get_due_jobs()} == {manual["id"]}  # a manual fire starts now
 
-def test_a_cancel_during_the_wait_means_the_job_never_runs(hermes_env, monkeypatch, tmp_path):
-    from cron import cancellation
+    clock["now"] = SLOT
+    jobs.update_job(provider["id"], {"enabled": False})  # only an external fire reaches it
+    due = {j["id"] for j in jobs.get_due_jobs()}
+    assert once["id"] in due  # a one-shot reminder stays exact
 
-    monkeypatch.setattr(cancellation, "_cancels_dir", lambda: tmp_path / "cancels")
-    calls, elapsed, execution = _fire(hermes_env, monkeypatch, cancel_before=True)
-    assert calls == []
-    assert elapsed < 5
-    assert execution["status"] == "cancelled"
+    jobs.update_job(provider["id"], {"enabled": True})
+    claimed = InProcessCronScheduler().claim_fire(provider["id"])
+    assert claimed is not None and claimed["_scheduled_instant"] == SLOT.isoformat()

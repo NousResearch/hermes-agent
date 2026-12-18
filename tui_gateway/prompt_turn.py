@@ -828,7 +828,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
     agent._voice_aside_pending = session.pop("voice_aside", None)
     hud_note = _hud_surface_note(session)
-    return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),
+    return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)
 
 

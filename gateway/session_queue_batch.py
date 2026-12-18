@@ -16,7 +16,7 @@ from session_rules.automation import automation_descriptor
 
 def _viewer_key(row):
     payload = row['payload']
-    display = payload.get('display_v1', {})
+    display = payload.get('display_v1') or {}
     # A quote reply owns its display metadata: batching it as a follower would drop the
     # reply_to, and batching a follower onto it would misattribute the quoted message.
     if (not is_viewer_input(row) or payload.get('finite') or payload.get('unattended')

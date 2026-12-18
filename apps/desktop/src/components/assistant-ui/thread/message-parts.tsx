@@ -211,7 +211,7 @@ type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; time
 
 // Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
 // container that also wraps tool drawers, reasoning accordions and stopped/error notices.
-const REPLY_CONTENT_CONTAINER_PROPS: ComponentProps<'div'> = { 'data-reply-content': '' }
+const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentProps<'div'>
 
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()

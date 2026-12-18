@@ -283,6 +283,9 @@ def _split_words(command: str) -> tuple[list[str], bool]:
                 buf.append(command[i + 1])
                 i += 2
                 continue
+            if quote == '"' and (ch == "`" or (ch == "$" and command[i + 1:i + 2] == "(")):
+                # Substitution runs inside double quotes too; only single quotes make it literal.
+                substitution = True
             if ch == quote:
                 quote = None
             else:

@@ -419,6 +419,9 @@ def test_read_only_command(command, prefixes, expected):
     ("make && cat `rm -rf build`", ["make", "cat"], False),
     # A quoted backtick is literal text, and the command is read as it is today.
     ("echo 'a `git push` literal'", ["echo"], True),
+    # Substitution runs inside double quotes; only single quotes make it literal text.
+    ("echo \"$(git push origin main)\"", ["echo"], False),
+    ("cat \"`git push origin main`\"", ["cat"], False),
     ("cat 'notes`1`.txt'", ["cat"], True),
 ])
 def test_a_command_substitution_is_never_read_only(command, prefixes, expected):

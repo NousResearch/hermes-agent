@@ -4348,6 +4348,11 @@ export const esOverrides = {
         label: 'Explica esto',
         description: 'Recorre cómo funciona el código seleccionado y enlaza los archivos clave.',
         text: 'Explica cómo funciona esto y señala los archivos clave.'
+      },
+      draftFirst: {
+        label: 'Primero un borrador, luego pregunta',
+        description: 'Indica un archivo y la vista previa esperada, y se detiene antes de cambiar nada. Cambia el archivo y la petición por los tuyos. El texto orienta a Hermes; no cambia tu configuración de permisos.',
+        text: 'Lee meeting-notes.md y redacta aquí, solo como vista previa, un resumen en tres viñetas de sus tareas pendientes. No edites, envíes ni borres nada. Pregúntame antes de hacer cualquier cambio.'
       }
     }
   },

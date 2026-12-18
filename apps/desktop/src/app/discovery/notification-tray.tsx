@@ -11,6 +11,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
+import { $exampleTasksOffered, showExampleTasks } from '@/store/starter-ideas'
 
 import { $widthClass } from '../redesign/breakpoints'
 import { useRailMenuCollisionPadding } from '../redesign/portal-status-menu'
@@ -35,6 +36,7 @@ export function NotificationBell() {
   const unseen = useStore(notificationTray.$unseen)
   const renameReopenable = useStore($renameSplashReopenable)
   const firstTimeReopenable = useStore($firstTimeSplashReopenable)
+  const examplesOffered = useStore($exampleTasksOffered)
   const width = useStore($globalNavEffectiveWidth)
   const compact = useStore($widthClass) === 'compact'
   const collapsed = globalNavProgress(width) === 0 || compact
@@ -135,7 +137,7 @@ export function NotificationBell() {
             ))}
           </ul>
         )}
-        {(openIntroduction || hasUnseenListed) && (
+        {(openIntroduction || examplesOffered || hasUnseenListed) && (
           <div className="discovery-welcome-actions">
             {openIntroduction && (
               <Button
@@ -147,6 +149,19 @@ export function NotificationBell() {
                 }}
               >
                 {copy.tray.openIntroduction}
+              </Button>
+            )}
+            {/* The one way to a newcomer's example tasks: asked for here, they show on the new chat. */}
+            {examplesOffered && (
+              <Button
+                onClick={() => {
+                  handOff()
+                  showExampleTasks()
+                  void navigate(NEW_CHAT_ROUTE)
+                }}
+                variant="secondary"
+              >
+                {copy.tray.showExamples}
               </Button>
             )}
             {hasUnseenListed && (

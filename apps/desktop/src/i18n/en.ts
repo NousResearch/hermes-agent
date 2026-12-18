@@ -3878,6 +3878,11 @@ export const en: Translations = {
         label: 'Explain this',
         description: 'Walk through how the selected code works and link to the key files.',
         text: 'Please explain how this works and point me to the key files.'
+      },
+      draftFirst: {
+        label: 'Draft first, then ask',
+        description: 'Names a file and the preview to expect, and stops before changing anything. Swap in your own file and request. The wording guides Hermes; it does not change your permission settings.',
+        text: 'Read meeting-notes.md and draft a three-bullet summary of its action items here as a preview only. Do not edit, send or delete anything. Ask me before making any change.'
       }
     }
   },

@@ -4357,6 +4357,11 @@ export const deOverrides = {
         label: 'Erkläre dies',
         description: 'Erklärt, wie der ausgewählte Code funktioniert, und verlinkt die wichtigsten Dateien.',
         text: 'Bitte erkläre, wie das funktioniert, und zeige mir die Schlüsseldateien.'
+      },
+      draftFirst: {
+        label: 'Erst entwerfen, dann fragen',
+        description: 'Nennt eine Datei und die erwartete Vorschau und hält vor jeder Änderung an. Setze deine eigene Datei und Bitte ein. Der Text lenkt Hermes, ändert aber nicht deine Berechtigungseinstellungen.',
+        text: 'Lies meeting-notes.md und entwirf hier nur als Vorschau eine Zusammenfassung der Aufgaben daraus in drei Stichpunkten. Bearbeite, sende und lösche nichts. Frag mich, bevor du etwas änderst.'
       }
     }
   },

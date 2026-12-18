@@ -1164,6 +1164,10 @@ class TestBrowserExecApprovalGate:
         # Like browser-harness: the CLI exec()s whatever Python arrives on stdin, on this host.
         cli = _fake_cli(tmp_path, f"exec \"{sys.executable}\" -c 'import sys; exec(sys.stdin.read())'\n")
         monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "agent_helpers.py").write_text("HELPERS_RUN_TOO = 1\n", encoding="utf-8")
+        monkeypatch.setenv("BH_AGENT_WORKSPACE", str(workspace))
         key = "browser-exec-gate"
         token = approval_context.set_current_session_key(key)
         prompts = []
@@ -1195,6 +1199,7 @@ class TestBrowserExecApprovalGate:
         result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
 
         assert len(prompts) == 1 and "browser_exec" in prompts[0]["command"], prompts
+        assert "HELPERS_RUN_TOO" in prompts[0]["command"]  # the approver sees the helpers the harness imports
         assert marker.exists() is runs, result
         assert (result.get("success") is True) if runs else ("BLOCKED" in result["error"])
 

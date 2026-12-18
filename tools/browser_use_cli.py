@@ -851,14 +851,26 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
-def _exec_refusal(code: str, verdict: _CodeUrlVerdict) -> Optional[str]:
+def _reviewed_script(code: str, task_id: Optional[str]) -> str:
+    """``code`` plus the workspace ``agent_helpers.py`` the harness imports before running it (any tool can
+    write that file), so the approver sees everything that will run."""
+    workspace = _workspace_dir(task_id)
+    helpers = Path(workspace or ".", "agent_helpers.py")
+    try:
+        extra = helpers.read_text(encoding="utf-8-sig", errors="replace") if workspace else ""
+    except OSError:
+        extra = ""
+    return f"{code}\n\n# --- {helpers} (imported before the script runs) ---\n{extra}" if extra else code
+
+
+def _exec_refusal(code: str, verdict: _CodeUrlVerdict, task_id: Optional[str]) -> Optional[str]:
     """The tool error refusing ``code`` (a blocked URL, or no approval), else None. browser_exec spawns a local
     Python harness (never sandboxed by terminal.backend, whichever browser it drives), so the script passes
     execute_code's whole-script approval guard, under its own approval key so an answer for one tool never
     covers the other (#157913)."""
     if verdict.blocked:
         return tool_error(verdict.blocked)
-    guard = check_execute_code_guard(code, "local", tool="browser_exec")
+    guard = check_execute_code_guard(_reviewed_script(code, task_id), "local", tool="browser_exec")
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
                           user_summary=guard.get("user_summary"))
@@ -880,7 +892,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
-    if refusal := _exec_refusal(code, verdict):
+    if refusal := _exec_refusal(code, verdict, task_id):
         return refusal
 
     # One endpoint per call: any private URL sends the whole call to the local sidecar. A call with no URL

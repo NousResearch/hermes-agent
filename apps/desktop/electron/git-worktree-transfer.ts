@@ -10,11 +10,13 @@
 // `refs/hermes/handoff/<branch>/<stamp>` so the work survives even an unwind
 // that itself fails. Ignored files (build output, `.env`) never move, and a
 // branch switch that would replace one is refused or avoided. Hand-offs in
-// one repository run one at a time (Desktop is a single process, so an
-// in-process queue covers every window).
+// one repository run one at a time across windows and processes (see
+// `exclusive`).
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 
 import { resolveRequestedPathForIpc } from './hardening'
@@ -669,12 +671,104 @@ async function runLadder(steps: Step[], recoveryRef: string): Promise<void> {
   }
 }
 
-// One hand-off per repository at a time, across every window.
+// One hand-off per repository at a time, across every window AND every
+// process (a second Desktop instance, a dev build beside the installed app).
+// Windows of one process queue on a promise chain; processes queue on a
+// listening socket named after the repository: Linux abstract socket,
+// Windows named pipe, or a socket file elsewhere. The OS frees it when the
+// holder exits or crashes, so a dead holder never wedges the repository.
 const repoQueues = new Map<string, Promise<unknown>>()
+const LOCK_WAIT_MS = 60_000
+const LOCK_POLL_MS = 100
 
-async function exclusive<T>(key: string, task: () => Promise<T>): Promise<T> {
+/** The OS-held lock address for one repository (keyed on its common git dir). */
+export function handoffLockAddress(commonDir: string): string {
+  let key = path.resolve(commonDir)
+
+  try {
+    key = fs.realpathSync(key)
+  } catch {
+    // Keep the resolved path: the caller already proved it is a repository.
+  }
+
+  const name = `hermes-handoff-${createHash('sha256').update(key).digest('hex').slice(0, 24)}`
+
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\${name}`
+  }
+
+  return process.platform === 'linux' ? `\0${name}` : path.join(os.tmpdir(), `${name}.sock`)
+}
+
+function tryListen(address: string): Promise<net.Server | null> {
+  return new Promise((resolve, reject) => {
+    // Accept and drop: a peer probing liveness only needs the connect to land.
+    const server = net.createServer(socket => socket.destroy())
+    server.once('error', (err: NodeJS.ErrnoException) => (err.code === 'EADDRINUSE' ? resolve(null) : reject(err)))
+    server.listen(address, () => {
+      server.unref()
+      resolve(server)
+    })
+  })
+}
+
+// A socket FILE outlives a crashed holder; the kernel refusing the connect
+// proves nobody listens, so the file is removed and the lock retried.
+function holderIsGone(address: string): Promise<boolean> {
+  if (address.startsWith('\0') || address.startsWith('\\\\')) {
+    return Promise.resolve(false)
+  }
+
+  return new Promise(resolve => {
+    const probe = net.connect(address)
+    probe.once('connect', () => (probe.destroy(), resolve(false)))
+    probe.once('error', (err: NodeJS.ErrnoException) => resolve(err.code === 'ECONNREFUSED' || err.code === 'ENOENT'))
+  })
+}
+
+async function acquireProcessLock(address: string, waitMs: number): Promise<net.Server | null> {
+  const deadline = Date.now() + waitMs
+
+  for (;;) {
+    const server = await tryListen(address)
+
+    if (server) {
+      return server
+    }
+
+    if (await holderIsGone(address)) {
+      await fs.promises.rm(address, { force: true })
+
+      continue
+    }
+
+    if (Date.now() >= deadline) {
+      return null
+    }
+
+    await new Promise(resolve => setTimeout(resolve, LOCK_POLL_MS))
+  }
+}
+
+async function exclusive<T>(key: string, task: () => Promise<T>, onTimeout: () => Promise<never>): Promise<T> {
   const previous = repoQueues.get(key) ?? Promise.resolve()
-  const run = previous.catch(() => undefined).then(task)
+
+  const run = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const lock = await acquireProcessLock(handoffLockAddress(key), LOCK_WAIT_MS)
+
+      if (!lock) {
+        return onTimeout()
+      }
+
+      try {
+        return await task()
+      } finally {
+        await new Promise<void>(resolve => lock.close(() => resolve()))
+      }
+    })
+
   const tail = run.catch(() => undefined)
   repoQueues.set(key, tail)
 
@@ -703,7 +797,19 @@ export async function handoffWork(fromPath: string, toPath: string, gitBin: null
   })
   const { commonDir } = await checkoutFacts(gitBin, source)
 
-  return exclusive(commonDir, () => handoffLocked(gitBin, fromPath, toPath))
+  return exclusive(
+    commonDir,
+    () => handoffLocked(gitBin, fromPath, toPath),
+    async () => {
+      // Another process kept the repository past the wait: refuse untouched.
+      const { ahead, blockers, changes, from, to } = await inspect(gitBin, fromPath, toPath)
+      blockers.push({ code: 'locked', detail: 'another Hermes window is moving work here', side: 'source' })
+
+      throw new TransferError('blocked', 'Another hand-off in this repository is still running.', {
+        preview: { ahead, blockers, changes, from: side(from), to: side(to) }
+      })
+    }
+  )
 }
 
 async function handoffLocked(gitBin: string, fromPath: string, toPath: string): Promise<HandoffResult> {

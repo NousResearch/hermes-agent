@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, test } from 'vitest'
+import { afterEach, onTestFinished, test } from 'vitest'
 
 import { addWorktree } from './git-worktree-ops'
 import type { TransferError } from './git-worktree-transfer'
-import { handoffTargets, handoffWork, previewHandoff, seedCandidates } from './git-worktree-transfer'
+import {
+  handoffLockAddress,
+  handoffTargets,
+  handoffWork,
+  previewHandoff,
+  seedCandidates
+} from './git-worktree-transfer'
 
 const ID = ['-c', 'user.email=t@example.com', '-c', 'user.name=T']
 const cleanups: string[] = []
@@ -165,6 +171,75 @@ test('two windows moving the same work at once: one moves it, the other is refus
   assert.equal(read(main, 'b.txt'), 'two\nunstaged\n')
   assert.equal(status(wt), '')
 })
+
+// Each child is a separate Node process (a second Desktop instance) running
+// the real module; both start the hand-off at the same instant.
+function handoffInChild(wt: string, main: string, startAt: number) {
+  const tsx = path.join(__dirname, '..', 'node_modules', '.bin', 'tsx')
+  const mod = path.join(__dirname, 'git-worktree-transfer.ts')
+
+  const script = [
+    `void (async () => {`,
+    `const { handoffWork } = await import(${JSON.stringify(mod)})`,
+    `await new Promise(r => setTimeout(r, Math.max(0, ${startAt} - Date.now())))`,
+    `try { await handoffWork(${JSON.stringify(wt)}, ${JSON.stringify(main)}, 'git'); console.log('RESULT ok') }`,
+    `catch (err) { console.log('RESULT ' + (err.code ?? err.message)) }`,
+    `})()`
+  ].join('\n')
+
+  return new Promise<string>((resolve, reject) => {
+    execFile(tsx, ['--eval', script], { encoding: 'utf8', timeout: 60_000 }, (err, stdout) =>
+      err ? reject(err) : resolve(/RESULT (\S+)/.exec(stdout)?.[1] ?? stdout)
+    )
+  })
+}
+
+test('two Desktop processes moving the same work at once: one moves it, the other is refused, nothing is lost', async () => {
+  const { main, wt } = repoWithWorktree()
+  const before = status(wt)
+  const startAt = Date.now() + 4_000
+
+  const codes = (await Promise.all([handoffInChild(wt, main, startAt), handoffInChild(wt, main, startAt)])).sort()
+
+  assert.deepEqual(codes, ['blocked', 'ok'])
+  assert.equal(branchOf(main), 'feat')
+  assert.equal(status(main), before)
+  assert.equal(read(main, 'b.txt'), 'two\nunstaged\n')
+  assert.equal(status(wt), '')
+}, 90_000)
+
+test('a hand-off waits while another process holds the repository and goes ahead once that process dies', async () => {
+  const { main, wt } = repoWithWorktree()
+  const before = status(wt)
+  const commonDir = path.join(main, '.git')
+
+  const holder = spawn(
+    process.execPath,
+    [
+      '-e',
+      `require('node:net').createServer(s => s.destroy()).listen(${JSON.stringify(handoffLockAddress(commonDir))}, () => console.log('held'))`
+    ],
+    { stdio: ['ignore', 'pipe', 'inherit'] }
+  )
+
+  onTestFinished(() => void holder.kill('SIGKILL'))
+  await new Promise(resolve => holder.stdout!.once('data', resolve))
+
+  let settled = false
+  const moving = handoffWork(wt, main, 'git').finally(() => (settled = true))
+  await new Promise(resolve => setTimeout(resolve, 1_500))
+
+  assert.equal(settled, false)
+  assert.equal(branchOf(main), 'main')
+  assert.equal(status(wt), before)
+
+  holder.kill('SIGKILL')
+  const moved = await moving
+
+  assert.equal(moved.branch, 'feat')
+  assert.equal(branchOf(main), 'feat')
+  assert.equal(status(main), before)
+}, 30_000)
 
 test('an ignored destination file the branch would replace refuses the move and is kept', async () => {
   const { main, wt } = repoWithWorktree()

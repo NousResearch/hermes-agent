@@ -70,6 +70,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 from hermes_cli.profiles import get_active_profile_name
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
+from plugins.platforms.buzz.document_text import documents_text
 
 
 _CHAT_KIND = 9  # ``messages get`` also returns housekeeping kinds, never dispatched
@@ -1492,6 +1493,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         chat_type = "dm" if is_dm else "group"
         fetch_allowed = bool(attachment_metadata) and self._is_sender_authorized(pubkey, chat_type, channel_id) is True
         attachments = await self._cache_inbound_attachments(attachment_metadata) if fetch_allowed else []
+        dispatch_text = f"{dispatch_text}\n\n{await documents_text(attachments)}".strip()
         if rejected_attachments:
             dispatch_text = f"{dispatch_text}\n{self._attachment_rejection_note(rejected_attachments)}".strip()
         if fetch_allowed and (failed := len(attachment_metadata) - len(attachments)):

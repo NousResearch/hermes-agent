@@ -149,6 +149,11 @@ media on another public origin, add its exact `host` or `host:port` to
 must be listed explicitly. Protected media that requires authenticated
 retrieval through the Buzz CLI is not handled by this native public-URL path.
 
+Small text documents (the extensions Hermes treats as text, such as `.txt`, `.md`, `.csv`, `.json`,
+`.sh`, `.ps1`) and the text files inside an attached `.zip` are passed to the agent as content,
+up to 100 KB of text per message. Archives are read in memory, never extracted, and only their first
+50 entries are inspected. Other members, encrypted ones and nested archives are listed by name only.
+
 ## Run the gateway
 
 ```bash

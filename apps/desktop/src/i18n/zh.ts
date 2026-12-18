@@ -438,6 +438,15 @@ export const zhOverrides = {
     pressKey: '请按下按键…',
     set: '设置',
     conflictWith: label => `已绑定到“${label}”`,
+    sendKey: {
+      title: '发送消息方式',
+      buttonOnly: '仅发送按钮',
+      description: {
+        enter: mod => `Enter 发送，Shift+Enter 换行。回复进行中时 ${mod} 加入队列。`,
+        modEnter: mod => `Enter 换行，${mod} 发送。回复进行中时加 Shift 加入队列。`,
+        none: () => 'Enter 换行，任何按键都不会发送。请用发送按钮发送：点击它，或按 Tab 移到它上面再按空格或 Enter。'
+      }
+    },
     categories: {
       composer: '输入框',
       profiles: '配置',

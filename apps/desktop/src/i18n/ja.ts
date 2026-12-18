@@ -62,6 +62,15 @@ export const jaOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['ja'],
   keybinds: {
+    sendKey: {
+      title: 'メッセージの送信キー',
+      buttonOnly: '送信ボタンのみ',
+      description: {
+        enter: mod => `Enter で送信、Shift+Enter で改行。応答中は ${mod} でキューに追加します。`,
+        modEnter: mod => `Enter で改行、${mod} で送信。応答中は Shift を加えるとキューに追加します。`,
+        none: () => 'Enter で改行し、どのキーでも送信しません。送信ボタンで送信します。クリックするか、Tab で移動して Space か Enter を押します。'
+      }
+    },
     actions: {
       'agents.new': '新しいプロファイル（プロファイルページ）',
       'nav.back': '戻る',

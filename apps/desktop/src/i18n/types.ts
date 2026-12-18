@@ -654,6 +654,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     conflictWith: (label: string) => string
     categories: Record<string, string>
     actions: Record<string, string>
+    /** Send messages with: the composer's send key (store/composer-send-key.ts). `mod` is the formatted ⌘/Ctrl+Enter. */
+    sendKey: {
+      title: string
+      buttonOnly: string
+      description: {
+        enter: (mod: string) => string
+        modEnter: (mod: string) => string
+        none: (mod: string) => string
+      }
+    }
   }
 
   // Find-in-page bar (⌘F). `close` reuses common.close.

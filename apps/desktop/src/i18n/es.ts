@@ -653,6 +653,15 @@ export const esOverrides = {
     pressKey: 'Pulsa una tecla…',
     set: 'definido',
     conflictWith: label => `También asignado a “${label}”`,
+    sendKey: {
+      title: 'Enviar mensajes con',
+      buttonOnly: 'Solo el botón Enviar',
+      description: {
+        enter: mod => `Enter envía. Mayús+Enter añade una línea. ${mod} pone en cola mientras corre una respuesta.`,
+        modEnter: mod => `Enter añade una línea. ${mod} envía. Añade Mayús para poner en cola mientras corre una respuesta.`,
+        none: () => 'Enter añade una línea y ninguna tecla envía. Envía con el botón Enviar: haz clic o llega con Tab y pulsa Espacio o Enter.'
+      }
+    },
     categories: {
       composer: 'Compositor',
       profiles: 'Perfiles',

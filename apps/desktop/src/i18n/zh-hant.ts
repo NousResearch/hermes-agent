@@ -42,6 +42,15 @@ export const zhHantOverrides = {
   },
   simplifiedAgents: simplifiedAgentsCopy['zh-hant'],
   keybinds: {
+    sendKey: {
+      title: '傳送訊息方式',
+      buttonOnly: '僅傳送按鈕',
+      description: {
+        enter: mod => `Enter 傳送，Shift+Enter 換行。回覆進行中時 ${mod} 加入佇列。`,
+        modEnter: mod => `Enter 換行，${mod} 傳送。回覆進行中時加 Shift 加入佇列。`,
+        none: () => 'Enter 換行，任何按鍵都不會傳送。請用傳送按鈕傳送：點擊它，或按 Tab 移到它上面再按空白鍵或 Enter。'
+      }
+    },
     actions: {
       'agents.new': '新增設定檔（設定檔頁面）',
       'nav.back': '上一頁',

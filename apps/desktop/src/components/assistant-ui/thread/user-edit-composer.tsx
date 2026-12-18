@@ -17,6 +17,7 @@ import {
 
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
+import { editEnterIntent } from '@/app/chat/composer/enter-key-mode'
 import {
   ackComposerInsert,
   type ComposerInsertMode,
@@ -862,7 +863,15 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    // Same send key as the main composer. Blur cancels an edit, so its Send
+    // button is not keyboard-reachable: under `none`, ⌘/Ctrl+Enter still saves.
+    const enterIntent = event.key === 'Enter' ? editEnterIntent(event) : 'native'
+
+    if (enterIntent === 'newline') {
+      event.preventDefault()
+      event.currentTarget.ownerDocument.execCommand('insertLineBreak')
+      flushEditorToDraft(event.currentTarget)
+    } else if (enterIntent === 'submit' || enterIntent === 'queue') {
       event.preventDefault()
       submitEdit(event.currentTarget)
     }

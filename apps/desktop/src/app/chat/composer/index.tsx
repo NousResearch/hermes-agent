@@ -68,6 +68,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { composerEnterIntent } from './enter-key-mode'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -1350,9 +1351,26 @@ export function ChatBar({
       return
     }
 
-    // Cmd/Ctrl+Enter queues a follow-up while a turn runs. Plain Enter steers
-    // a text-only draft, so both live-turn actions stay reachable by keyboard.
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.shiftKey) {
+    // The send key (Keyboard Shortcuts → Send messages with) decides what each
+    // Enter chord means; Shift+Enter stays the editor's own line break.
+    const enterIntent = event.key === 'Enter' ? composerEnterIntent(event) : 'native'
+
+    if (enterIntent === 'newline' || enterIntent === 'ignore') {
+      event.preventDefault()
+
+      if (enterIntent === 'newline') {
+        // The edit a native Shift+Enter makes, so the caret lands on the new line.
+        event.currentTarget.ownerDocument.execCommand('insertLineBreak')
+        flushEditorToDraft(event.currentTarget)
+      }
+
+      return
+    }
+
+    // The queue chord (Cmd/Ctrl+Enter by default) queues a follow-up while a
+    // turn runs. The submit chord steers a text-only draft, so both live-turn
+    // actions stay reachable by keyboard.
+    if (enterIntent === 'queue') {
       event.preventDefault()
 
       if (busy && !disabled) {
@@ -1371,7 +1389,7 @@ export function ChatBar({
       return
     }
 
-    if (event.key === 'Enter' && !event.shiftKey) {
+    if (enterIntent === 'submit') {
       event.preventDefault()
 
       // Decide from the DOM, not React state. `hasComposerPayload` is derived

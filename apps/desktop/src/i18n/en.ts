@@ -616,6 +616,15 @@ export const en: Translations = {
     pressKey: 'Press a key…',
     set: 'set',
     conflictWith: label => `Also bound to “${label}”`,
+    sendKey: {
+      title: 'Send messages with',
+      buttonOnly: 'Send button only',
+      description: {
+        enter: mod => `Enter sends. Shift+Enter adds a line. ${mod} queues while a reply runs.`,
+        modEnter: mod => `Enter adds a line. ${mod} sends. Add Shift to queue while a reply runs.`,
+        none: () => 'Enter adds a line and no key sends. Send with the Send button: click it, or Tab to it and press Space or Enter.'
+      }
+    },
     categories: {
       composer: 'Composer',
       profiles: 'Profiles',

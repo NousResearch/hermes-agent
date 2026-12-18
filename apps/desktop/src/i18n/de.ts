@@ -650,6 +650,15 @@ export const deOverrides = {
     pressKey: 'Taste drücken…',
     set: 'setzen',
     conflictWith: label => `Auch belegt mit „${label}“`,
+    sendKey: {
+      title: 'Nachrichten senden mit',
+      buttonOnly: 'Nur Senden-Taste',
+      description: {
+        enter: mod => `Enter sendet. Umschalt+Enter fügt eine Zeile ein. ${mod} reiht ein, während eine Antwort läuft.`,
+        modEnter: mod => `Enter fügt eine Zeile ein. ${mod} sendet. Mit Umschalt wird eingereiht, während eine Antwort läuft.`,
+        none: () => 'Enter fügt eine Zeile ein, keine Taste sendet. Senden über die Senden-Schaltfläche: klicken oder per Tab hinwechseln und Leertaste oder Enter drücken.'
+      }
+    },
     categories: {
       composer: 'Composer',
       profiles: 'Profile',

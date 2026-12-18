@@ -11,12 +11,13 @@ import {
   $offeredKeybindActions,
   KEYBIND_CATEGORIES,
   KEYBIND_PANEL_ACTION,
-  KEYBIND_READONLY,
   type KeybindActionMeta,
-  type KeybindReadonly
+  type KeybindReadonly,
+  readonlyKeybindsFor
 } from '@/lib/keybinds/actions'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { arraysEqual } from '@/lib/storage'
+import { $composerSendKey } from '@/store/composer-send-key'
 import {
   $bindings,
   $capture,
@@ -30,6 +31,7 @@ import {
 } from '@/store/keybinds'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { composerSendKeyMatches, ComposerSendKeyRow } from './composer-send-key-row'
 import { HudModifierSettings } from './hud-modifier-settings'
 import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
 import { ScreenshotSettings } from './screenshot-settings'
@@ -166,6 +168,7 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
             description={redesign ? pages.keybinds.allDesc : undefined}
             isSearching={isSearching}
             onToggle={toggleCategory}
+            sendKey={searchState.sendKeyMatches}
             title={redesign ? pages.keybinds.all : k.title}
             visible={searchState.visible}
           />
@@ -208,7 +211,8 @@ function matchShortcuts(
   actionList: KeybindActionMeta[],
   primaryActions: KeybindActionMeta[],
   labels: Record<string, string>,
-  needle: string
+  needle: string,
+  readonlyList: readonly KeybindReadonly[]
 ): ShortcutMatch {
   const matches = (label: string, id: string) =>
     needle.length === 0 || label.toLowerCase().includes(needle) || id.toLowerCase().includes(needle)
@@ -219,7 +223,7 @@ function matchShortcuts(
   const primary = primaryActions.filter(action =>
     matches(labels[action.id] ?? action.label ?? action.id, action.id)
   )
-  const readonly = KEYBIND_READONLY.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
+  const readonly = readonlyList.filter(shortcut => matches(labels[shortcut.id] ?? shortcut.id, shortcut.id))
 
   return { actions, nested: actions.length > 0 || readonly.length > 0, primary, readonly }
 }
@@ -267,7 +271,10 @@ function useShortcutSearch({
   redesign: boolean
   t: Translations
 }) {
-  const matched = matchShortcuts(actionList, primaryActions, t.keybinds.actions, needle)
+  // The composer rows follow the send key, so the list shows the chords that apply now.
+  const readonlyList = readonlyKeybindsFor(useStore($composerSendKey))
+  const matched = matchShortcuts(actionList, primaryActions, t.keybinds.actions, needle, readonlyList)
+  const sendKeyMatches = redesign && (!isSearching || composerSendKeyMatches(needle, t.keybinds.sendKey.title))
   const gestureTargets = useMemo(
     () => settingSearchTargets(t, redesign, locale).filter(target => target.view === 'keybinds'),
     [locale, redesign, t]
@@ -276,7 +283,7 @@ function useShortcutSearch({
   // Both gestures need the desktop bridge; a browser tab has neither, so no empty Advanced.
   const showAdvanced = redesign && Boolean(window.hermesDesktop?.hudModifier || window.hermesDesktop?.screenshot)
   const advancedMatches = showAdvanced && (!isSearching || gesture.hud || gesture.screenshot)
-  const shortcutMatches = matched.primary.length > 0 || matched.nested
+  const shortcutMatches = matched.primary.length > 0 || matched.nested || sendKeyMatches
   const pageHasMatches =
     shortcutMatches || advancedMatches || (includeScreenshot && (!isSearching || gesture.screenshot))
 
@@ -284,9 +291,10 @@ function useShortcutSearch({
     hudMatches: gesture.hud,
     pageHasMatches,
     screenshotMatches: gesture.screenshot,
+    sendKeyMatches,
     shortcutMatches,
     showAdvanced,
-    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: KEYBIND_READONLY }
+    visible: isSearching ? matched : { actions: actionList, nested: false, primary: primaryActions, readonly: readonlyList }
   }
 }
 
@@ -296,6 +304,7 @@ function ShortcutBindings({
   description,
   isSearching,
   onToggle,
+  sendKey,
   title,
   visible
 }: {
@@ -304,6 +313,8 @@ function ShortcutBindings({
   description?: string
   isSearching: boolean
   onToggle: (category: string) => void
+  /** Draw the redesign's Send messages with row (it is not a binding row). */
+  sendKey: boolean
   title: string
   visible: Pick<ShortcutMatch, 'actions' | 'nested' | 'primary' | 'readonly'>
 }) {
@@ -318,6 +329,11 @@ function ShortcutBindings({
           {visible.primary.map(action => (
             <KeybindRow action={action} key={action.id} />
           ))}
+        </SettingsCard>
+      )}
+      {sendKey && (
+        <SettingsCard>
+          <ComposerSendKeyRow />
         </SettingsCard>
       )}
       <SettingsDisclosure

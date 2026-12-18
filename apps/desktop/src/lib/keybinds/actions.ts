@@ -11,6 +11,7 @@ import { $registryVersion, registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { hostHas } from '@/lib/host-capabilities'
 import { isMacPlatform } from '@/lib/platform'
+import type { ComposerSendKey } from '@/store/composer-send-key'
 
 import { inChromiumAppWindow } from './app-window'
 
@@ -512,11 +513,31 @@ export interface KeybindReadonly {
   keys: readonly string[]
 }
 
+// The send / newline / steer / queue rows follow the chosen send key
+// (store/composer-send-key.ts). `none` lists no send chord: the Send button is it.
+const SEND_KEY_ROWS: Record<ComposerSendKey, readonly KeybindReadonly[]> = {
+  enter: [
+    { id: 'composer.send', category: 'composer', keys: ['enter'] },
+    { id: 'composer.newline', category: 'composer', keys: ['shift+enter'] },
+    { id: 'composer.steer', category: 'composer', keys: ['enter'] },
+    { id: 'composer.queue', category: 'composer', keys: ['mod+enter'] }
+  ],
+  'mod+enter': [
+    { id: 'composer.send', category: 'composer', keys: ['mod+enter'] },
+    { id: 'composer.newline', category: 'composer', keys: ['enter', 'shift+enter'] },
+    { id: 'composer.steer', category: 'composer', keys: ['mod+enter'] },
+    { id: 'composer.queue', category: 'composer', keys: ['mod+shift+enter'] }
+  ],
+  none: [{ id: 'composer.newline', category: 'composer', keys: ['enter', 'shift+enter'] }]
+}
+
+/** The read-only shortcut map with the composer rows for `sendKey`. */
+export function readonlyKeybindsFor(sendKey: ComposerSendKey): readonly KeybindReadonly[] {
+  return sendKey === 'enter' ? KEYBIND_READONLY : [...SEND_KEY_ROWS[sendKey], ...KEYBIND_READONLY.slice(4)]
+}
+
 export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
-  { id: 'composer.send', category: 'composer', keys: ['enter'] },
-  { id: 'composer.newline', category: 'composer', keys: ['shift+enter'] },
-  { id: 'composer.steer', category: 'composer', keys: ['enter'] },
-  { id: 'composer.queue', category: 'composer', keys: ['mod+enter'] },
+  ...SEND_KEY_ROWS.enter,
   { id: 'composer.sendQueued', category: 'composer', keys: ['mod+shift+k'] },
   { id: 'composer.mention', category: 'composer', keys: ['@'] },
   { id: 'composer.slash', category: 'composer', keys: ['/'] },

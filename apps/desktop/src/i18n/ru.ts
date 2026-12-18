@@ -312,6 +312,15 @@ export const ruOverrides = {
     pressKey: 'Нажмите клавишу…',
     set: 'задано',
     conflictWith: label => `Также назначено на «${label}»`,
+    sendKey: {
+      title: 'Отправлять сообщения',
+      buttonOnly: 'Только кнопкой «Отправить»',
+      description: {
+        enter: mod => `Enter отправляет. Shift+Enter добавляет строку. ${mod} ставит в очередь, пока идёт ответ.`,
+        modEnter: mod => `Enter добавляет строку. ${mod} отправляет. С Shift — в очередь, пока идёт ответ.`,
+        none: () => 'Enter добавляет строку, ни одна клавиша не отправляет. Отправляйте кнопкой «Отправить»: щёлкните или перейдите к ней по Tab и нажмите Пробел или Enter.'
+      }
+    },
     categories: {
       composer: 'Композер',
       profiles: 'Профили',

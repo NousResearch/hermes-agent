@@ -55,6 +55,15 @@ export const arChrome = {
     pressKey: 'اضغط مفتاحا...',
     set: 'مضبوط',
     conflictWith: label => `مرتبط أيضا بـ “${label}”`,
+    sendKey: {
+      title: 'إرسال الرسائل باستخدام',
+      buttonOnly: 'زر الإرسال فقط',
+      description: {
+        enter: mod => `Enter يرسل. Shift+Enter يضيف سطرًا. ${mod} يضيف إلى قائمة الانتظار أثناء الرد.`,
+        modEnter: mod => `Enter يضيف سطرًا. ${mod} يرسل. أضف Shift للإضافة إلى قائمة الانتظار أثناء الرد.`,
+        none: () => 'Enter يضيف سطرًا ولا يرسل أي مفتاح. أرسل بزر الإرسال: انقر عليه، أو انتقل إليه بـ Tab واضغط المسافة أو Enter.'
+      }
+    },
     categories: {
       composer: 'المحرّر',
       profiles: 'الملفات الشخصية',

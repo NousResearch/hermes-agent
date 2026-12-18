@@ -1,7 +1,10 @@
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
 import { KbdCombo } from '@/components/ui/kbd'
 import { useI18n } from '@/i18n'
+import { readonlyKeybindsFor } from '@/lib/keybinds/actions'
+import { $composerSendKey, type ComposerSendKey } from '@/store/composer-send-key'
 
 import { COMPLETION_DRAWER_CLASS } from './completion-drawer'
 
@@ -19,9 +22,23 @@ const COMPOSER_HOTKEY_ROWS = [
   { id: 'composer.history', combos: ['up', 'down'] }
 ] as const
 
+/** With a send key other than Enter, the send · newline row splits into the chords that apply. */
+function composerHotkeyRows(sendKey: ComposerSendKey): readonly { combos: readonly string[]; id: string }[] {
+  if (sendKey === 'enter') {
+    return COMPOSER_HOTKEY_ROWS
+  }
+
+  const sendRows = readonlyKeybindsFor(sendKey).filter(row => row.id === 'composer.send' || row.id === 'composer.newline')
+
+  return COMPOSER_HOTKEY_ROWS.flatMap(row =>
+    row.id === 'composer.sendNewline' ? sendRows.map(({ id, keys }) => ({ combos: keys, id })) : [row]
+  )
+}
+
 export function HelpHint() {
   const { t } = useI18n()
   const c = t.composer
+  const sendKey = useStore($composerSendKey)
 
   return (
     <div className={COMPLETION_DRAWER_CLASS} data-slot="composer-completion-drawer" data-state="open" role="dialog">
@@ -32,8 +49,12 @@ export function HelpHint() {
       </Section>
 
       <Section title={c.hotkeys}>
-        {COMPOSER_HOTKEY_ROWS.map(row => (
-          <HotkeyRow combos={[...row.combos]} description={c.hotkeyDescs[row.id] ?? ''} key={row.id} />
+        {composerHotkeyRows(sendKey).map(row => (
+          <HotkeyRow
+            combos={[...row.combos]}
+            description={c.hotkeyDescs[row.id] ?? t.keybinds.actions[row.id] ?? ''}
+            key={row.id}
+          />
         ))}
       </Section>
 

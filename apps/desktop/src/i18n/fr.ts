@@ -650,6 +650,15 @@ export const frOverrides = {
     pressKey: 'Appuyez sur une touche…',
     set: 'défini',
     conflictWith: label => `Également affecté à « ${label} »`,
+    sendKey: {
+      title: 'Envoyer les messages avec',
+      buttonOnly: 'Bouton Envoyer uniquement',
+      description: {
+        enter: mod => `Entrée envoie. Maj+Entrée ajoute une ligne. ${mod} met en file pendant une réponse.`,
+        modEnter: mod => `Entrée ajoute une ligne. ${mod} envoie. Ajoutez Maj pour mettre en file pendant une réponse.`,
+        none: () => 'Entrée ajoute une ligne et aucune touche n’envoie. Envoyez avec le bouton Envoyer : cliquez, ou atteignez-le avec Tab et appuyez sur Espace ou Entrée.'
+      }
+    },
     categories: {
       composer: 'Compositeur',
       profiles: 'Profils',

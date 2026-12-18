@@ -1,0 +1,19 @@
+name: hermes-egress-proxy
+repo: https://github.com/Kernien/hermes-egress-proxy
+sha: 0bc6ba819c40bc305672938fb2bc0397a77d72bc
+title: "Hermes Egress Proxy"
+description: "Route hook-covered Hermes model traffic across registered chat_completions and codex_responses providers (bypassing local loopback/lmstudio) through profile-scoped HTTP(S)/SOCKS5 proxies with Desktop status, profile management (/hermes-egress-proxy-settings), and an optional Windows IPv4/TCP process-tree helper. Disclosure — sends hook-covered model traffic through the user's configured proxy (strict runtime fail-closed depends on Hermes core propagating hook rejections, #168736), probes https://www.cloudflare.com/cdn-cgi/trace through that proxy on status checks, reads optional MODEL_PROXY_CREDENTIALS via agent.secret_scope, and on explicit user action on Windows downloads a checksum-pinned and build-attested helper archive (hermes-redirect.exe + WinDivert) from GitHub Releases and launches it with UAC."
+maintainer: Kernien
+tier: community
+category: models
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/Kernien/hermes-egress-proxy#readme
+version: "0.1.9"
+image: https://raw.githubusercontent.com/Kernien/hermes-egress-proxy/0bc6ba819c40bc305672938fb2bc0397a77d72bc/docs/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MODEL_PROXY_CREDENTIALS

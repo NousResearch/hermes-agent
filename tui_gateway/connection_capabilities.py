@@ -42,7 +42,7 @@ def _is_fresh_cap(orders: dict[str, tuple[float, int]] | None, order: tuple[floa
     return True
 
 
-def apply_client_capabilities(transport, params: dict) -> dict:
+def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) -> dict:
     """Record *params* on *transport* and return the ``ClientCapabilitiesResult`` body.
 
     Each key updates only what it names: the Desktop sends ``desktop_local`` on its own, so a backend
@@ -51,7 +51,9 @@ def apply_client_capabilities(transport, params: dict) -> dict:
     call takes effect. When a receipt order is bound (via ``gateway.session_presence.receipt_time``),
     an older call (e.g. a queued ``client.hello`` overtaken by control-lane ``client.capabilities``)
     never overwrites a key applied by a newer one. A transport without ``auth_identity`` (stdio,
-    harnesses) never takes a desktop identity or a user device.
+    harnesses) never takes a desktop identity or a user device. When *on_desktop_boot* is given,
+    a fresh truthy ``desktop_local`` invokes it instead of calling ``server.begin_local_desktop_boot``
+    inline (so async authority handlers can offload boot I/O after updating transport state).
     """
     from gateway.session_presence import current_receipt_order
     from hermes_cli.process_identity import local_desktop_client
@@ -78,8 +80,11 @@ def apply_client_capabilities(transport, params: dict) -> dict:
     if "desktop_local" in params and hasattr(transport, "auth_identity") and _is_fresh_cap(orders, order, "desktop_local"):
         transport.desktop_local = local_desktop_client(transport.auth_identity, params.get("desktop_local"))
         if transport.desktop_local:
-            from tui_gateway import server
-            server.begin_local_desktop_boot()
+            if on_desktop_boot is not None:
+                on_desktop_boot()
+            else:
+                from tui_gateway import server
+                server.begin_local_desktop_boot()
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,

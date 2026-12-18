@@ -1000,3 +1000,78 @@ async def test_retire_sibling_skips_close_on_retired_authority_and_queue_request
     with pytest.raises(ws_mod._SendFailed):
         await lanes.queue_request(req, received_at=42.0)
     assert id(req) not in lanes._received_at
+
+
+@pytest.mark.asyncio
+async def test_capabilities_and_hello_offload_desktop_boot_after_sync_state(monkeypatch):
+    import threading
+    from gateway import session_hello
+    from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+    from gateway.session_contract import SessionActor
+    from hermes_cli import process_identity
+
+    loop_tid = threading.get_ident()
+    boot_tids: list[int] = []
+    boot_seen_state: list[tuple] = []
+    boot_started = threading.Event()
+    boot_release = threading.Event()
+
+    class _BootTransport:
+        def __init__(self):
+            self.client_identity: dict | None = None
+            self.auth_identity = {'user_id': 'owner'}
+            self.desktop_local = False
+            self.skin_etag = 'etag-boot'
+            self.client_presence = ClientPresence()
+
+    transport = _BootTransport()
+
+    def fake_boot():
+        tid = threading.get_ident()
+        boot_tids.append(tid)
+        boot_seen_state.append((transport.client_identity, transport.desktop_local))
+        boot_started.set()
+        if tid != loop_tid:
+            assert boot_release.wait(timeout=5.0), 'boot worker was not released'
+
+    monkeypatch.setattr(server, 'begin_local_desktop_boot', fake_boot)
+    monkeypatch.setattr(process_identity, 'local_desktop_client', lambda identity, raw: bool(raw))
+
+    conn = SimpleNamespace(
+        transport=transport,
+        actor=SessionActor('owner', 'default', frozenset(_PURPOSE_CAPABILITIES['interactive']), 't-boot'),
+    )
+
+    # 1. capabilities(): identity and desktop_local are set synchronously before the boot thread finishes.
+    cap_task = asyncio.create_task(session_hello.capabilities(conn, None, {'client': DESKTOP, 'desktop_local': True}))
+    try:
+        assert await asyncio.to_thread(boot_started.wait, 2.0)
+        assert boot_tids[-1] != loop_tid, 'begin_local_desktop_boot must not run on the event loop'
+        assert not cap_task.done()
+        assert transport.client_identity == DESKTOP
+        assert transport.desktop_local is True
+        assert boot_seen_state[-1] == (DESKTOP, True)
+    finally:
+        boot_release.set()
+        await asyncio.wait_for(cap_task, timeout=2.0)
+
+    # 2. hello(): same synchronous state update + off-loop boot.
+    boot_started.clear()
+    boot_release.clear()
+    transport.client_identity = None
+    transport.desktop_local = False
+    hello_task = asyncio.create_task(
+        session_hello.hello(conn, None, {'capabilities': {'client': MOBILE, 'desktop_local': True}})
+    )
+    try:
+        assert await asyncio.to_thread(boot_started.wait, 2.0)
+        assert boot_tids[-1] != loop_tid, 'begin_local_desktop_boot in hello() must not run on the event loop'
+        assert not hello_task.done()
+        assert transport.client_identity == MOBILE
+        assert transport.desktop_local is True
+        assert boot_seen_state[-1] == (MOBILE, True)
+    finally:
+        boot_release.set()
+        res = await asyncio.wait_for(hello_task, timeout=2.0)
+    assert 'capabilities_result' in res
+    assert len(boot_tids) == 2

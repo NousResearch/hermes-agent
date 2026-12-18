@@ -10,6 +10,7 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from terminal_backends.process_registry import _redact_process_result
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -178,6 +179,25 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
     process_registry.pending_watchers.append(watcher)
 
 
+# A command that dies this soon (missing binary, bad flag, port taken, import error) answers its
+# start call with the failure instead of "started": the agent would otherwise build on a server
+# that never came up until a later poll or notice told it. Clean exits keep the started contract.
+START_FAILURE_WINDOW_SECONDS = 1.0
+
+
+def _failed_at_start_result(proc_session, snapshot: dict) -> dict:
+    code = snapshot.get("exit_code")
+    result = {
+        "output": snapshot.get("output", ""), "session_id": proc_session.id, "pid": proc_session.pid,
+        "exit_code": code, "status": "exited",
+        "error": (f"Background command exited with code {code} within {START_FAILURE_WINDOW_SECONDS:g}s of "
+                  "starting, so it is not running. Fix the cause shown in output and start it again."),
+    }
+    if snapshot.get("output_cut"):
+        result["output_cut"] = snapshot["output_cut"]
+    return _redact_process_result(result)
+
+
 def spawn_background_process(
     *, command: str, env: Any, env_type: str, effective_task_id: str, task_id: Optional[str],
     session_key: str, workdir: Optional[str], cwd: str, effective_pty: bool,
@@ -215,6 +235,9 @@ def spawn_background_process(
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
         )
+        failed = process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS)
+        if failed is not None:
+            return json.dumps(_failed_at_start_result(proc_session, failed), ensure_ascii=False)
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
         if persist_on_release:

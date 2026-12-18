@@ -881,8 +881,11 @@ class AIAgent(
         forever.
         """
         try:
-            # Not cancelled == ran to completion (or was never admitted).
-            if not review_run.cancel_requested.is_set() or kwargs.get("focus") is not None or kwargs.get("explicit"):
+            # Not cancelled == ran to completion (or was never admitted). A cancel that landed after the
+            # fork's loop completed (a live turn during teardown) found the snapshot already examined:
+            # replaying it would consolidate the same conversation again.
+            if (not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
+                    or kwargs.get("focus") is not None or kwargs.get("explicit")):
                 return
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)

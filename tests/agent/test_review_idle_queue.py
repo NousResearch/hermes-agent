@@ -344,6 +344,34 @@ def test_completed_review_does_not_requeue(monkeypatch):
     assert calls["enqueued"] == []
 
 
+@pytest.mark.parametrize("loop_completed, requeued", [(True, False), (False, True)])
+def test_cancel_after_the_review_loop_completed_does_not_replay_it(monkeypatch, loop_completed, requeued):
+    """A live turn landing while a finished review tears down sets the cancel flag too late to
+    stop anything: requeueing would replay (and re-consolidate) the snapshot it already examined.
+    A cancel that interrupted the loop itself still requeues."""
+    from agent import background_review as br
+
+    requeue, calls = _requeue_agent(monkeypatch)
+    run, parent = br._BackgroundReviewRun(), types.SimpleNamespace()
+
+    class _Fork:
+        _session_messages: list = []
+
+        def run_conversation(self, **_):
+            run.cancel()  # the next live turn arrives as the loop returns
+            return {"completed": loop_completed, "interrupted": not loop_completed}
+
+    monkeypatch.setattr(br, "build_cache_parity_fork", lambda *a, **k: (_Fork(), {}, False))
+    monkeypatch.setattr(br, "_plugin_skips_skill_review", lambda *a, **k: False)
+    monkeypatch.setattr(br, "_review_tool_whitelist", lambda *a, **k: ({"memory"}, set()))
+    for name in ("_track_review_fork", "_record_review_usage_to_parent", "_release_fork_clients"):
+        monkeypatch.setattr(br, name, lambda *a, **k: None)
+    br._run_review_fork(parent, [{"role": "user", "content": "hi"}], "review", {}, run,
+                        br._ReviewForkState(), review_memory=True)
+    requeue(run, {"task_cfg": {"defer": "auto"}, "focus": None, "_requeue_attempts": 1})
+    assert bool(calls["enqueued"]) is requeued
+
+
 def test_requeue_attempt_cap(monkeypatch):
     requeue, calls = _requeue_agent(monkeypatch)
     requeue(_Run(cancelled=True),

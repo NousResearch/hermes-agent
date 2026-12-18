@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
+import { PortalChatTabMark } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { BotChatTabLead } from '@/components/chat-agent-tab'
 import { I18nProvider, setRuntimeI18nLocale } from '@/i18n'
 import { $selectedStoredSessionId } from '@/store/session'
@@ -93,7 +94,7 @@ describe('the workspace tab lead', () => {
       expect(leadType()).toBe(BotChatTabLead)
 
       $botChatScopes.set({})
-      expect(leadType()).toBeUndefined()
+      expect(leadType()).toBe(PortalChatTabMark)
     } finally {
       $botChatScopes.set({})
       $selectedStoredSessionId.set(null)

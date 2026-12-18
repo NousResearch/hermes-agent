@@ -276,7 +276,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
         "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
     },
-
     "terminal": {
         "backend": "local",
         "modal_mode": "auto",
@@ -370,8 +369,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SSH: carry exported env vars between commands (cwd always carries). false = every command
         # starts from the login env, profile functions included. Local: TERMINAL_LOCAL_PERSISTENT.
         "persistent_shell": True,
+        "ssh_sync_files": True,
+        "ssh_passthrough_env": True,
     },
-
     "web": {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
@@ -2348,9 +2348,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # project code start, pinned to Hermes-side tools, and the npx tsc / rustfmt lint fallbacks
         # are skipped.
         "trusted_workspaces": [],
-        # Missing server binaries: auto = install via npm/go/pip into <HERMES_HOME>/lsp/bin/ on
-        # first use; manual = only binaries on PATH; off = alias for manual.
-        "install_strategy": "auto",
+        # manual = use servers already in <HERMES_HOME>/lsp/bin/, Hermes tool envs or on PATH, download
+        # nothing; auto = also npm/go/pip-install a missing one there on first use; off = manual.
+        "install_strategy": "manual",
         # Node package manager for the npm-recipe servers: npm | pnpm | yarn. Installs still land in
         # <HERMES_HOME>/lsp/node_modules; a configured manager that is not installed, or an unknown
         # value, skips the install (no silent fallback to npm) so a pnpm/yarn supply-chain policy is

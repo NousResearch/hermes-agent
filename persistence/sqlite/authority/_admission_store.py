@@ -202,16 +202,17 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation, session_id))
         # The transcript high-water mark at the claim (``messages.id`` is AUTOINCREMENT across every
         # session): a row above it on this conversation was written by this turn, so settlement can
-        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
+        # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21), and a
+        # branch can stop the child strictly before the running turn's first row.
         mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         started = []
         for member in (row, *siblings):
-            changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=? "
-                                   "WHERE admission_id=? AND status='queued'", (epoch, generation, member['admission_id']))
+            changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
+                                   "transcript_mark=? WHERE admission_id=? AND status='queued'",
+                                   (epoch, generation, mark, member['admission_id']))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
             claimed = _row(_admission(conn, member['admission_id']))
-            claimed['transcript_mark'] = mark
             claimed['queued_owner_epoch'] = member['owner_epoch']
             claimed['batch'] = ()
             started.append(claimed)
@@ -252,7 +253,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         epochs = {**(batch or {}), admission_id: queued_owner_epoch}
         for member_id in (admission_id, *(member['admission_id'] for member in others)):
             member_epoch = epochs[member_id]
-            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL "
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
                          "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))

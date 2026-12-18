@@ -110,12 +110,15 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
     result_dict["content"] = trimmed
     result_dict["truncated"] = True
     result_dict["truncated_by"] = "bytes"
-    result_dict["next_offset"] = next_offset
     result_dict["hint"] = (
         f"Output truncated at the {max_chars:,}-char read budget after "
         f"{lines_kept} line(s) (showing lines {offset}-{next_offset - 1} of "
-        f"{total_lines}). Use offset={next_offset} to continue.")
-    if len(trimmed.split("\n", 1)[0]) >= max_chars:
+        f"{total_lines}).")
+    if not isinstance(total_lines, int) or next_offset <= total_lines:
+        result_dict["next_offset"] = next_offset
+        result_dict["hint"] += f" Use offset={next_offset} to continue."
+    # A newline exactly at the boundary means the first line fit in full.
+    if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
         result_dict["truncated_lines"] = True
         result_dict["hint"] += (
             " Note: the first line alone exceeded the budget and was "
@@ -607,7 +610,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
-                            uses_host: bool = True) -> int:
+                            uses_host: bool = True, content: str | None = None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
@@ -615,7 +618,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
     with _read_tracker_lock:
-        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit)
+        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
@@ -801,7 +804,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":
-            end_line = int(result_dict.get("next_offset", offset)) - 1
+            end_line = result_dict["next_offset"] - 1 if "next_offset" in result_dict else total_lines
         else:
             end_line = offset + limit - 1
             if isinstance(total_lines, int) and total_lines > 0:
@@ -812,11 +815,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
                                         snapshot=getattr(result, "_snapshot", None),
-                                        uses_host=_file_ops_uses_host_paths(file_ops))
+                                        uses_host=_file_ops_uses_host_paths(file_ops),
+                                        content=result.content)
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
-                "The content has NOT changed. You already have this information. "
+                "No content is returned for this repeated request. "
                 "STOP re-reading and proceed with your task.",
                 path=path,
                 already_read=count,
@@ -824,7 +828,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if count >= 3:
             result_dict["_warning"] = (
                 f"You have read this exact file region {count} times consecutively. "
-                "The content has not changed since your last read. Use the information you already have. "
+                "Use the content returned by this read. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
@@ -1232,8 +1236,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 4:
             return tool_error(
-                f"BLOCKED: You have run this exact search {count} times in a row. "
-                "The results have NOT changed. You already have this information. "
+                f"BLOCKED: You have requested this exact search {count} times in a row. "
+                "This search was not run again. "
                 "STOP re-searching and proceed with your task.",
                 pattern=pattern,
                 already_searched=count,
@@ -1294,8 +1298,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 3:
             result_dict["_warning"] = (
-                f"You have run this exact search {count} times consecutively. "
-                "The results have not changed. Use the information you already have.")
+                f"You have requested this exact search {count} times consecutively. "
+                "Change the query or proceed with your task instead of repeating it.")
 
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message

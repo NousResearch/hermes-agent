@@ -298,7 +298,8 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
         msg = messages[msg_idx]
         # Append-only flush: a mid-turn persist of scaffolding would commit a synthetic turn the end-of-turn
         # drop cannot un-write. Skip regardless of position.
-        if not isinstance(msg, dict) or _is_ephemeral_scaffolding(msg):
+        # A replay notice is read-time projection, never a result: copies that lost the marker stay unwritten.
+        if not isinstance(msg, dict) or _is_ephemeral_scaffolding(msg) or msg.get("_projected_orphan"):
             continue
         uid = message_uid_or_none(msg)
         if msg.get(_DB_PERSISTED_MARKER):

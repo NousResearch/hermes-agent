@@ -14,9 +14,15 @@ import contextlib
 import json
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from gateway.session_persistence import authority_persistence
 from persistence.conversation.messages import ConversationRequest
+from persistence.gateway.routing import gateway_runtime
+
+if TYPE_CHECKING:
+    from agent.codex_responses_adapter import NativeReplayRoute
 
 # The TUI surfaces whose /status and /context read as main's TUI sidecar did.
 _TUI_SOURCES = frozenset({'tui'})
@@ -160,6 +166,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
+        from agent.codex_responses_adapter import native_replay_route
         from agent.context_breakdown import compute_session_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
@@ -168,33 +175,31 @@ async def context_breakdown(connection, ref, params) -> dict:
             # Agentless, the categories come from the frozen prompt and tools pin, which a compute worker
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
+            window, replay = (_idle_context(authority, live, row) if agent is None
+                              else (0, native_replay_route(agent)))
             # A revision probe is two indexed reads; the rebuild walks the whole transcript and the
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
-            key = (id(agent), _agent_context_marks(agent), store.messages.conversation_revision(tip),
+            key = (id(agent), replay, _agent_context_marks(agent), store.messages.conversation_revision(tip),
                    *((row.system_prompt, row.tool_pin, row.prompt_cache_clock, row.model, row.model_config)
                      if row is not None else (None,) * 5))
             cached = live.context_breakdown
             if cached is not None and cached[0] == key:
-                return dict(cached[1])
-            conversation = _model_history(store, tip)
-            if agent is None:
-                payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store)
+                payload = cached[1]
             else:
-                payload = compute_session_context_breakdown(agent, conversation)
-                payload['context_files'] = context_file_sources_for_agent(agent)
-            live.context_breakdown = (key, payload)
-            return dict(payload)
+                conversation = _model_history(store, tip)
+                if agent is None:
+                    payload = _stored_breakdown(row, conversation, usage, tip=tip, store=store, replay=replay)
+                else:
+                    payload = compute_session_context_breakdown(agent, conversation)
+                    payload['context_files'] = context_file_sources_for_agent(agent)
+                live.context_breakdown = (key, payload)
+            # A window edit alone doesn't change the categories. Apply it even on a cache hit.
+            return {**payload, **_idle_gauge(payload, window)} if agent is None else dict(payload)
 
-    def gauge(payload):
-        # Outside the cache: the window follows the profile's config, which no cache key covers.
-        with owner_scope(authority):
-            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
-            return {**payload, **_idle_gauge(payload, _idle_window(authority, live, row))}
-    payload = await asyncio.to_thread(build)
-    return await asyncio.to_thread(gauge, payload) if agent is None else payload
+    return await asyncio.to_thread(build)
 
 
-def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
+def _stored_breakdown(row, conversation, usage, *, tip, store, replay: NativeReplayRoute | None) -> dict:
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
@@ -206,7 +211,7 @@ def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
     if prompt := (row.system_prompt if row is not None else None):
-        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation)
+        breakdown = stored_context_breakdown(prompt, pinned_tool_defs(row.tool_pin), conversation, replay=replay)
     # The last provider reading while it still prices this transcript (what a resident agent would show).
     used, source = anchored_reading(conversation, (row.model_config if row is not None else {}).get(
         USAGE_ANCHOR_MODEL_CONFIG_KEY)) or (int(usage.get('context_used') or 0), usage.get('context_source'))
@@ -235,19 +240,47 @@ def _idle_gauge(payload: dict, window: int) -> dict:
             'context_source': payload['context_source'] if measured else 'local_estimate'}
 
 
-def _idle_window(authority, live, row) -> int:
-    """The window the session's next turn would get (:func:`_idle_lookup`), from its policy read as the
-    turn reads it (a hosted room member reads its owning profile only in turn scope)."""
+def _idle_context(authority, live, row) -> tuple[int, NativeReplayRoute | None]:
+    """Resolve window and checkpoint eligibility from the same owner-scoped route as the next turn."""
     from gateway.session_policy import policy_for_source, profile_read_scope
     try:
         policy = policy_for_source(authority.runner, live.source)
         if policy is None:
-            return 0
+            return 0, None
         with profile_read_scope(policy, authority, for_turn=True):
             config, model = policy.effective(authority, secrets=False)
-        return _idle_lookup(config, model, row, launch_url=json.loads(policy.request_json).get('base_url'))
-    except Exception:  # health: allow BLE001 -- an unreadable route leaves the read's token total
-        return 0
+            launch_url = json.loads(policy.request_json).get('base_url')
+            window = _idle_lookup(config, model, row, launch_url=launch_url)
+            return window, _idle_replay(authority, policy, config, model, row, launch_url)
+    except Exception:  # health: allow BLE001 -- an unreadable route leaves the breakdown without a gauge
+        return 0, None
+
+
+def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeReplayRoute | None:
+    """Only reuse a saved Responses transport while it still describes the session's route."""
+    from agent.codex_responses_adapter import native_replay_route
+    from agent.native_compaction import apply_live_compaction_settings
+    from gateway.session_policy import profile_config
+    if row is None or not model:
+        return None
+    runtime = gateway_runtime(row.model_config)
+    if runtime.api_mode != 'codex_responses':
+        return None
+    provider, url = _idle_route(config, model, row)
+    block = config.get('model') if isinstance(config.get('model'), dict) else {}
+    if (runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/')
+            or _configured_url(config, provider, launch_url).rstrip('/') != url.rstrip('/')
+            or (block.get('api_mode') or runtime.api_mode) != runtime.api_mode):
+        return None
+    # Compression is not a followed model section. Local turns refresh it even for a frozen model.
+    if policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
+        config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)
+    compression = (config or {}).get('compression', {})
+    if not isinstance(compression, dict):
+        return None
+    route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
+    apply_live_compaction_settings(route, compression)
+    return native_replay_route(route)
 
 
 def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:

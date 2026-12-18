@@ -1,8 +1,10 @@
 """Native Responses preflight must count the checkpoint-pruned wire (#96155)."""
 
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
+from agent.context_breakdown import compute_session_context_breakdown
 from agent.model_metadata import estimate_request_tokens_rough
 from agent.turn_context import _preflight_request_tokens
 
@@ -77,6 +79,23 @@ def test_pruned_estimate_is_far_below_durable_transcript():
     assert native is not None
     assert generic > native * 2
     assert native < 8_000
+
+
+def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the_tail():
+    agent = _codex_agent()
+    messages = _history_with_checkpoint()
+    messages[-2]["codex_reasoning_items"][0]["_issuer_model"] = agent.model
+    messages.append({"role": "assistant", "content": "new output " * 400})
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value={"stable": "fixture"}):
+        compact = compute_session_context_breakdown(agent, messages)
+        agent._native_compaction_rejected = True
+        rejected = compute_session_context_breakdown(agent, messages)
+        agent._native_compaction_rejected = False
+        agent.model = "other-model"
+        foreign = compute_session_context_breakdown(agent, messages)
+
+    assert 500 < compact["context_used"] == compact["estimated_total"] < 8000
+    assert rejected["estimated_total"] == foreign["estimated_total"] > compact["estimated_total"] * 2
 
 
 def test_preflight_wrapper_uses_pruned_estimate_when_eligible():

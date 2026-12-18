@@ -45,6 +45,17 @@ def wrap(ctx, event: mw.ToolExecution, next_call: mw.Next):
 @group.middleware(mw.llm_request)
 def revise(ctx, event: mw.ModelRequest):
     assert set(event.request) == set(event.original_request) == {'messages', 'model'}
+    if event.model == 'local':
+        assert event.base_url == 'http://127.0.0.1:8080/v1'
+        return mw.ReplaceRequest({**event.request, 'extra_headers': {
+            'x-initiator': 'user', 'x-router-client': 'hermes',
+            'x-router-session-id': event.session_id, 'x-hermes-request-id': event.api_request_id,
+        }})
+    if event.model == 'remote':
+        assert event.base_url is None
+        return mw.ReplaceRequest({**event.request, 'extra_headers': {'x-initiator': 'user'}})
+    if event.model == 'unsupported':
+        return mw.ReplaceRequest({**event.request, 'extra_headers': {'x-other': 'value'}})
     return mw.ReplaceRequest({**event.request, 'model': 'selected'}, source=ctx.plugin_id)
 
 @group.middleware(mw.llm_execution)
@@ -145,6 +156,31 @@ def test_native_and_sdk_wrappers_share_one_chain(installed):
     assert dispatch() == "native(sdk(original:native:sdk))"
     assert plugins.get_plugin_manager().unload("wrappers")
     assert dispatch() == "native(original:native)"
+
+
+def test_local_routing_keeps_transport_headers_private_and_authoritative(installed):
+    existing = {"X-Router-Client": "original", "X-Transport": "private"}
+    request = {"model": "default", "messages": [], "extra_headers": existing}
+    local = "http://127.0.0.1:8080/v1?unused=private#ignored"
+    result = middleware.apply_llm_request_middleware(
+        request,
+        session_id="chat",
+        api_request_id="turn:api:2",
+        base_url=local,
+        model="local",
+    )
+    assert result.payload["extra_headers"] == {
+        **existing,
+        "x-initiator": "user",
+        "x-router-session-id": "chat",
+        "x-hermes-request-id": "turn:api:2",
+    }
+    assert result.original_payload == request and len(existing) == 2
+    for url, model in (("https://model.example/v1", "remote"), (local, "unsupported")):
+        rejected = middleware.apply_llm_request_middleware(
+            request, base_url=url, model=model
+        )
+        assert not rejected.changed and rejected.payload == request
 
 
 def test_model_attempt_forwards_opaque_identity_and_original_exception(installed):

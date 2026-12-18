@@ -515,6 +515,8 @@ See [`SessionId`](./hook-types.md#session-id).
 
 ## Attempt [#attempt]
 
+A model attempt. Only local model routes expose a base URL, without query or fragment.
+
 `from hermes_sdk.hooks import Attempt`
 
 ```python
@@ -527,6 +529,7 @@ Attempt(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -551,6 +554,7 @@ ApiSending(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -587,6 +591,7 @@ ApiReceived(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -624,6 +629,7 @@ ApiFailed(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -657,6 +663,7 @@ Aux(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -686,6 +693,7 @@ AuxSending(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,
@@ -722,6 +730,7 @@ AuxFinished(
     turn_id: TurnId | None = None,
     model: str | None = None,
     platform: str | None = None,
+    base_url: str | None = None,
     api_request_id: ApiRequestId | None = None,
     provider: str,
     api_mode: str | None = None,

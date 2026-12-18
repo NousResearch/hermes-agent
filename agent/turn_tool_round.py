@@ -46,6 +46,14 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _fill_missing_call_ids(agent: Any, tool_calls: Any) -> None:
+    """Give an id-less call its fallback id on the executable call itself, before the uniqueness pass:
+    staging and dispatch must share one pairing key, or the dispatch recorder skips the call."""
+    for index, tc in enumerate(tool_calls):
+        if not coalesce_tool_call_id(tc):
+            tc.id = agent._deterministic_call_id(tc.function.name, tc.function.arguments, index)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -101,6 +109,7 @@ def run_tool_round(
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
     # before it is staged (idempotent for already-normalized ids).
+    _fill_missing_call_ids(agent, assistant_message.tool_calls)
     repair_turn_tool_ids(agent, assistant_message, messages)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
@@ -151,6 +160,9 @@ def run_tool_round(
         # state; break rather than retry. No recorded cause means genuinely unknown.
         if getattr(agent, "_last_persistence_error_cause", None) is None:
             agent._last_persistence_error_cause = "unknown"
+        # An earlier round may already have acted: the explainer must not recommend a blind retry.
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
@@ -172,16 +184,22 @@ def run_tool_round(
     from agent.prepared_compaction import maybe_prepare
     maybe_prepare(agent, messages, origin="tool-batch")
 
-    agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.tool_attempts import record_tool_attempts
+    with record_tool_attempts(agent, assistant_msg):
+        agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
 
     if getattr(agent, "_incremental_persistence_failed", False):
-        # Tool result could not be made canonical: never send the in-memory result to
-        # the model or project later events from this turn.
+        # Tool result (or its dispatch record) could not be made canonical: never send the in-memory
+        # result to the model or project later events from this turn. Explain here: an empty reply over
+        # the tool-row tail would be relabelled pending_tool_result, whose copy invites a resend.
+        from agent.turn_finalizer import render_exit_explanation
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
-        final_response = ""
+        final_response = render_exit_explanation(agent, _turn_exit_reason)
         failed = True
         return _verdict("break")
 

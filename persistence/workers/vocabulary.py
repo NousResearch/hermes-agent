@@ -34,7 +34,7 @@ _PERSISTENCE_ONLY_FIELDS = frozenset({
     "timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id", "_merged_turn_prefix",
     "message_uid", "_absorbed_message_uids", "_tool_call_uids", "_tool_call_uid",
     "_merged_durable_rows", "_unnamed_durable_rows", "_retired_durable_rows",
-    "_db_row_snapshot", "_canonical_row", "_restored_from_store",
+    "_db_row_snapshot", "_canonical_row", "_restored_from_store", "_tool_write_retry",
 })
 
 #: The keys a transcript row on the worker wire may carry; the owner refuses any other key.

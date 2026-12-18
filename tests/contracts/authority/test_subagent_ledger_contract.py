@@ -156,10 +156,11 @@ def test_parent_superseded_note_wording():
     assert parent_superseded_note("deleted", tip_exists=True) == "its parent session ended (deleted)"
 
 
-def _dispatch(coord, did="u-1", *, parent="p-1", origin_session="sk", origin_ui="ui"):
+def _dispatch(coord, did="u-1", *, parent="p-1", origin_session="sk", origin_ui="ui", registration_id=None):
+    task = {"goal": "g", "task_indexes": [0]} | ({"registration_id": registration_id} if registration_id else {})
     coord.record_delegation_dispatch(delegation_id=DelegationId(did), origin_session=origin_session, origin_ui_session_id=origin_ui,
                                      parent_session_id=SessionId(parent) if parent else None, dispatched_at=T0, owner=OwnerStamp(pid=1, started_at=1),
-                                     task={"goal": "g", "task_indexes": [0]}, origin_session_id="os")
+                                     task=task, origin_session_id="os")
 
 
 def test_delegation_route_reads_the_unit_row(coord):
@@ -216,6 +217,17 @@ def test_limits_expire_delete_and_cap(coord):
 
 
 # ── continue ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("promised", [False, True, None])
+def test_claim_rejects_a_changed_promise_even_if_state_matches(coord, promised):
+    row = seed(coord, **({} if promised is None else {"auto_promised": promised}))
+    claim = dict(subagent_id="sa-1", expected_state=S.RESUMABLE, owner_pid=7, owner_started_at=8, now=T0 + 1)
+    # CONTRACT: a debt that changed since the caller read the row refuses the claim and leaves the row alone;
+    # a missing auto_promised counts as false.
+    assert not coord.claim_subagent(**claim, expected_promised=not promised)
+    assert coord.get_subagent(subagent_id="sa-1") == row
+    assert coord.claim_subagent(**claim, expected_promised=bool(promised))
 
 
 def test_claim_moves_an_expected_state_once_and_clears_the_debt(coord):
@@ -492,10 +504,11 @@ def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
 
 
 def test_give_up_retries_a_disappeared_route_before_marking_it_missing(coord):
-    _dispatch(coord)
+    _dispatch(coord, registration_id="r-1")
     child = seed(coord, state=S.EXPIRED, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
-    coord.delete_unscheduled_delegation(delegation_id=U1)
+    coord.delete_unscheduled_delegation(delegation_id=U1, registration_id="r-1")
+    assert coord.get_delegation(delegation_id=U1) is None
     outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=completion)
     assert outcome is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1") == child

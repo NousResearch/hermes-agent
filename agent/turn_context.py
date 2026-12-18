@@ -21,7 +21,7 @@ from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
+from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -775,7 +775,8 @@ def _stage_turn_user_message(
             agent._pending_cli_user_message = None
     # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
-    stamp_message_uid(user_msg)
+    agent._issued_turn_user_uid = (
+        (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
     # CLI input is stamped when staged; gateway input may carry the platform event
     # time. Preserve either value and cover any legacy unstamped handoff.
     stamp_message_timestamp(user_msg, timestamp=persist_user_timestamp)

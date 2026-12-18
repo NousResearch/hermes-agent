@@ -62,6 +62,10 @@ class GatewayClientError(ValueError):
     pass
 
 
+class GatewayControlInterrupted(GatewayClientError):
+    """The control connection ended or timed out before a complete reply."""
+
+
 DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. "
                 "Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.")
 # A request refused before it reached any socket: nothing is in doubt, so never DISCONNECTED.
@@ -293,10 +297,12 @@ def private_control_query(home: Path, request: bytes, timeout: float = 5) -> byt
         while b"\n" not in data:
             budget = deadline - time.monotonic()
             if budget <= 0:
-                raise GatewayClientError("Gateway bootstrap timed out")
+                raise GatewayControlInterrupted("Gateway bootstrap timed out")
             peer.settimeout(budget)
             chunk = peer.recv(4096)
-            if not chunk or len(data) + len(chunk) > 65536:
+            if not chunk:
+                raise GatewayControlInterrupted("Invalid gateway bootstrap response")
+            if len(data) + len(chunk) > 65536:
                 raise GatewayClientError("Invalid gateway bootstrap response")
             data.extend(chunk)
     return bytes(data)

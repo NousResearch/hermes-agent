@@ -294,6 +294,13 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_call_uid TEXT
 );
 
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    request_row INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_uid TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL,
+    PRIMARY KEY (request_row, call_uid, attempt_uid)
+);
+
 CREATE TABLE IF NOT EXISTS session_model_usage (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     model TEXT NOT NULL,

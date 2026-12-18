@@ -490,3 +490,43 @@ def release_media_after_delivery(authority, row):
 async def _collect_queued_media(authority, queue):
     while queue:
         await asyncio.to_thread(_release_media, authority, queue.pop(0))
+
+
+async def run_claimed_admission(authority, ref, live, row, *, resume=None):
+    """Execute and settle one claimed admission; False when the drain must stop after it."""
+    from gateway.run_plugin_injection import admission_turn_scope
+    from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
+    from gateway.session_runtime_workers import track_mutation
+    admission_id = row['admission_id']
+    try:
+        with admission_turn_scope(authority, ref, live, row):
+            response, outcome = await authority._execute_claimed(ref, live, row, resume=resume)
+        if outcome == 'settled_unknown':
+            authority.deferred_resets.pop(live.route, None)  # no settlement follows, as below
+            return True
+    except BaseException as exc:
+        # No settlement follows (a lost managed worker, a cancelled drain): the turn is never
+        # replayed, so its deferred reset is dropped (the next turn re-detects the overflow),
+        # never left to fire after a later settled turn with a stale entry.
+        authority.deferred_resets.pop(live.route, None)
+        if isinstance(exc, ManagedWorkerHandedOff):
+            raise  # The next owner will settle and deliver it.
+        from gateway.session_ingress import fire_post_delivery
+        await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
+        if isinstance(exc, ManagedExecutionUnknown):
+            return False
+        raise
+    finally:
+        authority.take_admission_raw(admission_id)  # also a claim that failed before execute_admission
+    delivery = track_mutation(authority, settle_and_deliver(authority, live, ref, row, response, outcome))
+    try:
+        advance = await asyncio.shield(delivery)
+    except asyncio.CancelledError:
+        # Keep this FIFO's drain live until the committed reply has been handed off.
+        # Cleanup itself is separately tracked and must not delay the next turn.
+        try:
+            await asyncio.shield(delivery)
+        except Exception:  # health: allow BLE001 -- preserve the caller's cancellation
+            logger.exception('Delivery of admission %s failed after its drain was cancelled', row['admission_id'])
+        raise
+    return advance

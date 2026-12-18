@@ -15,17 +15,20 @@ from typing import Any, Callable
 
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_COMPLETION_STATUSES, DELEGATION_EVENT_KEYS,
-    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS, DELEGATION_TASK_KEYS,
+    DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORIGIN_SOURCES, DELEGATION_ROUTE_KEYS,
 )
 from persistence.authority.vocabulary import admission_fingerprint
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.delegations import dispatch_units
 from persistence.workers.vocabulary import CHILD_SEPARATOR
 from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
-from ..authority.coordination import _claim_pending_delivery
+from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
 from ._receipt import apply_worker_receipt
-from ._runtime_workers import compact_terminal_receipts, descendant_range
+from ._runtime_workers import (
+    compact_terminal_receipts, declare_detached_worker, descendant_range, hold_unverified_loss,
+)
 
 
 def verify_claim(holder, params, claim):
@@ -47,7 +50,7 @@ def verify_claim(holder, params, claim):
 
 
 def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profile_id, pid, birth, secret, rule,
-                             worker_subject=None):
+                             worker_subject=None, detach_socket=None):
     """Return a private bootstrap scope; never accept caller-selected kind/target.
 
     Only the owner process may reserve its live direct exec child. The admission
@@ -87,6 +90,8 @@ def reserve_admission_worker(holder, *, epoch, admission_id, principal_id, profi
         conn.execute("INSERT INTO worker_executions(execution_id,session_id,kind,owner_epoch,generation,status,adoption_digest) "
                      "VALUES(?,?,'compute',?,?,'registered',?)",
                      (execution_id, sid, epoch, generation, _secret_digest(claim)))
+        if detach_socket is not None:
+            declare_detached_worker(conn, scope, admission_id, detach_socket)
         return scope | {'epoch': epoch}
 
     return holder._execute_write(write)
@@ -109,8 +114,9 @@ def lose_admission_worker(holder, row, scope):
                               (scope['execution_id'],)).fetchone()
         if worker is None or worker['generation'] != scope['generation'] or worker['owner_epoch'] != scope['epoch']:
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
-        compact_terminal_receipts(conn, scope['execution_id'])
+        if not hold_unverified_loss(conn, scope['execution_id'], require_exit=scope['require_exit']):
+            conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
+            compact_terminal_receipts(conn, scope['execution_id'])
         # The worker ran every member of its execution: none may stay started behind the loss.
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
@@ -206,13 +212,12 @@ def _owned(conn, session_id, execution_id, delegation_id):
     return row
 
 
-# ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session.
+# ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session; on an
+# occupied id a passing-probe ``refusal_receipt`` dispatch records ``{'refused': 'admission_conflict'}`` instead, and
+# a full report budget records ``{'refused': 'delegation_capacity'}``.
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
-    _shape(payload, {'delegation_id', 'task', 'dispatched_at', *_ROUTE})
-    _text(payload['delegation_id'])
+    units = dispatch_units(payload)
     _number(payload['dispatched_at'])
-    if not isinstance(payload['task'], dict) or set(payload['task']) - DELEGATION_TASK_KEYS:
-        raise AuthorityRefusal('invalid_params')
     session = conn.execute('SELECT source,session_key FROM sessions WHERE id=?', (session_id,)).fetchone()
     # Only compute registrations are currently enabled. Native/child origins need
     # an owner-reserved source envelope, not worker-selected transport identities.
@@ -223,22 +228,29 @@ def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, ow
             or payload['origin_ui_session_id'] not in ('', session_id)
             or payload['origin_session_id'] not in ('', session_id)):
         raise AuthorityRefusal('permission_denied')
-    old = conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (payload['delegation_id'],)).fetchone()
-    if old is not None:
-        _owned(conn, session_id, execution_id, payload['delegation_id'])
-        # Exact network retries are resolved by worker_receipts before this handler.
-        raise AuthorityRefusal('admission_conflict')
+    for did in units:
+        if conn.execute('SELECT 1 FROM async_delegations WHERE delegation_id=?', (did,)).fetchone():
+            if payload.get('refusal_receipt') and probe_refused is None:
+                return {'refused': 'admission_conflict'}
+            _owned(conn, session_id, execution_id, did)
+            raise AuthorityRefusal('admission_conflict')
     # The caller probed the verified worker process before the call.
     if probe_refused is not None:
         raise AuthorityRefusal(probe_refused)
+    try:
+        reserve_report_slot(conn, units)
+    except AuthorityRefusal as exc:
+        # Committed as the receipt, like a ``child.reserve`` refusal: a raised one rolls the receipt back and
+        # leaves the entry pending in the worker's journal, which then refuses every later write of the turn.
+        return {'refused': exc.reason}
     now = time.time()
-    conn.execute('''INSERT INTO async_delegations
+    conn.executemany('''INSERT INTO async_delegations
         (delegation_id,origin_session,origin_ui_session_id,parent_session_id,state,dispatched_at,
          updated_at,owner_pid,owner_started_at,task_json,origin_session_id,owner_execution_id)
         VALUES(?,?,?,?,'running',?,?,?,?,?,?,?)''',
-        (payload['delegation_id'], payload['session_key'], payload['origin_ui_session_id'], session_id,
-         payload['dispatched_at'], now, worker_pid, owner_started_at, json.dumps(payload['task']),
-         payload['origin_session_id'], execution_id))
+        [(did, payload['session_key'], payload['origin_ui_session_id'], session_id, payload['dispatched_at'],
+          now, worker_pid, owner_started_at, json.dumps(task), payload['origin_session_id'], execution_id)
+         for did, task in units.items()])
     return {'value': None}
 
 

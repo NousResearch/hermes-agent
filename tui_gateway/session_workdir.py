@@ -705,8 +705,9 @@ _WORKDIR_MESSAGE_FIELDS = (
 def _new_message(msg: dict):
     """The transcript row a write takes for one live message dict: every key the store reads off the dict."""
     from persistence.conversation.messages import NewMessage
+    copied: dict[str, Any] = {field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS}
     return NewMessage(
-        role=msg.get("role", "unknown"), **{field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS},
+        role=msg.get("role", "unknown"), **copied,
         tool_calls=tuple(msg.get("tool_calls") or ()),
         platform_message_id=msg.get("platform_message_id") or msg.get("message_id"),
         compressed_summary=bool(msg.get("_compressed_summary")), observed=bool(msg.get("observed")),

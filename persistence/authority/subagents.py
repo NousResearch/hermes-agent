@@ -250,8 +250,8 @@ class SubagentLedger(Protocol):
 
     # ── continue ──
 
-    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], now: Optional[float] = None) -> bool:
-        """The parent's continue: while the row is in ``expected_state`` it becomes ``claimed`` by the owner, ``updated_at`` stamped, its debt cleared (``auto_promised`` false); True when this call moved it."""
+    def claim_subagent(self, *, subagent_id: str, expected_state: SubagentState, owner_pid: int, owner_started_at: Optional[int], expected_promised: Optional[bool] = None, now: Optional[float] = None) -> bool:
+        """The parent's continue: while the row is in ``expected_state`` and, when given, its debt is ``expected_promised`` (a missing ``auto_promised`` is false), it becomes ``claimed`` by the owner, ``updated_at`` stamped, its debt cleared (``auto_promised`` false); True when this call moved it."""
         ...
 
     def hand_back_subagent(self, *, subagent_id: str, state: SubagentState, promised: Optional[bool] = None, owner_pid: Optional[int] = None) -> None:

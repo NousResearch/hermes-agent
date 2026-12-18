@@ -497,6 +497,7 @@ export const zhHantChat = {
     sttCheckFailed: '無法確認此代理是否已啟用語音轉文字。請再試一次。',
     stopFailed: '停止失敗',
     stopRetry: '重試',
+    stopHoldNotStored: '已停止，但無法儲存佇列的暫停狀態：重新啟動 Hermes 將執行佇列中的訊息。',
     regenerateFailed: '重新生成失敗',
     editFailed: '編輯失敗',
     editTurnUnavailable: '此回合已不在伺服器歷史中（可能已被壓縮移除）。',

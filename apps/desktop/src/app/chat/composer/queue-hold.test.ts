@@ -5,7 +5,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { USER_STOP } from '@/api/pending-stops'
-import { stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+import { stopHoldNotStored, stopInterruptParams } from '@/app/session/hooks/use-prompt-actions/stop-turn'
 import {
   $queuedPromptsBySession,
   isQueueParked,
@@ -81,4 +81,12 @@ it("marks a person's Stop even with nothing to hold, never Send now's interrupt"
 
   expect(advance).toEqual({ session_id: 'runtime' })
   expect(USER_STOP in advance).toBe(false)
+})
+
+it('warns only when the owner served the Stop but could not store its queue hold', () => {
+  // `hold_stored: false`: the turn stopped and this owner holds the queue, but a restart would release it.
+  expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: false })).toBe(true)
+  expect(stopHoldNotStored({ execution_state: 'idle' })).toBe(false)
+  expect(stopHoldNotStored({ execution_state: 'idle', hold_stored: true })).toBe(false)
+  expect(stopHoldNotStored(undefined)).toBe(false)
 })

@@ -338,11 +338,12 @@ def _settle_refusal(sid: str, claimed_at: float, attempts: int, error: str) -> N
     """A continue refused before anything ran: the claim goes back (unless the parent already moved the row), a
     transient refusal refunds the attempt, any other one (a changed route, a missing transcript) ends automatic
     resumes of this record."""
+    from agent.subagents.background import ADMISSION_FAILED
     from persistence.authority.subagents import AutoRefusal
     note = f"automatic continue refused: {error}"[:500]
     if error.startswith(CANCELLED):  # the parent's decision already wrote the row: only the attempt is refunded
         kind = AutoRefusal.CANCELLED
-    elif any(word in error for word in _TRANSIENT_REFUSALS):
+    elif error.startswith(ADMISSION_FAILED) or any(word in error for word in _TRANSIENT_REFUSALS):
         kind = AutoRefusal.TRANSIENT
     else:
         kind = AutoRefusal.PERMANENT

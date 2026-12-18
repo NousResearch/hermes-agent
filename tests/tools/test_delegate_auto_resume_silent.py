@@ -146,10 +146,17 @@ def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
     _enable()
     parent = _parent()
     sid, _ = _silent_stop(tmp_path, parent)
+    registrations = []
+
+    @contextlib.contextmanager
+    def full(units, **_kwargs):
+        registrations.append(units)
+        yield lambda _delegation_id, _runner: {"status": "rejected", "error": "full"}
+
     with patch("run_agent.AIAgent", side_effect=_ScriptedModel()), \
-            patch("agent.subagents.batch._dispatch_unit", return_value={"error": "full"}) as dispatch:
+            patch("agent.subagents.background.registered_dispatches", full):
         assert tick(_scheduler(parent, []), capacity=1) == []
-    dispatch.assert_called_once()
+    assert len(registrations) == 1
     state, _, record = _db_rows(parent)[sid]
     assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
 
@@ -636,6 +643,111 @@ def _manual_claim_then(tmp_path, cancel):
 def test_a_refused_manual_continue_hands_the_promise_back_and_it_reports_once(tmp_path):
     dispatched, _row, events = _manual_claim_then(tmp_path, None)
     assert dispatched == [] and len(events) == 1, events
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_refused_manual_dispatch_keeps_the_original_report_unless_stopped(tmp_path, stop):
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, unit = _silent_stop(tmp_path, parent)
+
+    def refuse(*_records):
+        if stop:
+            _stop_claimed(parent, sid)
+        raise OSError("registration failed")
+
+    model = _ScriptedModel()
+    with patch("run_agent.AIAgent", side_effect=model), \
+            patch("agent.subagents.background._persist_dispatch", side_effect=refuse):
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish the parser",
+                                       background=True, parent_agent=parent))
+    assert out.get("reason") == "admission_failed" and not model.turns, out
+    assert _db_rows(parent)[sid][0] == ("stopped" if stop else "resumable")
+    _turn_off()
+    for _ in range(2):
+        tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched
+    assert [event["delegation_id"] for event in _events(unit)] == ([] if stop else [f"{unit}:auto:{sid}"])
+
+
+def test_a_refused_manual_dispatch_whose_hand_back_was_busy_still_reports_once(tmp_path):
+    import agent.subagents.resumable as dr
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, unit = _silent_stop(tmp_path, parent)
+    real, busy = dr._write, []
+
+    def write(path, fn):  # the refused claim's first hand-back hits the busy timeout
+        if fn.__qualname__.startswith("_hand_back_pending.") and not busy:
+            busy.append(sid)
+            return None
+        return real(path, fn)
+
+    model = _ScriptedModel()
+    with patch.object(dr, "_write", write), patch("run_agent.AIAgent", side_effect=model), \
+            patch("agent.subagents.background._persist_dispatch", side_effect=OSError("registration failed")):
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="finish the parser",
+                                       background=True, parent_agent=parent))
+    assert out.get("reason") == "admission_failed" and not model.turns and busy, out
+    assert _db_rows(parent)[sid][0] == "claimed"  # the retry queue owns the claim until a tick hands it back
+    _turn_off()
+    for _ in range(2):
+        tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched
+    assert [event["delegation_id"] for event in _events(unit)] == [f"{unit}:auto:{sid}"]
+
+
+def test_a_stale_continue_cannot_hand_back_a_promise_another_continue_spent(tmp_path):
+    """Continue A reads a promised child and stalls before its claim; continue B runs, fails and reports. A's claim
+    must then refuse, or its refusal at admission would hand A's stale promise to B's row and report B twice."""
+    import threading
+    import agent.subagents.background as ad
+    import agent.subagents.resumable as dr
+    from agent.subagents.auto_resume import tick
+    from agent.subagents.spawn import delegate_task
+    _enable()
+    parent, dispatched = _parent(), []
+    sid, _unit = _silent_stop(tmp_path, parent)
+    owner, persist, refuse = dr._owner_identity, ad._persist_dispatch, threading.Event()
+    stalled, resume, a_out = threading.Event(), threading.Event(), []
+
+    def stall_a():  # between continue A's read and its claim update
+        if threading.current_thread().name == "continue-a":
+            stalled.set()
+            assert resume.wait(30)
+        return owner()
+
+    def persist_unless_refused(*records):
+        if refuse.is_set():
+            raise OSError("registration failed")
+        return persist(*records)
+
+    def continue_a():
+        a_out.append(json.loads(delegate_task(action="continue", subagent_id=sid, message="from A",
+                                              background=True, parent_agent=parent)))
+
+    with patch.object(dr, "_owner_identity", stall_a), patch.object(ad, "_persist_dispatch", persist_unless_refused), \
+            patch("run_agent.AIAgent", side_effect=_AlwaysLimited()):
+        a = threading.Thread(target=continue_a, name="continue-a", daemon=True)
+        a.start()
+        assert stalled.wait(10)
+        b_unit = json.loads(delegate_task(action="continue", subagent_id=sid, message="from B",
+                                          background=True, parent_agent=parent))["delegation_id"]
+        # B's row is written before its event is queued, so wait for the event itself (``_events`` drains).
+        events = wait_until(lambda: _events(b_unit), what="continue B's completion event")
+        assert [result["status"] for event in events for result in event["results"]] == ["failed"]
+        assert _db_rows(parent)[sid][0] == "resumable" and not _db_rows(parent)[sid][2].get("auto_promised")
+        refuse.set()
+        resume.set()
+        a.join(10)
+    assert a_out and a_out[0].get("status") != "dispatched", a_out
+    assert not _db_rows(parent)[sid][2].get("auto_promised")
+    tick(_scheduler(parent, dispatched), capacity=3)
+    assert not dispatched and _events(b_unit) == []
 
 
 @pytest.mark.parametrize("cancel", [_slash_stop, _stop_claimed], ids=["slash-stop", "action-stop"])

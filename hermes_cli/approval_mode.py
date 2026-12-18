@@ -95,7 +95,7 @@ def _persist_mode(requested: str, current: str) -> ApprovalModeResult:
     except SystemExit:
         detail = output.getvalue().strip() or "Approval mode is managed and cannot be changed."
         return ApprovalModeResult(False, current, False, detail)
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- moved as-is: a failed write is reported as the slash reply, never a crash
         return ApprovalModeResult(False, current, False, f"Failed to save approval mode: {exc}")
 
     effective = _effective_mode()

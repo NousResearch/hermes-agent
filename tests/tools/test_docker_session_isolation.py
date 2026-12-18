@@ -291,6 +291,43 @@ class TestSessionScopedMountResolution:
         assert captured["host_cwd"] == str(tmp_path)
         assert captured["auto_mount_cwd"] is True
 
+    def _grant_env(self, monkeypatch, workspace):
+        monkeypatch.setenv("HERMES_KANBAN_TASK", "task-42")
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(workspace))
+
+    def test_kanban_grant_refuses_non_docker_unowned_and_invalid_paths(self, monkeypatch, tmp_path):
+        """The grant is narrow: Docker only, an owned task, an existing absolute directory."""
+        from agent import delegation_context
+        from agent.delegation_context import kanban_workspace_grant
+
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        self._grant_env(monkeypatch, workspace)
+        assert kanban_workspace_grant({"env_type": "docker"}) == str(workspace)
+        assert kanban_workspace_grant({"env_type": "local"}) is None
+        for bad in ("", "relative/dir", str(tmp_path / "missing"), str(workspace / "file.txt")):
+            monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", bad)
+            assert kanban_workspace_grant({"env_type": "docker"}) is None, bad
+        monkeypatch.setenv("HERMES_KANBAN_WORKSPACE", str(workspace))
+        monkeypatch.delenv("HERMES_KANBAN_TASK")
+        assert kanban_workspace_grant({"env_type": "docker"}) is None
+
+        # A delegated child or a cron run inherits the env but does not own the task.
+        self._grant_env(monkeypatch, workspace)
+        monkeypatch.setattr(delegation_context, "is_dispatcher_owned_worker_context", lambda: False)
+        assert kanban_workspace_grant({"env_type": "docker"}) is None
+
+    def test_granted_workspace_keeps_dangerous_command_guards_on(self, monkeypatch, tmp_path):
+        """A read-write host bind must never be treated as an empty sandbox."""
+        self._grant_env(monkeypatch, tmp_path)
+        assert terminal_tool._docker_has_host_access(self._config(mount=False)) is True
+
+    def test_granted_workspace_starts_every_creation_path_in_workspace(self, monkeypatch, tmp_path):
+        """config["cwd"] (lazy and execute_code creation) is /workspace, never the raw host path."""
+        self._grant_env(monkeypatch, tmp_path)
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        assert terminal_tool._resolve_config_cwd("docker", False) == ("/workspace", str(tmp_path))
+
     def test_default_task_keeps_legacy_behavior_under_isolation(self, monkeypatch):
         """The single-session CLI parent ("default") keeps the legacy mount."""
         _enable_isolation(monkeypatch)

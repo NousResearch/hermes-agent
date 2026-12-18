@@ -168,7 +168,7 @@ def _docker_has_host_access(config: dict[str, Any]) -> bool:
         return False
     # With the flag on, a session's own workspace is bound at /workspace even when the launch dir
     # is not (a backend launched under /root has no config host_cwd): never assume an empty sandbox.
-    if config.get("docker_mount_cwd_to_workspace"):
+    if config.get("docker_mount_cwd_to_workspace") or kanban_workspace_grant(config):
         return True
     return any(_docker_volume_uses_host_path(vol) for vol in config.get("docker_volumes", []))
 
@@ -946,7 +946,7 @@ def _resolve_config_cwd(env_type: str, mount_docker_cwd: bool) -> tuple:
     if cwd and cwd != default_cwd and not _is_ssh_remote_tilde_cwd(env_type, cwd) and hosted_scope() is None:
         cwd = os.path.expanduser(cwd)
     host_cwd = None
-    if env_type == "docker" and mount_docker_cwd:
+    if env_type == "docker" and (mount_docker_cwd or kanban_workspace_grant({"env_type": env_type})):
         candidate = os.path.abspath(os.path.expanduser(_tenv("TERMINAL_CWD") or _safe_getcwd()))
         if (
             _is_host_cwd(candidate)

@@ -737,8 +737,8 @@ function claimExport(id: string, file?: string) {
   publishPlugin({ ...owner, id: `disk:${other.file}` }, diskHandle(other))
 }
 
-function diskRow(file: string) {
-  return Object.values($pluginRecords.get()).find(row => row.file === file)
+function diskRows(file: string) {
+  return Object.values($pluginRecords.get()).filter(row => row.file === file)
 }
 
 function publishFailure(origin: string, options: LoadOptions, error: unknown) {
@@ -812,7 +812,10 @@ function diskHandle(entry: DiskPlugin) {
 
 function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true {
   const { file, origin } = entry
-  const row = diskRow(file)
+  const [row, ...extra] = diskRows(file)
+  for (const stale of extra) {
+    dropPlugin(stale.id)
+  }
   const id = row?.id ?? inventoryId(origin, file)
   if (row?.status === 'loaded') {
     unloadRuntimePlugin(row.id)
@@ -848,7 +851,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       return deferDiskPlugin(entry, identity)
     }
 
-    const previous = diskRow(entry.file)
+    const previous = diskRows(entry.file)
     const options = { ...identity, entry, current, folder: entry.origin, file: entry.file }
     const id = await loadRuntimePlugin(text, entry.origin, options)
     if (!current()) {
@@ -856,10 +859,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     }
 
     // Retire only this file's old row, never a bundled or newly claimed namesake.
-    if (previous && previous.id !== id && $pluginRecords.get()[previous.id]?.file === entry.file) {
-      unloadRuntimePlugin(previous.id)
-      if ($pluginRecords.get()[previous.id] === previous) {
-        dropPlugin(previous.id)
+    for (const row of previous) {
+      const currentRow = $pluginRecords.get()[row.id]
+      if (row.id === id || currentRow?.file !== entry.file) {
+        continue
+      }
+      unloadRuntimePlugin(row.id)
+      if (currentRow === row) {
+        dropPlugin(row.id)
       }
     }
     entry.id = id
@@ -878,15 +885,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     if (error instanceof PluginSourceOversizeError) {
       console.error(`[plugins] ${entry.origin}: ${error.message}`)
       notifyError(error, `Plugin "${entry.origin}" failed to load`)
-      publishPlugin({
-        id: inventoryId(entry.origin, entry.file),
-        folder: entry.origin,
-        name: entry.origin,
-        kind: 'disk',
-        file: entry.file,
-        status: 'error',
-        error: error.message
-      })
+      publishFailure(entry.origin, { ...entry, entry, folder: entry.origin }, error)
 
       return true
     }
@@ -1136,13 +1135,12 @@ function retireDiskPlugin(file: string, record: DiskPlugin): void {
     return
   }
   const grantId = diskGrantId(record)
-  const row = diskRow(file)
-  if (row) {
+  for (const row of diskRows(file)) {
     unloadRuntimePlugin(row.id)
     dropPlugin(row.id)
-    if (grantId) {
-      forgetPluginPreviewAccess(grantId)
-    }
+  }
+  if (grantId) {
+    forgetPluginPreviewAccess(grantId)
   }
 
   if (record.watchId) {

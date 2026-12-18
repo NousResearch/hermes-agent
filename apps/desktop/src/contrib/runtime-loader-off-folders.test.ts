@@ -595,4 +595,31 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().yarn).toMatchObject({ file: `${root}/first/plugin.js`, status: 'error' })
     expect($pluginRecords.get().second.error).toContain('duplicate id')
   })
+
+  it.each(['uninstall', 'recover', 'remove', 'retry'])('cleans the truncated alias row on %s', async action => {
+    const revoke = vi.fn()
+    Object.assign(window.hermesDesktop!, { pluginFiles: { revoke } })
+    const folders: Folders = { quiltbox: { 'plugin.js': countingPlugin('quilt') }, zed: { 'plugin.js': countingPlugin('zed') } }
+    stubDisk(folders)
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().quilt.status).toBe('loaded')
+    readFileText.mockImplementationOnce(async () => ({ text: '', truncated: true }))
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().quiltbox.status).toBe('error')
+    if (action === 'uninstall') {
+      expect(await uninstallDiskPlugin('quilt', async () => ({ ok: true }))).toEqual({ ok: true })
+      expect(revoke.mock.calls).toEqual([['quilt']])
+    } else if (action === 'retry') {
+      await setPluginEnabled('quiltbox', false)
+      await setPluginEnabled('quiltbox', true)
+    } else {
+      if (action === 'remove') {
+        delete folders.quiltbox
+      }
+      await discoverRuntimePlugins()
+    }
+    expect($pluginRecords.get().quiltbox).toBeUndefined()
+    expect($pluginRecords.get().zed.status).toBe('loaded')
+    expect($pluginRecords.get().quilt?.status).toBe(['recover', 'retry'].includes(action) ? 'loaded' : undefined)
+  })
 })

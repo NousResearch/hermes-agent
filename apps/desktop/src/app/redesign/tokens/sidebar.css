@@ -303,8 +303,9 @@
 :root[data-shell='portal'][data-custom-skin] {
   --portal-sidebar-row-selected: var(--portal-raw-ink-10);
   --portal-sidebar-row-selected-rule: var(--portal-stroke-control);
-  --portal-sidebar-agent-fill: linear-gradient(var(--ui-bg-card), var(--ui-bg-card));
+  --portal-sidebar-agent-fill: linear-gradient(in srgb, var(--ui-bg-card), var(--ui-bg-card));
   --portal-sidebar-agent-fill-open: linear-gradient(
+    in srgb,
     color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card)),
     color-mix(in srgb, var(--ui-base) 8%, var(--ui-bg-card))
   );

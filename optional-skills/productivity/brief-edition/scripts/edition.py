@@ -41,10 +41,14 @@ output contract live in code, not in the model's judgement:
   item's labels) are derived from them each time a brief is composed and
   printed beside it. ``feedback`` lists them, ``--undo`` drops the latest and
   ``--clear`` drops all, which returns the ordering to the baseline.
-* An ``items`` row may name the kanban task it serves (``goal``). When a kanban
-  source of the same edition reports that task done or archived, the row is
-  dropped and tallied, unless it asks for a look back (``review: true``).
-  Matching is by id only, never by words in the title.
+* An ``items`` row may name the kanban task or tracked goal it serves
+  (``goal``, the stable id). When a goal source of the same edition (``kanban``,
+  or ``goals`` reading ``hermes goals list --all --json``) reports that id done,
+  archived or retired, the row is dropped and tallied, unless it asks for a
+  look back (``review: true``). Matching is by id only, never by words in the
+  title. ``screen`` answers the same question for goal ids before any research
+  starts, and ``issue`` reads the goal sources a second time just before it
+  publishes, so a goal finished while the edition was being fetched still counts.
 
 Exit codes: 0 ok, 2 refused or bad input, 1 other failure.
 Stdlib only; runs on Linux, macOS and Windows.
@@ -365,6 +369,14 @@ def _kanban(raw: str) -> list[dict]:
             for r in _json_list(raw) if r.get("status") not in ("done", "archived")]
 
 
+def _goals(raw: str) -> list[dict]:
+    # ``hermes goals list --all --json``: tracked goals keyed by a stable id. Open ones are commitments.
+    return [{"id": r.get("id", ""), "title": r.get("title") or "(untitled goal)",
+             "labels": [str(r.get("status") or "")], "detail": r.get("intent") or "",
+             "ref": f"goal:{r.get('id', '')}"}
+            for r in _json_list(raw) if r.get("status") == "active" and r.get("kind", "goal") == "goal"]
+
+
 def _items(raw: str) -> list[dict]:
     return [{"id": str(r.get("id") or i), "title": str(r.get("title") or "(untitled)"),
              "url": r.get("url", ""), "due": r.get("due"), "urgent": bool(r.get("urgent")),
@@ -385,6 +397,7 @@ ADAPTERS = {
     "gmail": (_gmail, "inbox"),
     "calendar": (_calendar, "schedule"),
     "kanban": (_kanban, "commitments"),
+    "goals": (_goals, "commitments"),
     "items": (_items, "inbox"),
     "lines": (_lines, "interests"),
 }
@@ -400,27 +413,47 @@ def _check_row(n: int, row: dict) -> dict:
     return row
 
 
-CLOSED_TASK = ("done", "archived")
+# goal source kind -> statuses that mean the goal is finished
+CLOSED_STATUS = {"kanban": ("done", "archived"), "goals": ("done", "retired")}
+
+
+def _goal_sources(edition: dict) -> list[dict]:
+    return [s for s in edition["sources"] if s["kind"] in CLOSED_STATUS]
+
+
+def goal_states(edition: dict, fetched: dict) -> dict[str, tuple[str, str]]:
+    """Stable goal id -> (status, source name) from every goal source that answered."""
+    states: dict[str, tuple[str, str]] = {}
+    for src in _goal_sources(edition):
+        got = fetched.get(src["name"])
+        if not got or not got["ok"]:
+            continue
+        try:
+            rows = _json_list(str(got["raw"]))
+        except ValueError:
+            continue
+        for r in rows:
+            if r.get("id") is not None:
+                states[str(r["id"])] = (str(r.get("status") or ""), src["name"])
+    return states
 
 
 def _closed_goals(edition: dict, fetched: dict) -> set[str]:
-    """Ids of tasks a kanban source of this edition reports as done or archived."""
-    closed: set[str] = set()
-    for src in edition["sources"]:
-        got = fetched[src["name"]]
-        if src["kind"] == "kanban" and got["ok"]:
-            try:
-                closed |= {str(r.get("id")) for r in _json_list(got["raw"]) if r.get("status") in CLOSED_TASK}
-            except ValueError:
-                continue
-    return closed
+    """Ids a goal source of this edition reports finished."""
+    kinds = {s["name"]: s["kind"] for s in edition["sources"]}
+    return {gid for gid, (status, name) in goal_states(edition, fetched).items()
+            if status in CLOSED_STATUS[kinds[name]]}
+
+
+def _mark_closed(items: list[dict], closed: set[str]) -> None:
+    for row in items:
+        row["goal_closed"] = bool(row.get("goal")) and row["goal"] in closed
 
 
 def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
     """Turn fetched raw output into items plus one status row per source. An item
     naming a ``goal`` that a kanban source reports closed is marked, by id only."""
     items, status = [], []
-    closed = _closed_goals(edition, fetched)
     for order, src in enumerate(edition["sources"]):
         got = fetched[src["name"]]
         if got["ok"]:
@@ -437,8 +470,8 @@ def collect(edition: dict, fetched: dict) -> tuple[list[dict], list[dict]]:
             row.update(source=src["name"], role=src["role"], kind=src["kind"], order=order,
                        due=_parse_due(row.get("due")))
             row.setdefault("ref", f"{src['name']}:{row['id']}")
-            row["goal_closed"] = bool(row.get("goal")) and row["goal"] in closed
             items.append(row)
+    _mark_closed(items, _closed_goals(edition, fetched))
     return items, status
 
 
@@ -793,7 +826,12 @@ def cmd_issue(args, now: dt.datetime) -> int:
     edition = load_edition(args.edition)
     tpl, _ = load_template(args.template, edition)
     lean = load_lean(edition)
-    items, status = collect(edition, _fetched(edition, args))
+    fetched = _fetched(edition, args)
+    items, status = collect(edition, fetched)
+    # Second goal check at publication: a goal finished while the other sources
+    # were fetched (or while research ran) must not reach the delivered edition.
+    recheck = {s["name"]: fetch(s, edition["base"]) for s in _goal_sources(edition)}
+    _mark_closed(items, _closed_goals(edition, fetched) | _closed_goals(edition, recheck))
     result = compose(items, tpl, now, lean)
     sys.stdout.write(render(edition, tpl, result, status, now, lean))
     once = [s for s in lean["steers"] if s["mode"] == "once"]
@@ -809,6 +847,37 @@ def cmd_issue(args, now: dt.datetime) -> int:
         _save_list(edition, "steering.json", "steers", [s for s in lean["steers"] if s["mode"] != "once"])
         print(f"Used {len(once)} one-off instruction{'s' if len(once) != 1 else ''}.")
     return 0
+
+
+def cmd_screen(args, now: dt.datetime) -> int:
+    """Before researching ideas for goals: which ids are still open. Reads only
+    the edition's goal sources; a finished id is skipped unless a look back was
+    asked for (``--review``). An id no goal source reports is never guessed."""
+    edition = load_edition(args.edition)
+    require_approved(edition)
+    sources = _goal_sources(edition)
+    if not sources:
+        raise Refused("this edition has no goal source (kind kanban or goals) to check ids against")
+    fetched = {s["name"]: fetch(s, edition["base"]) for s in sources}
+    failed = [f"{s['name']} FAILED ({fetched[s['name']]['error']})" for s in sources if not fetched[s["name"]]["ok"]]
+    states, kinds = goal_states(edition, fetched), {s["name"]: s["kind"] for s in sources}
+    rc = 0
+    for gid in args.goal:
+        if gid not in states:
+            if failed:
+                print(f"unchecked {gid}: {'; '.join(failed)}")
+                rc = 1
+            else:
+                print(f"unknown {gid}: no goal source reports this id")
+            continue
+        status, name = states[gid]
+        if status not in CLOSED_STATUS[kinds[name]]:
+            print(f"research {gid}: {status} ({name})")
+        elif args.review:
+            print(f"research {gid}: {status} ({name}), look back requested")
+        else:
+            print(f"skip {gid}: {status} ({name})")
+    return rc
 
 
 def cmd_steer(args, now: dt.datetime) -> int:
@@ -965,25 +1034,41 @@ def cmd_forget(args, now: dt.datetime) -> int:
 
 COMMANDS = {"approve": cmd_approve, "preview": cmd_preview, "snapshot": cmd_snapshot,
             "rehearse": cmd_rehearse, "adopt": cmd_adopt, "forget": cmd_forget,
-            "issue": cmd_issue, "steer": cmd_steer, "vote": cmd_vote, "feedback": cmd_feedback}
+            "issue": cmd_issue, "screen": cmd_screen, "steer": cmd_steer, "vote": cmd_vote, "feedback": cmd_feedback}
+
+
+def _steer_args(p: argparse.ArgumentParser) -> None:
+    what = p.add_mutually_exclusive_group()
+    what.add_argument("--once", help="topic instruction for the next edition only")
+    what.add_argument("--keep", help="topic instruction until removed")
+    what.add_argument("--remove", help="instruction id to remove")
+    what.add_argument("--list", action="store_true", help="show the instructions (default)")
+
+
+def _screen_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--goal", action="append", required=True, help="stable goal id (repeat)")
+    p.add_argument("--review", action="store_true", help="a look back the user asked for")
+
+
+def _vote_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--item", required=True, help="number in the last issued edition, or source:id")
+    way = p.add_mutually_exclusive_group(required=True)
+    way.add_argument("--up", action="store_true")
+    way.add_argument("--down", action="store_true")
+
+
+def _feedback_args(p: argparse.ArgumentParser) -> None:
+    way = p.add_mutually_exclusive_group()
+    way.add_argument("--undo", action="store_true", help="remove the latest vote")
+    way.add_argument("--clear", action="store_true", help="remove every vote")
+
+
+LEAN_ARGS = {"steer": _steer_args, "screen": _screen_args, "vote": _vote_args, "feedback": _feedback_args}
 
 
 def _add_lean_args(name: str, p: argparse.ArgumentParser) -> None:
-    if name == "steer":
-        what = p.add_mutually_exclusive_group()
-        what.add_argument("--once", help="topic instruction for the next edition only")
-        what.add_argument("--keep", help="topic instruction until removed")
-        what.add_argument("--remove", help="instruction id to remove")
-        what.add_argument("--list", action="store_true", help="show the instructions (default)")
-    elif name == "vote":
-        p.add_argument("--item", required=True, help="number in the last issued edition, or source:id")
-        way = p.add_mutually_exclusive_group(required=True)
-        way.add_argument("--up", action="store_true")
-        way.add_argument("--down", action="store_true")
-    elif name == "feedback":
-        way = p.add_mutually_exclusive_group()
-        way.add_argument("--undo", action="store_true", help="remove the latest vote")
-        way.add_argument("--clear", action="store_true", help="remove every vote")
+    if name in LEAN_ARGS:
+        LEAN_ARGS[name](p)
 
 
 def build_parser() -> argparse.ArgumentParser:

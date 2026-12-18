@@ -1,7 +1,7 @@
 ---
 name: brief-edition
 description: "Capped, source-linked briefs from sources you pick."
-version: 1.1.0
+version: 1.2.0
 author: Hermes Agent
 license: MIT
 platforms: [linux, macos, windows]
@@ -36,8 +36,10 @@ delivery. For "every morning", finish the preview here, then point the user at R
 
 - Python 3 for `scripts/edition.py` (stdlib only).
 - Each source the user picks: Gmail/Calendar through the `google-workspace` skill's
-  `scripts/google_api.py` (signed in), Kanban tasks through `hermes kanban list --json`, or a
-  JSON item list / plain-text watchlist file the user names.
+  `scripts/google_api.py` (signed in), Kanban tasks through `hermes kanban list --json`,
+  tracked goals through `hermes goals list --all --json` (only where that command is
+  installed; otherwise the source fails by name), or a JSON item list / plain-text watchlist
+  file the user names.
 
 ## How to Run
 
@@ -67,6 +69,7 @@ edition.py rehearse --edition E --template A --template B  # snapshot only, no f
 edition.py adopt    --edition E --template T              # saves T as the edition's template
 edition.py forget   --edition E | --name N                # delete the snapshot
 edition.py issue    --edition E [--template T]             # the delivered edition (exit 1 if a source failed)
+edition.py screen   --edition E --goal ID [--goal ID ...] [--review]  # before research: which goal ids are open
 edition.py steer    --edition E --once TEXT | --keep TEXT | --remove ID | --list
 edition.py vote     --edition E --item N|source:id --up|--down   # item of the last issued edition
 edition.py feedback --edition E [--undo | --clear]         # list, drop the latest, or drop all votes
@@ -74,11 +77,18 @@ edition.py feedback --edition E [--undo | --clear]         # list, drop the late
 
 Edition source: `{"name", "kind", "run": [argv...] | "file": path, "check": [argv...]?, "role"?}`.
 Kinds: `gmail`, `calendar` (google-workspace JSON), `kanban` (`hermes kanban list --json`),
+`goals` (`hermes goals list --all --json`; active tracked goals show as commitments),
 `items` (`[{"title", "url"?, "due"?, "urgent"?, "labels"?, "goal"?, "review"?}]`), `lines` (one
-interest per line). An `items` row's `goal` names the kanban task it serves: when a kanban
-source of the same edition reports that task `done` or `archived`, the row is dropped and
-tallied as "for finished goals", unless the row sets `review: true` (a look back the user asked
-for). Matching is by task id only, never by words in the title.
+interest per line). An `items` row's `goal` is the stable id of the kanban task or tracked goal
+it serves: when a goal source of the same edition reports that id finished (kanban `done` or
+`archived`; goals `done` or `retired`), the row is dropped and tallied as "for finished goals",
+unless the row sets `review: true` (a look back the user asked for). Matching is by id only,
+never by words in the title. Keep `--all` on the goals source: without it a retired goal is
+missing from the list, so it reads as unknown rather than finished.
+`screen` reads only the edition's goal sources and prints one line per id: `research` (open,
+or finished with `--review`), `skip` (finished), `unknown` (no goal source reports it) or
+`unchecked` (a goal source failed; exit 1). `issue` reads the goal sources once more right
+before it publishes, so a goal finished while the edition was being fetched is still caught.
 Roles: `inbox`, `schedule`, `commitments`, `interests` (defaults per kind). `run` is an argv
 list, never a shell line; an argument starting with `~/` is expanded to the home directory.
 Relative paths in `file`, `run` and `check` resolve from the edition file's directory (commands
@@ -141,10 +151,13 @@ source by name instead of reading as an empty, quiet day.
 6. **Steer the next edition, not the user's profile.** "Tomorrow, include X" is
    `steer --once "X"`; "always cover X" is `steer --keep "X"`. Do not write these to memory or
    the template. Read `steer --list` back when asked what the next brief will focus on.
-7. **Tie ideas to the task they serve, by id.** When an `items` source suggests work for a
-   kanban task (packing tips for a trip), give each row that task's id as `goal`, so finishing
-   the task retires them; mark a requested retrospective `review: true`. Never drop rows by
-   guessing from their wording.
+7. **Tie ideas to the goal they serve, by id, and screen before researching.** Before you
+   look anything up for a kanban task or tracked goal (packing tips for a trip), run
+   `screen --goal <id>` and research only the ids it prints as `research`; `skip` means the
+   goal is finished, so do not spend a search on it. Give each resulting `items` row that id as
+   `goal`, so finishing the goal later retires it at `issue`; mark a requested retrospective
+   `review: true` (and screen it with `--review`). Never drop or keep rows by guessing from
+   their wording, and never treat `unknown` or `unchecked` as finished.
 8. **Take feedback per item.** After `issue`, "less of this" / "more like this" is `vote --item N
    --down|--up`; "undo that" is `feedback --undo`; "forget my feedback" is `feedback --clear`.
    Votes never dismiss or re-offer scheduling suggestions, and they never change the approved
@@ -174,5 +187,6 @@ source by name instead of reading as an empty, quiet day.
 - [ ] A delivered edition came from `issue`; a one-off instruction is gone only after an issue
       with no FAILED source, and `steer --list` still shows standing ones.
 - [ ] A brief that used feedback printed its `Feedback:` weights line.
-- [ ] Rows tied to a finished task by `goal` id are tallied, not shown; a `review: true` row
-      for that task and rows for other tasks still show.
+- [ ] Rows tied to a finished task or goal by `goal` id are tallied, not shown; a
+      `review: true` row for it and rows for other goals still show.
+- [ ] Research for goal ideas started only for ids `screen` printed as `research`.

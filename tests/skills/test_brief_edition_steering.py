@@ -1,6 +1,7 @@
 """brief-edition: steer one upcoming edition, keep per-story feedback reversible, and drop
 items tied to a goal that has since closed."""
 import json
+import sys
 from typing import Any
 
 from cron import suggestions
@@ -128,3 +129,65 @@ def test_items_for_a_goal_closed_mid_draft_drop_but_a_requested_review_stays(tmp
     assert "Packing list for Lisbon" not in shown and "1 for finished goals" in out
     assert {"Packing list for Oslo", "Lisbon trip retrospective",
             "Lisbon restaurant picks"} <= set(shown)               # no keyword-only suppression
+
+
+# `hermes goals list --all --json` rows (tracked goals with stable ids).
+TRACKED = [{"id": "g_lisbon", "kind": "goal", "title": "Lisbon trip", "status": "active"},
+           {"id": "g_oslo", "kind": "goal", "title": "Oslo trip", "status": "active"},
+           {"id": "g_rome", "kind": "goal", "title": "Rome trip", "status": "retired"}]
+
+
+def test_research_for_a_finished_tracked_goal_is_screened_out_before_it_starts(tmp_path):
+    fx = Fixture(tmp_path)
+    goals = [dict(g) for g in TRACKED]
+    goals[0]["status"] = "done"
+    edition = fx.edition(fx.source("goals", "goals", goals),
+                         fx.source("ideas", "items", [{"id": "i1", "title": "x"}]))
+
+    rc, out, err = _run(fx.home, "screen", "--edition", edition, "--goal", "g_lisbon",
+                        "--goal", "g_oslo", "--goal", "g_rome", "--goal", "g_unknown")
+    assert rc == 0, err
+    assert "skip g_lisbon: done (goals)" in out and "skip g_rome: retired (goals)" in out
+    assert "research g_oslo: active (goals)" in out
+    assert "unknown g_unknown" in out                               # never guessed from words
+    assert fx.runs() == ["goals"]                                   # only goal sources are read
+
+    rc, out, _ = _run(fx.home, "screen", "--edition", edition, "--goal", "g_lisbon", "--review")
+    assert rc == 0 and "research g_lisbon: done (goals), look back requested" in out
+
+    fx.fail_flag("goals").touch()
+    rc, out, _ = _run(fx.home, "screen", "--edition", edition, "--goal", "g_oslo")
+    assert rc == 1 and "unchecked g_oslo: goals FAILED" in out      # no silent pass
+
+
+CLOSE_DURING_FETCH = """
+import json, sys, pathlib
+goals, payload = sys.argv[1:3]
+rows = json.loads(pathlib.Path(goals).read_text(encoding="utf-8"))
+rows[0]["status"] = "done"
+pathlib.Path(goals).write_text(json.dumps(rows), encoding="utf-8")
+sys.stdout.write(pathlib.Path(payload).read_text(encoding="utf-8"))
+"""
+
+
+def test_a_goal_finished_while_the_edition_is_fetched_is_checked_again_at_publication(tmp_path):
+    fx = Fixture(tmp_path)
+    goals = fx.source("goals", "goals", [dict(g) for g in TRACKED])
+    ideas = [{"id": "i1", "title": "Packing list for Lisbon", "goal": "g_lisbon"},
+             {"id": "i2", "title": "Packing list for Oslo", "goal": "g_oslo"},
+             {"id": "i3", "title": "Lisbon trip retrospective", "goal": "g_lisbon", "review": True}]
+    (tmp_path / "ideas.json").write_text(json.dumps(ideas), encoding="utf-8")
+    (tmp_path / "close.py").write_text(CLOSE_DURING_FETCH, encoding="utf-8")
+    slow = {"name": "ideas", "kind": "items",
+            "run": [sys.executable, str(tmp_path / "close.py"), str(tmp_path / "goals.json"),
+                    str(tmp_path / "ideas.json")]}
+    edition = fx.edition(goals, slow)
+    tpl = fx.template("t", {"max_items": 9, "decide": [{"sources": ["ideas"]}]})
+
+    rc, out, err = _run(fx.home, "issue", "--edition", edition, "--template", tpl)
+    assert rc == 0, err
+    shown = _decisions(out)
+    assert "Packing list for Lisbon" not in shown and "1 for finished goals" in out
+    assert {"Packing list for Oslo", "Lisbon trip retrospective"} <= set(shown)
+    issued = json.loads((fx.home / "briefs" / "morning" / "issued.json").read_text())
+    assert [i["key"] for i in issued["items"]] == ["ideas:i2", "ideas:i3"]

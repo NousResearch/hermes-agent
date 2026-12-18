@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 385
   },
   "rpc": {
    "authority": 125,
@@ -96,6 +96,7 @@
   {"current_path": "hermes_cli.web_routers.report_export:export_report_preflight", "decision": "undecided", "handler": "GET /api/fs/export-report/preflight", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_git_root", "decision": "undecided", "handler": "GET /api/fs/git-root", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_list", "decision": "undecided", "handler": "GET /api/fs/list", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.publications:publication_view", "decision": "undecided", "handler": "GET /api/fs/publication", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_data_url", "decision": "undecided", "handler": "GET /api/fs/read-data-url", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_read_text", "decision": "undecided", "handler": "GET /api/fs/read-text", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_stat", "decision": "undecided", "handler": "GET /api/fs/stat", "kind": "http", "ref": ""},
@@ -263,6 +264,9 @@
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file", "decision": "undecided", "handler": "POST /api/files/upload", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:upload_managed_file_stream", "decision": "undecided", "handler": "POST /api/files/upload-stream", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.report_export:export_report", "decision": "undecided", "handler": "POST /api/fs/export-report", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.publications:publication_publish", "decision": "undecided", "handler": "POST /api/fs/publication/publish", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.publications:publication_refresh", "decision": "undecided", "handler": "POST /api/fs/publication/refresh", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.publications:publication_withdraw", "decision": "undecided", "handler": "POST /api/fs/publication/withdraw", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_rename", "decision": "undecided", "handler": "POST /api/fs/rename", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:fs_write_text", "decision": "undecided", "handler": "POST /api/fs/write-text", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.gateway_connections:save_connection; surface: gateway_connections", "decision": "undecided", "handler": "POST /api/gateway-connections", "kind": "http", "ref": ""},

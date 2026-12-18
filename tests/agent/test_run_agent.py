@@ -757,6 +757,37 @@ class TestHydrateTodoStore:
         # The TUI resume path (no AIAgent yet) must pair the same call via the same predicate.
         assert tui_server._todo_state_from_history(history)["todos"] == todos
 
+    def test_plan_compressed_out_of_history_restores_from_the_store(self, agent, tmp_path):
+        """A fresh process resuming after compression: the plan's tool row is no longer in the loaded history
+        (in-place compaction deactivated it), yet the store still holds it, so the open task survives."""
+        import sqlite3
+
+        from persistence.conversation.messages import NewMessage
+        from persistence.conversation.sessions import NewSession
+        from persistence.core.identity import JsonValue, SessionId
+        from persistence_assembly import open_persistence, profile_scope
+
+        sid = SessionId("s1")
+        todos = [{"id": "1", "content": "Migrate the users table to the v2 schema", "status": "in_progress"}]
+        call: JsonValue = {"id": "c1", "type": "function", "function": {"name": "todo_list", "arguments": "{}"}}
+        with open_persistence(profile_scope(home=tmp_path)) as store:
+            store.sessions.create(NewSession(sid, "cli"))
+            store.messages.append_batch(sid, [
+                NewMessage("user", "plan the rollout", timestamp=100.0, message_uid="u1"),
+                NewMessage("assistant", "", timestamp=101.0, tool_calls=(call,), message_uid="a1"),
+                NewMessage("tool", json.dumps({"todos": todos, "revision": 2}), timestamp=102.0,
+                           tool_name="todo_list", tool_call_id="c1", message_uid="t1"),
+            ])
+            with sqlite3.connect(tmp_path / "state.db") as connection:
+                connection.execute("UPDATE messages SET active = 0, compacted = 1 WHERE session_id = 's1'")
+            history = [{"role": "user", "content": "plan the rollout"},
+                       {"role": "assistant", "content": "[CONTEXT COMPACTION] Earlier turns planned the rollout."}]
+            agent._session_db, agent.session_id = store, "s1"
+            with patch("run_agent._set_interrupt"), patch("agent.interrupt_control._set_interrupt"):
+                agent._hydrate_todo_store(history)
+
+        assert agent._todo_store.snapshot() == {"todos": todos, "revision": 2}
+
     def test_no_todo_in_history(self, agent):
         history = [
             {"role": "user", "content": "hello"},

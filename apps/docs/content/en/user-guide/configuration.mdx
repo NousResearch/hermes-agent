@@ -1408,11 +1408,12 @@ gateway:
 - **Which sessions.** Each new worker reads the option from its session's frozen launch policy:
   editing `config.yaml` does not change sessions that already exist, and a running worker keeps
   the mode it started with.
-- **On restart.** These turns still count as active work: a graceful restart waits for them to
-  finish, up to `agent.restart_drain_timeout`. A turn still running when that wait ends is handed
-  over instead of interrupted. A user Stop still stops them, and so does removing, deleting or
-  parking the profile on a running gateway, since no gateway follows to
-  reattach them. The
+- **On restart.** A graceful restart waits for the gateway to go idle. These turns count as
+  active work, and `agent.restart_after_turn_timeout` only triggers a warning.
+  `agent.restart_drain_timeout` applies once shutdown starts, not to the idle wait. If the
+  gateway stops with a successor and a turn is still running after the drain, it hands the
+  turn over. A user Stop still stops the turn, as does removing, deleting or parking the
+  profile on a running gateway, since no gateway follows to reattach it. The
   worker buffers its output and waits on a private unix socket that only your user can connect
   to: in the profile's `worker-outboxes/` directory, or, when that path is too long for a unix
   socket, in a directory of its own under `XDG_RUNTIME_DIR` (or the temp directory) that exists
@@ -1427,9 +1428,9 @@ gateway:
 - **Final result.** A live, verified worker can also finish handing over the original result if
   it already recorded its finish but the previous gateway had not yet settled the turn.
   A stored finish receipt alone is not a substitute for reattaching the worker.
-- **Held.** When the gateway cannot tell whether the worker is still alive (its process cannot be
-  inspected, at startup or when reattaching it fails), it neither reattaches it nor gives the turn
-  up: the session is held, so the turn and every message queued behind it wait and `/discard` is
+- **Held.** When the gateway cannot tell whether the worker is still alive (its process or the
+  machine's boot ID cannot be read, at startup or when reattaching it fails), or a failed reattach
+  leaves a worker that has not exited, it neither reattaches it there nor gives the turn up: the session is held, so the turn and every message queued behind it wait and `/discard` is
   refused while the worker may still run. The gateway re-checks it for 30 seconds and releases the
   hold as soon as it can tell: a live worker is reattached, a gone one leaves the turn `unknown` as
   below. After that `gateway.log` names the session and the recorded pid. Do not stop that process:

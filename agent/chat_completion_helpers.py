@@ -57,8 +57,8 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import (admit_attempt_headers, attempt_still_admitted, claim_replay_writer,
-    claim_stream_writer, claim_writer_for_attempt, newer_attempt_open, skip_stale_open, stream_writer_is_current)
+from agent.stream_single_writer import (AttemptState, admit_attempt_headers, attempt_active_locked, attempt_still_admitted,
+    claim_replay_writer, claim_stream_writer, claim_writer_for_attempt, newer_attempt_open, skip_stale_open, stream_writer_is_current)
 from agent.stream_delivery import capture_stream_hook_identity, stream_hook_identity
 from agent.rate_limit_credits import capture_model_switch_admitted
 from agent.codex_persistent_turn import apply_codex_persistent_turn
@@ -2651,7 +2651,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
         self.stream_attempt_lock = threading.Lock()
-        self.stream_attempt_state: dict[str, Any] = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
+        self.stream_attempt_state: AttemptState = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
         self._stale_counted_attempts: set[int] = set()  # breaker counts each attempt once
         self.managed_stream_holder = {"stream": None}
         # Per-attempt: single-writer token, request-local client, raw HTTP response (chat wire).
@@ -2721,10 +2721,9 @@ class _StreamingCall(StreamingWaitMonitor):
         self.result["partial_tool_names"] = []
         return attempt_id
 
-    def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
+    def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:  # accounting: a request-only stop stays active
         with self.stream_attempt_lock:
-            state = self.stream_attempt_state
-            return stream_attempt_id == int(state["current"]) and stream_attempt_id not in state["cancelled"]
+            return attempt_active_locked(self.stream_attempt_state, stream_attempt_id)
 
     def _stream_attempt_was_cancelled(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
@@ -2912,8 +2911,8 @@ class _StreamingCall(StreamingWaitMonitor):
         (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
         never a cross-thread close) so the worker unwinds as after a stale kill."""
         with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
+            state = self.stream_attempt_state
+            cancelled = self._request_cancelled["value"] or not attempt_active_locked(state, int(state["current"]))
         if not cancelled:
             return
         self._shutdown_stale_attempt_socket(response)
@@ -3184,12 +3183,13 @@ class _StreamingCall(StreamingWaitMonitor):
             reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
             if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
                 reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
-            if isinstance(reasoning_text, str) and reasoning_text:
-                self._emit_reasoning(reasoning_text)
             content = getattr(message, "content", None)
-            if isinstance(content, str) and content and attempt_still_admitted(self, stream_attempt_id):
-                self._fire_first_delta()
-                self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
+            for fire, text in (("_fire_reasoning_delta", reasoning_text), ("_fire_stream_delta", content)):
+                if not isinstance(text, str) or not text:
+                    continue
+                self._fire_first_delta()  # fires once; recheck after the spinner callback before either channel
+                if attempt_still_admitted(self, stream_attempt_id):
+                    getattr(self.agent, fire)(text)
         return final_response
 
     @staticmethod

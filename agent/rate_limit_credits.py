@@ -33,6 +33,10 @@ def capture_model_switch_admitted(agent: Any, response: Any, admission) -> None:
     if callable(capture):
         capture(response, admission)
         return
+    _capture_legacy(agent, response, admission)
+
+
+def _capture_legacy(agent: Any, response: Any, admission) -> None:
     with admission as admitted:
         pass
     if admitted:
@@ -67,7 +71,11 @@ class RateLimitCreditsMixin:
         return self._rate_limit_state
 
     def _capture_nous_model_switch_admitted(self, http_response: Any, admission) -> None:
-        """``_capture_nous_model_switch`` publishing only while ``admission`` (a context yielding bool) admits."""
+        """``_capture_nous_model_switch`` publishing only while ``admission`` (a context yielding bool) admits.
+        A subclass overriding only the legacy ``_capture_nous_model_switch`` keeps it: checked first, then run once."""
+        if getattr(self._capture_nous_model_switch, "__func__", None) is not RateLimitCreditsMixin._capture_nous_model_switch:
+            _capture_legacy(self, http_response, admission)
+            return
         RateLimitCreditsMixin._capture_nous_model_switch(self, http_response, admission=admission)
 
     def _capture_nous_model_switch(self, http_response: Any, *, admission=None) -> None:

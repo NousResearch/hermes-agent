@@ -87,6 +87,21 @@ def test_admitted_claim_uses_declared_contract_once_and_legacy_claimer_checks_fi
     assert claim_stream_writer(agent, lambda: False) == REFUSED_WRITER_TOKEN
     assert claim_stream_writer(agent, lambda: True) > 0
 
+    from agent.stream_delivery import StreamDeliveryMixin
+
+    class InheritedWrapper(StreamDeliveryMixin):  # overrides only the legacy claimer: it still runs, once
+        def _claim_stream_writer(self):
+            legacy_calls.append(2)
+            return 77
+
+    class ExplicitWrapper(InheritedWrapper):  # an explicit admitted override wins over the legacy one
+        def _claim_stream_writer_admitted(self, admit):
+            return 9 if admit() else REFUSED_WRITER_TOKEN
+
+    assert claim_stream_writer(InheritedWrapper(), lambda: False) == REFUSED_WRITER_TOKEN and legacy_calls == [1]
+    assert claim_stream_writer(InheritedWrapper(), lambda: True) == 77 and legacy_calls == [1, 2]
+    assert claim_stream_writer(ExplicitWrapper(), lambda: True) == 9 and legacy_calls == [1, 2]
+
 
 def test_model_switch_capture_gates_legacy_and_declared_contracts():
     import contextlib
@@ -104,3 +119,13 @@ def test_model_switch_capture_gates_legacy_and_declared_contracts():
                                _capture_nous_model_switch=lambda r: seen.append(("plain", r)))
     capture_model_switch_admitted(declared, "x", admission(True))
     assert seen == ["admitted", ("declared", "x")]
+
+    from agent.rate_limit_credits import RateLimitCreditsMixin
+
+    class InheritedWrapper(RateLimitCreditsMixin):  # overrides only the legacy capture: gated, then run once
+        def _capture_nous_model_switch(self, response):
+            seen.append(("legacy", response))
+
+    capture_model_switch_admitted(InheritedWrapper(), "refused", admission(False))
+    capture_model_switch_admitted(InheritedWrapper(), "allowed", admission(True))
+    assert seen == ["admitted", ("declared", "x"), ("legacy", "allowed")]

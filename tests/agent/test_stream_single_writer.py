@@ -209,6 +209,50 @@ class TestSingleWriterSink:
         assert run_in_thread(lambda: refused._replay_final_response(final, refused_attempt)) is final
         assert shown == ["NEW"] and agent._stream_writer_token == claimed
 
+    def test_replay_rechecks_after_first_delta_and_adopts_a_reused_claim_only_while_current(self):
+        """A stop inside ``on_first_delta`` fences reasoning AND text; a claim reused on a fresh worker (no TLS)
+        is adopted without a bump while live, refused after a stop, and never displaces a newer writer."""
+        from agent.chat_completion_helpers import _StreamingCall
+        from agent.stream_single_writer import REFUSED_WRITER_TOKEN
+
+        agent = _make_agent()
+        shown = []
+        agent.stream_delta_callback, agent._stream_callback = shown.append, None
+        agent.reasoning_callback = lambda text, *a, **kw: shown.append(("r", text))
+        final = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OLD", reasoning_content="PAUSE"))])
+
+        def stop(call):
+            call._request_cancelled["value"] = True
+
+        first = _StreamingCall(agent, {}, lambda: stop(first))
+        assert run_in_thread(lambda: first._replay_final_response(final, first._start_stream_attempt())) is final
+        assert shown == [] and first._stream_attempt_is_active(1)  # accounting stays live on a request-only stop
+
+        def preclaimed():
+            call = _StreamingCall(agent, {}, None)
+            attempt = call._start_stream_attempt()
+            call._writer_token = run_in_thread(agent._claim_stream_writer)  # claimed on the opening thread
+            return call, attempt
+
+        live, live_attempt = preclaimed()
+        token = live._writer_token
+        held = []
+        agent.reasoning_callback = lambda text, *a, **kw: held.append(getattr(agent._stream_writer_tls, "token", None))
+        assert run_in_thread(lambda: live._replay_final_response(final, live_attempt)) is final
+        assert held == [token] and shown == ["OLD"] and agent._stream_writer_token == token  # adopted, no bump
+
+        shown.clear()
+        agent.reasoning_callback = lambda text, *a, **kw: shown.append(("r", text))
+        stopped, stopped_attempt = preclaimed()
+        stop(stopped)
+        assert run_in_thread(lambda: stopped._replay_final_response(final, stopped_attempt)) is final
+        assert shown == [] and stopped._writer_token == REFUSED_WRITER_TOKEN
+
+        overtaken, overtaken_attempt = preclaimed()
+        newer = run_in_thread(agent._claim_stream_writer)  # a newer writer bound; this attempt was never cancelled
+        assert run_in_thread(lambda: overtaken._replay_final_response(final, overtaken_attempt)) is final
+        assert shown == [] and agent._stream_writer_token == newer and overtaken._writer_token == REFUSED_WRITER_TOKEN
+
     def test_inline_request_hands_the_sink_back_to_the_turn_thread(self):
         """An inline request claims on the turn thread; leaving its scope (even by raising) restores the
         thread's prior state, so the turn thread is again a non-claimer that is never fenced."""

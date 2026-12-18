@@ -466,8 +466,23 @@ class StreamDeliveryMixin:
         return token, fresh
 
     def _claim_stream_writer_admitted(self, admit) -> int:
-        """``_claim_stream_writer`` gated by the attempt's own ``admit`` (the declared contract callers probe for)."""
+        """``_claim_stream_writer`` gated by the attempt's own ``admit`` (the declared contract callers look for).
+        A subclass overriding only the legacy ``_claim_stream_writer`` keeps it: checked first, then run once."""
+        if getattr(self._claim_stream_writer, "__func__", None) is not StreamDeliveryMixin._claim_stream_writer:
+            return int(self._claim_stream_writer()) if admit() else REFUSED_WRITER_TOKEN
         return StreamDeliveryMixin._claim_stream_writer(self, admit)
+
+    def _adopt_stream_writer_admitted(self, token: int, admit) -> bool:
+        """Pin an existing claim on THIS thread (a replay on a fresh worker) without a bump: only while ``admit``
+        holds and ``token`` is still the live writer, so it can never displace a newer one; a later claim or
+        retire fences it as usual. Same lock section as a claim; nothing here runs a callback."""
+        self._ensure_stream_writer_state()
+        with self._stream_writer_lock:
+            if token != self._stream_writer_token or not admit():
+                return False
+            transforms = tuple(getattr(self, name, None) for name, _kind in _STREAM_TRANSFORMS)  # published with token
+        self._stream_writer_tls.token, self._stream_writer_tls.transforms = token, transforms
+        return True
 
     def _claim_stream_writer(self, admit=None) -> int:
         """Claim exclusive ownership of the delta sink for this stream attempt; returns its writer token.

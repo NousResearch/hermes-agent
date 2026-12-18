@@ -624,15 +624,31 @@ class GatewayPlatformReconcileMixin:
         # the baseline's), not the file now, or an edit since that read is in the print and no adapter.
         return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
-    async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint):
+    async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint, *,
+                                       defer_install: bool = False):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
         mid-run start. Records the build print; a platform with no adapter is flagged unavailable and,
-        when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None."""
+        when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None.
+
+        *defer_install* (boot): a platform whose dependencies must be installed first is queued for the
+        reconnect watcher's first pass, which runs that install, instead of installing here. Boot builds
+        the platforms one after another and connects none before the last is built, so an install inline
+        (up to uv's 30-minute timeout on a slow link) kept every other platform offline (#147606)."""
         from gateway.config import Platform
+        from gateway.platform_registry import platform_registry
         prints = getattr(self, "_primary_build_prints", None)
         if prints is None:
             prints = self._primary_build_prints = {}
         prints[platform] = build_print
+        if defer_install and await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]
+                platform_registry.needs_install, platform.value):
+            logger.info("Platform '%s' dependencies missing — installing them after startup; the other "
+                        "platforms start now", platform.value)
+            self._mark_adapter_unavailable(  # ty: ignore[missing-attribute]
+                platform.value, platform, retrying=True, needs_attention=False)
+            self._failed_platforms[platform] = self._reconnect_queue_entry(  # ty: ignore[missing-attribute]
+                platform, None, platform_config, attempts=0, delay=0)
+            return None
         adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
             prints[platform] = build_print.built()

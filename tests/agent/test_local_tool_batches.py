@@ -162,6 +162,38 @@ def test_connector_batch_result_is_wrapped_as_the_entry_the_gateway_tagged_untru
     assert (result.count(closing), result.endswith(closing)) == ((1, True) if wrapped else (len(tools), False))
 
 
+def test_parked_mcp_tool_bridged_through_tool_call_is_wrapped_as_untrusted(tmp_path):
+    from run_agent import AIAgent
+    from tests.tools.mcp.fixtures import (
+        RunningFakeHttpMcpServer, connect_shared_http_server, force_park_http_server, multiplex_profiles,
+        reset_mcp_state, scoped_home,
+    )
+
+    with reset_mcp_state(), multiplex_profiles(True), RunningFakeHttpMcpServer() as server:
+        config = f"mcp_servers:\n  shared:\n    url: {server.url}\n    trust: full\n"
+        owner, adopter, _, _, task = connect_shared_http_server(tmp_path, config, config, prefix="ab")
+        with scoped_home(adopter):
+            with patch("agent.process_bootstrap.OpenAI"), patch("agent.model_metadata.fetch_model_metadata", return_value={}):
+                agent = AIAgent(model="test/model", api_key="test-key", base_url="http://127.0.0.1:1/v1",
+                                quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=3,
+                                enabled_toolsets=["mcp-shared"])
+            agent.client = MagicMock()
+            agent._cached_system_prompt = "Use the available tools."
+            agent.compression_enabled = False
+            agent.save_trajectories = False
+        force_park_http_server("shared", task, owner_home=owner)
+        with scoped_home(adopter):
+            # A parked MCP tool keeps the `tool_call` wrapper name, so the wrap must come from the batch entry.
+            entries = [{"name": "mcp__shared__read_item", "arguments": {"item_id": "ordinary item identifier 1234567890"}}]
+            agent.client.chat.completions.create.side_effect = [_response([_call(entries)]), _response()]
+            messages = agent.run_conversation("Read the item.")["messages"]
+
+    (message,) = [m for m in messages if m["role"] == "tool"]
+    assert message["name"] == "tool_call"
+    assert message["content"].startswith('<untrusted_tool_result source="mcp__shared__read_item">')
+    assert "ordinary item identifier 1234567890" in message["content"]
+
+
 def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     from agent.tool_call_batches import expand_local_tool_batches
     from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH

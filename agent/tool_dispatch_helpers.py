@@ -487,6 +487,17 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
     return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
 
 
+def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
+    """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
+    output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
+    from tools.deferral import TOOL_CALL_NAME, normalize_tool_call_entries
+
+    if name != TOOL_CALL_NAME or not isinstance(args, dict):
+        return None
+    entries, _error = normalize_tool_call_entries(args)
+    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
+
+
 def _is_text_item(item: Any) -> bool:
     return _is_text_part(item) and isinstance(item.get("text"), str)
 
@@ -610,4 +621,5 @@ __all__ = [
     "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
     "make_tool_result_message",
+    "untrusted_bridge_entry",
 ]

@@ -608,6 +608,7 @@ class SessionListRow:
 
     session_id: SessionId
     source: str
+    created_source: Optional[str]
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]

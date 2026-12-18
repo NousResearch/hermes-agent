@@ -16,6 +16,8 @@ interface Copy {
   signedIn: string
   personal: string
   switchAccount: string
+  signInAnother: string
+  choosePersonal: string
   emptyHelp: string
   returnHelp: string
   refreshList: string
@@ -37,6 +39,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'Signed in to',
     personal: 'Personal account',
     switchAccount: 'Switch account',
+    signInAnother: 'Sign in to another account',
+    choosePersonal: 'Choose your personal account in the browser.',
     emptyHelp: 'Open Nous Portal to set up a cloud agent for this account.',
     returnHelp: 'After setting up your agent in Portal, refresh the list here.',
     refreshList: 'Refresh agent list'
@@ -56,6 +60,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'Angemeldet bei',
     personal: 'Persönliches Konto',
     switchAccount: 'Konto wechseln',
+    signInAnother: 'Mit einem anderen Konto anmelden',
+    choosePersonal: 'Wähle im Browser dein persönliches Konto aus.',
     emptyHelp: 'Öffne das Nous-Portal, um einen Cloud-Agenten für dieses Konto einzurichten.',
     returnHelp: 'Aktualisiere die Liste hier, nachdem du deinen Agenten im Portal eingerichtet hast.',
     refreshList: 'Agentenliste aktualisieren'
@@ -75,6 +81,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'Sesión iniciada en',
     personal: 'Cuenta personal',
     switchAccount: 'Cambiar de cuenta',
+    signInAnother: 'Iniciar sesión en otra cuenta',
+    choosePersonal: 'Elige tu cuenta personal en el navegador.',
     emptyHelp: 'Abre el portal de Nous para configurar un agente en la nube para esta cuenta.',
     returnHelp: 'Después de configurar tu agente en el portal, actualiza la lista aquí.',
     refreshList: 'Actualizar lista de agentes'
@@ -94,6 +102,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'Compte connecté',
     personal: 'Compte personnel',
     switchAccount: 'Changer de compte',
+    signInAnother: 'Se connecter à un autre compte',
+    choosePersonal: 'Sélectionnez votre compte personnel dans le navigateur.',
     emptyHelp: 'Ouvrez le portail Nous pour configurer un agent cloud pour ce compte.',
     returnHelp: 'Une fois votre agent configuré sur le portail, actualisez la liste ici.',
     refreshList: 'Actualiser la liste des agents'
@@ -113,6 +123,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'サインイン先',
     personal: '個人アカウント',
     switchAccount: 'アカウントを切り替え',
+    signInAnother: '別のアカウントでサインイン',
+    choosePersonal: 'ブラウザで個人アカウントを選択してください。',
     emptyHelp: 'Nous ポータルを開き、このアカウントのクラウドエージェントを設定してください。',
     returnHelp: 'ポータルでの設定後、ここで一覧を更新してください。',
     refreshList: 'エージェント一覧を更新'
@@ -132,6 +144,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'Вход выполнен в',
     personal: 'Личный аккаунт',
     switchAccount: 'Сменить аккаунт',
+    signInAnother: 'Войти в другой аккаунт',
+    choosePersonal: 'Выберите личный аккаунт в браузере.',
     emptyHelp: 'Откройте портал Nous, чтобы настроить облачного агента для этого аккаунта.',
     returnHelp: 'Настроив агента на портале, обновите список здесь.',
     refreshList: 'Обновить список агентов'
@@ -151,6 +165,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: '当前登录',
     personal: '个人账号',
     switchAccount: '切换账号',
+    signInAnother: '登录其他账号',
+    choosePersonal: '请在浏览器中选择你的个人账号。',
     emptyHelp: '打开 Nous 门户，为此账号设置云端智能体。',
     returnHelp: '在门户中设置智能体后，请在此刷新列表。',
     refreshList: '刷新智能体列表'
@@ -170,6 +186,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: '目前登入',
     personal: '個人帳號',
     switchAccount: '切換帳號',
+    signInAnother: '登入其他帳號',
+    choosePersonal: '請在瀏覽器中選擇你的個人帳號。',
     emptyHelp: '開啟 Nous 入口網站，為此帳號設定雲端代理程式。',
     returnHelp: '在入口網站設定好代理程式後，請在此重新整理清單。',
     refreshList: '重新整理代理程式清單'
@@ -189,6 +207,8 @@ const copy: Record<BundledLocale, Copy> = {
     signedIn: 'تم تسجيل الدخول إلى',
     personal: 'حساب شخصي',
     switchAccount: 'تبديل الحساب',
+    signInAnother: 'تسجيل الدخول إلى حساب آخر',
+    choosePersonal: 'اختر حسابك الشخصي في المتصفح.',
     emptyHelp: 'افتح بوابة Nous لإعداد وكيل سحابي لهذا الحساب.',
     returnHelp: 'بعد إعداد وكيلك في البوابة، حدّث القائمة هنا.',
     refreshList: 'تحديث قائمة الوكلاء'

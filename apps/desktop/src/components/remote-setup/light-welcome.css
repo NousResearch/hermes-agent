@@ -45,13 +45,23 @@
   --portal-radius-control: var(--portal-radius-floating);
 }
 
-:root[data-shell='portal'] .light-setup [data-variant='default'] {
+:root[data-shell='portal'] .light-setup [data-variant='default'][data-size] {
   background-color: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
 }
 
 :root[data-shell='portal'] .light-setup [data-variant='text'][aria-expanded]:has(> svg, > .codicon) {
   padding-inline: 0;
+}
+
+:root[data-shell='portal'] .light-account-menu[data-slot='dropdown-menu-content'] {
+  padding: 0.625rem 0.375rem;
+  border-radius: var(--portal-radius-floating);
+}
+
+:root[data-shell='portal'].dark .light-account-menu[data-slot='dropdown-menu-content'] {
+  border-width: 0;
+  background-color: color-mix(in srgb, var(--portal-surface-floating) 94%, var(--portal-text-primary));
 }
 
 :root[data-shell='portal'] .light-setup [data-slot='checkbox'] {

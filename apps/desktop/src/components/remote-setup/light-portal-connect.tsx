@@ -1,4 +1,4 @@
-import { type ReactNode, useId, useRef, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import { useCloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { machineStatusKind } from '@/app/settings/cloud-machines-state'
@@ -6,6 +6,13 @@ import { CloudSignInPendingRow } from '@/app/settings/cloud-sign-in-pending'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import type { DesktopCloudAgent } from '@/global'
 import { useI18n } from '@/i18n'
@@ -23,91 +30,50 @@ interface PickerProps {
   firstRun?: boolean
 }
 
-function AccountDisclosure({ portal, firstRun }: PickerProps) {
-  const { locale, t } = useI18n()
+function AccountSwitcher({ portal }: { portal: Portal }) {
+  const { locale } = useI18n()
   const copy = lightSetupCopy(locale)
-  const [expanded, setExpanded] = useState(false)
-  const trigger = useRef<HTMLButtonElement>(null)
-  const id = useId()
   const busy = portal.phase !== 'idle'
   const empty = portal.team?.agents.length === 0
   const org = portal.team?.org
-  const name = org?.isPersonal || !org?.name ? copy.personal : org.name
+  const teamName = !org?.isPersonal && org?.name
+  const name = teamName || copy.personal
 
   return (
-    <div
-      className="min-w-0 text-sm"
-      onKeyDown={event => {
-        if (expanded && event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          setExpanded(false)
-          trigger.current?.focus()
-        }
-      }}
-    >
-      <div
-        className={
-          empty
-            ? 'flex min-h-16 flex-wrap items-center justify-between gap-2 rounded-lg bg-(--ui-bg-quinary) px-4 py-3'
-            : undefined
-        }
-      >
-        {empty && (
-          <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{copy.signedIn}</p>
-            <p className="truncate font-medium" dir="auto">
-              {name}
-            </p>
-          </div>
-        )}
-        <Button
-          aria-controls={expanded ? id : undefined}
-          aria-expanded={expanded}
-          className={cn('max-w-full text-sm font-medium', empty ? 'px-4' : 'px-0 text-foreground')}
-          disabled={busy}
-          onClick={() => setExpanded(!expanded)}
-          ref={trigger}
-          variant="text"
-        >
-          <span className="truncate" dir="auto">
-            {empty ? copy.switchAccount : name}
-          </span>
-          {!empty && <ChevronDown className={expanded ? 'rotate-180' : undefined} />}
-        </Button>
-      </div>
-      {expanded && (
-        <div
-          className={cn(
-            'mt-1 grid max-w-full grid-cols-1 gap-2 rounded-lg bg-(--ui-bg-quinary) p-3',
-            empty ? 'px-4' : 'w-fit'
-          )}
-          id={id}
-        >
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="truncate font-medium" dir="auto">
-              {name}
-            </span>
-            <span className="text-muted-foreground">{t.settings.connections.currentPill}</span>
-          </div>
-          <Button
-            className="justify-self-start text-start text-sm whitespace-normal"
-            disabled={busy}
-            onClick={() => void portal.discover(true)}
-            size="inline"
-            variant="link"
-          >
-            {t.install.changeCloudAccount}
-          </Button>
-          {firstRun && empty && (
-            <div className="border-t border-(--ui-stroke-tertiary) pt-2">
-              <Button className="px-0 text-sm" disabled={busy} onClick={() => void portal.signOut()} variant="text">
-                {t.settings.gateway.signOut}
-              </Button>
-            </div>
-          )}
+    <div className={cn('min-w-0 text-sm', empty && 'flex items-center justify-between gap-2 rounded-lg bg-(--ui-bg-quinary)')}>
+      {empty && (
+        <div className="min-w-0 py-2 ps-3">
+          <p className="text-xs text-muted-foreground">{copy.signedIn}</p>
+          <p className="truncate font-medium" dir="auto" title={name}>
+            {name}
+          </p>
         </div>
       )}
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            className={cn('group gap-2 px-0 text-sm font-medium', empty ? 'h-auto max-w-[60%] self-stretch' : 'max-w-full text-foreground')}
+            disabled={busy}
+            variant="text"
+          >
+            <span className="truncate" dir="auto">{empty ? copy.switchAccount : name}</span>
+            <ChevronDown className={cn('size-3 group-data-[state=open]:rotate-180', empty && 'me-5')} />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align={empty ? 'end' : 'start'} className="light-account-menu w-60 p-2">
+          {teamName && (
+            <>
+              <DropdownMenuItem className="py-2 text-sm font-medium" onSelect={() => void portal.discover('personal')}>
+                {copy.personal}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator className="mx-2.5" />
+            </>
+          )}
+          <DropdownMenuItem className="py-2 text-sm font-medium" onSelect={() => void portal.discover('another')}>
+            <span className="text-[var(--portal-text-brand,var(--primary))]">{copy.signInAnother}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   )
 }
@@ -232,8 +198,9 @@ export function PortalProgress({ portal, firstRun }: PickerProps) {
   const busy = phase !== 'idle'
   const size = firstRun ? 'lg' : 'sm'
 
-  if (phase === 'browser') {
-    return <CloudSignInPendingRow copy={t.settings.gateway} />
+  if (phase === 'browser' || phase === 'personal') {
+    const gateway = t.settings.gateway
+    return <CloudSignInPendingRow copy={phase === 'personal' ? { ...gateway, cloudBrowserPendingDesc: copy.choosePersonal } : gateway} />
   }
   if (phase === 'loading') {
     return (
@@ -260,9 +227,16 @@ export function PortalProgress({ portal, firstRun }: PickerProps) {
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">{empty ? copy.emptyHelp : t.install.chooseCloudAgents}</p>
       </div>
-      <AccountDisclosure firstRun={firstRun} portal={portal} />
+      <AccountSwitcher portal={portal} />
       {empty ? (
-        <p className="text-xs text-muted-foreground">{copy.returnHelp}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <p>{copy.returnHelp}</p>
+          {firstRun && (
+            <Button disabled={busy} onClick={() => void portal.signOut()} size="inline" variant="text">
+              {t.settings.gateway.signOut}
+            </Button>
+          )}
+        </div>
       ) : (
         <AgentList agents={team.agents} portal={portal} />
       )}
@@ -331,7 +305,7 @@ export function LightPortalConnect({ children, disabled, onApplied }: PortalConn
         <>
           <Button
             disabled={disabled}
-            onClick={() => void portal.discover(portal.loginFailed)}
+            onClick={() => void portal.discover(portal.loginFailed ? 'another' : 'current')}
             size="sm"
             variant="secondary"
           >

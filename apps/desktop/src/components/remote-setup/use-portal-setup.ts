@@ -5,7 +5,7 @@ import type { DesktopCloudAgent, DesktopCloudDiscoverResult, DesktopCloudStatus 
 import { useI18n } from '@/i18n'
 
 type Team = Extract<DesktopCloudDiscoverResult, { agents: DesktopCloudAgent[] }> & Pick<DesktopCloudStatus, 'portalBaseUrl'>
-type Phase = 'idle' | 'loading' | 'browser' | 'connecting' | 'signing-out'
+type Phase = 'idle' | 'loading' | 'browser' | 'personal' | 'connecting' | 'signing-out'
 
 /** Desktop's browser session is scoped to the team chosen in Portal. This
  * path must work before the app has *any* backend to make requests through. */
@@ -48,13 +48,14 @@ export function usePortalSetup(onApplied?: () => void) {
     }
   }
 
-  const discover = (switchAccount = false) => run('loading', async signal => {
+  const discover = (account: 'current' | 'another' | 'personal' = 'current') => run('loading', async signal => {
     const cloud = window.hermesDesktop.cloud
     const { signedIn, portalBaseUrl } = await cloud.status()
     signal.throwIfAborted()
 
-    if (switchAccount || !signedIn) {
-      setPhase('browser')
+    if (account !== 'current' || !signedIn) {
+      // Portal owns the choice. Guide the user, but only display the team returned by discovery.
+      setPhase(account === 'personal' ? 'personal' : 'browser')
       signal.addEventListener('abort', cancelCloudSignIn, { once: true })
       const result = await cloud.login().finally(() => signal.removeEventListener('abort', cancelCloudSignIn))
       signal.throwIfAborted()

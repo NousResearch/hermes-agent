@@ -51,7 +51,7 @@ export function LightWelcome() {
                   {t.install.signInWith('Nous Portal')}
                 </Button>
                 {portal.loginFailed && (
-                  <Button onClick={() => void portal.discover(true)} size="touch" variant="secondary">
+                  <Button onClick={() => void portal.discover('another')} size="touch" variant="secondary">
                     {t.install.changeCloudAccount}
                   </Button>
                 )}

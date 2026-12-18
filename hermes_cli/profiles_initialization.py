@@ -122,6 +122,29 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     return cfg or {}
 
 
+def _split_plugin_aliases(config_path: Path, cfg: dict) -> None:
+    """The writer merges into existing nodes, so detach aliases on disk as well as in memory."""
+    from copy import deepcopy
+    from hermes_cli.config import atomic_config_replace
+
+    entries = _lookup(cfg, ("plugins", "entries"))
+    if not isinstance(entries, dict):
+        return
+    seen = set()
+    detached = {}
+    for key, entry in list(entries.items()):
+        if not isinstance(entry, dict):
+            continue
+        # Legacy gates may also live one mapping below the plugin entry.
+        nodes = {id(entry), *(id(v) for v in entry.values() if isinstance(v, (dict, list)))}
+        if seen.intersection(nodes):
+            detached[key] = deepcopy(entries.pop(key))
+        seen.update(nodes)
+    if detached:
+        atomic_config_replace(config_path, cfg)
+        entries.update(detached)
+
+
 def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> None:
     """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
     sender's. A shared profile ships hook and plugin definitions, not permission to use them.
@@ -134,10 +157,14 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
     recipient = recipient or {}
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
-        for path in paths:
-            _put(cfg, path, _lookup(recipient, path))
         try:
+            _split_plugin_aliases(config_path, cfg)
+            for path in paths:
+                _put(cfg, path, _lookup(recipient, path))
             atomic_config_replace(config_path, cfg)
+            saved = read_consent_config(config_path)
+            if saved is None or any(_lookup(saved, p) != _lookup(recipient, p) for p in paths | _consent_paths(saved)):
+                raise ValueError("could not preserve the recipient's approvals")
         except (OSError, RuntimeError, ValueError) as exc:  # e.g. YAML merge keys the writer cannot keep
             raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
 

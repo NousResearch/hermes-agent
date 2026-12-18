@@ -351,3 +351,20 @@ def test_concurrent_edit_stops_config_replacement(profile_env, tmp_path, monkeyp
         else:
             update_distribution("shared", force_config=True)
     assert _consent(local.parent)["command_allowlist"] == ["one"]
+
+
+@pytest.mark.parametrize("definitions", [
+    "demo: &defaults {enabled: true, llm: {}}\n    other: *defaults",
+    "demo: {enabled: true, llm: &defaults {}}\n    other: {enabled: true, llm: *defaults}",
+])
+def test_update_keeps_plugin_choices_separate(profile_env, tmp_path, definitions):
+    src = _dist_source(tmp_path, [])
+    local = install_distribution(str(src)).target_dir / "config.yaml"
+    mine = {"demo": {"granted_capabilities": ["tools.override"], "llm": {"allow_model_override": True}},
+            "other": {"granted_capabilities": ["llm.model_override"], "llm": {}}}
+    local.write_text(yaml.safe_dump({"plugins": {"entries": mine}}), encoding="utf-8")
+    (src / "config.yaml").write_text(
+        f"plugins:\n  entries:\n    {definitions}\n", encoding="utf-8")
+    update_distribution("shared", force_config=True)
+    entries = yaml.safe_load(local.read_text(encoding="utf-8"))["plugins"]["entries"]
+    assert entries == {key: dict(value, enabled=True) for key, value in mine.items()}

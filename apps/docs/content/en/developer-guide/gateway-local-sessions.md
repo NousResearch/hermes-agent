@@ -170,6 +170,17 @@ listener keeps working.
   decided once at creation; clients never send it as a pick. Only `session.create` applies
   it, never for `source: tool`: Kanban workers, cron jobs, A2A, hosted rooms and migrated
   legacy rows keep the agent's toolsets.
+- `session.create` also takes two aliases of `gui` that wire clients send for the Desktop
+  surface: `desktop` (its platform name) and `webui` (the dashboard chat's label, which the
+  Hermes-Relay mobile app sends). Both are created as `gui` and grant nothing `gui` does not
+  (`gateway.session_policy.CREATE_SOURCE_ALIASES`). They are not advertised:
+  `runtime.describe` lists only the canonical sources under `session_create.sources`, and
+  any other label is refused with `invalid_params` (`fields: ["source"]`).
+- The CLI thin client sends only a label the owner advertises. A label its shell inherited
+  from the session that spawned it (a Kanban worker's `kanban`, `cron`, `webui`) is not that
+  run's own, so a finite `chat -q` / `-Q` run falls back to `oneshot` and an interactive run
+  to `cli`. An explicit `--source` the owner cannot serve is refused by the client before
+  `session.create` is sent (`hermes_cli/gateway_session_store.py`).
 - Optional flat creation fields: `cwd` (existing absolute gateway-local directory),
   `model` (nonempty model identifier on the daemon's configured provider), and `toolsets`
   (explicit array of established toolset names, including an empty array). Unknown or
@@ -183,8 +194,9 @@ listener keeps working.
   bypass launch), the booleans `yolo`, `checkpoints`, `accept_hooks`, `pass_session_id`,
   `ignore_rules`, `safe_mode`, `ignore_user_config` (safe mode implies ignore-user-config
   and runs turns in an isolated worker), `editor` (ACP only), plus `title` (resolve-or-create)
-  and `hidden`. A malformed value returns `invalid_params`. Any other field, cwd worktree
-  creation, seeded history, agent switching and service-tier selection still return
+  and `hidden`, and `cols` (an integer terminal width, typed exactly as `session.resume`
+  takes it; it changes nothing on the session). A malformed value returns `invalid_params`.
+  Any other field, cwd worktree creation, seeded history, agent switching and service-tier selection still return
   `invalid_params`. No supported launch field mutates daemon-wide configuration or process
   environment.
 - Fresh creation requires a server-authenticated identity with `session:create`, supplied

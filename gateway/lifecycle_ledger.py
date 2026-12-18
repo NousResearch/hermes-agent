@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import time
 from contextlib import closing
 from functools import lru_cache
@@ -552,6 +553,8 @@ def _search_index_rebuild_refusal(admin, path: Path, deadline_s: Optional[float]
         return "its size could not be read", []
     if size > FTS_SELF_REPAIR_MAX_BYTES:
         return f"{size >> 20} MB is too large to rebuild while Hermes runs", []
+    if shutil.disk_usage(path.parent).free < 2 * size:
+        return "the disk has too little free space for the rebuild", []
     # Another process may keep the current file open, as the dashboard does; anything else it holds may be an
     # older copy of the file, and a scan that cannot tell counts as such.
     current = {os.path.realpath(f"{path}{suffix}") for suffix in ("", "-wal", "-shm")}
@@ -559,9 +562,11 @@ def _search_index_rebuild_refusal(admin, path: Path, deadline_s: Optional[float]
     if other:
         return f"a process may hold an older copy of the file ({other})", []
     findings = admin.integrity_findings(deadline_s=deadline_s, quick=False)
+    if findings == ("ok",):
+        return "the full check finds nothing to rebuild", []
     other = next((finding for finding in findings if fts_index_in_finding(finding) is None), None)
     if other is not None:
-        return f"the check also finds {other}", []
+        return f"the full check reports {other}", []
     return None, sorted({name for finding in findings if (name := fts_index_in_finding(finding))})
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -126,6 +127,35 @@ def test_a_rebuild_past_its_budget_rolls_back(tmp_path, monkeypatch):
         SQLiteStoreAdmin(path, read_only=False).rebuild_fts_index("messages_fts_trigram", budget_s=0.0)
 
     assert quick_check(path) == [LEGACY_FINDING]
+
+
+def test_a_rebuild_stopped_halfway_rolls_back_and_the_writer_keeps_working(tmp_path, monkeypatch):
+    clock = iter(range(10**9))
+    monkeypatch.setattr(doctor, "time", SimpleNamespace(monotonic=lambda: next(clock) / 1000))  # 1 ms per look
+    monkeypatch.setattr(doctor, "_FTS_INDEX_REBUILD_PROGRESS_OPS", 1)
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    admin = SQLiteStoreAdmin(path, read_only=False)
+
+    with pytest.raises(TimeoutError):
+        admin.rebuild_fts_index("messages_fts_trigram", budget_s=0.2)
+
+    assert quick_check(path) == [LEGACY_FINDING]
+    holder = StoreHolder(db_path=path)
+    try:
+        append_message(holder, "s1", role="user", content="written after the rollback")
+    finally:
+        holder.close()
+
+
+def test_an_older_layout_copy_missing_messages_is_not_trusted(tmp_path):
+    path = legacy_store(tmp_path / "state.db")
+    damage_legacy_trigram(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM messages_fts_trigram_content WHERE id = (SELECT max(id) FROM messages)")
+
+    with pytest.raises(ValueError, match="own copy of the text has 29 rows for 30 messages"):
+        SQLiteStoreAdmin(path, read_only=False).rebuild_fts_index("messages_fts_trigram", budget_s=15.0)
 
 
 def test_a_pending_recovery_of_the_store_keeps_the_index_as_it_is(tmp_path):

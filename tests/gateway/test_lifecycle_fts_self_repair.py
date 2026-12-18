@@ -119,8 +119,8 @@ def test_a_search_index_finding_beside_other_damage_is_not_rebuilt(tmp_path, cap
         ledger._rebuild_damaged_search_index(LEGACY_FINDING, home=tmp_path, deadline_s=60.0)
 
     [record] = _rebuild_records(tmp_path)
-    assert record["result"].startswith("not rebuilt: the check also finds ")
-    assert any(m.startswith("state.db search index messages_fts_trigram not rebuilt: the check also finds ")
+    assert record["result"].startswith("not rebuilt: the full check reports ")
+    assert any(m.startswith("state.db search index messages_fts_trigram not rebuilt: the full check reports ")
                for m in caplog.messages)
     assert path.read_bytes() == before
 

@@ -1218,19 +1218,43 @@ def _live_tui_session_key(session_key: str, profile: Optional[str]) -> str:
         return session_key
 
 
+# Origin wake opt-in for auto-subscribed cards (t_6caebbef). The 2026-11-30
+# local wake gate (t_3b083c90) removed ``completed``/``blocked`` from the wake
+# surface while wake-mode subs have no passive ping, so notify+wake origins lost
+# the very events they subscribed for. The sanctioned escape is the
+# per-subscription opt-in on the waking sub row (delivery_metadata.wake_kinds);
+# builds whose wake gate is the global _WAKE_KINDS ignore the field
+# (inert-but-harmless). Written unconditionally so origins wake on
+# completed/blocked under either regime. The sub metadata codec persists
+# scalars only, hence the JSON *string* form.
+_ORIGIN_WAKE_KINDS = '["blocked", "completed"]'
+
+
 def _resolve_notify_target() -> Optional[dict[str, Any]]:
     """``kanban_db.add_notify_sub`` kwargs for the calling session, or None (CLI/cron/tests).
     Gateway sessions: ``HERMES_SESSION_PLATFORM``/``CHAT_ID`` ContextVars. TUI/desktop:
-    those are cleared but the subprocess inherits ``HERMES_SESSION_KEY`` -> ``platform="tui"``
-    for the TUI poller. ``HERMES_SESSION_ID`` is deliberately NOT a fallback: it is set for
+    those are cleared but the subprocess inherits ``HERMES_SESSION_KEY`` -> ``platform="local"``
+    (t_6caebbef — was ``"tui"``, a dead letter on gateway-served boxes; see below).
+    ``HERMES_SESSION_ID`` is deliberately NOT a fallback: it is set for
     every CLI/ACP invocation and would auto-subscribe every CLI run."""
     from gateway.session_context import get_session_env as env
     platform, chat_id = env("HERMES_SESSION_PLATFORM", ""), env("HERMES_SESSION_CHAT_ID", "")
+    key_only_surface = False
     if not platform or not chat_id:
         session_key = env("HERMES_SESSION_KEY", "") or os.environ.get("HERMES_SESSION_KEY", "")
         if not session_key:
             return None
-        platform, chat_id = "tui", session_key
+        # t_6caebbef: stamp ``local``, never ``tui``. The gateway serves no "tui"
+        # adapter, so ``_Collector._claim_for_sub`` skips every tui row with only a
+        # DEBUG line (measured on the multiplex gateway: 228 "on local/" wakes,
+        # ZERO "on tui/" ever — gateway.log 2026-12-02). The only tui consumer is
+        # the desktop/TUI in-process poller (tui_gateway/session_notifications.py),
+        # which does not run for gateway-served desktop chats — their agent
+        # subprocesses inherit only HERMES_SESSION_KEY, so a tui stamp made those
+        # origin subs invisible even before the 2026-11-30 wake gate. Desktop/TUI
+        # session keys wake fine under ``local`` (verified live 2026-12-02:
+        # local/20261201_203040_41f245). Legacy tui rows stay served by the poller.
+        platform, chat_id, key_only_surface = "local", session_key, True
     chat_type = env("HERMES_SESSION_CHAT_TYPE", "") or None
     thread_id = env("HERMES_SESSION_THREAD_ID", "") or None
     message_id = env("HERMES_SESSION_MESSAGE_ID", "") or ""
@@ -1238,16 +1262,28 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
     if not notifier_profile:
         from hermes_cli.profiles import current_profile_name
         notifier_profile = current_profile_name("default")
-    if platform == "tui":
+    if key_only_surface:
         # The inherited key can be stale after a compaction fork (#110068): bind the
         # subscription to the live continuation tip, not the key the process started with.
         chat_id = _live_tui_session_key(chat_id, notifier_profile)
+        # Never-silent (t_6caebbef): a key-only surface is a degraded resolution — if
+        # no gateway serves the "local" platform (headless terminal TUI with no
+        # gateway), only the in-process TUI poller delivers, and it consumes legacy
+        # "tui" rows. Say so at INFO so an under-reported origin is greppable.
+        logger.info(
+            "kanban auto-subscribe: HERMES_SESSION_PLATFORM unset — resolved origin to local session %s "
+            "(gateway-served surface; a 'tui' stamp would be a dead letter on this box)", chat_id,
+        )
     delivery_metadata: dict[str, Any] = {
         k: v for k, v in (
             ("thread_id", thread_id), ("chat_type", chat_type),
             ("scope_id", env("HERMES_SESSION_SCOPE_ID", "")),
             ("parent_chat_id", env("HERMES_SESSION_PARENT_CHAT_ID", "")),
         ) if v}
+    # Origins must wake on completed/blocked regardless of surface (t_6caebbef):
+    # the per-sub opt-in feeds the notifier's wake gate on builds that consult
+    # it; on global-surface builds the kinds already wake and the field is inert.
+    delivery_metadata["wake_kinds"] = _ORIGIN_WAKE_KINDS
     if (platform.lower() == "telegram" and thread_id
             and (chat_type or "").lower() in {"dm", "direct", "private"}):
         delivery_metadata["telegram_dm_topic_reply_fallback"] = True
@@ -1260,7 +1296,9 @@ def _resolve_notify_target() -> Optional[dict[str, Any]]:
         user_id=env("HERMES_SESSION_USER_ID", "") or None,
         user_id_alt=env("HERMES_SESSION_USER_ID_ALT", "") or None,
         notifier_profile=notifier_profile,
-        delivery_mode="notify+wake" if platform != "tui" else None,
+        # Every origin surface the gateway serves can wake (tui is never stamped
+        # any more — t_6caebbef), so every origin sub is a waking sub.
+        delivery_mode="notify+wake",
         delivery_metadata=delivery_metadata or None)
 
 

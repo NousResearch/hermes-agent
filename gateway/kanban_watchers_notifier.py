@@ -825,6 +825,24 @@ class _KanbanNotification:
                 if self.wake_kinds:
                     wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}
+            if not wake_payloads and not self.send_passive:
+                # Never-silent rule (t_6caebbef): a wake-only sub (no passive ping)
+                # whose every claimed event fails the wake gate loses the whole
+                # batch with no send, no wake and previously no log — the
+                # completed-black-hole class. One INFO per claimed batch names the
+                # task and the dropped kinds so future black holes are measurable
+                # from gateway.log alone. Under the global _WAKE_KINDS surface the
+                # only escape for these bookkeeping kinds is a passive mode; builds
+                # with a per-subscription wake gate also honour the
+                # delivery_metadata.wake_kinds opt-in (CLI --wake-kinds).
+                logger.info(
+                    "kanban notifier: wake gate dropped all event(s) for %s on %s/%s "
+                    "(wake-only sub, no passive ping); dropped kinds=%s — to receive "
+                    "these, re-subscribe with --delivery-mode notify (or notify+wake); "
+                    "builds with a per-sub wake opt-in also honour --wake-kinds <kind,...>",
+                    self.task_id, self.platform_str, self.sub["chat_id"],
+                    sorted({ev.kind for ev in original_events}),
+                )
         is_push = self.is_push_adapter
         from gateway.wake import WakeNotAccepted
 

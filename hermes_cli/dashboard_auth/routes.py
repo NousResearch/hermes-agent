@@ -733,6 +733,17 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     return _bearer_payload(session)
 
 
+class _NativeLogoutBody(BaseModel):
+    token: str
+
+
+@router.post("/auth/native/logout", name="auth_native_logout")
+async def auth_native_logout(request: Request, body: _NativeLogoutBody):
+    from hermes_cli.dashboard_auth.native_logins import revoke
+
+    return {"revoked": revoke(request, body.token)}
+
+
 class _NativeRefreshBody(BaseModel):
     refresh_token: str
     provider: str = ""
@@ -767,6 +778,7 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
+        request.state.native_renewal = webapp_sign_in._digest(body.refresh_token)
         webapp_sign_in.gave_native_app(request, session)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)

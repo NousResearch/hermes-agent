@@ -346,6 +346,16 @@ def reorder(goal_id: str, position: int | str, *, expect_order: Optional[list[st
         return order
 
 
+def siblings(goal_id: str) -> tuple[Optional[TrackedGoal], list[TrackedGoal]]:
+    """The parent (``None`` at top level) and every sibling of a record in rank order, the record
+    itself and retired siblings included: ``[g.id for g in records]`` is the ``expect_order`` a
+    :func:`reorder` from this view must carry."""
+    with _db(write=False) as conn:
+        goal = _row(conn, goal_id)
+        parent = _row(conn, goal.parent_id) if goal.parent_id else None
+        return parent, [_row(conn, sid) for sid in _siblings(conn, goal.parent_id, goal.kind)]
+
+
 def link_session(goal_id: str, session_id: str) -> TrackedGoal:
     """Record that a chat works toward this goal. Nothing in that chat starts or changes."""
     sid = str(session_id or "").strip()

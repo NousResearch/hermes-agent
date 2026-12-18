@@ -1097,6 +1097,29 @@ export interface LinkedChatRow {
   current: boolean
   linked_at: number
 }
+export interface GoalsRankParams {
+  profile?: string | null
+  goal_id: string
+}
+/** ``goals`` is the whole sibling group in rank order: their ids are the ``expect_order`` the next ``goals.rank.move`` from this view carries. A stale move answers error 4090 whose ``data`` is a fresh result of this shape (titles included). */
+export interface GoalsRankResult {
+  parent_id: string | null
+  parent_title: string
+  goals: RankedGoalRow[]
+}
+/** One sibling of ``hermes_cli/goals/portfolio.py::siblings``, retired ones included. */
+export interface RankedGoalRow {
+  id: string
+  title: string
+  status: string
+  revision: number
+}
+export interface GoalsRankMoveParams {
+  profile?: string | null
+  goal_id: string
+  position: number
+  expect_order: string[]
+}
 /** ``action`` is validated by the handler (unknown / gate actions answer ``4004``), so it stays a string on the wire; ``SessionControlAction`` lists the accepted set. */
 export interface SessionControlParams {
   profile?: string | null
@@ -7023,6 +7046,10 @@ export interface RpcMethods {
   'free_tier.status': { params: ProfileParams; result: FreeTierStatusResult }
   /** What THIS build enforces (a client withholds a feature unless advertised). */
   'gateway.capabilities': { params: PingParams; result: GatewayCapabilitiesResult }
+  /** Move a tracked goal among its siblings; a stale `expect_order` is refused (4090) and writes nothing. */
+  'goals.rank.move': { params: GoalsRankMoveParams; result: GoalsRankResult }
+  /** A tracked goal's sibling group (`hermes goals rank`), in priority order. */
+  'goals.rank.read': { params: GoalsRankParams; result: GoalsRankResult }
   /** Tracked goals (`hermes goals`) linking one stored chat, with every chat linked to each. */
   'goals.related': { params: GoalsRelatedParams; result: GoalsRelatedResult }
   /** Resolve one exact pending approval raised by a local or peer room member. */
@@ -7509,6 +7536,8 @@ export const RPC_METHODS = [
   'free_tier.provision',
   'free_tier.status',
   'gateway.capabilities',
+  'goals.rank.move',
+  'goals.rank.read',
   'goals.related',
   'groups.approve',
   'groups.attachment.download',

@@ -296,6 +296,47 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 5031, f"goals.related failed: {exc}")
 
 
+def _rank_view(goal_id: str) -> dict:
+    from hermes_cli.goals import portfolio
+
+    parent, group = portfolio.siblings(goal_id)
+    return {"parent_id": parent.id if parent else None, "parent_title": parent.title if parent else "",
+            "goals": [{"id": g.id, "title": g.title, "status": g.status, "revision": g.revision} for g in group]}
+
+
+@method("goals.rank.read")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """A tracked goal's sibling group in priority order, read-only."""
+    from hermes_cli.goals.portfolio import PortfolioError
+
+    try:
+        return _ok(rid, _rank_view(str(params.get("goal_id") or "")))
+    except PortfolioError as exc:
+        return _err(rid, 4004, str(exc))
+
+
+@method("goals.rank.move")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Move a tracked goal among its siblings. The caller's ``expect_order`` must match the stored
+    order; otherwise nothing is written and the error carries the fresh view (titles edited
+    meanwhile included) so the client reloads instead of replaying its stale rows."""
+    from hermes_cli.goals import portfolio
+
+    goal_id = str(params.get("goal_id") or "")
+    expect = params.get("expect_order")
+    if not isinstance(expect, list) or not all(isinstance(g, str) for g in expect):
+        return _err(rid, 4001, "expect_order must list the sibling ids you loaded")
+    try:
+        portfolio.reorder(goal_id, int(params.get("position") or 0), expect_order=expect)
+    except portfolio.PortfolioConflict as exc:
+        return _err(rid, 4090, str(exc), _rank_view(goal_id))
+    except portfolio.PortfolioError as exc:
+        return _err(rid, 4004, str(exc))
+    return _ok(rid, _rank_view(goal_id))
+
+
 @method("session.control")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

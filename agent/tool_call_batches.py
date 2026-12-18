@@ -3,13 +3,17 @@
 from copy import deepcopy
 import json
 
-from agent.message_sanitization import deterministic_call_id, uniquify_tool_call_ids
+from agent.message_sanitization import _repair_tool_call_arguments, deterministic_call_id, uniquify_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
 from tools.connectors import is_connector_name
 from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
 from tools.tool_search_catalog import TOOL_CALL_NAME
 from tools.deferral import normalize_tool_call_entries
+
+# 批次元工具名：公告的 "tool_call" ＋ 本地模型把批次信封搞亂時所用的 "calls" 別名
+# （其畸形 JSON 由上游 _repair_tool_call_arguments 修復）。
+_BATCH_META_TOOL_NAMES = frozenset({TOOL_CALL_NAME, "calls"})
 
 
 def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = None) -> list:
@@ -22,17 +26,38 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     """
     expanded, replacements = [], {}
     for call in tool_calls:
-        if call.function.name != TOOL_CALL_NAME:
+        if call.function.name not in _BATCH_META_TOOL_NAMES:
             expanded.append(call)
             continue
         try:
             args = call.function.arguments
-            entries, error = normalize_tool_call_entries(json.loads(args) if isinstance(args, str) else args)
+            if isinstance(args, str):
+                try:
+                    parsed_args = json.loads(args)
+                except json.JSONDecodeError:
+                    # 畸形批次信封：先經原生路徑修復再解析（Pass 6 補強中段過早閉合）。
+                    parsed_args = json.loads(
+                        _repair_tool_call_arguments(args, call.function.name or "?"), strict=False
+                    )
+            else:
+                parsed_args = args
+            entries, error = normalize_tool_call_entries(parsed_args)
         except (TypeError, ValueError, AttributeError):
             entries, error = [], True
-        if (error or not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH
-                or all(is_connector_name(entry["name"]) for entry in entries)):
-            # Leave malformed/oversized requests intact for the dispatcher's error.
+        if error or all(is_connector_name(entry["name"]) for entry in entries):
+            # 真畸形／純連接器批次：原樣保留給 dispatch 層報錯。
+            expanded.append(call)
+            continue
+        # 搞亂的別名（"calls"）：正規化為元工具名，使所有下游路徑（原樣保留的單條目、
+        # 展開的子呼叫）皆可 dispatch。
+        garbled = call.function.name != TOOL_CALL_NAME
+        if garbled:
+            call.function.name = TOOL_CALL_NAME
+        if not 1 < len(entries) <= MAX_CALLS_PER_DISPATCH:
+            # 單條目（或超量）批次原樣保留：將 args 回寫為正規 {"calls": entries} 形式
+            # （就地修復畸形 JSON）。
+            if garbled:
+                call.function.arguments = json.dumps({"calls": entries}, ensure_ascii=False)
             expanded.append(call)
             continue
         parent_id = coalesce_tool_call_id(call)

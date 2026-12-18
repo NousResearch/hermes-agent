@@ -32,6 +32,9 @@ from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
+# 原生路徑修復函式（封閉未封閉結構／修剪尾逗號／逃脫控制字符）——橋接層不得比
+# 原生路徑更嚴格（#122711）；供 normalize_tool_call_entries 兩個解析點複用。
+from agent.message_sanitization import _repair_tool_call_arguments
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
@@ -216,20 +219,36 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
     or ``([], error_message)``.
     """
-    raw_calls = args.get("calls")
-    if raw_calls is None:
-        # Legacy single shape.
-        if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+    if isinstance(args, list):
+        # 裸串列批次形狀：模型直接 emit calls 串列、漏掉 {"calls": ...} 信封——
+        # 把串列本身視為 calls 陣列（#122711 路由寬容）。
+        raw_calls = args
+    else:
+        raw_calls = args.get("calls")
+        if raw_calls is None:
+            # Legacy single shape.
+            if not str(args.get("name") or "").strip():
+                return [], "tool_call requires 'calls' (an array of {name, arguments})"
+            raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). strict=False at
-        # both sites: models leave literal newlines/tabs inside long string values.
+        # mirror the per-entry `arguments` handling below (#114484). Repair via
+        # the native path's _repair_tool_call_arguments (close unclosed
+        # structures, strip trailing commas) so the bridge is never stricter
+        # than the native path (#122711). The envelope must still parse to a
+        # list; a garbage envelope (repair yields the "{}" sentinel) keeps the
+        # clear "not valid JSON" rejection.
         try:
             raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
+        except json.JSONDecodeError as first_err:
+            repaired = _repair_tool_call_arguments(raw_calls, "calls")
+            try:
+                parsed = json.loads(repaired, strict=False)
+            except json.JSONDecodeError:
+                return [], f"tool_call 'calls' is not valid JSON: {first_err}"
+            if not isinstance(parsed, list):
+                return [], f"tool_call 'calls' is not valid JSON: {first_err}"
+            raw_calls = parsed
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -253,7 +272,8 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             raw_args = {}
         if isinstance(raw_args, str):
             try:
-                raw_args = json.loads(raw_args, strict=False)
+                raw_args = json.loads(
+                    _repair_tool_call_arguments(raw_args, name), strict=False)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):

@@ -20,6 +20,22 @@ def _response(calls=None):
         finish_reason="tool_calls" if calls else "stop")], model="test/model", usage=None)
 
 
+def test_expand_recognizes_calls_alias_and_repairs_malformed_envelope():
+    """B2 路由：搞亂為 "calls" 名＋中段過早閉合畸形信封的單條目批次仍被識別（別名）、
+    經原生 Pass 6 修復、正規化為 tool_call 名＋合法 {"calls": entries} args（Fix B2、#122711）。"""
+    from agent.tool_call_batches import expand_local_tool_batches
+    malformed = '[{"arguments": {"query": "Kurzweil"}, "name": "walle_knowledge_search"}]'
+    call = SimpleNamespace(id="garbled", type="function", function=SimpleNamespace(
+        name="calls", arguments=malformed))
+    expanded = expand_local_tool_batches([call])
+    assert len(expanded) == 1
+    child = expanded[0]
+    assert child.function.name == "tool_call"  # 別名正規化為元工具名
+    assert json.loads(child.function.arguments) == {  # args 修復為合法 JSON
+        "calls": [{"name": "walle_knowledge_search", "arguments": {"query": "Kurzweil"}}]
+    }
+
+
 @pytest.fixture
 def mcp_server(tmp_path):
     from tools.mcp.manager import register_mcp_servers

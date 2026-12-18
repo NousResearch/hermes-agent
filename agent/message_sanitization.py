@@ -281,6 +281,20 @@ def _repair_tool_call_arguments(raw_args: str, tool_name: str = "?") -> str:
         )
         return escaped
 
+    # Pass 6: parse-tested 閉合移除——中段「過早閉合括號」（模型在內層 dict 後寫 }}、
+    # 過早閉合外層 dict、使兄弟鍵淪為串列內裸鍵值對、並留下一個多餘閉合）會 defeat
+    # 上方的尾部裁剪：字串以平衡括號結尾、尾部無多餘閉合可裁。逐一試刪每個閉合括號、
+    # 回傳首個可解析者；次數以閉合括號總數為界。
+    for idx, ch in enumerate(fixed):
+        if ch in "}]":
+            candidate = fixed[:idx] + fixed[idx + 1:]
+            if _loads_ok(candidate):
+                logger.warning(
+                    "Repaired premature-closer tool_call arguments for %s: %s → %s",
+                    tool_name, raw_stripped[:80], candidate[:80],
+                )
+                return candidate
+
     logger.warning(
         "Unrepairable tool_call arguments for %s — replaced with empty object (was: %s)",
         tool_name, raw_stripped[:_FULL_ARGS_LOG_BOUND],

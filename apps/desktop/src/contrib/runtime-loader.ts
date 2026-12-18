@@ -654,19 +654,24 @@ interface PackageMarker {
   version?: string
 }
 
+async function pluginFolderEntries(desktop: Window['hermesDesktop'], folder: string) {
+  const { entries, error, isSymbolicLink } = await desktop.readDir(folder)
+
+  if (error || isSymbolicLink || !entries.some(entry => entry.name === 'plugin.js' && !entry.isDirectory)) {
+    throw new Error('plugin folder unavailable')
+  }
+
+  return entries
+}
+
 /** Only a successful listing can establish that a marker is absent. */
 async function readFolderJson(
   desktop: Window['hermesDesktop'],
   folder: string,
   names: readonly string[]
 ): Promise<(null | Record<string, unknown>)[]> {
-  const { entries, error } = await desktop.readDir(folder)
-
-  if (error || !entries.some(entry => entry.name === 'plugin.js' && !entry.isDirectory)) {
-    throw new Error('plugin folder unavailable')
-  }
-
-  return Promise.all(
+  const entries = await pluginFolderEntries(desktop, folder)
+  const metadata = await Promise.all(
     names.map(async name => {
       const file = entries.find(entry => entry.name === name)
 
@@ -689,6 +694,14 @@ async function readFolderJson(
       return parsed as Record<string, unknown>
     })
   )
+
+  // An installer can publish a marker while the first listing or sidecar reads are in flight.
+  const current = await pluginFolderEntries(desktop, folder)
+  if (names.some((name, i) => current.some(file => file.name === name && !file.isDirectory) !== (metadata[i] !== null))) {
+    throw new Error('plugin metadata changed during reload')
+  }
+
+  return metadata
 }
 
 const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)

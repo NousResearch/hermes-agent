@@ -81,13 +81,14 @@ async function mapWithStatConcurrency(items, mapper) {
 async function readDirForIpc(dirPath, options: any = {}) {
   const fsImpl = options.fs || fs
   let resolved
+  let realPath
 
   // On a Windows host with a WSL backend, a WSL/POSIX cwd (`/home/...`,
   // `/mnt/c/...`) isn't readable as-is; bridge it to a UNC/drive form first.
   const readPath = resolveLocalReadPath(String(dirPath ?? ''))
 
   try {
-    ;({ resolvedPath: resolved } = await resolveDirectoryForIpc(readPath, {
+    ;({ realPath, resolvedPath: resolved } = await resolveDirectoryForIpc(readPath, {
       fs: fsImpl,
       purpose: 'Directory read'
     }))
@@ -104,7 +105,10 @@ async function readDirForIpc(dirPath, options: any = {}) {
 
     entries.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
 
-    return { entries }
+    // A linked ancestor (including a redirected home) does not make this directory a link.
+    const linked = realPath !== resolved && (await fsImpl.promises.lstat(resolved)).isSymbolicLink()
+
+    return linked ? { entries, isSymbolicLink: true } : { entries }
   } catch (error) {
     const code = error instanceof Object && 'code' in error && error.code ? String(error.code) : ''
 

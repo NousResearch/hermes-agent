@@ -40,7 +40,7 @@ PANE = """(async () => { const r = await import('/src/store/review.ts');
 
 def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", "-c", "user.name=rig", "-c", "user.email=rig@example.invalid", *args],
-                   cwd=cwd, check=True, capture_output=True)
+                   cwd=cwd, check=True, capture_output=True, timeout=30)
 
 
 def make_repo(path: Path) -> None:

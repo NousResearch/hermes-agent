@@ -22,14 +22,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import hermes_yaml as yaml
 
+from agent.redact import redact_log_urls
 from agent.skill_utils import DIST_SWAP_DIR
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.archive_safe import normalize_archive_parts
+from hermes_cli.boot_bootstrap import read_git_head
 from hermes_cli.profiles import (
     DEFAULT_EXPORT_EXCLUDE_ROOT, profile_path_contains_private_store,
     profile_path_is_private,
 )
-from hermes_cli.profiles_initialization import is_consent_store, read_consent_config, reset_shared_consent
+from hermes_cli.profiles_initialization import InvalidConsentConfig, is_consent_store, read_consent_config, reset_shared_consent
 from hermes_constants import clear_named_profile_deleted
 from utils import rmtree_readonly
 
@@ -256,13 +258,14 @@ def _git_clone(url: str, dest: Path) -> None:
         raise DistributionError(f"git clone failed: {(result.stderr or '').strip()}")
 
 
-def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
-    """Resolve *source* to ``(staged_dir, provenance)``: git URLs are shallow-cloned into
+def _stage_source(source: str, workdir: Path) -> tuple[Path, str, str | None]:
+    """Resolve *source* to ``(staged_dir, provenance, revision)``: git URLs are shallow-cloned into
     *workdir* (``.git`` removed); a local directory is used in place."""
     src_str = source.strip()
     if _looks_like_git_url(src_str):
         staged, provenance = workdir / "clone", src_str
         _git_clone(src_str, staged)
+        revision = read_git_head(staged) or "HEAD"
         # Not ``ignore_errors``: a half-deleted ``.git`` (read-only objects on Windows) would
         # otherwise be copied into the profile as distribution content (#117184).
         rmtree_readonly(staged / ".git")
@@ -273,6 +276,7 @@ def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
     elif (path_guess := Path(src_str).expanduser()).is_dir():
         staged = path_guess.resolve()
         provenance = str(staged)
+        revision = None
         missing = (
             f"No {MANIFEST_FILENAME} in {path_guess}. "
             "A local-directory source must contain a distribution.yaml at its root."
@@ -284,7 +288,7 @@ def _stage_source(source: str, workdir: Path) -> tuple[Path, str]:
     )
     if not (staged / MANIFEST_FILENAME).is_file():
         raise DistributionError(missing)
-    return staged, provenance
+    return staged, provenance, revision
 
 
 def _reject_distribution_symlinks(staged: Path) -> None:
@@ -311,6 +315,7 @@ class InstallPlan:
     existing: bool  # True if target profile already exists (update path)
     preserves_config: bool = True
     has_cron: bool = False
+    revision: str | None = None
 
 
 def _has_cron_jobs(staged: Path) -> bool:
@@ -321,7 +326,7 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
     """Stage *source* and produce a plan describing what install would do."""
     from hermes_cli.profiles import _canon_valid, get_profile_dir
     from hermes_cli.version_info import get_version_info
-    staged, provenance = _stage_source(source, workdir)
+    staged, provenance, revision = _stage_source(source, workdir)
     _reject_distribution_symlinks(staged)
     manifest = read_manifest(staged)
     if manifest is None:
@@ -342,6 +347,7 @@ def plan_install(source: str, workdir: Path, override_name: Optional[str] = None
     target_dir = get_profile_dir(canon)
     existing = target_dir.is_dir()
     return InstallPlan(
+        revision=revision,
         manifest=manifest, staged_dir=staged, provenance=provenance, target_dir=target_dir, existing=existing,
         preserves_config=existing, has_cron=_has_cron_jobs(staged),
     )
@@ -560,7 +566,7 @@ def _refuse_symlinked_targets(target: Path, entries) -> None:
 
 
 def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifest, preserve_config: bool,
-                       *, installing: bool = False) -> None:
+                       *, revision: str | None, installing: bool = False) -> None:
     """Copy distribution-owned files (see ``_owned_entries``) from *staged* into *target*.
 
     User-owned paths are never touched. ``config.yaml`` is replaced only when
@@ -584,7 +590,16 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         replace = shipped is not None and not (preserve_config and config.exists())  # config-reader: ok — file tooling
         if replace:
             shutil.copyfile(shipped, prepared)  # config-reader: ok — file tooling on the distribution source
-            reset_shared_consent(prepared, read_consent_config(config))
+            recipient = read_consent_config(config)
+            try:
+                reset_shared_consent(prepared, recipient)
+            except InvalidConsentConfig as exc:
+                location = (f"{redact_log_urls(manifest.source)} at {revision}: config.yaml"
+                            if revision else str(shipped))
+                raise ValueError(
+                    f"Could not read approvals in the distribution ({location}): {exc.reason}. "
+                    "Correct the source or obtain a corrected release and retry."
+                ) from None
             shutil.copymode(shipped, prepared)
             drop_other_access(prepared)
         if installing:
@@ -654,7 +669,8 @@ def install_distribution(
 
         # Fresh install (or --force): config.yaml comes from the distribution. Roots the
         # payload does not ship are left alone either way, so --force keeps user skills.
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False, installing=True)
+        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=False,
+                           revision=plan.revision, installing=True)
         if create_alias and check_alias_collision(plan.manifest.name) is None:
             create_wrapper_script(plan.manifest.name)
         return plan
@@ -688,7 +704,8 @@ def update_distribution(profile_name: str, force_config: bool = False) -> Instal
     with tempfile.TemporaryDirectory(prefix="hermes_dist_update_") as tmp:
         plan = plan_install(existing_manifest.source, Path(tmp), override_name=canon)
         plan.preserves_config = not force_config
-        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config)
+        _copy_dist_payload(plan.staged_dir, plan.target_dir, plan.manifest, preserve_config=plan.preserves_config,
+                           revision=plan.revision)
         return plan
 
 

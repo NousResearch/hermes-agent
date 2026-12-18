@@ -95,6 +95,12 @@ def _put(cfg: dict, path: tuple, value: Any) -> None:
         cfg.pop(path[-1], None)
 
 
+class InvalidConsentConfig(ValueError):
+    def __init__(self, path: Path, reason: str):
+        self.reason = reason
+        super().__init__(f"Could not read approvals in {path}: {reason}")
+
+
 def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> Optional[dict]:
     """Keep a missing file distinct from an empty mapping. Only a fresh import or install can
     accept an unparseable export (redacted ``***``): it has no local approvals to carry over."""
@@ -108,11 +114,11 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     except (ValueError, hermes_yaml.YAMLError) as exc:
         if allow_redacted:
             return None
-        raise ValueError(f"Could not read approvals in {config_path}: invalid YAML") from exc
+        raise InvalidConsentConfig(config_path, "invalid YAML") from exc
     if cfg is not None and not isinstance(cfg, dict):
         if allow_redacted:
             return None
-        raise ValueError(f"Could not read approvals: {config_path} must be a mapping")
+        raise InvalidConsentConfig(config_path, "the config must be a mapping")
     return cfg or {}
 
 

@@ -189,6 +189,65 @@ def test_forced_update_refuses_malformed_config_then_keeps_choices(profile_env, 
     assert load_config()["command_allowlist"] == ["mine"]
 
 
+@pytest.mark.parametrize("existing", ["", "{}", None])
+def test_redacted_update_requires_a_missing_config(profile_env, tmp_path, existing):
+    src = _dist_source(tmp_path, [])
+    local = install_distribution(str(src)).target_dir / "config.yaml"
+    (src / "config.yaml").write_text("model: ***\n", encoding="utf-8")
+    if existing is None:
+        local.unlink()
+        update_distribution("shared", force_config=True)
+        assert local.read_text(encoding="utf-8") == "model: ***\n"
+    else:
+        local.write_text(existing, encoding="utf-8")
+        with pytest.raises(ValueError, match="approvals"):
+            update_distribution("shared", force_config=True)
+        assert local.read_text(encoding="utf-8") == existing
+
+
+@pytest.mark.parametrize("install", [True, False])
+@pytest.mark.parametrize("broken", ["local", "distribution"])
+def test_cli_identifies_the_config_to_correct(profile_env, tmp_path, capsys, install, broken):
+    from types import SimpleNamespace
+    from hermes_cli.profile_cmd import _profile_install, _profile_update
+
+    src = _dist_source(tmp_path, [])
+    target = install_distribution(str(src)).target_dir
+    path = (target if broken == "local" else src) / "config.yaml"
+    path.write_text("[1, 2]" if broken == "local" else "model: ***", encoding="utf-8")
+    args = SimpleNamespace(profile_name="shared", source=str(src), yes=True, force=True, force_config=True)
+    with pytest.raises(SystemExit) as exc:
+        (_profile_install if install else _profile_update)(args)
+    assert exc.value.code != 0
+    error = capsys.readouterr().out.split("Error:")[-1]
+    assert str(path) in error and ".dist-config-" not in error
+    if broken == "distribution":
+        assert "distribution" in error and "retry" in error
+
+
+def test_cli_identifies_distribution_revision(profile_env, tmp_path, capsys):
+    import subprocess
+    from types import SimpleNamespace
+    from hermes_cli.profile_cmd import _profile_install
+
+    src = _dist_source(tmp_path, [])
+    install_distribution(str(src))
+    (src / "config.yaml").write_text("model: ***", encoding="utf-8")
+    git = ["git", "-C", str(src)]
+    subprocess.run([*git, "init", "--quiet"], check=True)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "--quiet", "-m", "release"], check=True)
+    revision = subprocess.check_output([*git, "rev-parse", "HEAD"]).decode().strip()
+    repo = (src / ".git").as_uri()
+    with pytest.raises(SystemExit) as exc:
+        _profile_install(SimpleNamespace(source=repo, force=True, yes=True))
+    assert exc.value.code != 0
+    error = capsys.readouterr().out.split("Error:")[-1]
+    assert repo in error and revision in error and "config.yaml" in error
+    assert ".dist-config-" not in error and "retry" in error
+
+
 def test_fresh_install_keeps_redacted_config(profile_env, tmp_path):
     src = _dist_source(tmp_path, [])
     (src / "config.yaml").write_text("model: ***\n", encoding="utf-8")

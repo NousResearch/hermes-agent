@@ -655,12 +655,14 @@ _cmd_plan = _prompt_builtin("agent.plan_prompt", "build_plan_prompt")
 
 def _cmd_implement(rid, params, session, name, arg):
     """/implement: the saved plan resolves in the SESSION's directory (the /init ladder)."""
-    from agent.implement_prompt import build_implement_prompt_for_session
+    from agent.implement_prompt import implement_command
 
     skey = session.get("session_key") if session else None
-    msg, label = build_implement_prompt_for_session(
+    msg, reply, label = implement_command(
         arg, cwd=_session_cwd(session) if session else None, session_key=skey)
-    return _ok(rid, {"type": "send", "message": msg, "display": f"/implement {label}".strip()})
+    if reply:  # review verbs and an unapproved reviewed plan answer without starting a turn
+        return _ok(rid, {"type": "exec", "output": reply})
+    return _ok(rid, {"type": "send", "message": msg, "display": f"/implement {arg or label}".strip()})
 
 
 def _cmd_init(rid, params, session, name, arg):

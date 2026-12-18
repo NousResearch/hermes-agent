@@ -52,3 +52,53 @@ class TestImplementPrompt:
         prompt, label = build_implement_prompt("", str(tmp_path))
         assert label == ""
         assert ".hermes" in prompt and "/plan <task>" in prompt
+
+
+class TestPlanReview:
+    """A plan under review runs only as the exact revision the user approved."""
+
+    @staticmethod
+    def _plan(tmp_path):
+        plans = tmp_path / ".hermes" / "plans"
+        plans.mkdir(parents=True)
+        plan = plans / "2026-12-18_090000-auth.md"
+        plan.write_text("# Auth\n\n## Steps\n1. add PKCE\n\n## Tests\n- unit test\n", encoding="utf-8")
+        return plan
+
+    def test_review_only_until_the_displayed_revision_is_approved(self, tmp_path):
+        from agent.implement_prompt import implement_command
+        from agent.plan_review import revision_of
+
+        plan = self._plan(tmp_path)
+        cwd = str(tmp_path)
+        turn, card, _ = implement_command("review", cwd)
+        rev = revision_of(plan.read_text(encoding="utf-8"))
+        assert turn == "" and f"Revision: {rev}" in card
+        # Viewing the card again (or closing it) is not approval: the run path refuses.
+        implement_command("status", cwd)
+        turn, reply, _ = implement_command("", cwd)
+        assert turn == "" and "no revision has been approved" in reply
+        assert "Not approved" in implement_command("approve 000000000000", cwd)[1]
+        implement_command(f"approve {rev}", cwd)
+        turn, reply, _ = implement_command("", cwd)
+        assert reply == "" and "1. add PKCE" in turn
+
+    def test_stale_approval_cannot_start_the_changed_plan(self, tmp_path):
+        from agent.implement_prompt import implement_command
+        from agent.plan_review import revision_of
+
+        plan = self._plan(tmp_path)
+        cwd = str(tmp_path)
+        implement_command(f"approve {revision_of(plan.read_text(encoding='utf-8'))}", cwd)
+        # Feedback after the approval voids it.
+        implement_command("comment 2 use S256 only", cwd)
+        turn, reply, _ = implement_command("", cwd)
+        assert turn == "" and "feedback was added after" in reply
+        # The plan text changing after a fresh approval voids it too; feedback on the
+        # reworded section is shown as superseded, not carried onto the new text.
+        implement_command(f"approve {revision_of(plan.read_text(encoding='utf-8'))}", cwd)
+        plan.write_text(plan.read_text(encoding="utf-8").replace("add PKCE", "add PKCE (S256)"),
+                        encoding="utf-8")
+        turn, reply, _ = implement_command("", cwd)
+        assert turn == "" and "the plan is now revision" in reply
+        assert "since changed" in reply and "use S256 only" in reply

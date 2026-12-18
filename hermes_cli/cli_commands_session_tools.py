@@ -303,9 +303,16 @@ class CLICommandsSessionToolsMixin:
 
     def _handle_implement_command(self, cmd: str):
         """Handle /implement: run a saved /plan file as the next turn (its text frozen into the
-        turn), resolved in the CLI's tracked cwd like /init. Queues via ``_queue_prompt_turn``."""
-        from agent.implement_prompt import build_implement_prompt_for_session
-        msg, label = build_implement_prompt_for_session(_command_arg(cmd), session_key="")
+        turn), resolved in the CLI's tracked cwd like /init. Queues via ``_queue_prompt_turn``.
+        Review verbs (review/comment/approve/...) and a refused unapproved run only print."""
+        from agent.implement_prompt import implement_command
+        msg, reply, label = implement_command(_command_arg(cmd), session_key="")
+        if reply:
+            _say_block(reply)
+            return
+        if msg.startswith("[/plan"):
+            self._queue_prompt_turn(msg, "/implement", _t("plan.planning", task=f"revise {label}"))
+            return
         ack = _t("implement.running", plan=label) if label else _t("implement.locating")
         self._queue_prompt_turn(msg, "/implement", ack)
 

@@ -2,7 +2,8 @@
 
 Earlier commentary or tool progress from the same turn may already be on screen, so the notice must
 not claim there was no reply at all. Presentation only: the agent result (what cron, memory and API
-status match on) is untouched, partial answers pass through, and a bot peer gets no new runtime text.
+status match on) is untouched, partial answers pass through, and a bot peer gets no runtime text: the
+bare exhausted explainer is withheld from it like the sentinel, while its real or partial answers pass.
 """
 
 from types import SimpleNamespace
@@ -57,8 +58,10 @@ async def test_empty_turn_notice_is_localized_and_says_no_final_reply(monkeypatc
     ("other_model", "empty_response_exhausted", False, None),
     ("explainer", None, False, None),
     ("partial_stream", "partial_stream_recovery", False, None),
-    ("explainer", "empty_response_exhausted", True, None),
+    ("explainer", "empty_response_exhausted", True, ""),
     ("(empty)", "empty_response_exhausted", True, ""),
+    ("Your meeting is at 3pm.", "empty_response_exhausted", True, None),
+    ("partial", "empty_response_exhausted", True, None),
 ])
 async def test_other_text_and_bot_peers_keep_their_presentation(monkeypatch, lang, final, reason, bot, expected):
     monkeypatch.setenv("HERMES_LANGUAGE", lang)

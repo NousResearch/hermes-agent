@@ -209,6 +209,9 @@ def test_raw_state_db_access_fails_with_its_rule(tmp_path, source, rule):
     pytest.param("import sqlite3\n\ndef tasks(home):\n    note = 'reads kanban.db, not state.db'\n"
                  "    conn = sqlite3.connect(home / 'kanban.db')\n    return conn.execute('SELECT id FROM tasks').fetchall()\n",
                  id="kanban-db-in-a-function-that-mentions-state-db"),
+    pytest.param("from sqlite_support import open_db\n\ndef tasks():\n"
+                 "    conn = open_db(path='kanban.db', db_label='kanban')\n"
+                 "    return conn.execute('SELECT id FROM sessions').fetchall()\n", id="kanban-db-path-by-keyword"),
     pytest.param("import sqlite3\n\ndef probe():\n    with sqlite3.connect(':memory:') as conn:\n"
                  "        return conn.execute('SELECT sqlite_version()').fetchone()\n", id="memory"),
     pytest.param("import sqlite3\n\ndef read(store):\n    try:\n        return store.list()\n"

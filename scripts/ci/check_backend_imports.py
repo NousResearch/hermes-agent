@@ -368,7 +368,7 @@ def _targets_another_database(call: ast.Call) -> bool:
     """True when the connect's path names a database that is not state.db (a ``kanban.db`` literal, ``:memory:``,
     a ``kanban_db_path()`` maker). A path chosen at run time (``or``, ``if``, a lookup with a default such as
     ``os.getenv(key, default)``) or not named at all is not."""
-    target = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg == "database"), None)
+    target = call.args[0] if call.args else next((kw.value for kw in call.keywords if kw.arg in {"database", "path"}), None)
     if target is None or any(isinstance(node, (ast.BoolOp, ast.IfExp)) or _is_lookup(node) for node in ast.walk(target)):
         return False
     texts = [node.value for node in ast.walk(target) if isinstance(node, ast.Constant) and isinstance(node.value, str)]

@@ -18,7 +18,7 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '@/components/pane-shell/workspace-scope'
-import { registry } from '@/contrib/registry'
+import { $registryVersion, registry } from '@/contrib/registry'
 import { ROUTE_TILE_PREFIX } from '@/store/route-tiles'
 import { $portalShell } from '@/store/shell-variant'
 
@@ -157,7 +157,8 @@ export const $portalConversationZones = computed(
     $workspaceIsPage,
     $workspaceMode,
     $workspaceOwnerKey,
-    $portalShell
+    $portalShell,
+    $registryVersion
   ],
   (tree, _hidden, _narrow, _routeCollapsed, _workspaceIsPage, _mode, _owner, portal) => {
     if (!portal || !tree) {

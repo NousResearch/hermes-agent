@@ -1241,3 +1241,88 @@ it('keeps the conversation-zone summary identical across sash-drag weight rewrit
     dispose()
   }
 })
+
+it('recomputes the conversation zones when a persisted pane registers late, without a layout write', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:late'], { active: 'session-tile:late', id: 'grp-right' })
+  const tree = split('row', [left, right], [1, 1], 'root')
+
+  try {
+    $layoutTree.set(tree)
+
+    // Relaunch order: the persisted tree loads before the session/plugin panes exist in the
+    // registry, so the right zone currently displays no pane and is not a conversation.
+    expect($portalConversationZones.get().count).toBe(1)
+
+    const disposeLate = registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:late',
+      render: () => null,
+      title: 'Late chat'
+    })
+
+    try {
+      // Registration alone must rebuild `{ count, leadingId, trailingId }`; the layout tree is
+      // untouched and stays referentially identical.
+      const zones = $portalConversationZones.get()
+
+      expect(zones.count).toBe(2)
+      expect(zones.leadingId).toBe('grp-left')
+      expect(zones.trailingId).toBe('grp-right')
+      expect($layoutTree.get()).toBe(tree)
+    } finally {
+      disposeLate()
+    }
+
+    // Unregistering a plugin pane must shrink the summary the same way.
+    expect($portalConversationZones.get().count).toBe(1)
+  } finally {
+    $layoutTree.set(null)
+    dispose()
+  }
+})
+
+it('Simple mode: a lone session chat beside a full page keeps its 48px bar, closeable tab and window toggles', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:x',
+    render: () => null,
+    title: 'Side chat'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  $workspaceIsPage.set(true)
+
+  const workspace = group(['workspace'], { active: 'workspace', id: 'grp-main' })
+  const chat = group(['session-tile:x'], { active: 'session-tile:x', id: 'grp-chat' })
+  $layoutTree.set(split('row', [workspace, chat], [1, 1], 'root'))
+
+  try {
+    // Settings/Kanban replace the chat column, so the session beside it is the only
+    // conversation zone left even though the canvas is split.
+    const zones = $portalConversationZones.get()
+
+    expect(zones.count).toBe(1)
+    expect(zones.trailingId).toBe('grp-chat')
+
+    const { container } = renderZone(chat)
+
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /Side chat/ })).toBeTruthy()
+    expect(container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-stacked-tools"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    $workspaceIsPage.set(false)
+    disposeTile()
+    dispose()
+  }
+})

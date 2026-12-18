@@ -111,11 +111,14 @@ function conversationZoneChrome(opts: {
   const isTrailing = !isSplit || zones.trailingId === node.id
 
   if (!isAdvanced) {
-    // One chat keeps the lone floating toggle: no top bar, no tabs. Stacked chats (session tabs
-    // and Group Chat tabs share this column) use one unified 48px bar with the tab strip and
-    // Simple's two toggles (no double-stacked headers, no Engineer View menu). Split panes get
-    // the same bar so every chat panel keeps its title, its ✕ and its tab menu.
-    if (shown.length > 1 || isSplit) {
+    // One chat keeps the lone floating toggle: no top bar, no tabs — but only the workspace
+    // itself is the "one chat". A lone session/bot pane beside a full page (`/settings`,
+    // `/kanban`) is a secondary conversation and keeps its 48px bar, title, ✕ and tab menu.
+    // Stacked chats (session tabs and Group Chat tabs share this column) use one unified 48px
+    // bar with the tab strip and Simple's two toggles (no double-stacked headers, no Engineer
+    // View menu). Split panes get the same bar so every chat panel keeps its title, its ✕ and
+    // its tab menu.
+    if (shown.length > 1 || isSplit || active !== 'workspace') {
       return {
         conversationBar: true,
         conversationHeader: isTrailing ? <PortalSimpleStackedTools paneId={active} /> : null,

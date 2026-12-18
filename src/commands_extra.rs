@@ -222,10 +222,15 @@ pub(crate) fn run_plugins(
                     "installed": true,
                     "plugin": installed,
                 }))
-            } else {
+            } else if installed.enabled {
                 printer.line(&format!(
                     "Installed plugin {} v{}.",
                     installed.name, installed.version
+                ))
+            } else {
+                printer.line(&format!(
+                    "Installed plugin {} v{} (left disabled; run `hermes plugins enable {}` to turn it on).",
+                    installed.name, installed.version, installed.name
                 ))
             }
         }

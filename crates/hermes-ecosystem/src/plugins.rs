@@ -455,6 +455,10 @@ impl PluginManager {
     /// Install a plugin from `source_dir` into `<plugins_root>/<name>` after full manifest,
     /// symlink, capability, and SHA-256 verification, staging into a sibling directory before
     /// swapping into place and atomically updating `plugins.lock.json` under an exclusive lock.
+    ///
+    /// Replacing an already-locked plugin keeps its recorded `enabled` state, so an update never
+    /// turns an inactive plugin back on; activation stays on the explicit [`Self::enable`] path,
+    /// which re-verifies the swapped tree against the updated lock entry.
     pub fn install(&self, source_dir: &Path) -> HermesResult<PluginLockEntry> {
         let mut manifest = load_manifest_from_dir(source_dir)?;
         manifest.sha256 = normalize_sha256_hex(&manifest.sha256)?;
@@ -529,13 +533,20 @@ impl PluginManager {
             return Err(HermesError::Io(err));
         }
 
+        // Consent for activation is the explicit `enable` path, so a replacement keeps the
+        // installed plugin's recorded state; only a first install (no prior lock entry)
+        // defaults to enabled.
+        let enabled = match lock.plugins.get(&manifest.name) {
+            Some(previous) => previous.enabled,
+            None => true,
+        };
         let lock_entry = PluginLockEntry {
             name: manifest.name.clone(),
             version: manifest.version.clone(),
             entry: manifest.entry.clone(),
             sha256: manifest.sha256.clone(),
             capabilities: manifest.capabilities,
-            enabled: true,
+            enabled,
             installed_at: Utc::now(),
         };
         lock.plugins.insert(manifest.name, lock_entry.clone());
@@ -1113,6 +1124,80 @@ mod tests {
             })
             .collect();
         assert!(staging_leftovers.is_empty(), "{staging_leftovers:?}");
+    }
+
+    #[test]
+    fn update_keeps_disabled_state_and_requires_explicit_enable() {
+        let dir = tempdir().unwrap();
+        let v1 = dir.path().join("v1");
+        let v2 = dir.path().join("v2");
+        write_valid_plugin(&v1, "demo", "1.0.0", b"v1-bytes");
+        write_valid_plugin(&v2, "demo", "2.0.0", b"v2-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        assert!(mgr.install(&v1).unwrap().enabled);
+        assert!(!mgr.disable("demo").unwrap().enabled);
+
+        // A replacement (the update path) never turns an inactive plugin back on.
+        let updated = mgr.install(&v2).unwrap();
+        assert!(!updated.enabled);
+        assert_eq!(updated.version, "2.0.0");
+        assert_eq!(
+            std::fs::read(mgr.root().join("demo/entry.wasm")).unwrap(),
+            b"v2-bytes"
+        );
+
+        // The explicit enable path re-verifies the updated tree against the new lock entry.
+        let enabled = mgr.enable("demo").unwrap();
+        assert!(enabled.enabled);
+        assert_eq!(enabled.version, "2.0.0");
+        assert!(mgr.discover().unwrap()[0].enabled);
+    }
+
+    #[test]
+    fn update_of_enabled_plugin_stays_enabled() {
+        let dir = tempdir().unwrap();
+        let v1 = dir.path().join("v1");
+        let v2 = dir.path().join("v2");
+        write_valid_plugin(&v1, "demo", "1.0.0", b"v1-bytes");
+        write_valid_plugin(&v2, "demo", "2.0.0", b"v2-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        mgr.install(&v1).unwrap();
+        assert!(mgr.install(&v2).unwrap().enabled);
+    }
+
+    #[test]
+    fn install_with_renamed_manifest_never_replaces_the_installed_name() {
+        let dir = tempdir().unwrap();
+        let v1 = dir.path().join("v1");
+        let renamed = dir.path().join("renamed");
+        write_valid_plugin(&v1, "demo", "1.0.0", b"v1-bytes");
+        write_valid_plugin(&renamed, "other", "2.0.0", b"v2-bytes");
+
+        let mgr = PluginManager::new(dir.path().join("plugins"), PluginGuard::strict_default());
+        mgr.install(&v1).unwrap();
+
+        // The destination is keyed by the staged manifest's own name, so a renamed update
+        // lands as a new plugin and the installed `demo` tree and lock entry stay unchanged.
+        let installed = mgr.install(&renamed).unwrap();
+        assert_eq!(installed.name, "other");
+        assert_eq!(
+            std::fs::read(mgr.root().join("demo/entry.wasm")).unwrap(),
+            b"v1-bytes"
+        );
+        let listed = mgr.list().unwrap();
+        let demo = listed.iter().find(|p| p.name == "demo").unwrap();
+        assert_eq!(demo.version, "1.0.0");
+
+        let discovered: Vec<_> = mgr
+            .discover()
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.manifest.name, p.manifest.version))
+            .collect();
+        assert!(discovered.contains(&("demo".to_owned(), "1.0.0".to_owned())));
+        assert!(discovered.contains(&("other".to_owned(), "2.0.0".to_owned())));
     }
 
     #[test]

@@ -951,7 +951,11 @@ def _session_container(task: str | None):
     if getattr(env, "_session_scoped", False):
         return env
     # Batch images have a task-owned container but a different teardown policy.
-    if (terminal_tool._has_isolation_overrides(task)
+    has_override = terminal_tool._has_isolation_overrides(task)
+    if not has_override:
+        owner = terminal_tool._resolve_container_alias(task)
+        has_override = terminal_tool._qualify_task_key(owner) == key and terminal_tool._has_isolation_overrides(owner)
+    if (has_override
             and getattr(env, "_task_id", None) == key
             and getattr(env, "_persistent", None) is False):
         return env

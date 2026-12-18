@@ -175,8 +175,10 @@ def test_turn_budget_without_routed_container(monkeypatch, tmp_path, docker_scop
         reset_hermes_home_override(token)
 
 @pytest.mark.parametrize("mode", ["owned", "different", "persistent"])
-def test_batch_image_result_copy(monkeypatch, docker_scope, mode):
+@pytest.mark.parametrize("task", ["batch", "child"])
+def test_batch_image_result_copy(monkeypatch, docker_scope, mode, task):
     monkeypatch.setattr(terminal_tool, "_task_env_overrides", {})
+    terminal_tool.register_container_alias("child", "batch")
     terminal_tool.register_task_env_overrides("batch", {"docker_image": "ubuntu:24.04"})
     copies = {}
     env = _container(copies, "unmarked")
@@ -190,11 +192,15 @@ def test_batch_image_result_copy(monkeypatch, docker_scope, mode):
     agent._tool_result_content_for_active_model.side_effect = lambda name, v: v
     messages = []
     text = "long result\n" * 12000
-    with bind_terminal_task("batch"):
-        _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, "batch", "large", []),
+    with bind_terminal_task(task):
+        _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, task, "large", []),
                             text, budget=BudgetConfig(), tool_duration=1, is_error=False, blocked=False,
                             effect_disposition=None)
+        footer, _ = _truncate_with_footer(text, "https://example.org", 300)
     if mode == "owned":
-        assert list(copies.values()) == [text] and next(iter(copies)) in str(messages)
+        assert list(copies.values()) == [text, text]
+        result_path, page_path = copies
+        assert result_path in str(messages) and page_path in footer
     else:
         assert not copies and "Full output could not be saved" in str(messages)
+        assert "could not be stored" in footer

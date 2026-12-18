@@ -776,7 +776,12 @@ async function readPluginSourceText(file: string): Promise<string> {
 /** The toggle of a disk plugin row with no live module (off, or its last load failed): turning it on
  *  loads the file as it is then. */
 const diskReloadHandle = (entry: DiskPlugin) => ({
-  activate: () => loadDiskPlugin(entry).then(() => undefined),
+  activate: async () => {
+    // An unreadable file reconciles like a watcher reload: a vanished folder is retired.
+    if (!(await loadDiskPlugin(entry))) {
+      void scanDiskPlugins()
+    }
+  },
   deactivate: () => undefined
 })
 
@@ -832,7 +837,16 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
     // turned on, a plugin the user switched off) is never imported. Its folder name is its id: the
     // row and the choice live under it, and its toggle loads the file as it is then. Checked after
     // the read, which a switch-off can overtake.
-    if (!pluginActive(entry.origin, entry.defaultEnabled ?? true)) {
+    // Retired (uninstalled, folder gone) while its file was being read: nothing loads.
+    if (disk.get(entry.file) !== entry) {
+      return true
+    }
+
+    // A folder named like a bundled plugin is its stale copy, whatever its module exports.
+    if (
+      $pluginRecords.get()[entry.origin]?.kind === 'bundled' ||
+      !pluginActive(entry.origin, entry.defaultEnabled ?? true)
+    ) {
       publishInertDiskPlugin(entry)
 
       return true

@@ -3,8 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesReadDirResult } from '@/global'
 
-import { $pluginRecords, publishPlugin, setPluginEnabled } from './plugins-store'
-import { discoverRuntimePlugins } from './runtime-loader'
+import {
+  $pluginRecords,
+  dropPlugin,
+  enablePackageDesktopHalf,
+  pluginActive,
+  publishPlugin,
+  setPluginEnabled
+} from './plugins-store'
+import { discoverRuntimePlugins, uninstallDiskPlugin } from './runtime-loader'
 import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
 
 // A disk plugin that is off never has its module imported: importing runs the module's top-level
@@ -125,15 +132,23 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get()['held-folder'].status).toBe('disabled')
   })
 
-  it('a package half named like an Object property is off until the user turns it on', async () => {
-    stubDisk({
-      constructor: { '.hermes-package.json': packageMarker('constructor'), 'plugin.js': countingPlugin('constructor') }
-    })
+  it('only a saved choice counts as one: a package half named like an Object property keeps its default', async () => {
+    const activate = vi.fn()
+    publishPlugin(
+      { id: 'constructor', kind: 'disk', name: 'constructor', packageName: 'constructor', status: 'disabled' },
+      { activate, deactivate: () => undefined }
+    )
 
-    await discoverRuntimePlugins()
+    try {
+      expect(pluginActive('constructor', false)).toBe(false)
 
-    expect(evaluated('constructor')).toBe(0)
-    expect($pluginRecords.get().constructor).toMatchObject({ kind: 'disk', status: 'disabled' })
+      // The package's Agent switch, which leaves only a real saved choice alone.
+      await enablePackageDesktopHalf('constructor', { keepUserChoice: true })
+
+      expect(activate).toHaveBeenCalledTimes(1)
+    } finally {
+      dropPlugin('constructor')
+    }
   })
 
   it('a module exporting the id of a bundled plugin from another folder fails on its folder row', async () => {
@@ -156,6 +171,67 @@ describe('disk plugins that are off', () => {
     expect(evaluated('twin')).toBe(0)
     expect($pluginRecords.get().twin.kind).toBe('bundled')
     expect($pluginRecords.get()['twin:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+  })
+
+  it('a folder named like a bundled plugin is its stale copy whatever id its module exports', async () => {
+    publishPlugin({ id: 'built-in', kind: 'bundled', name: 'Built in', status: 'loaded' })
+    stubDisk({ 'built-in': { 'plugin.js': countingPlugin('elsewhere') } })
+
+    await discoverRuntimePlugins()
+
+    expect(evaluated('elsewhere')).toBe(0)
+    expect($pluginRecords.get()['built-in'].kind).toBe('bundled')
+    expect($pluginRecords.get()['built-in:disk-shadowed']).toMatchObject({ kind: 'disk', status: 'disabled' })
+  })
+
+  it('a plugin uninstalled while it is being turned on stays gone', async () => {
+    const folders: Folders = { quick: { 'plugin.js': countingPlugin('quick') } }
+    stubDisk(folders)
+    await setPluginEnabled('quick', false)
+    await discoverRuntimePlugins()
+
+    let release!: () => void
+    let reading!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const reached = new Promise<void>(resolve => (reading = resolve))
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.endsWith('/quick/plugin.js')) {
+        reading()
+        await held
+      }
+
+      return read(file)
+    })
+    const enabling = setPluginEnabled('quick', true)
+    await reached
+    await uninstallDiskPlugin('quick', async () => ({ ok: true }))
+    delete folders.quick
+    release()
+    await enabling
+
+    expect(evaluated('quick')).toBe(0)
+    expect($pluginRecords.get().quick).toBeUndefined()
+  })
+
+  it('turning on a plugin whose folder is gone retires its row', async () => {
+    const folders: Folders = { vanished: { 'plugin.js': countingPlugin('vanished') } }
+    stubDisk(folders)
+    await setPluginEnabled('vanished', false)
+    await discoverRuntimePlugins()
+
+    delete folders.vanished
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.includes('/vanished/')) {
+        throw new Error('ENOENT')
+      }
+
+      return read(file)
+    })
+    await setPluginEnabled('vanished', true)
+
+    await vi.waitFor(() => expect($pluginRecords.get().vanished).toBeUndefined(), { timeout: 10_000 })
   })
 
   it('a plugin switched off while its file is being read is not imported', async () => {

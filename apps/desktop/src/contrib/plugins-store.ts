@@ -168,7 +168,7 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
+    if (!keepUserChoice || !Object.hasOwn(decisions, record.id)) {
       await setPluginEnabled(record.id, true)
     }
   }

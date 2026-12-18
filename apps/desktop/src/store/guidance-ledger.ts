@@ -46,7 +46,14 @@ export const FINISHED_TASK_CHATS_KEPT = 2
 type GuidanceLedger = { [T in GuidanceTopic]?: GuidanceMarkOf<T> } & {
   /** Stored chat ids, oldest first, at most {@link FINISHED_TASK_CHATS_KEPT}. */
   finishedTaskChats?: string[]
+  /** The opted-in specialist-offer comparison's arm (store/specialist-offer.ts); absent for anyone
+   *  who has not opted in to usage statistics, who always gets the offer and is never measured. */
+  specialistArm?: SpecialistArm
 }
+
+export const SPECIALIST_ARMS = ['current', 'offer'] as const
+
+export type SpecialistArm = (typeof SPECIALIST_ARMS)[number]
 
 export const GUIDANCE_LEDGER_KEY = 'hermes.desktop.guidance.v1'
 
@@ -73,6 +80,12 @@ function sanitize(value: unknown): GuidanceLedger {
     if (ids.length) {
       ledger.finishedTaskChats = ids.slice(0, FINISHED_TASK_CHATS_KEPT)
     }
+  }
+
+  const arm: unknown = (value as Record<string, unknown>).specialistArm
+
+  if ((SPECIALIST_ARMS as readonly unknown[]).includes(arm)) {
+    ledger.specialistArm = arm
   }
 
   return ledger as GuidanceLedger

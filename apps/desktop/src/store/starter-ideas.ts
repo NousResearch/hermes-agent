@@ -24,6 +24,7 @@ import {
 } from './guidance-ledger'
 import { recordIaAction } from './ia-metrics'
 import { $sessions } from './session'
+import { noteSpecialistExperimentTask } from './specialist-offer'
 
 /** `ideas`: still in play. `retired`: two chats have had a task finish, or a persisted `hidden` mark
  *  retired them. `none`: not a newcomer; the empty chat is the ordinary one. */
@@ -101,6 +102,8 @@ export function noteTaskFinished(chatId: string): void {
   if ($finishedTaskChats.get() === 1) {
     recordIaAction('ia.first_result.task_finished', 'state')
   }
+
+  noteSpecialistExperimentTask($finishedTaskChats.get())
 
   if (showing && $starterIdeas.get() === 'retired') {
     recordIaAction('ia.starter_chips.hidden_auto', 'state')

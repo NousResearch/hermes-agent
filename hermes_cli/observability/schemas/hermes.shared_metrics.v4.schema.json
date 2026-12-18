@@ -4360,7 +4360,10 @@
                 "provider_local",
                 "provider_oauth",
                 "provider_setup",
-                "sign_in"
+                "second_task_current",
+                "second_task_offer",
+                "sign_in",
+                "specialist_offer"
               ]
             }
           }

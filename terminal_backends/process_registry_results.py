@@ -20,7 +20,7 @@ from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from utils.text import strip_ansi
 from persistence_assembly import open_persistence_reader, profile_scope
-from session_rules.automation import admits_identity, process_completion_identity
+from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -60,7 +60,7 @@ def completion_handoff(session) -> dict:
     result = {"parent_session_id": session.parent_session_id, "producer_identity": identity, "admission": "unknown"}
     if not identity or not isinstance(session.session_key, str) or not session.session_key:
         return result
-    encoded = json.dumps(identity, separators=(",", ":"))
+    encoded = encode_completion_identity(identity)
     try:
         with open_persistence_reader(profile_scope().profile_dir, patience_s=0.1, record_init_error=False) as db:
             lineage = db.lineage.lineage(session.parent_session_id)

@@ -141,14 +141,21 @@ def _deferred(home: Path, deferred, window: str, record: tuple[Path, str] | None
     next update (recorded for this one); otherwise the step fails loudly and stays owed."""
     from hermes_dir_acl import filtered_token_unusable, unusable_dir_remedy, working_set
 
-    essentials = [p for p, _ in working_set(home, ESSENTIAL_DIRS)]
+    truncated: list[Path] = []
+    essentials = [p for p, _ in working_set(home, ESSENTIAL_DIRS, truncated)]
     unusable = filtered_token_unusable(essentials)
-    left = list(dict.fromkeys([*deferred.essentials, *(unusable or [])]))
+    # The kernel's access check decides when it can answer (an entry the first pass missed may be
+    # usable anyway); without it, every working-set entry left ungranted counts.
+    left = deferred.essentials if unusable is None else unusable
     if left:
         shown = ", ".join(str(p) for p in left[:5]) + (" ..." if len(left) > 5 else "")
         _say(f"  ✗ Windows ACL repair stopped at its {window} budget before {len(left):,} entr"
              f"{'y' if len(left) == 1 else 'ies'} Hermes needs to start: {shown}")
         raise RuntimeError(f"a non-elevated Hermes still cannot use {left[0]}; {unusable_dir_remedy(left[0])}")
+    if truncated:
+        # Past their share these dirs' entries were neither granted first nor checked: say so.
+        _say(f"  ⚠ Windows ACL repair granted first and checked only a bounded share of the entries in "
+             f"{', '.join(str(p) for p in truncated)}; the rest wait for the bulk walk.")
     # No `icacls /T` advice here: /T follows junctions, the reason this walk exists. A path the
     # repair did not reach and an unelevated Hermes cannot use is named, with its fix, when hit.
     _say(f"  ⚠ Windows ACL repair stopped at its {window} budget after {deferred.granted:,} entries; "

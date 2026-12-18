@@ -433,21 +433,29 @@ def _bounded_timeout(default: float) -> float:
 _WORKING_SET_CAP = 5_000
 
 
-def working_set(root: Path, names: tuple[str, ...]) -> list[tuple[Path, bool]]:
+def working_set(root: Path, names: tuple[str, ...], truncated: list[Path] | None = None,
+                ) -> list[tuple[Path, bool]]:
     """*root*, every entry directly in it, and every entry directly in each dir *names* lists
-    under it, never a link and at most :data:`_WORKING_SET_CAP` entries: the bounded set a
-    non-elevated Hermes needs to start, granted (and checked) before the bulk walk."""
+    under it, never a link: the bounded set a non-elevated Hermes needs to start, granted (and
+    checked) before the bulk walk. Each of those dirs gets its own share of
+    :data:`_WORKING_SET_CAP`, so a huge ``logs`` cannot crowd out ``sessions``; a dir whose
+    share ran out is appended to *truncated* (its remaining entries are left to the bulk walk)."""
     entries: list[tuple[Path, bool]] = [(root, True)]
+    share = _WORKING_SET_CAP // (1 + len(names))
 
     def add_children(directory: Path) -> None:
+        taken = 0
         try:
             with os.scandir(directory) as listing:
                 for entry in listing:
-                    if len(entries) >= _WORKING_SET_CAP:
+                    if taken >= share:
+                        if truncated is not None:
+                            truncated.append(directory)
                         return
                     child = Path(entry.path)
                     if not is_reparse_point(child):
                         entries.append((child, child.is_dir()))
+                        taken += 1
         except OSError:
             pass
 

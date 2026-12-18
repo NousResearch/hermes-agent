@@ -191,6 +191,21 @@ export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
   $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
+// `voice.input_device` — the microphone the voice capture paths record from.
+// The CLI/TUI voice mode honours it as a PortAudio device number or a name
+// fragment; Desktop matches the browser-listed device by exact ID or by part
+// of its name (lib/voice-input-device.ts). A numeric device index is
+// CLI/TUI-only and never matches here. null (unset, or unmatched at capture
+// time) = the system default input.
+export const $voiceInputDevice = atom<string | null>(null)
+
+/** Seed the voice input device from a loaded config payload. */
+export function applyVoiceInputDeviceFromConfig(config: ConfigPayload) {
+  const raw = voiceValue(config, 'input_device')
+
+  $voiceInputDevice.set(typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null)
+}
+
 const DEFAULT_MAX_RECORDING_SECONDS = 120
 // The last cap each dictation owner (connection + profile) reported. A take
 // starts on it while that owner's config is re-read, so a failed read never

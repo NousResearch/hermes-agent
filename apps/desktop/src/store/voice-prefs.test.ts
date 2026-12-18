@@ -12,11 +12,13 @@ import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import {
   $bargeInEnabled,
   $bargeInThresholdMultiplier,
+  $voiceInputDevice,
   $voiceSilenceMs,
   $voiceStopPhrase,
   $voiceStopPhraseConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
+  applyVoiceInputDeviceFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from './voice-prefs'
@@ -96,6 +98,25 @@ it('turning read-aloud off in another window stops this one (Discord: the off to
   // ...and a later config refresh still does not turn it back on.
   prefs.applyAutoSpeakFromConfig({ voice: { auto_tts: true } })
   expect(prefs.$autoSpeakReplies.get()).toBe(false)
+})
+
+describe('applyVoiceInputDeviceFromConfig', () => {
+  it('seeds a trimmed string hint and clears on numbers, blanks, and misses', () => {
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: '  QuadCast  ' } })
+    expect($voiceInputDevice.get()).toBe('QuadCast')
+
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: 3 } })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig({ voice: { input_device: '   ' } })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig({ voice: {} })
+    expect($voiceInputDevice.get()).toBe(null)
+
+    applyVoiceInputDeviceFromConfig(null)
+    expect($voiceInputDevice.get()).toBe(null)
+  })
 })
 
 describe('applyVoiceStopPhraseFromConfig', () => {

@@ -424,7 +424,8 @@ function claimRuntimeId(id: string, file?: string): void {
 
   const entry = owner.file && disk.get(owner.file)
 
-  if (!entry || owner.status === 'loaded') {
+  // Registration can be disabled without giving up an id the module already exported.
+  if (!entry || entry.id === id || owner.status === 'loaded') {
     throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
   }
 
@@ -828,14 +829,13 @@ function publishInertDiskPlugin(entry: DiskPlugin): void {
 
   if (entry.id) {
     unloadRuntimePlugin(entry.id)
-    entry.id = null
   }
 
   publishPlugin(
     {
       id,
       folder: entry.origin,
-      grantId: entry.grantId,
+      grantId: entry.id ? undefined : entry.grantId,
       name: entry.origin,
       kind: 'disk',
       file: entry.file,

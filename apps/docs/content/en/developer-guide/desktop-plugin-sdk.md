@@ -2835,8 +2835,10 @@ pipeline as a trust boundary.
 - **One id, one file.** The on/off choice follows the folder name so Desktop can
   check it before import. If the module exports a different `id`, Desktop shows
   a warning on the loaded row. Registration, `ctx.storage` and grants still use
-  the exported id. A bundled plugin with that id wins; among disk plugins the
-  first in folder-name order wins and the later one shows `duplicate id`.
+  the exported id. A bundled plugin with that id wins. Among disk modules,
+  the first import in folder-name order claims the id, even with registration
+  disabled. Turning it off keeps that claim for the session. A folder that has
+  not yet been imported has no claim; a later duplicate shows `duplicate id`.
 - **`ctx.socket` is a no-op on OAuth remotes.** Always have a polling fallback.
 
 ## Reference

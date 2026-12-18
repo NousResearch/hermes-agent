@@ -3,9 +3,6 @@ import { atom } from 'nanostores'
 
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
-import type { SessionResumeResult } from '@/types/hermes'
-
-import type { GatewayRequest } from '../use-prompt-actions/utils'
 
 export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
@@ -42,10 +39,7 @@ export function resumeRetryDelayMs(attempt: number): number {
 
 // A timeout can leave the socket open, so another reconnect may never
 // trigger the history refresh that follows a successful attachment.
-export async function activateForResume(runtimeId: string, request: GatewayRequest, canRetry: () => boolean) {
-  const params = { session_id: runtimeId, cols: 96, omit_messages: true }
-  const activate = () => request<SessionResumeResult>('session.activate', params)
-
+export async function activateForResume<T>(activate: () => Promise<T>, canRetry: () => boolean): Promise<T> {
   try {
     return await activate()
   } catch (error) {

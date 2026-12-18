@@ -5961,6 +5961,7 @@ export const frOverrides = {
     sttCheckFailed: 'Impossible de vérifier si la reconnaissance vocale est activée pour cet agent. Réessayez.',
     stopFailed: "Échec de l'arrêt",
     stopRetry: 'Réessayer',
+    stopHoldNotStored: "Arrêté, mais la pause de la file n'a pas pu être enregistrée : un redémarrage de Hermes exécuterait les messages en attente.",
     regenerateFailed: 'Échec de la régénération',
     editFailed: 'Échec de la modification',
     editTurnUnavailable:

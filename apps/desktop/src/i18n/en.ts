@@ -5215,6 +5215,7 @@ export const en: Translations = {
     sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
     stopRetry: 'Retry',
+    stopHoldNotStored: "Stopped, but the queue's pause could not be saved: restarting Hermes would run the queued messages.",
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',

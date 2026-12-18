@@ -174,10 +174,11 @@ class SQLiteWorkerExecutionRepository:
             execution_id=WorkerExecutionId(scope['execution_id']), generation=ExecutionGeneration(scope['generation']),
             pid=scope['pid'], birth=scope['birth'], secret=scope['secret'], epoch=AuthorityEpoch(scope['epoch']))
 
-    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId, generation: ExecutionGeneration) -> None:
+    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration, require_exit: bool = False) -> None:
         with refused():
             _gateway.lose_admission_worker(self._store.holder(), {'admission_id': admission_id}, {
-                'epoch': epoch, 'execution_id': execution_id, 'generation': generation})
+                'epoch': epoch, 'execution_id': execution_id, 'generation': generation, 'require_exit': require_exit})
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:
         from ..authority._runtime import refused as refusals

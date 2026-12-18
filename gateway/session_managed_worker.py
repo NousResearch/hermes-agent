@@ -921,6 +921,8 @@ async def resume_managed(authority, ref, row, record):
     except (Exception, asyncio.CancelledError) as exc:  # health: allow BLE001 -- every loss settles unknown (or hands off)
         if worker is None:
             await asyncio.to_thread(kill_recorded, record)
+            # A best-effort signal is not proof that the detached worker exited.
+            scope['require_exit'] = True
         # Successor policy is for the optional Kanban loss note, not for admission routing.
         from gateway.session_policy import policy_for_source
         policy = None

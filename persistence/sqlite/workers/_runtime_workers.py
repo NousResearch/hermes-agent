@@ -98,11 +98,15 @@ def _detached_hold_link(conn, key, record):
 
 def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
     """Distinguish verified alive, positively gone (exited/zombie/recycled, or declared in an
-    earlier boot), and inconclusive."""
+    earlier boot), and inconclusive. An unreadable boot id (at declaration or now) proves neither a
+    reboot nor the same boot: a matching process is then only ``unverified``."""
     import psutil
     from hermes_cli.process_identity import _live_boot_id, worker_birth
     pid, birth = record['pid'], record['birth']
-    if os.name != 'posix' or pid == os.getpid() or record['boot_id'] != _live_boot_id():
+    if os.name != 'posix' or pid == os.getpid():
+        return 'dead'
+    recorded, current = record['boot_id'], _live_boot_id()
+    if recorded and current and recorded != current:
         return 'dead'
 
     # One fresh retry for an unreadable process identity, never for a known exit or mismatch.
@@ -122,7 +126,7 @@ def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
             return 'dead'
         if real_uid != os.getuid() or live_birth != birth:
             return 'dead'
-        return 'alive'
+        return 'alive' if recorded and current else 'unverified'
     return 'unverified'
 
 
@@ -226,10 +230,11 @@ def _hold_reservation(conn, key, record, target_session_id, now):
     conn.execute('DELETE FROM state_meta WHERE key=?', (key,))
 
 
-def hold_unverified_loss(conn, execution_id) -> bool:
+def hold_unverified_loss(conn, execution_id, *, require_exit=False) -> bool:
     """A lost detached worker this owner cannot inspect may still run: hold it (as boot recovery
-    does) instead of letting its loss settle into a discardable turn. True when held; the caller
-    then leaves the declaration's compaction to the hold's verdict."""
+    does) instead of letting its loss settle into a discardable turn. With ``require_exit`` (a failed
+    reattach left no handle, so the owner's signal is no proof of exit) a verifiably live worker is
+    held too. True when held; the caller then leaves the declaration's compaction to the hold's verdict."""
     key = DETACHED_RECORD_PREFIX + execution_id
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
     if saved is None:
@@ -239,7 +244,10 @@ def hold_unverified_loss(conn, execution_id) -> bool:
     except (ValueError, TypeError):
         return False
     link = _detached_link(conn, key, record)
-    if link is None or _detached_worker_liveness(record) != 'unverified':
+    if link is None:
+        return False
+    verdict = _detached_worker_liveness(record)
+    if verdict == 'dead' or (verdict == 'alive' and not require_exit):
         return False
     _hold_reservation(conn, key, record, link[1], time.time())
     conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') "

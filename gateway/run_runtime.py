@@ -40,6 +40,7 @@ async def _build_profile_authority(runner, name, home, *, register):
     """One profile's authority against its own ``state.db``; raises when that store is unusable."""
     from gateway.run import _profile_runtime_scope
     from gateway.session_authority import initialize_session_authority
+    from hermes_constants import hermes_home_key
     registry = runner.session_authorities
     instance_id = runner.session_runtime_descriptor['instance_id']
     # Each home's store resolves through the runner's scope-following handle cache, exactly
@@ -65,7 +66,10 @@ async def _build_profile_authority(runner, name, home, *, register):
                 register=register)
         except BaseException:
             reference.close()
-            registry.remove(home)
+            # The launch slot is never removed (its failure stops the boot), and asking would raise
+            # over the real error, e.g. a corrupt state.db, leaving only "cannot be removed" in the log.
+            if hermes_home_key(home) != registry.launch_key:
+                registry.remove(home)
             raise
         authority.store_reference = reference
     registry.replace(home, authority)

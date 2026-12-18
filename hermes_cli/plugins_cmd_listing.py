@@ -47,7 +47,7 @@ def _literal(value: object, style: str = ""):
     """Manifest metadata is text, even when it contains Rich syntax or emoji codes."""
     from rich.text import Text
 
-    return Text("" if value is None else str(value), style=style)
+    return Text().append("" if value is None else str(value), style=style)
 
 
 def _json_value(value: Any, active: set[int] | None = None) -> Any:
@@ -175,8 +175,7 @@ def cmd_show(name: str) -> None:
     if status == "enabled" and manifest_error:
         status = "invalid manifest"
     console.print()
-    title = _literal(pname)
-    title.stylize("bold")
+    title = _literal(pname, "bold")
     if version:
         title.append(f" v{version}", style="dim")
     console.print(title)

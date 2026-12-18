@@ -13,7 +13,10 @@ import shutil
 import sys
 import threading
 from pathlib import Path
-from typing import Any, NoReturn, Optional
+from typing import TYPE_CHECKING, Any, NoReturn, Optional
+
+if TYPE_CHECKING:
+    from rich.text import Text
 
 from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_hermes_home
 from plugins.context_engine import normalize_engine_name
@@ -42,7 +45,7 @@ from hermes_cli.plugins_cmd_install import (
     _read_manifest_for_install, cmd_install, dashboard_install_plugin,
 )
 from hermes_cli.plugins_cmd_listing import (
-    _filter_plugin_entries, cmd_list, cmd_show,
+    _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
     _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
@@ -144,7 +147,7 @@ def _is_tty() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
-def _fail(console, message: str, *, emoji: Optional[bool] = None) -> NoReturn:
+def _fail(console, message: str | Text, *, emoji: Optional[bool] = None) -> NoReturn:
     """Print *message* and exit 1."""
     console.print(message, emoji=emoji)
     sys.exit(1)
@@ -505,10 +508,8 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
     return target
 
 
-def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
+def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> Text:
     """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
-    from rich.markup import escape
-
     entries = _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
     target = legacy_plugin_alias(name) or name
@@ -517,13 +518,14 @@ def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
         ambiguous = _leaf_matches(entries, name)
     if len(ambiguous) > 1:
         listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
-        return (f"[red]Ambiguous plugin name '{escape(name)}'.[/red] Matches multiple plugins: {escape(listing)}. "
-                f"Use the full key (e.g. `{escape(str(ambiguous[0][5]))}`).")
+        message = _literal(f"Ambiguous plugin name '{name}'.", "red")
+        return message.append(f" Matches multiple plugins: {listing}. Use the full key (e.g. `{ambiguous[0][5]}`).")
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
+    message = _literal(f"No plugin named '{name}'.", "red")
     if moved := moved_plugin_hint(name):
-        return f"[red]No plugin named '{escape(name)}'.[/red] {escape(moved)}"
-    return (f"[red]No plugin named '{escape(name)}'.[/red] Run `hermes plugins list` to see the exact names "
+        return message.append(f" {moved}")
+    return message.append(" Run `hermes plugins list` to see the exact names "
             f"(nested plugins use their full key, e.g. web/firecrawl).{scope} "
             "To add one: `hermes plugins install <owner/repo>`.")
 
@@ -827,7 +829,6 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
     ``allow_tool_override`` grant changes only with an explicit True/False flag;
     None leaves it unchanged. Bundled plugins are trusted.
     """
-    from rich.markup import escape
     from hermes_cli.relay_plugin_cutover import LEGACY_RELAY_PLUGIN_KEYS, RELAY_PLUGINS_CONFIG_ENV
     console = _console()
 
@@ -849,15 +850,15 @@ def cmd_enable(name: str, allow_tool_override: Optional[bool] = None) -> None:
         try:
             _refuse_recalled_entry(_find_plugin_entry(key))
         except PluginOperationError as exc:
-            _fail(console, f"[red]Error:[/red] {escape(str(exc))}")
+            _fail(console, _literal("Error:", "red").append(f" {exc}"))
 
     changed = _activate_key(key, enable=True, console=console)
     if changed:
         from hermes_cli.plugins_activation import report_activation
-        console.print(f"[green]✓[/green] Plugin [bold]{escape(key)}[/bold] enabled.")  # the hint says when it applies
+        console.print("[green]✓[/green] Plugin", _literal(key, "bold"), "enabled.")
         report_activation(console, key)
     else:
-        console.print(f"[dim]Plugin '{escape(key)}' is already enabled.[/dim]")
+        console.print(_literal(f"Plugin '{key}' is already enabled.", "dim"))
     if source != "bundled":
         _enable_consent(console, key, allow_tool_override)
     if changed:  # after consent: register() sees the grants; same saved-list edit as the Desktop toggle
@@ -880,20 +881,18 @@ def _enable_consent(console, key: str, allow_tool_override: Optional[bool]) -> N
 
 def cmd_disable(name: str) -> None:
     """Remove a plugin from the enabled allow-list (and add to disabled)."""
-    from rich.markup import escape
-
     console = _console()
     key = _resolve_plugin_key(name)
     if key is None:
         _fail(console, _unknown_plugin_message(name))
     toolset_key = _saved_list_toolset_key(key)  # resolve while the plugin still loads
     if not _activate_key(key, enable=False, console=console):
-        console.print(f"[dim]Plugin '{escape(key)}' is already disabled.[/dim]")
+        console.print(_literal(f"Plugin '{key}' is already disabled.", "dim"))
         return
     _toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     from hermes_cli.plugins_activation import gateway_reload_hint, reload_running_gateway
-    console.print(f"[yellow]⊘[/yellow] Plugin [bold]{escape(key)}[/bold] disabled.")
-    console.print(f"[dim]{escape(gateway_reload_hint(reload_running_gateway(), key))}[/dim]")
+    console.print("[yellow]⊘[/yellow] Plugin", _literal(key, "bold"), "disabled.")
+    console.print(_literal(gateway_reload_hint(reload_running_gateway(), key), "dim"))
 
 
 def _read_manifest_info(d: Path, prefix: str):

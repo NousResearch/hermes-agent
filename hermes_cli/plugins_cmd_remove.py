@@ -13,6 +13,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.plugins_cmd_listing import _literal
+
 logger = logging.getLogger(__name__)
 
 
@@ -106,17 +108,15 @@ def _remove_plugin_core(target: Path) -> None:
 
 def cmd_remove(name: str) -> None:
     """Remove an installed plugin by name."""
-    from rich.markup import escape
-
     console = _pc()._console()
     plugins_dir = _pc()._plugins_dir()
     target = _pc()._require_installed_plugin(name, plugins_dir, console)
     try:
         result = _remove_user_plugin(plugins_dir, name, target)
     except (OSError, _pc().PluginOperationError) as exc:
-        _pc()._fail(console, f"[red]Error:[/red] Could not remove plugin '{escape(name)}': {escape(str(exc))}")
+        _pc()._fail(console, _literal("Error:", "red").append(f" Could not remove plugin '{name}': {exc}"))
     console.print()
-    console.print(f"[red]✗[/red] Plugin [bold]{escape(name)}[/bold] removed from {escape(str(plugins_dir))}")
+    console.print("[red]✗[/red] Plugin", _literal(name, "bold"), "removed from", _literal(plugins_dir))
     if result.get("cleared_memory_provider"):
         console.print("[yellow]memory.provider pointed at this plugin and was reset; "
                       "run `hermes memory setup` to pick another.[/yellow]")

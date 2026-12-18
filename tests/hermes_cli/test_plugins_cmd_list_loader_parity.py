@@ -442,24 +442,33 @@ def test_show_event_names_are_literal(plugin_home, capsys):
     assert "Emits: [/ready]" in output and "Listens: [bold]go[/bold]" in output
 
 
+@pytest.mark.parametrize("alias", ["[bold]demo[/bold]", "demo:rocket:"])
 @pytest.mark.parametrize("verb", ["enable", "disable", "remove", "show"])
-def test_manifest_alias_is_literal_in_command_feedback(plugin_home, capsys, verb):
+def test_manifest_alias_is_literal_in_command_feedback(plugin_home, monkeypatch, capsys, verb, alias):
     home, _, enable = plugin_home
-    alias = "[bold]demo[/bold]"
-    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
-    if verb == "disable":
-        (home / "config.yaml").write_text(f'plugins:\n  disabled: ["{alias}"]\n')
-    else:
-        enable(json.dumps(alias))
+
+    def admit(enabled, disabled, **kwargs):
+        # Persist the selection without provisioning an environment for a display test.
+        selection = {"enabled": sorted(enabled), "disabled": sorted(disabled)}
+        (home / "config.yaml").write_text(json.dumps({"plugins": selection}))
+
+    monkeypatch.setattr("hermes_cli.plugins_admission.admit_plugin_set_change", admit)
     if verb == "show":
         for key in ("one/a", "two/b"):
-            _write_plugin(home / "plugins", key, 'name: "[red]shared[/red]"\n')
-        alias = "[red]shared[/red]"
+            _write_plugin(home / "plugins", key, f'name: "{alias}"\n')
         with pytest.raises(SystemExit):
             plugins_cmd.cmd_show(alias)
-    else:
-        getattr(plugins_cmd, f"cmd_{verb}")(alias)
-    assert alias in capsys.readouterr().out
+        assert f"Ambiguous plugin name '{alias}'" in capsys.readouterr().out
+        return
+    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
+    if verb != "enable":
+        enable(json.dumps(alias))
+    command = getattr(plugins_cmd, f"cmd_{verb}")
+    command(alias)
+    assert f"Plugin {alias} {verb}d" in capsys.readouterr().out
+    if verb != "remove":
+        command(alias)
+        assert f"Plugin '{alias}' is already {verb}d" in capsys.readouterr().out
 
 
 def test_status_color_and_literal_metadata(plugin_home, monkeypatch, capsys):

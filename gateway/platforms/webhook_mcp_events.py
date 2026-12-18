@@ -80,6 +80,8 @@ async def _terminated(adapter, route_name: str, route_config: dict, payload: dic
     event = _mcp_event(route_config) or {}
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
     await asyncio.to_thread(_remove_route, route_name)
+    with adapter._profile_scope(profile):
+        await asyncio.to_thread(_rollback_poll, route_config)
     logger.warning("[webhook] MCP server '%s' ended event subscription %s (%s): %s", event.get("server"),
                    route_name, event.get("name"), error)
     if route_config.get("deliver", "log") != "log":
@@ -98,6 +100,28 @@ async def _gap(adapter, route_name: str, route_config: dict, payload: dict, prof
     logger.warning("[webhook] MCP event route %s: the server skipped events (gap); resuming from a fresh cursor",
                    route_name)
     return _json({"status": "gap"})
+
+
+def _rollback_poll(route_config: dict) -> None:
+    from cron.suggestions import rollback_trigger
+    try:
+        rollback_trigger(route_config)
+    except Exception:
+        logger.warning("[webhook] could not resume the schedule an ended MCP event route replaced", exc_info=True)
+
+
+async def confirm_poll_replacement(adapter, route_name: str, route_config: Optional[dict], profile) -> None:
+    """The first event on a route that replaces a polling job proves the trigger works: pause the job's
+    schedule before this event runs the job, so the schedule and the event never both fire it."""
+    if route_config is None or (route_config.get("replaces_poll") or {}).get("state") != "shadow":
+        return
+    from cron.suggestions import confirm_trigger
+    try:
+        with adapter._profile_scope(profile):
+            await asyncio.to_thread(confirm_trigger, route_name, route_config)
+    except Exception:
+        logger.warning("[webhook] could not pause the schedule MCP event route %s replaces", route_name,
+                       exc_info=True)
 
 
 _CONTROL_HANDLERS = {"verification": _verification, "terminated": _terminated, "gap": _gap}

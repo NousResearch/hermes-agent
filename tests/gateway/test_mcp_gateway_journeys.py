@@ -188,3 +188,62 @@ async def test_gateway_headless_discovery_suppresses_interactive_oauth_even_unde
 
     assert browser_opened == []
     assert "headless_oauth" not in mcp_servers_ready()
+
+
+@pytest.mark.asyncio
+async def test_first_event_pauses_the_replaced_poll_and_an_ended_subscription_resumes_it(
+        hermes_home, monkeypatch) -> None:
+    import base64
+    import hashlib
+    import hmac
+    import time
+    import uuid
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    import tools.cronjob_tools
+    from cron.jobs import create_job, get_job
+    from gateway.config import PlatformConfig
+    from gateway.platforms.webhook import WebhookAdapter
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.waiting import async_wait_until
+
+    job = create_job(prompt="Check my email from alice@example.test", schedule="every 15m", name="Inbox check",
+                     deliver="local")
+    fired: list[str] = []
+    # The job run itself is the cron executor's concern; record which job the event fired and its state then.
+    monkeypatch.setattr(tools.cronjob_tools, "execute_job_for_event",
+                        lambda ref, ctx: fired.append((ref, get_job(ref)["enabled"])) or {"success": True})
+    secret = "whsec_" + base64.b64encode(b"k" * 32).decode()
+    route = "mcp-mail-0123456789ab"
+    (hermes_home.path / "webhook_subscriptions.json").write_text(json.dumps({route: {
+        "secret": secret, "prompt": "Event {eventId}", "deliver": "log", "profile": "default",
+        "cron_job": job["id"], "replaces_poll": {"job_id": job["id"], "state": "shadow"},
+        "mcp_event": {"server": "mail", "name": "email.received", "arguments": {"from": "alice@example.test"}},
+    }}), encoding="utf-8")
+
+    def _signed(body: bytes) -> dict[str, str]:
+        msg_id, ts = f"msg_{uuid.uuid4().hex}", str(int(time.time()))
+        sig = hmac.new(base64.b64decode(secret.removeprefix("whsec_")), f"{msg_id}.{ts}.".encode() + body,
+                       hashlib.sha256).digest()
+        return {"webhook-id": msg_id, "webhook-timestamp": ts, "webhook-signature": "v1," + base64.b64encode(sig).decode(),
+                "Content-Type": "application/json"}
+
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0}))
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as cli:
+        for n in (1, 2):
+            body = json.dumps({"eventId": f"e-{n}", "name": "email.received", "data": {}, "cursor": None}).encode()
+            assert (await cli.post(f"/webhooks/{route}", data=body, headers=_signed(body))).status == 202
+            await async_wait_until(lambda: len(fired) == n, timeout=5.0, what="cron fire")
+        # The schedule was paused before the first event ran the job: never both.
+        assert fired == [(job["id"], False), (job["id"], False)]
+        stored = json.loads((hermes_home.path / "webhook_subscriptions.json").read_text(encoding="utf-8"))
+        assert stored[route]["replaces_poll"]["state"] == "live"
+
+        body = json.dumps({"type": "terminated", "error": {"code": -32024, "message": "revoked"}}).encode()
+        assert (await cli.post(f"/webhooks/{route}", data=body, headers=_signed(body))).status == 200
+        assert get_job(job["id"])["enabled"] is not False  # rollback: polling resumes

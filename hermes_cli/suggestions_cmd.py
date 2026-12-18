@@ -47,8 +47,13 @@ def _accept(store, rest: str, origin, surface: str) -> str:
         job = store.accept_suggestion(rest, origin=origin)
     except CronSchedulerRegistrationError as e:
         return e.user_message()
+    except store.TriggerSetupError as e:
+        return f"Couldn't set up the event trigger: {e}\nThe job still runs on its schedule, unchanged."
     if job is None:
         return f"No pending suggestion matches '{rest}'. Run /suggestions to list them."
+    if rp := job.get("replace_poll"):
+        return (f"Subscribed. '{rp['job_name']}' keeps running {rp['schedule']} until the first event arrives; "
+                "then the schedule pauses and each event runs it. If the subscription ends, the schedule resumes.")
     sched = job.get("schedule_display") or (job.get("job_spec", {}) or {}).get("schedule", "")
     name = job.get("name", "automation")
     manage = ("Manage it with /cron." if surface == "cli"

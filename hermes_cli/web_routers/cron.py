@@ -1120,11 +1120,17 @@ def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = 
     name, home = _cron_profile_home(profile)
     with _cron_store_scope(home):
         if action == "list":
+            # The profile's cron.proactive decides first: anything but "on" returns no offers and
+            # reads nothing personal (no store, no recipient resolution) for this profile.
+            with _config_profile_scope(name):
+                policy = store.suggestion_policy()
+            if policy != "on":
+                return {"profile": name, "policy": policy, "revision": "", "suggestions": []}
             snapshot = store.pending_snapshot()
             for record in snapshot["suggestions"]:
                 if store.suggestion_kind(record) == store.KIND_JOB:
                     record["review"] = _suggestion_review(name, record)
-            return {"profile": name, **snapshot}
+            return {"profile": name, "policy": policy, **snapshot}
         record = next((s for s in store.load_suggestions() if s.get("id") == suggestion_id), None)
         if record is None:
             raise _suggestion_not_pending()

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { visibleOffers } from '@/lib/suggestion-offers'
-import type { CronSuggestion, CronSuggestionList } from '@/types/cron'
+import type { CronSuggestion, CronSuggestionList, CronSuggestionPolicy } from '@/types/cron'
 
 import {
   $offerTombstones,
@@ -25,13 +25,14 @@ const offer = (id: string, extra: Partial<CronSuggestion> = {}): CronSuggestion 
 })
 
 /** A backend per profile: its list, a revision bumped on every write, and every call it answered. */
-function fakeBackend(lists: Record<string, CronSuggestion[]>) {
+function fakeBackend(lists: Record<string, CronSuggestion[]>, policies: Record<string, CronSuggestionPolicy> = {}) {
   const revisions: Record<string, number> = {}
   const calls: string[] = []
   const gates: Array<() => void> = []
   let gated = false
 
   const snapshot = (profile: string): CronSuggestionList => ({
+    policy: policies[profile] ?? 'on',
     profile,
     revision: `2026-12-15T09:00:${String(revisions[profile] ?? 0).padStart(2, '0')}`,
     suggestions: (lists[profile] ?? []).filter(item => item.status === 'pending').map(item => ({ ...item }))
@@ -96,6 +97,27 @@ describe('suggestion offers', () => {
   beforeEach(() => {
     $suggestionOffers.set({ items: [], owner: null, revision: '', status: 'idle' })
     $offerTombstones.set(new Set())
+  })
+
+  it('shows a profile nothing unless its own setting reads on, even when a delayed allow lands after the switch', async () => {
+    const policies: Record<string, CronSuggestionPolicy> = { beta: 'off' }
+    const backend = fakeBackend({ alpha: [offer('1')], beta: [offer('2')] }, policies)
+
+    backend.gate(true)
+    const late = refreshSuggestionOffers(A, backend.api) // alpha's "on" list, answered after the switch
+    backend.gate(false)
+    await refreshSuggestionOffers(B, backend.api)
+    expect($suggestionOffers.get()).toMatchObject({ items: [], owner: offerOwnerKey(B), status: 'off' })
+    backend.release()
+    await late
+    expect($suggestionOffers.get()).toMatchObject({ items: [], owner: offerOwnerKey(B), status: 'off' })
+
+    // A shown list goes away when its profile turns off; a value that is neither on nor off shows nothing.
+    await refreshSuggestionOffers(A, backend.api)
+    expect(shown()).toEqual(['1'])
+    policies.alpha = 'unavailable'
+    await refreshSuggestionOffers(A, backend.api)
+    expect($suggestionOffers.get()).toMatchObject({ items: [], status: 'unavailable' })
   })
 
   it('shows three of five, one per starter, and a dismissal reveals the next without deleting the rest', async () => {

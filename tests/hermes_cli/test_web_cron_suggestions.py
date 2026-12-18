@@ -220,3 +220,21 @@ async def test_a_wedged_lock_holder_answers_busy_not_bad_request(two_profiles, m
         go.set()
         proc.join(10)
     assert _statuses(home) == ["pending", "pending"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cron_yaml, policy", [
+    ("", "on"), ("cron:\n  proactive: off\n", "off"), ("cron:\n  proactive: maybe\n", "unavailable")])
+async def test_list_follows_the_profiles_proactive_setting_before_reading_offers(two_profiles, cron_yaml, policy):
+    # Each profile's own cron.proactive decides its list: off or unreadable returns no offers.
+    _seed(two_profiles["worker_alpha"], _step("pack", "Plan what to pack"))
+    _seed(two_profiles["default"], _step("pack", "Plan what to pack"))
+    (two_profiles["worker_alpha"] / "config.yaml").write_text("model: test-model\n" + cron_yaml, encoding="utf-8")
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        worker = (await client.get("/api/cron/suggestions", params={"profile": "worker_alpha"})).json()
+        default = (await client.get("/api/cron/suggestions", params={"profile": "default"})).json()
+    assert worker["policy"] == policy
+    assert [s["id"] for s in worker["suggestions"]] == (["pack"] if policy == "on" else [])
+    assert default["policy"] == "on" and [s["id"] for s in default["suggestions"]] == ["pack"]

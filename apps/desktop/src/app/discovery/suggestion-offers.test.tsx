@@ -46,7 +46,7 @@ describe('SuggestionOffers', () => {
   beforeEach(() => {
     $suggestionOffers.set({ items: [], owner: null, revision: '', status: 'idle' })
     $offerTombstones.set(new Set())
-    api.list.mockResolvedValue({ profile: 'default', revision: 'r1', suggestions: [pack] })
+    api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r1', suggestions: [pack] })
   })
 
   afterEach(() => {
@@ -61,7 +61,7 @@ describe('SuggestionOffers', () => {
     api.accept.mockImplementation(() => new Promise(resolve => (settle = resolve)))
     render(<SuggestionOffers target="main" />)
     fireEvent.click(await screen.findByRole('button', { name: en.suggestionOffers.openDraft }))
-    api.list.mockResolvedValue({ profile: 'work', revision: 'r1', suggestions: [] })
+    api.list.mockResolvedValue({ policy: 'on', profile: 'work', revision: 'r1', suggestions: [] })
     try {
       await act(async () => owner.set({ connectionId: 'local', profile: 'work' }))
       await act(async () => settle({ draft: pack.draft, id: 'pack', kind: 'step', opened: true }))
@@ -87,7 +87,7 @@ describe('SuggestionOffers', () => {
       title: 'Morning brief'
     }
 
-    api.list.mockResolvedValue({ profile: 'default', revision: 'r1', suggestions: [brief] })
+    api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r1', suggestions: [brief] })
     api.accept.mockResolvedValue({ id: 'brief', job: { id: 'j1' }, kind: 'job' })
     render(<SuggestionOffers target="main" />)
 
@@ -105,7 +105,7 @@ describe('SuggestionOffers', () => {
       review: { ...review, deliver: 'telegram:99999', spec_digest: 'd2', targets: [{ chat_id: '99999', platform: 'telegram' }] }
     }
 
-    api.list.mockResolvedValue({ profile: 'default', revision: 'r2', suggestions: [changed] })
+    api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r2', suggestions: [changed] })
     await act(async () => window.dispatchEvent(new Event('focus')))
     expect(screen.queryByRole('group', { name: copy.reviewTitle })).toBeNull()
 
@@ -125,7 +125,7 @@ describe('SuggestionOffers', () => {
 
     fireEvent.click(open)
     fireEvent.click(open)
-    api.list.mockResolvedValue({ profile: 'default', revision: 'r2', suggestions: [] })
+    api.list.mockResolvedValue({ policy: 'on', profile: 'default', revision: 'r2', suggestions: [] })
     await act(async () => settle({ draft: pack.draft, id: 'pack', kind: 'step', opened: true }))
 
     expect(api.accept).toHaveBeenCalledTimes(1)

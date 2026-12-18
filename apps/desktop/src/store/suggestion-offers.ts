@@ -9,13 +9,15 @@ import type { CronSuggestion, CronSuggestionAccept } from '@/types/cron'
  * (cron/suggestions.py) is the authority: this is its cache for one owner at a time.
  *
  * - `checking` until the owner's list arrives, `unavailable` when it cannot be read (an older
- *   backend without the route, a dropped connection): both show nothing, and chat is untouched.
+ *   backend without the route, a dropped connection) or the profile's `cron.proactive` is neither
+ *   on nor off, `off` when it is off: all three show nothing, and chat is untouched. Only a list
+ *   whose policy reads `on` is ever shown.
  * - A list requested for one owner never lands after the owner changed, and a list older than the
  *   one already shown (its store revision) never replaces it.
  * - A dismissal hides the offer here at once (a tombstone keyed by owner + id) until the backend's
  *   list stops naming it; a failed dismissal brings it back.
  */
-export type OfferStatus = 'checking' | 'idle' | 'ready' | 'unavailable'
+export type OfferStatus = 'checking' | 'idle' | 'off' | 'ready' | 'unavailable'
 
 export interface OfferState {
   items: CronSuggestion[]
@@ -81,6 +83,13 @@ export async function refreshSuggestionOffers(owner: CronOwnerScope, api: OfferA
     const current = $suggestionOffers.get()
 
     if (mine !== generation || current.owner !== key) {
+      return
+    }
+
+    if (list.policy !== 'on') {
+      // Off, unreadable, or not reported at all: drop anything shown for this owner, whatever revision.
+      $suggestionOffers.set({ ...EMPTY, owner: key, status: list.policy === 'off' ? 'off' : 'unavailable' })
+
       return
     }
 

@@ -1048,6 +1048,7 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
         # the stub keeps the real package out of the VM closure.
         activation-as-service-user =
           let
+            savePython = pkgs.python3.withPackages (ps: [ ps.ruamel-yaml ps.python-dotenv ps.pyyaml ps.requests ps.rich ]);
             stubVenv = pkgs.runCommand "hermes-stub-venv" { } ''
               mkdir -p $out/bin $out/lib/hermes_cli
               touch $out/lib/hermes_cli/__init__.py
@@ -1066,8 +1067,13 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               { lib, ... }:
               {
                 imports = [ inputs.self.nixosModules.default ];
+                users.users.localuser = {
+                  isNormalUser = true;
+                  extraGroups = [ "hermes" ];
+                };
                 services.hermes-agent = {
                   enable = true;
+                  addToSystemPackages = true;
                   package = stubPackage;
                   settings.model.default = "test/model";
                   # env-later is missing until the last step of the test.
@@ -1095,6 +1101,16 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed("/run/current-system/activate >&2")
               machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
               machine.succeed(f"grep -q auth {home}/auth.json")
+              # A group member saves through the same writer as /personality.
+              machine.succeed(
+                  f"runuser -u localuser -- env HERMES_HOME={home} PYTHONPATH=${inputs.self} "
+                  "${savePython}/bin/python3 -c 'from hermes_cli.personality import persist_personality; "
+                  "assert persist_personality(\"concise\")'"
+              )
+              machine.succeed(f"test $(stat -c %U:%G:%a {home}/config.yaml) = localuser:hermes:660")
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
+
               machine.succeed(f"rm {home}/auth.json {home}/.env")
               machine.succeed("printf 'probe: original\\n' > /etc/hermes-probe && chmod 0644 /etc/hermes-probe")
 

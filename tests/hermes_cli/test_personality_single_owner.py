@@ -123,6 +123,21 @@ def test_prompt_text_normalizes_none_str_list():
 # ── persistence (single write path) ──────────────────────────────────────────
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("managed, expected", [("nixos", 0o660), ("", 0o600)])
+def test_persist_personality_config_mode(tmp_path, monkeypatch, managed, expected):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_MANAGED", raising=False)
+    if managed:
+        (tmp_path / ".managed").write_text(managed)
+    config = tmp_path / "config.yaml"
+    config.write_text("model: test/model\n")
+    config.chmod(0o660)
+
+    assert persist_personality("concise")
+    assert config.stat().st_mode & 0o777 == expected
+
+
 def test_persist_personality_roundtrip(tmp_path):
     home = tmp_path / ".hermes"
     home.mkdir()

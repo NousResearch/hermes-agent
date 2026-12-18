@@ -163,6 +163,10 @@ services.hermes-agent.environmentFiles = [ "/var/lib/hermes/env" ];
 Setting `addToSystemPackages = true` does two things: puts the `hermes` CLI on your system PATH **and** sets `HERMES_HOME` system-wide so the interactive CLI shares state (sessions, skills, cron) with the gateway service. Without it, running `hermes` in your shell creates a separate `~/.hermes/` directory.
 :::
 
+:::warning[Upgrading a shared NixOS configuration]
+An earlier `/personality` save by a member of the service group may have left `config.yaml` readable only by that user. The service account now merges `settings` on activation and needs read access. Before switching, stop writers and confirm that `$HERMES_HOME/config.yaml` is a regular file, not a link, and belongs to the intended service group. If it is owner-only and you use `addToSystemPackages = true`, have the file owner run `chmod g+rw "$HERMES_HOME/config.yaml"` on that file only.
+:::
+
 ### Container-aware CLI
 
 :::info

@@ -52,7 +52,7 @@ def test_turno_sem_registro_result_e_erro():
     turno = Turno("oi", ler_eventos(_linhas({"type": "text", "text": "x"})), 1)
 
     with pytest.raises(SaidaInvalida):
-        turno.resultado
+        _ = turno.resultado
 
 
 @pytest.mark.parametrize("saida", ["isto nao e json\n", "[1, 2]\n", '{"sem_tipo": 1}\n'])

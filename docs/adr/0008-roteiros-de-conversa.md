@@ -29,7 +29,7 @@ Um **executor de roteiros em Python**, em `consultora/roteiros/`, que conduz a c
 
 1. **Cria um perfil do Hermes só para a execução**, em `hermes_home/profiles/roteiro-<cenário>-<carimbo>/`, copiando `config.modelo.yaml`, `SOUL.md`, `.no-bundled-skills` e `skills/cardapio/`. O `.env` do perfil recebe as chaves do `.env` principal e os quatro caminhos, com `ESTADO_PATH` apontando para um arquivo de estado vazio na pasta de evidências. É esse `.env` que isola uma execução da outra ([ADR 0002](0002-tools-como-servidor-mcp.md)).
 2. **Para o gateway antes do primeiro turno.** Um gateway que subiu só com o perfil principal recusa o perfil novo até a varredura seguinte; parado, ele sobe no primeiro turno já com os dois perfis.
-3. **Envia cada turno** com `hermes chat --query-file - --format stream-json`, com a fala pela entrada padrão, para não depender de escape de aspas. A partir do segundo turno, acrescenta `--resume <session_id>`, com o `session_id` do registro `result` do turno anterior.
+3. **Envia cada turno** com `hermes chat --query-file - --format stream-json`, com a fala pela entrada padrão, para não depender de escape de aspas. A partir do segundo turno, acrescenta `--resume <session_id>`, com o `session_id` do registro `result` do turno anterior. Um cenário pode marcar turnos que abrem **sessão nova**: neles o `--resume` não vai, e o agente começa sem o histórico, como se ela tivesse fechado e voltado outro dia (CA-23c). O perfil, o gateway e o arquivo de estado continuam os mesmos.
 4. **Guarda todos os eventos** em `consultora/var/roteiros/<execução>/eventos.jsonl`, e a saída de erro de cada turno em um arquivo ao lado.
 5. **Para** quando o cenário atinge a condição de fim, o limite de turnos, ou um turno sai com código diferente de zero.
 6. **Encerra**: para o gateway pelo perfil e pelo `hermes_home/` principal, copia os logs do perfil para a pasta de evidências e apaga o perfil.
@@ -116,7 +116,13 @@ Fatia 0 de novo, com `gpt-6.2-sol` (17/12/2026):
 
 Fatia 1 (17/12/2026):
 
-- O cenário `despensa` foi escrito com falas fixas (`consultora/roteiros/cenarios/despensa.py`): duas falas, sem modelo no papel dela. Checa que a despensa foi lida no primeiro turno, que nada foi registrado antes de ela responder, e que o estado final tem os 37 itens, nenhuma pendência e os custos de referência do CA-02b. As checagens têm teste próprio (`consultora/tests/test_roteiros_despensa.py`). Ainda não rodou contra o modelo: depende de chave de API.
+- O cenário `despensa` foi escrito com falas fixas (`consultora/roteiros/cenarios/despensa.py`): duas falas, sem modelo no papel dela. Checa que a despensa foi lida no primeiro turno, que nada foi registrado antes de ela responder, e que o estado final tem os 37 itens, nenhuma pendência e os custos de referência do CA-02b. As checagens têm teste próprio (`consultora/tests/test_roteiros_despensa.py`). Passou em 17/12/2026 com `gpt-6.2-sol`, nas sete checagens, em uma execução (`consultora/var/roteiros/roteiro-despensa-20261217-184637-938441/eventos.jsonl`). As checagens não olham se o agente perguntou o tamanho da cobertura; isso foi visto no checklist de conversa ([plano](../plano-de-implementacao.md), "Situação da F1").
+
+Fatia 2 (17/12/2026):
+
+- O formato de cenário ganhou `sessao_nova`, e o executor deixa o `--resume` de fora nesses turnos (teste em `consultora/tests/test_roteiros_executor.py`).
+- O cenário `retomada` (`consultora/roteiros/cenarios/retomada.py`) tem três falas fixas: ela conta da cozinha; em sessão nova, pergunta o que o agente já sabe; corrige o forno. Checa que a cozinha foi registrada no turno em que ela contou, que a segunda fala abriu outra sessão e consultou o estado sem gravar nada, que o que ela contou continua no estado, que o forno passou a "tem" em todos os itens que o citam, e que nenhum item além do que ela disse foi gravado. As checagens têm teste próprio (`consultora/tests/test_roteiros_retomada.py`). Passou em 17/12/2026 com `gpt-6.2-sol`, nas dez checagens, em uma execução de 60,5 s (`consultora/var/roteiros/roteiro-retomada-20261217-201230-773074/eventos.jsonl`).
+- A sessão nova roda no mesmo processo do servidor MCP. O que prova que a resposta sobrevive a outro processo é o teste `test_resposta_da_cozinha_sobrevive_a_um_servidor_novo`, não o roteiro.
 
 ## Em aberto
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from roteiros.eventos import Turno
@@ -24,6 +24,9 @@ class Cenario:
     proxima_fala: Callable[[tuple[Turno, ...]], str | None]
     # Confere a execução pelo estado final e pelas chamadas de tool, não pelo texto.
     conferir: Callable[[tuple[Turno, ...], Path], tuple[Checagem, ...]]
+    # Posição (a primeira fala é 0) dos turnos que abrem uma sessão nova, sem o
+    # histórico da anterior: é ela fechando a conversa e voltando outro dia (CA-23c).
+    sessao_nova: frozenset[int] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

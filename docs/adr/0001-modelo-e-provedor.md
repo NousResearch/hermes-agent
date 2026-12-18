@@ -1,6 +1,6 @@
 # ADR 0001 — Modelo e provedor
 
-- **Status:** Proposto. O provedor foi decidido pelo dono do repositório em 17/12/2026; o modelo dentro dele aguarda confirmação (ver "Em aberto").
+- **Status:** Proposto. O provedor e o modelo foram decididos pelo dono do repositório em 17/12/2026 (ver "Em aberto", itens resolvidos).
 - **Data:** 2026-12-16
 - **Revisão:** 2026-12-17, o provedor passou da Anthropic para a OpenAI, por decisão do dono. A versão de 2026-12-16 propunha Claude Sonnet 5.5 pela API da Anthropic
 - **Fecha na spec:** ponto D (modelo) e ponto C (metas de custo e latência)
@@ -148,11 +148,9 @@ Com a proposta anterior:
 
 ## Em aberto
 
-Decisões do dono do repositório:
-
-- **Confirmar o modelo dentro da OpenAI.** O provedor está decidido (17/12/2026). O `gpt-6.2-sol` é a proposta; as alternativas são `gpt-6.2-astra` e `gpt-6-luna`.
-
 Resolvido:
+
+- **O modelo dentro da OpenAI** (decidido pelo dono em 17/12/2026): `gpt-6.2-sol`. No mesmo dia os roteiros `fumaca` e `despensa` e o checklist de conversa da fatia 1 passaram com ele ([plano](../plano-de-implementacao.md)). As alternativas eram `gpt-6.2-astra` e `gpt-6-luna`.
 
 - **O que fazer com a credencial do Claude Code** (aberto em 2026-12-16). Deixa de se aplicar em 17/12/2026: o empréstimo é do provedor `anthropic`, que saiu da configuração. Evidência: `agent/anthropic_credentials.py:3-5` e a execução do item seguinte.
 - **A primeira chamada com `gpt-6.2-sol`** (confirmado em 17/12/2026): responde, chama as tools do servidor MCP e leu 88% da entrada do cache no segundo turno. Evidência em "Evidências" e na tabela de medição.
@@ -160,6 +158,7 @@ Resolvido:
 
 A confirmar rodando ou consultando:
 
+- **Corrigir a soma de tokens do executor.** Em 17/12/2026 a regra do campo `tokens` ficou clara pelas execuções, sem leitura do código: ele não é por turno nem por sessão. Em `consultora/var/roteiros/roteiro-checklist-f1-20261217-185137-248689/`, os turnos 1 e 2 trouxeram a soma das chamadas do próprio turno (45.840 e 91.751, iguais à soma das linhas `API call` do `agent.log`), e os turnos 3, 4 e 5 vieram acumulados entre si (23.075, 69.883 e 147.559, quando as seis chamadas dos três somam 147.559). O acúmulo acompanha a numeração `API call #N` do log, que recomeça em alguns turnos e continua em outros. A fonte confiável é o `agent.log`; o total que o executor imprime pode contar chamadas mais de uma vez. Medição pelo log, no roteiro `despensa` (`consultora/var/roteiros/roteiro-despensa-20261217-184637-938441/`): dez chamadas, 137.640 tokens de entrada, 120.207 deles do cache (87%), 1.017 de saída, cerca de US$ 0,06 pela tabela deste ADR; primeiro turno em 69,2 s, com uma nova tentativa depois de `Our servers are currently overloaded`, e segundo em 7,7 s. Nas outras duas conversas do dia o primeiro turno levou 36 s e 39 s. Falta mudar o executor para somar pelo log e ajustar a linha "Como medir" da tabela de metas. O registro original deste item segue abaixo.
 - **O campo `tokens` do registro `result` acumula a sessão.** Na execução de 17/12/2026 o `result` do segundo turno trouxe 92.671 tokens de entrada, que é a soma das nove chamadas dos dois turnos no `agent.log`. O executor soma o `tokens` de cada turno e por isso relatou 149.829, contando o primeiro turno duas vezes. Na medição com o Sonnet o campo parecia ser por turno. Falta ler no código do Hermes qual é a regra e corrigir a soma do executor e a linha "Como medir" da tabela de metas; até lá, a fonte dos tokens é o `agent.log`.
 - **Preço do `gpt-6.2-sol`** na página da OpenAI, para conferir a tabela do Hermes.
 - As três metas da tabela, na primeira execução completa dos roteiros.

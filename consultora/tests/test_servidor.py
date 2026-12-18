@@ -77,7 +77,7 @@ def _estado_em_disco(caminho):
 def test_servidor_expoe_as_tools_da_despensa(tmp_path):
     nomes, _ = _chamar(tmp_path / "estado.json", "consultar_estado")
 
-    assert set(nomes) == {"consultar_estado", "ler_despensa", "informar_embalagem", "corrigir_item_da_despensa"}
+    assert {"ler_despensa", "informar_embalagem", "corrigir_item_da_despensa"} <= set(nomes)
 
 
 def test_ler_despensa_devolve_os_itens_e_copia_para_o_estado(tmp_path, planilha_real):
@@ -202,3 +202,104 @@ def test_despensa_xlsx_ausente_nao_impede_o_servidor_de_subir(ambiente):
 
 def test_despensa_xlsx_definida_vira_caminho(tmp_path):
     assert caminho_da_despensa({"DESPENSA_XLSX": str(tmp_path / "d.xlsx")}) == tmp_path / "d.xlsx"
+
+
+# --- cozinha (fatia 2) -------------------------------------------------------------------
+
+FORNO_NAO = {"grupo": "utensilios", "item": "forno", "resposta": "nao_tem"}
+FOGAO_SIM = {"grupo": "utensilios", "item": "fogão de 4 bocas", "resposta": "tem"}
+MASSA_SIM = {"grupo": "tecnicas", "item": "massa fresca", "resposta": "tem"}
+
+
+def test_servidor_expoe_as_cinco_tools(tmp_path):
+    nomes, _ = _chamar(tmp_path / "estado.json", "consultar_estado")
+
+    assert set(nomes) == {
+        "consultar_estado", "ler_despensa", "informar_embalagem", "corrigir_item_da_despensa", "registrar_cozinha",
+    }
+
+
+def test_registrar_cozinha_grava_no_estado_e_devolve_o_que_ficou(tmp_path):
+    estado = tmp_path / "estado.json"
+
+    corpo = _tool(estado, None, "registrar_cozinha", {"respostas": [FORNO_NAO, FOGAO_SIM, MASSA_SIM]})
+
+    assert corpo["erro"] is None
+    assert [(r["item"], r["resposta"], r["resposta_anterior"]) for r in corpo["registradas"]] == [
+        ("forno", "nao_tem", "nao_respondido"),
+        ("fogão de 4 bocas", "tem", "nao_respondido"),
+        ("massa fresca", "tem", "nao_respondido"),
+    ]
+    utensilios = corpo["cozinha"][0]
+    assert (utensilios["tem"], utensilios["nao_tem"]) == (["fogão de 4 bocas"], ["forno"])
+    assert _estado_em_disco(estado)["cozinha"] == {
+        "utensilios": {"forno": "nao_tem", "fogão de 4 bocas": "tem"},
+        "tecnicas": {"massa fresca": "tem"},
+        "gas_energia": {},
+        "geladeira_tempo": {},
+    }
+
+
+def test_resposta_da_cozinha_sobrevive_a_um_servidor_novo(tmp_path):
+    """Retomada (CA-23c, RNF-05): outro processo, mesmo arquivo, mesma resposta."""
+    estado = tmp_path / "estado.json"
+    _tool(estado, None, "registrar_cozinha", {"respostas": [FORNO_NAO]})
+
+    corpo = _tool(estado, None, "consultar_estado")
+
+    assert corpo["estado"]["cozinha"]["utensilios"] == {"forno": "nao_tem"}
+    assert corpo["aviso"] is None
+
+
+def test_correcao_da_cozinha_devolve_a_resposta_anterior(tmp_path):
+    estado = tmp_path / "estado.json"
+    _tool(estado, None, "registrar_cozinha", {"respostas": [FORNO_NAO]})
+
+    corpo = _tool(estado, None, "registrar_cozinha", {"respostas": [{**FORNO_NAO, "resposta": "tem"}]})
+
+    assert corpo["registradas"] == [
+        {"grupo": "utensilios", "item": "forno", "resposta": "tem", "resposta_anterior": "nao_tem"},
+    ]
+    assert _estado_em_disco(estado)["cozinha"]["utensilios"] == {"forno": "tem"}
+
+
+def test_resposta_invalida_da_cozinha_devolve_erro_e_o_estado_fica_igual(tmp_path):
+    estado = tmp_path / "estado.json"
+    _tool(estado, None, "registrar_cozinha", {"respostas": [FORNO_NAO]})
+    antes = estado.read_bytes()
+
+    corpo = _tool(estado, None, "registrar_cozinha", {"respostas": [FOGAO_SIM, {**MASSA_SIM, "resposta": "talvez"}]})
+
+    assert "talvez" in corpo["erro"]
+    assert corpo["registradas"] == []
+    assert corpo["cozinha"][0]["nao_tem"] == ["forno"]
+    assert estado.read_bytes() == antes
+
+
+def test_resposta_invalida_com_estado_vazio_nao_cria_o_arquivo(tmp_path):
+    estado = tmp_path / "estado.json"
+
+    corpo = _tool(estado, None, "registrar_cozinha", {"respostas": []})
+
+    assert corpo["erro"]
+    assert not estado.exists()
+
+
+def test_registrar_cozinha_nao_mexe_na_despensa(tmp_path, planilha_real):
+    estado = tmp_path / "estado.json"
+    _tool(estado, planilha_real, "ler_despensa")
+    despensa_antes = _estado_em_disco(estado)["despensa"]
+
+    _tool(estado, planilha_real, "registrar_cozinha", {"respostas": [FORNO_NAO]})
+
+    assert _estado_em_disco(estado)["despensa"] == despensa_antes
+
+
+def test_estado_ilegivel_vira_aviso_na_resposta_da_cozinha(tmp_path):
+    estado = tmp_path / "estado.json"
+    estado.write_text("lixo", encoding="utf-8")
+
+    corpo = _tool(estado, None, "registrar_cozinha", {"respostas": [FORNO_NAO]})
+
+    assert "não pôde ser lido" in corpo["aviso"]
+    assert _estado_em_disco(estado)["cozinha"]["utensilios"] == {"forno": "nao_tem"}

@@ -78,7 +78,16 @@ Rodado na fatia 0 (Windows 11, 16/12/2026):
 
 ## Em aberto
 
-- **Rodar `python scripts/check`** e registrar o que falha no fork além do tamanho do `AGENTS.md`, em especial o que as regras de saúde de código dizem de `consultora/*.py`. Decidir, com o resultado, se o código da consultora se conforma às regras ou se a falha é aceita.
+- **Decidir o que fazer com o resultado de `python scripts/check`**, que rodou em 17/12/2026 (Windows 11, branch `feat/fatia-1-despensa`) e terminou com `25 checks, FAILED` em onze:
+  - `ruff`: seis apontamentos, todos em `consultora/tests/`. Cinco são `verbose-decimal-constructor` (`Decimal("30")` no lugar de `Decimal(30)`) e um é `useless-expression` (`turno.resultado` solto dentro de um `pytest.raises`, em `test_roteiros_eventos.py:55`). Nenhum em `consultora/cardapio/`, `consultora/roteiros/` ou `consultora/hermes_local.py`.
+  - `health`: passou, com `no measured files changed`. As regras de saúde de código não medem os arquivos de `consultora/`.
+  - `agents-md`: `AGENTS.md: 17739 chars > 12100 cap`, e sete cadeias raiz + área acima de 30.600. Já era esperado.
+  - `dotenv-readers`, `profile-archives` e `backend-imports`: todos os apontamentos estão em `hermes_home/cache/` e `hermes_home/installs/`, que são o ambiente que o Hermes instala dentro do `HERMES_HOME`. Os arquivos não são versionados, mas as checagens varrem o disco. É consequência de o `HERMES_HOME` ficar dentro do checkout ([ADR 0007](0007-empacotamento-e-superficie-de-tools.md)).
+  - `detached-spawns`, `profile-create-entry`, `tool-discovery`, `os-marker-fakes`, `shims` e `desktop-design-tokens`: `timed out after 900s`. A causa não foi investigada; a suspeita é a mesma varredura do `hermes_home/`, e a máquina ficou suspensa durante parte da execução.
+  
+  Decidido pelo dono em 17/12/2026 sobre o ruff: o `useless-expression` foi corrigido (`_ = turno.resultado`), e os cinco `Decimal("...")` ficam, porque os testes seguem a convenção de criar valor de dinheiro e de quantidade sempre a partir de texto. O ruff continua apontando esses cinco.
+
+  Decidido pelo dono em 17/12/2026 sobre o `hermes_home/`: **aceitar que `scripts/check` não fica verde neste fork.** A alternativa, tirar o `hermes_home/` da varredura, mexeria em `scripts/`, que é código do Hermes, contra a decisão deste ADR. O que se aceita com isso: `scripts/check` deixa de servir como portão de qualidade do repositório inteiro, e o gancho de `pre-push` do Hermes não deve ser instalado, porque barraria todo push. A qualidade do código da consultora é conferida pelo `pytest` de `consultora/` e, quando for o caso, pelo `ruff` apontado só para `consultora/`. Nenhuma checagem bloqueia a entrega, porque a integração contínua do projeto original não roda no fork (Consequências, acima). Fica sem investigação a causa das seis checagens que estouraram o tempo.
 - **Máquina limpa, Linux e macOS.** O setup só rodou no Windows, na máquina de desenvolvimento.
 - O texto completo do README, com a justificativa de arquitetura que o CA-25 pede, fecha na fatia 7. Hoje ele é um resumo com os links.
 

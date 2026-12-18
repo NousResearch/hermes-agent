@@ -8,10 +8,10 @@ import sys
 
 import hermes_local
 from roteiros.cenario import Cenario, Execucao
-from roteiros.cenarios import despensa, fumaca
+from roteiros.cenarios import despensa, fumaca, retomada
 from roteiros.executor import executar
 
-CENARIOS: dict[str, Cenario] = {c.nome: c for c in (fumaca.CENARIO, despensa.CENARIO)}
+CENARIOS: dict[str, Cenario] = {c.nome: c for c in (fumaca.CENARIO, despensa.CENARIO, retomada.CENARIO)}
 
 
 def _relatar(execucao: Execucao) -> None:

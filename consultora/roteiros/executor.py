@@ -92,7 +92,8 @@ def executar(cenario: Cenario, base: dict[str, str], agora: datetime | None = No
             fala = cenario.proxima_fala(turnos)
             if fala is None:
                 break
-            sessao = turnos[-1].session_id if turnos else None
+            continua = bool(turnos) and len(turnos) not in cenario.sessao_nova
+            sessao = turnos[-1].session_id if continua else None
             turno, diagnostico = rodar_turno(fala, sessao, ambiente)
             _registrar(pasta, len(turnos) + 1, turno, diagnostico)
             turnos = (*turnos, turno)

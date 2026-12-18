@@ -233,6 +233,50 @@ def test_correcao_para_un_volta_a_pedir_a_embalagem(real):
     assert _tipos(item) == [TipoPendencia.SEM_GRAMATURA]
 
 
+# --- contas conferidas à mão: quantidade usada × custo unitário (CA-02b, CA-02c, CA-16) ---
+# Cada teste traz a conta escrita, com os números da planilha real, para ser refeita no papel.
+
+USO_DE_CHANTILLY_KG = Decimal("0.2")
+USO_DE_OVOS_UN = Decimal("4")
+
+
+def test_un_500g_vira_meio_quilo_e_a_parcela_bate_com_a_conta_a_mao(real):
+    chantilly = real.item("Chantilly")
+
+    # Planilha: 1 un 500g por R$ 23,67. 1 × 500 g = 0,5 kg; 23,67 ÷ 0,5 = R$ 47,34 por kg.
+    assert (chantilly.na_planilha, chantilly.unidade_base) == ("1 un 500g", "kg")
+    assert (chantilly.quantidade, chantilly.quantidade_comprada) == (Decimal("0.5"), Decimal("0.5"))
+    assert chantilly.custo_unitario() == Decimal("47.34")
+    # 200 g na receita: 0,2 × 47,34 = 9,468, que aparece como R$ 9,47.
+    assert arredondar_centavos(USO_DE_CHANTILLY_KG * chantilly.custo_unitario()) == Decimal("9.47")
+
+
+def test_unidade_sem_peso_so_tem_custo_depois_da_resposta_e_a_parcela_bate_com_a_conta_a_mao(real):
+    # Planilha: 30 un por R$ 24,00, sem peso. Antes de ela responder, não há custo.
+    assert real.item("Ovos").custo_unitario() is None
+
+    ovos = informar_embalagem(real, "Ovos", usa_por_unidade=True).item("Ovos")
+
+    # Ela usa por unidade: continua em un, e 24,00 ÷ 30 = R$ 0,80 por ovo.
+    assert (ovos.unidade_base, ovos.quantidade_comprada) == ("un", Decimal("30"))
+    assert ovos.custo_unitario() == Decimal("0.80")
+    # 4 ovos na receita: 4 × 0,80 = R$ 3,20.
+    assert arredondar_centavos(USO_DE_OVOS_UN * ovos.custo_unitario()) == Decimal("3.20")
+
+
+def test_soma_das_duas_parcelas_so_arredonda_no_fim(real):
+    despensa = informar_embalagem(real, "Ovos", usa_por_unidade=True)
+
+    soma = (
+        USO_DE_CHANTILLY_KG * despensa.item("Chantilly").custo_unitario()
+        + USO_DE_OVOS_UN * despensa.item("Ovos").custo_unitario()
+    )
+
+    # 9,468 + 3,20 = 12,668, que aparece como R$ 12,67.
+    assert soma == Decimal("12.668")
+    assert arredondar_centavos(soma) == Decimal("12.67")
+
+
 # --- o que a tool mostra (RNF-01c) -------------------------------------------------------
 
 

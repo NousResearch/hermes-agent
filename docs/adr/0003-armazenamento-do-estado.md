@@ -71,7 +71,15 @@ Implementado em `consultora/cardapio/estado.py` (fatia 0), coberto por `consulto
 
 Fatia 1 (17/12/2026): a despensa está no estado (`Estado.despensa`, modelos em `consultora/cardapio/despensa.py`), com as pendências de cada item e a marca do que veio de resposta dela. Todo campo decimal usa o tipo `Dec` (`consultora/cardapio/decimais.py`), que recusa ponto flutuante; o teste `test_numero_em_ponto_flutuante_na_despensa_torna_o_arquivo_ilegivel` cobre. O custo unitário não é gravado: é derivado (regra 5). Um arquivo de estado da fatia 0 continua legível, porque o campo novo é opcional; a versão do schema segue em 1.
 
-Ainda não existe: a função da invariante e a regra 1 completa (fatia 4), os demais grupos da tabela (fatias 2 a 6).
+Fatia 2 (17/12/2026): as respostas da cozinha são gravadas e corrigidas pela tool `registrar_cozinha` (núcleo em `consultora/cardapio/cozinha.py`, testes em `consultora/tests/test_cozinha.py`). O formato no arquivo não mudou desde a fatia 0: em cada um dos quatro grupos, um objeto de nome do item para um dos três valores. O que a fatia definiu, dentro dessa decisão:
+
+- O nome do item é texto livre e é comparado sem diferença de maiúscula, espaço ou acento. "Panela de Pressao" corrige "panela de pressão", não cria outro item.
+- "Não respondido" tem uma forma só no arquivo: o item ausente. Registrar `nao_respondido` retira o item. O valor explícito continua aceito na leitura, com o mesmo significado.
+- Um item fica em um grupo só. Registrar em outro grupo um item que já existe é recusado, com o grupo certo na mensagem.
+- Um lote de respostas é gravado inteiro ou não é gravado: uma entrada inválida recusa as outras (regra 1).
+- Detalhe que não cabe em três valores (número de bocas, horas de fogo) vai no nome do item: "fogão de 4 bocas". A trava da fatia 4 compara nomes, então o nome é o que o requisito de um prato terá de citar.
+
+Ainda não existe: a função da invariante e a regra 1 completa (fatia 4), os demais grupos da tabela (fatias 3 a 6).
 
 ## Em aberto
 

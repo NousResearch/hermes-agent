@@ -60,3 +60,31 @@ def test_o_gateway_e_parado_depois_de_criar_o_perfil_e_antes_do_primeiro_turno(t
     executor.executar(cenario, {})
 
     assert passos[:3] == ["perfil criado", "gateway stop", "chat --query-file"]
+
+
+def test_turno_marcado_como_sessao_nova_nao_retoma_a_anterior(tmp_path, monkeypatch):
+    """Retomada (CA-23c): a sessão nova não recebe o histórico; os outros turnos continuam com `--resume`."""
+    from types import SimpleNamespace
+
+    from roteiros.cenario import Cenario, falas_fixas
+
+    pasta = tmp_path / "pasta"
+    pasta.mkdir()
+    conversas = []
+
+    def rodar(comando, **_):
+        if comando[0] == "chat":
+            conversas.append(comando)
+        resultado = f'{{"type": "result", "session_id": "s{len(conversas)}", "exit_code": 0}}\n'
+        return SimpleNamespace(stdout=resultado, stderr="", returncode=0)
+
+    monkeypatch.setattr(executor, "preparar_execucao", lambda *_: (tmp_path / "perfil", pasta))
+    monkeypatch.setattr(executor.hermes_local, "ambiente_da_consultora", lambda base, hermes_home=None: {})
+    monkeypatch.setattr(executor.hermes_local, "comando_hermes", lambda ambiente, argumentos: list(argumentos))
+    monkeypatch.setattr(executor.subprocess, "run", rodar)
+    cenario = Cenario("teste", 3, falas_fixas(("a", "b", "c")), lambda turnos, estado: (), sessao_nova=frozenset({1}))
+
+    executor.executar(cenario, {})
+
+    retomadas = [c[c.index("--resume") + 1] if "--resume" in c else None for c in conversas]
+    assert retomadas == [None, None, "s2"]

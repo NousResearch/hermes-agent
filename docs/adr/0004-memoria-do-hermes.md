@@ -109,8 +109,9 @@ Rodado na fatia 0 (Windows 11, 16/12/2026):
 
 ## Em aberto
 
-- `curator.enabled: false` foi lido no código e posto na configuração, mas ainda não rodou. Conferir que `hermes curator status` mostra o curador desligado.
-- A retomada entre sessões (roteiro `retomada`) entra na fatia 2. Até lá não há tool que grave resposta dela.
+- ~~`curator.enabled: false` foi lido no código e posto na configuração, mas ainda não rodou.~~ Confirmado em 17/12/2026: `python consultora/hermes_local.py curator status` imprime `curator: DISABLED`, `runs: 0`. A tool `skill_manage` continua na lista enviada ao modelo, e o prompt fixo do Hermes sugere usá-la; o que segura a criação de skill é `skills.write_approval: true`, que ainda não foi exercitado.
+- ~~A retomada entre sessões (roteiro `retomada`) entra na fatia 2.~~ Confirmado em 17/12/2026, em uma execução: ela contou da cozinha, e em uma sessão nova, sem `--resume`, o agente chamou `consultar_estado`, repetiu o que ela tinha dito, disse o que ainda não sabia (geladeira e tempo) e retomou a conferência da despensa de onde tinha parado. Nenhuma resposta foi gravada nesse turno. Evidência: `consultora/var/roteiros/roteiro-retomada-20261217-201230-773074/eventos.jsonl`. A regra de consultar o estado no início continua sendo instrução, não garantia.
+- O caso do arquivo de estado apagado ou corrompido entre duas sessões só tem teste do núcleo e do servidor; não rodou em conversa.
 
 ## Como verificar
 

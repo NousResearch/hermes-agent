@@ -15,7 +15,7 @@ As mesmas regras estão no [AGENTS.md](../../AGENTS.md) da raiz, que o agente de
 
 | # | Decisão | Status | Fecha na spec |
 |---|---|---|---|
-| [0001](0001-modelo-e-provedor.md) | GPT-6.2 Sol pela API da OpenAI, com OpenRouter como fallback; metas e alavancas de custo e latência. Provedor decidido pelo dono; modelo dentro dele pendente | Proposto | D (modelo), C |
+| [0001](0001-modelo-e-provedor.md) | GPT-6.2 Sol pela API da OpenAI, com OpenRouter como fallback; metas e alavancas de custo e latência. Provedor e modelo decididos pelo dono em 17/12/2026 | Proposto | D (modelo), C |
 | [0002](0002-tools-como-servidor-mcp.md) | Contas e estado em um servidor MCP Python, projeto próprio em `consultora/` | Proposto | D (tools) |
 | [0003](0003-armazenamento-do-estado.md) | Estado em um arquivo JSON validado, com a invariante checada em toda gravação | Proposto | D (estado) |
 | [0004](0004-memoria-do-hermes.md) | O estado do domínio é a única memória: o que armazenar, quando recuperar, atualizar e esquecer. Memória nativa do Hermes desligada | Proposto | D (memória) |

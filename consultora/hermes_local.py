@@ -2,11 +2,12 @@
 
 Uso: python consultora/hermes_local.py [argumentos do hermes]
 
-Faz o que o `activate` do Hermes faz (compõe o ambiente pelo `pm`), com três
-diferenças que a consultora precisa (ADRs 0007, 0009 e 0010):
+Faz o que o `activate` do Hermes faz (compõe o ambiente pelo `pm`), com quatro
+diferenças que a consultora precisa (ADRs 0002, 0007, 0009 e 0010):
 - `HERMES_HOME` aponta para `hermes_home/` deste repositório;
 - as ferramentas baixadas ficam fora do repositório (`HERMES_RUNTIME_DIR`);
-- o `config.yaml` em uso é refeito a partir do modelo versionado.
+- o `config.yaml` em uso é refeito a partir do modelo versionado;
+- a conversa só abre se o servidor MCP `cardapio` responder.
 
 O `hermes` roda da raiz do repositório, onde está o `.hermes.md` da consultora.
 """
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,12 @@ NOME_DA_PASTA_DE_RUNTIME = "consultora-cardapio"
 CONFIG_MODELO = "config.modelo.yaml"
 CONFIG_EM_USO = "config.yaml"
 E_WINDOWS = os.name == "nt"
+SERVIDOR_MCP = "cardapio"
+ARGUMENTOS_DA_CHECAGEM = ("mcp", "test", SERVIDOR_MCP)
+COMANDO_DE_CONVERSA = "chat"
+LIMITE_DA_CHECAGEM_S = 60
+LINHAS_DO_MOTIVO = 6
+CORES_DO_TERMINAL = re.compile(r"\x1b\[[0-9;]*m")
 
 
 class AmbienteIncompleto(RuntimeError):
@@ -112,14 +120,47 @@ def comando_hermes(ambiente: dict[str, str], argumentos: list[str]) -> list[str]
     return [str(python_do_hermes(runtime)), str(RAIZ / "hermes"), *argumentos]
 
 
+def abre_conversa(argumentos: list[str]) -> bool:
+    """Sem subcomando (só opções, ou nada) e com `chat`, o hermes abre a conversa."""
+    return not argumentos or argumentos[0].startswith("-") or argumentos[0] == COMANDO_DE_CONVERSA
+
+
+def checar_servidor(ambiente: dict[str, str]) -> None:
+    """Recusa seguir se o servidor MCP não responde.
+
+    Sem ele o Hermes abriria a conversa do mesmo jeito, só que sem as tools de
+    conta e de estado: a consultora ficaria sem função (ADR 0002, RNF-08).
+    """
+    comando = comando_hermes(ambiente, list(ARGUMENTOS_DA_CHECAGEM))
+    try:
+        teste = subprocess.run(
+            comando, cwd=RAIZ, env=ambiente, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=LIMITE_DA_CHECAGEM_S, check=False,
+        )
+    except subprocess.TimeoutExpired as erro:
+        raise AmbienteIncompleto(
+            f"O servidor de contas da consultora não respondeu em {LIMITE_DA_CHECAGEM_S} s. A conversa não foi aberta."
+        ) from erro
+    if teste.returncode != 0:
+        saida = CORES_DO_TERMINAL.sub("", f"{teste.stdout}\n{teste.stderr}")
+        motivo = "\n".join([linha.strip() for linha in saida.splitlines() if linha.strip()][-LINHAS_DO_MOTIVO:])
+        raise AmbienteIncompleto(
+            "O servidor de contas da consultora não subiu, e sem ele ela não consegue ler a despensa "
+            f"nem fazer conta. A conversa não foi aberta.\n{motivo}"
+        )
+
+
 def main() -> int:
+    argumentos = sys.argv[1:]
     try:
         preparar_config(HERMES_HOME_PADRAO)
         ambiente = ambiente_da_consultora(dict(os.environ))
+        if abre_conversa(argumentos):
+            checar_servidor(ambiente)
     except AmbienteIncompleto as erro:
         print(f"Erro: {erro}", file=sys.stderr)
         return 1
-    return subprocess.run(comando_hermes(ambiente, sys.argv[1:]), cwd=RAIZ, env=ambiente, check=False).returncode
+    return subprocess.run(comando_hermes(ambiente, argumentos), cwd=RAIZ, env=ambiente, check=False).returncode
 
 
 if __name__ == "__main__":

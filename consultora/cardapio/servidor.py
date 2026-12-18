@@ -12,6 +12,7 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
+from cardapio.cozinha import descrever_cozinha, descrever_registro, registrar_respostas
 from cardapio.despensa import Despensa, corrigir_item, descrever_item, descrever_pendencias, montar_despensa
 from cardapio.despensa import informar_embalagem as nucleo_informar_embalagem
 from cardapio.erros import EntradaInvalida, ErroDeDominio, PlanilhaInvalida
@@ -109,7 +110,9 @@ def criar_servidor(caminho_estado: Path, planilha_padrao: Path | None = None) ->
 
         Use no começo de cada conversa, para retomar de onde parou, e sempre que
         ela perguntar o que você já sabe. Item da cozinha que não aparece em
-        `estado.cozinha` ainda não foi respondido: não trate como "tem".
+        `estado.cozinha` ainda não foi respondido: não trate como "tem". Nos
+        quatro grupos, `tem` quer dizer que ela tem o equipamento, domina a
+        técnica ou conta com aquela condição; `nao_tem`, que não.
         `estado.despensa` nulo quer dizer que a planilha ainda não foi lida; para
         ver a despensa com os custos, use `ler_despensa`.
         Se `aviso` vier preenchido, conte a ela o que aconteceu.
@@ -170,6 +173,39 @@ def criar_servidor(caminho_estado: Path, planilha_padrao: Path | None = None) ->
             ingrediente,
             lambda d: corrigir_item(d, ingrediente, quantidade_em_estoque, quantidade_comprada, unidade, preco_pago),
         )
+
+    @servidor.tool()
+    def registrar_cozinha(respostas: list[dict[str, Any]]) -> dict[str, Any]:
+        """Grava o que ela disse sobre a cozinha, ou corrige uma resposta que ela deu antes.
+
+        Chame no mesmo turno em que ela contar, com todos os itens da fala de uma vez.
+        Cada entrada de `respostas` tem três campos:
+        - `grupo`: `utensilios` (utensílios e equipamentos: fogão e bocas, forno, panela de
+          pressão, liquidificador), `tecnicas` (técnicas e habilidades: massa fresca, béchamel,
+          ponto de carne), `gas_energia` (gás e energia) ou `geladeira_tempo` (espaço de
+          geladeira e de freezer, tempo que ela tem por cozinhada).
+        - `item`: o nome curto do equipamento, da técnica ou da condição, com o detalhe que ela
+          deu: "fogão de 4 bocas", "até 2 horas de fogo por dia". Antes de criar um nome, veja
+          em `consultar_estado` se o item já existe e use o mesmo.
+        - `resposta`: `tem` (tem, domina, dá conta), `nao_tem` (não tem, não domina) ou
+          `nao_respondido` (ela voltou atrás ou não sabe dizer; apaga a resposta).
+        Registre só o que ela disse. Não deduza um item de outro: ter fogão não diz nada do forno.
+        Devolve `registradas`, com a `resposta_anterior` de cada item (diferente de
+        `nao_respondido` quando foi uma correção), e a `cozinha` inteira como ficou.
+        Com `erro`, nada foi gravado.
+        """
+        carga = carregar(caminho_estado)
+        try:
+            cozinha, registros = registrar_respostas(carga.estado.cozinha, respostas)
+        except ErroDeDominio as erro:
+            return {"erro": str(erro), "aviso": carga.aviso, "registradas": [], "cozinha": descrever_cozinha(carga.estado.cozinha)}
+        gravar(caminho_estado, carga.estado.com_cozinha(cozinha))
+        return {
+            "erro": None,
+            "aviso": carga.aviso,
+            "registradas": [descrever_registro(r) for r in registros],
+            "cozinha": descrever_cozinha(cozinha),
+        }
 
     return servidor
 

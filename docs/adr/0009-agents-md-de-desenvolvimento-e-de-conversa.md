@@ -73,7 +73,7 @@ Rodado na fatia 0 (Windows 11, 16/12/2026):
 
 ## Em aberto
 
-- **Conferir pelo `/context`**, na conversa interativa, que `.hermes.md` aparece como carregado e os `AGENTS.md` como encobertos. Depende de chave de API.
+- **Ver no `/context` os `AGENTS.md` como encobertos: resolvido em 17/12/2026.** Na tela do dono, `.hermes.md` e `SOUL.md` aparecem carregados, e `AGENTS.md` e `CLAUDE.md` como `not loaded — higher-priority context type wins` (saída completa no [ADR 0006](0006-context-files-e-skills.md), "Em aberto"). Antes disso: que o `.hermes.md` é carregado e que nenhum `AGENTS.md` chega ao prompt foi confirmado em 17/12/2026 pelo pedido gravado em `hermes_home/sessions/request_dump_local-824e47af35eaa3ca71c13c13916cf0f68ca4854a3a1dbf9b922b169a4bdce534_20261217_132301_611322.json` ([ADR 0006](0006-context-files-e-skills.md), "Em aberto").
 
 ## Como verificar
 

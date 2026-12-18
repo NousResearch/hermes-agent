@@ -107,13 +107,17 @@ Rodado na fatia 0 (Windows 11, 16/12/2026):
 - No roteiro `fumaca`, a resposta seguiu a persona do `SOUL.md` ("Dona Maria", "a senhora") e as regras do `.hermes.md` (não presumiu o forno, disse o que ainda não está pronto). É indício de que os dois foram carregados, não prova.
 - Com `.no-bundled-skills`, a única skill copiada foi `hermes-agent`, em `hermes_home/skills/autonomous-ai-agents/hermes-agent`.
 
-O que existe hoje: `hermes_home/SOUL.md`, `.hermes.md` e a skill `conferir-despensa` (fatia 1, 17/12/2026; ainda não rodou em conversa). As outras cinco nascem na fatia indicada na tabela. O `.hermes.md` traz uma seção provisória, "O que existe hoje", que diz ao modelo quais tools ainda não existem; ela sai quando as fatias fecharem.
+O que existe hoje: `hermes_home/SOUL.md`, `.hermes.md` e a skill `conferir-despensa` (fatia 1, 17/12/2026; rodou em conversa no mesmo dia, ver "Em aberto"). As outras cinco nascem na fatia indicada na tabela. O `.hermes.md` traz uma seção provisória, "O que existe hoje", que diz ao modelo quais tools ainda não existem; ela sai quando as fatias fecharem.
 
 ## Em aberto
 
-- **Conferir pelo `/context`**, na conversa interativa, que `.hermes.md` aparece como carregado, sem bloqueio, e que não há bloco de código nem de git no prompt. Depende de chave de API.
-- `agent.coding_context: "off"` foi lido no código e posto na configuração, mas ainda não rodou.
-- Se a presença da skill `hermes-agent` atrapalha a escolha de skill pelo modelo, e se o modelo carrega a skill certa só pela descrição. Nos dois casos a saída é o mapa de etapas do `.hermes.md` citar as seis pelo nome.
+- **Ver a tela do `/context`: resolvido em 17/12/2026.** O dono abriu a conversa pelo `consultora.ps1`, mandou uma fala e digitou `/context` (antes da primeira fala o comando responde `No active agent -- send a message first`). A seção "Context files" da tela mostrou: `✓ .hermes.md ~ 980 tokens`; `○ AGENTS.md ~ 4,491 tokens (not loaded — higher-priority context type wins)`; `○ CLAUDE.md ~ 3 tokens (not loaded — higher-priority context type wins)`; `✓ SOUL.md ~ 213 tokens`. Nenhum aviso de bloqueio nem de corte. O prompt de sistema foi estimado em 3.079 tokens e as definições de tool em 2.753. O texto de antes da resolução fica abaixo. O conteúdo do prompt já foi conferido por outro caminho (item resolvido abaixo); a tela acrescentaria só a situação de cada arquivo, como os `AGENTS.md` encobertos. O comando só existe na conversa interativa: por `chat -q` a barra vai ao modelo como texto.
+
+Resolvido:
+
+- **`.hermes.md` carregado e prompt sem postura de código** (confirmado em 17/12/2026, Windows 11, com `coding_context: "off"` na configuração). O Hermes gravou o pedido inteiro de uma chamada recusada por falta de crédito, feita por `.\consultora.ps1 chat -q "oi" --oneshot`: `hermes_home/sessions/request_dump_local-824e47af35eaa3ca71c13c13916cf0f68ca4854a3a1dbf9b922b169a4bdce534_20261217_132301_611322.json`. A mensagem de sistema tem 13.445 caracteres: a persona do `SOUL.md`, os blocos fixos do Hermes, a seção "Project Context" com o `.hermes.md` inteiro e a lista de skills com `hermes-agent` e `conferir-despensa`. Não há texto de `AGENTS.md`, instrução de programação nem estado do git. Sobra dos blocos fixos do Hermes um parágrafo sobre o shell do Windows e a ferramenta `terminal`, que a consultora não tem.
+- **O modelo carrega a skill certa só pela descrição e pela etapa do `.hermes.md`** (confirmado em 17/12/2026, para a única skill que existe). Nas três conversas do dia que começaram pela despensa, a primeira ação foi `skill_view` de `conferir-despensa`, antes de `ler_despensa`. Evidência: `eventos.jsonl` em `consultora/var/roteiros/roteiro-despensa-20261217-184637-938441/`, `consultora/var/roteiros/roteiro-checklist-f1-20261217-185137-248689/` e `consultora/var/roteiros/roteiro-checklist-f1-pergunta-20261217-185338-251265/`. A presença da `hermes-agent` não atrapalhou. Repetir quando houver mais de uma skill do projeto.
+- **`skills list`** (17/12/2026): `.\consultora.ps1 skills list` mostra `hermes-agent` (builtin) e `conferir-despensa` (local), nenhuma outra.
 
 ## Como verificar
 

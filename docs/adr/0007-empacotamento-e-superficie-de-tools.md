@@ -146,7 +146,7 @@ Rodado na fatia 1 (Windows 11, 17/12/2026):
 ## Em aberto
 
 - ~~`hermes_home/.env.example` ainda não existe.~~ Resolvido em 17/12/2026: o arquivo foi criado com as três chaves da decisão 5, vazias. Evidência: `git check-ignore -v hermes_home/.env.example` mostra a regra `!.env.example`, e o `.env` local foi gerado a partir dele.
-- **Rodar de novo `tools --summary`** com `mobile_device`, `a2a` e `coding_context: "off"` na configuração. A contagem tem de continuar em quatro. O comando exige terminal interativo e não roda por script; com a configuração revisada, só `mcp test cardapio` foi repetido, e passou.
+- ~~**Rodar de novo `tools --summary`** com `mobile_device`, `a2a` e `coding_context: "off"` na configuração.~~ Confirmado em 17/12/2026 (Windows 11): `python consultora/hermes_local.py tools --summary < /dev/null` imprime `CLI (4/23)` com `cardapio`, `Clarifying Questions`, `Skills` e `Web Search & Scraping`. O comando roda por script quando a entrada padrão está fechada; a versão anterior deste item dizia que ele exigia terminal interativo.
 - **Onde a tool grava o arquivo de resumo do cardápio** (CA-23b). Proposta: variável `RESUMO_DIR`, com padrão na mesma pasta do estado. Decide-se na fatia 7.
 - **`security.allow_lazy_installs: false`** evitaria a instalação de plugins que a consultora não usa. Não foi testado: pode impedir alguma instalação de que o Hermes precise no primeiro uso.
 - **Linux e macOS.** `setup-consultora.sh` e `consultora.sh` foram escritos e não foram executados.

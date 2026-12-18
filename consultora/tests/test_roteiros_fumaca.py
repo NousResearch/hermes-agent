@@ -3,7 +3,8 @@
 import json
 
 from cardapio.despensa import montar_despensa
-from cardapio.estado import Estado, Resposta, gravar
+from cardapio.cozinha import Resposta
+from cardapio.estado import Estado, gravar
 from cardapio.planilha import ler_planilha
 from roteiros.cenarios.fumaca import CENARIO, FALAS
 from roteiros.eventos import Turno, ler_eventos

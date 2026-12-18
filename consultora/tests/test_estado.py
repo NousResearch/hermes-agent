@@ -8,7 +8,8 @@ from decimal import Decimal
 import pytest
 
 from cardapio import estado as mod
-from cardapio.estado import Estado, Resposta, carregar, gravar
+from cardapio.cozinha import Resposta
+from cardapio.estado import Estado, carregar, gravar
 
 AGORA = datetime(2026, 12, 16, 10, 30, 0)
 
@@ -26,10 +27,6 @@ def test_estado_vazio_tem_orcamento_cheio_e_nada_respondido():
     assert vazio.orcamento_inicial == Decimal("80.00")
     for grupo in ("utensilios", "tecnicas", "gas_energia", "geladeira_tempo"):
         assert getattr(vazio.cozinha, grupo) == {}
-
-
-def test_item_nunca_perguntado_e_nao_respondido_nunca_tem():
-    assert Estado().cozinha.resposta("utensilios", "forno") is Resposta.NAO_RESPONDIDO
 
 
 def test_json_invalido_vira_estado_vazio_e_preserva_o_arquivo(tmp_path):
@@ -168,3 +165,23 @@ def test_numero_em_ponto_flutuante_na_despensa_torna_o_arquivo_ilegivel(tmp_path
 
     assert carga.estado == Estado()
     assert carga.aviso
+
+
+# --- cozinha no estado (fatia 2) ---------------------------------------------------------
+
+
+def test_resposta_da_cozinha_vai_para_o_json_como_um_dos_tres_valores(tmp_path):
+    caminho = tmp_path / "estado.json"
+
+    gravar(caminho, Estado().com_resposta("utensilios", "forno", Resposta.NAO_TEM))
+
+    assert json.loads(caminho.read_text(encoding="utf-8"))["cozinha"]["utensilios"] == {"forno": "nao_tem"}
+
+
+def test_com_resposta_preserva_a_despensa(planilha_real):
+    com_despensa = Estado().com_despensa(_despensa_real(planilha_real))
+
+    novo = com_despensa.com_resposta("tecnicas", "massa fresca", Resposta.TEM)
+
+    assert novo.despensa == com_despensa.despensa
+    assert novo.cozinha.resposta("tecnicas", "massa fresca") is Resposta.TEM

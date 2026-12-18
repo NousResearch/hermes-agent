@@ -15,12 +15,12 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from enum import Enum
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from cardapio.cozinha import Cozinha, Grupo, Resposta
 from cardapio.decimais import Dec
 from cardapio.despensa import Despensa
 
@@ -29,29 +29,7 @@ ORCAMENTO_INICIAL = Decimal("80.00")
 SUFIXO_ILEGIVEL = "ilegivel"
 FORMATO_DATA_ARQUIVO = "%Y%m%d-%H%M%S"
 
-Grupo = Literal["utensilios", "tecnicas", "gas_energia", "geladeira_tempo"]
-
 _CONFIG = ConfigDict(frozen=True, extra="forbid")
-
-
-class Resposta(str, Enum):
-    TEM = "tem"
-    NAO_TEM = "nao_tem"
-    NAO_RESPONDIDO = "nao_respondido"
-
-
-class Cozinha(BaseModel):
-    """O que ela já respondeu sobre a cozinha, nos quatro grupos do CA-07."""
-
-    model_config = _CONFIG
-
-    utensilios: dict[str, Resposta] = Field(default_factory=dict)
-    tecnicas: dict[str, Resposta] = Field(default_factory=dict)
-    gas_energia: dict[str, Resposta] = Field(default_factory=dict)
-    geladeira_tempo: dict[str, Resposta] = Field(default_factory=dict)
-
-    def resposta(self, grupo: Grupo, item: str) -> Resposta:
-        return getattr(self, grupo).get(item, Resposta.NAO_RESPONDIDO)
 
 
 class Estado(BaseModel):
@@ -66,10 +44,11 @@ class Estado(BaseModel):
     def com_despensa(self, despensa: Despensa) -> Estado:
         return self.model_copy(update={"despensa": despensa})
 
-    def com_resposta(self, grupo: Grupo, item: str, resposta: Resposta) -> Estado:
-        respostas = {**getattr(self.cozinha, grupo), item: resposta}
-        cozinha = self.cozinha.model_copy(update={grupo: respostas})
+    def com_cozinha(self, cozinha: Cozinha) -> Estado:
         return self.model_copy(update={"cozinha": cozinha})
+
+    def com_resposta(self, grupo: Grupo, item: str, resposta: Resposta) -> Estado:
+        return self.com_cozinha(self.cozinha.com_resposta(grupo, item, resposta))
 
 
 @dataclass(frozen=True)

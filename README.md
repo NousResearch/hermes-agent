@@ -2,7 +2,7 @@
 
 Um agente conversacional, construído sobre o [Hermes Agent](README.hermes.md), que acompanha a Dona Maria da despensa ao cardápio de lançamento do delivery *Sabor da Maria*: pesquisa receitas, confirma se ela consegue de fato produzir cada prato, fecha o que falta comprar dentro do orçamento e calcula custo e preço de venda com a conta aberta.
 
-> **Situação: em construção.** Está pronta a fatia 0 de 8: o Hermes configurado, o servidor de tools com uma tool (`consultar_estado`) e o executor de roteiros. Ainda não há leitura da despensa, pesquisa de receitas, trava de compras nem contas. A ordem de construção está no [plano de implementação](docs/plano-de-implementacao.md).
+> **Situação: em construção.** Estão prontas as fatias 0 a 2, de 8: o Hermes configurado, o executor de roteiros, a leitura e a conferência da despensa com custo unitário, e o registro do que ela conta da cozinha, com retomada em outra sessão. Ainda não há pesquisa de receitas, trava de compras nem contas de prato e de preço. A ordem de construção está no [plano de implementação](docs/plano-de-implementacao.md).
 
 Este repositório é um fork do Hermes Agent, partindo do commit `3276cd5b` do projeto original (16/12/2026). O código do Hermes não foi alterado; o README original dele está em [README.hermes.md](README.hermes.md).
 
@@ -59,7 +59,7 @@ A memória é um arquivo JSON de estado, lido e gravado só por tools. A memóri
 - **Quando atualizar:** na hora em que ela responde, por tool, com validação antes de gravar. Uma correção dela sobrescreve a resposta e reavalia os pratos afetados.
 - **Quando esquecer:** só a pedido explícito dela, confirmado, e arquivando o estado em vez de apagar. Receita rejeitada não é esquecida, é guardada para não voltar. Arquivo perdido ou ilegível vira "não respondido", nunca "tem".
 
-*Hoje:* leitura segura e gravação atômica do estado estão prontas e testadas. As tools que gravam respostas entram na fatia 2.
+*Hoje:* leitura segura e gravação atômica do estado estão prontas e testadas. A despensa conferida e as respostas sobre a cozinha já são gravadas e corrigidas por tool (fatias 1 e 2), e a retomada em sessão nova passou no roteiro `retomada` (17/12/2026). Receitas, requisitos, compras e preços entram nas fatias 3 a 6; a reavaliação dos pratos depois de uma correção, na fatia 7.
 
 ### Como o agente foi avaliado?
 
@@ -70,7 +70,7 @@ Em quatro níveis, porque cada um prova uma coisa diferente. [ADR 0012](docs/adr
 3. **Quebrar a trava de propósito** e conferir que os roteiros falham, para saber que as checagens medem alguma coisa.
 4. **Conversa interativa e demo**, para o que só aparece com uma pessoa: linguagem e clareza da conta.
 
-*Hoje:* 179 testes passando. O executor de roteiros roda e o cenário `fumaca` passou com o modelo configurado (17/12/2026); o cenário `despensa` ainda não rodou contra o modelo, e os cinco cenários que a spec pede entram nas fatias 4, 5 e 7. Tom e didática não têm avaliação automática.
+*Hoje:* 247 testes passando. O executor de roteiros roda e os cenários `fumaca`, `despensa` e `retomada` passaram com o modelo configurado (17/12/2026; `fumaca` e `despensa` em uma execução cada, `retomada` em seis de seis), e os cinco cenários que a spec pede entram nas fatias 4, 5 e 7. Tom e didática não têm avaliação automática.
 
 ### Como o agente é impedido de executar uma ação indevida?
 

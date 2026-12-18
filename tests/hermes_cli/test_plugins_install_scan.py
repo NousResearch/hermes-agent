@@ -1173,3 +1173,20 @@ def test_preserved_files_note_matches_report_paths():
     assert r"part\\nsecond.txt, two\nlines.txt. Move or remove" in note
     assert note.count(r"part\\nsecond.txt") == 2
     assert note.count(r"part\nsecond.txt") == 1
+
+
+def test_catalog_update_preserves_warning_text(monkeypatch, tmp_path):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from hermes_cli import plugins_cmd_catalog as catalog
+
+    warning = r"reviewed :rocket: path\\[1] [bold]note[/bold]"
+    result = catalog.RepinResult("abc123", True, "demo", [warning])
+    monkeypatch.setattr(catalog, "repin_catalog_plugin", lambda *a, **kw: result)
+    monkeypatch.setattr("hermes_cli.plugins_cmd._read_manifest", lambda *_: {})
+    sink = StringIO()
+    console = Console(file=sink, width=120, color_system=None)
+    assert catalog.cmd_update_catalog("demo", tmp_path / "demo", {}, console)
+    assert f"⚠ {warning}" in sink.getvalue()

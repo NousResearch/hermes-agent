@@ -1271,7 +1271,7 @@ class GatewayStartupMixin:
                 continue
             enabled_platform_count += 1
             build_print = await asyncio.to_thread(self._primary_build_print, platform, platform_config)
-            adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
+            adapter = await self._prepare_primary_adapter(platform, platform_config, build_print, defer_install=True)
             if adapter:
                 _pending_connects.append((platform, platform_config, adapter))
         return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects

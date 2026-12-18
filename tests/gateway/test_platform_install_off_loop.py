@@ -7,12 +7,14 @@ liveness watchdog exited the gateway with code 75.
 
 import asyncio
 import threading
-from unittest.mock import MagicMock
+import time
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platform_registry import PlatformEntry, platform_registry
+from gateway.platforms.base import BasePlatformAdapter
 from gateway.run import GatewayRunner
 
 
@@ -45,3 +47,55 @@ async def test_install_runs_off_loop_and_is_not_retried_on_it(tmp_path, monkeypa
     assert len(installs) == 1, "the install was re-run on the event loop by create_adapter"
     assert installs[0] != threading.get_ident()
     assert (created is adapter) is install_ok
+
+
+class _Adapter(BasePlatformAdapter):
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        self._mark_connected()
+        return True
+
+    async def disconnect(self) -> None:
+        self._mark_disconnected()
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        raise NotImplementedError
+
+    async def get_chat_info(self, chat_id):
+        return {"id": chat_id}
+
+
+@pytest.mark.asyncio
+async def test_boot_serves_other_platforms_before_one_installs_its_dependencies(tmp_path, monkeypatch):
+    """#147606: boot built the platforms one by one and connected none before the last, so one
+    platform's dependency install (up to uv's 30-minute timeout on a slow link) held every other
+    platform offline. Boot now leaves the install to the reconnect watcher's first pass."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    installed = threading.Event()
+    installs = []
+
+    def ensure_deps():
+        installs.append(True)
+        installed.set()
+        return True
+
+    for name, check, ensure in (("slowdeps", installed.is_set, ensure_deps), ("healthydeps", lambda: True, None)):
+        monkeypatch.setitem(platform_registry._entries, name, PlatformEntry(
+            name=name, label=name, check_fn=check, ensure_deps_fn=ensure, source="plugin",
+            adapter_factory=lambda cfg, n=name: _Adapter(PlatformConfig(enabled=True, token="t"), Platform(n))))
+    slow, healthy = Platform("slowdeps"), Platform("healthydeps")
+    runner = GatewayRunner(GatewayConfig(
+        platforms={slow: PlatformConfig(enabled=True, token="t"), healthy: PlatformConfig(enabled=True, token="t")},
+        sessions_dir=tmp_path / "sessions"))
+    monkeypatch.setattr(runner, "_start_secondary_profile_adapters", AsyncMock(return_value=0))
+    monkeypatch.setattr(runner, "_spawn_reconnect_watcher", lambda: None)  # the pass is driven below
+
+    await asyncio.wait_for(runner.start(), timeout=60)
+
+    assert installs == [], "boot ran the dependency install before serving the other platforms"
+    assert healthy in runner.adapters
+    assert runner._failed_platforms[slow]["attempts"] == 0
+    # The watcher's first pass installs and connects it.
+    await runner._reconnect_failed_platform(slow, time.monotonic())
+    assert installs == [True]
+    assert slow in runner.adapters and slow not in runner._failed_platforms
+    await runner.stop()

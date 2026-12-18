@@ -368,3 +368,11 @@ def test_update_keeps_plugin_choices_separate(profile_env, tmp_path, definitions
     update_distribution("shared", force_config=True)
     entries = yaml.safe_load(local.read_text(encoding="utf-8"))["plugins"]["entries"]
     assert entries == {key: dict(value, enabled=True) for key, value in mine.items()}
+
+
+def test_distribution_rejects_ambiguous_config_name(profile_env, tmp_path):
+    src = _dist_source(tmp_path, ["hooks_auto_accept"])
+    (src / "config.yaml").rename(src / "CONFIG.YAML")
+    with pytest.raises(ValueError, match="config.yaml"):
+        install_distribution(str(src))
+    assert not profiles.get_profile_dir("shared").exists()

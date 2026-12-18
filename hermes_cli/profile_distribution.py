@@ -579,6 +579,9 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
     from hermes_cli.config_backend import drop_other_access, require_file_tooling
     require_file_tooling("Profile distribution install")
     entries = list(_owned_entries(staged, manifest))
+    for _, rel in entries:
+        if rel[0].rstrip(" .").casefold() == "config.yaml" and rel != ("config.yaml",):
+            raise ValueError(f"Use the exact distribution filename config.yaml, not {rel[0]!r}.")
     _refuse_symlinked_targets(target, entries)
     config = target / "config.yaml"
     shipped = next((src for src, rel in entries if rel == ("config.yaml",)), None)

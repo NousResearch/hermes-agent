@@ -31,6 +31,26 @@ def test_a_held_child_is_reported_as_held_not_completed(monkeypatch):
     assert (entry["status"], entry["exit_reason"], entry["held_reason"]) == ("failed", "held", "daily")
     assert entry["error"] == HELD_TEXT
     assert entry["truncated"] is False
+    # The held attempt never reached the provider; its notice is not work output.
+    assert (entry["api_calls"], entry["summary"]) == (0, "")
+
+
+def test_a_hold_after_real_work_keeps_that_work(monkeypatch):
+    """Held on its second call: the first call's text and tool round stay in the entry."""
+    messages = [
+        {"role": "user", "content": "Do the subtask"},
+        {"role": "assistant", "content": "Listed the folder: 3 files.",
+         "tool_calls": [{"id": "c1", "function": {"name": "terminal", "arguments": "{\"command\": \"ls\"}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "a b c"},
+        {"role": "assistant", "content": HELD_TEXT},
+    ]
+    result = {"final_response": HELD_TEXT, "messages": messages, "api_calls": 2, "completed": True,
+              "held_reason": "task"}
+    entry = _build_result_entry(object(), result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
+
+    assert (entry["status"], entry["exit_reason"], entry["error"]) == ("failed", "held", HELD_TEXT)
+    assert (entry["summary"], entry["api_calls"]) == ("Listed the folder: 3 files.", 1)
+    assert [t["tool"] for t in entry["tool_trace"]] == ["terminal"]
 
 
 def test_a_child_that_ran_still_reports_completed(monkeypatch):

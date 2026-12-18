@@ -48,7 +48,7 @@ def append_note(ctx: HookContext, event: ModelOutput) -> str | None:
     return None
 ```
 
-If `attach_note` receives `draft` and the assistant replies `Ready`, the user sees `Ready (draft)`. The next reply is unchanged. `hold_stream=True` delays delivery until the transform finishes. If an SDK hook requests the hold, each transform sees the previous edit. When only legacy hooks request it, every hook sees the original reply and the first nonempty rewrite wins. If a held transform fails, Hermes withholds the unedited reply. An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
+If `attach_note` receives `draft` and the assistant replies `Ready`, the user sees `Ready (draft)`. The next reply is unchanged. `hold_stream=True` delays delivery until the transform finishes. If an SDK hook requests the hold, each transform sees the previous edit. When only legacy hooks request it, every hook sees the original reply and the first nonempty rewrite wins. Hermes withholds a held reply if an SDK transform fails, or if a legacy transform fails and no hook supplies a rewrite. An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
 
 ## Prepare and check the package
 

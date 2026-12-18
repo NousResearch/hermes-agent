@@ -62,6 +62,9 @@ async def test_telegram_routed_notes(two_homes, launch, target, observed, monkey
             text = _wrap_current_message_with_observed_context('please summarize', ctx)
             assert '[Tester|42]' in text
             assert 'saved at:' in row['content']  # rendering never edits the saved observation
+            note = row['content'].split('\n')[-1]
+            assert row['display_metadata']['observed_media'] == {
+                'kind': 'document', 'name': 'report.pdf', 'length': len(note)}
             legacy = {key: value for key, value in row.items() if key != 'display_metadata'}
             _, old_ctx = _build_gateway_agent_history([legacy], channel_prompt=adapter._telegram_group_observe_channel_prompt())
             assert old_ctx == ctx
@@ -104,3 +107,78 @@ async def test_queued_reply_note_in_final_caption(two_homes, routed, monkeypatch
     text = event.__dict__['_gateway_pending_stt_text']
     assert 'two cartons' in text and 'Replied-to audio' in text
     assert 'saved at:' not in text and path not in text and 'unavailable' in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('flow', ['steer', 'decline', 'queued', 'ssh', 'legacy', 'targetlegacy', 'missing', 'failed',
+                                  'retained', 'stt_failure'])
+async def test_voice_delivery(two_homes, flow, monkeypatch):
+    from gateway.platforms.base import get_audio_cache_dir
+
+    a, b = two_homes
+    target = a if flow == 'steer' else b
+    for home in (a, b):
+        (home / 'config.yaml').write_text(yaml.safe_dump({'terminal': {
+            'backend': 'ssh' if home == a and flow == 'ssh' else 'docker', 'container_persistent': home != target}}))
+    path = a / ('audio_cache' if flow == 'legacy' else 'cache/audio') / 'audio_12345678.ogg'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b'OggS')
+    if flow == 'targetlegacy':
+        (b / 'audio_cache').mkdir()
+        (b / 'audio_cache/old.ogg').write_bytes(b'OggS')
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id='test', chat_type='dm', user_id='42')
+    event = MessageEvent(text='summary', source=source)
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(stt_enabled=True, multiplex_profiles=True)
+    runner.adapters = {}
+    runner._session_model_overrides = {}
+    adapter = object.__new__(TelegramAdapter)
+    cached = CachedMedia(str(path), 'audio/ogg', 'audio', 'voice.ogg')
+    monkeypatch.setattr(adapter, '_download_observed_media', AsyncMock(return_value=('ok', cached)))
+    monkeypatch.setattr(runner, '_resolve_profile_home_for_source', lambda src: target)
+    monkeypatch.setattr(runner, '_delivery_adapter_for', lambda src: adapter)
+    monkeypatch.setattr(runner, '_echo_pending_stt_transcripts_once', AsyncMock())
+    monkeypatch.setattr(runner, '_fold_into_running_turn', MagicMock())
+    stt = MagicMock(return_value={'success': True, 'transcript': 'two cartons', 'provider': 'local'})
+    if flow == 'stt_failure':
+        stt.return_value = {'success': False}
+        monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio_local_fallback', stt)
+    monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio', stt)
+    with _profile_runtime_scope(a):
+        assert path.parent == get_audio_cache_dir()
+        await adapter._cache_replied_media(SimpleNamespace(reply_to_message=SimpleNamespace(voice=True)), event)
+        if flow == 'retained':
+            from gateway.session_envelope import restore_native, snapshot_native
+
+            admission = MagicMock()
+            admission.config.multiplex_profiles = False
+            admission.session_store._generate_session_key.return_value = 'key'
+            with _profile_runtime_scope(target):
+                event = restore_native(snapshot_native(admission, event))
+                assert 'native-inputs' in event.media_urls[0]
+        if flow in ('steer', 'decline'):
+            agent = MagicMock()
+            agent.steer.return_value = flow == 'steer'
+            outcome = await runner._resolve_busy_steer_or_redirect(event, 'key', 'steer', agent)
+            assert outcome.steered == (flow == 'steer')
+            text = agent.steer.call_args.args[0]
+            assert path.name not in text and 'two cartons' in text
+        if flow == 'queued':
+            preview = runner._busy_interrupt_text(event)
+            assert preview and path.name not in preview and 'summary' in preview
+        if flow in ('queued', 'ssh', 'stt_failure'):
+            prepared, _ = await runner._transcribe_pending_audio_event_once(event)
+            assert prepared and path.name in prepared
+            assert ('~/.hermes/' if flow == 'ssh' else '/root/.hermes/') in prepared
+        if flow == 'missing':
+            path.unlink()
+        if flow == 'failed':
+            monkeypatch.setattr('gateway.run_inbound_media.shutil.move', MagicMock(side_effect=OSError))
+        if flow != 'steer':
+            text = await runner._prepare_profile_scoped_inbound_message_text(event=event, source=source, history=[])
+    assert text and 'summary' in text and 'unavailable in this sandbox' in text
+    assert path.name not in text and 'saved at:' not in text
+    if flow == 'stt_failure':
+        assert 'could not be transcribed' in text
+    elif flow not in ('missing', 'failed'):
+        assert 'two cartons' in text and stt.call_count == 1

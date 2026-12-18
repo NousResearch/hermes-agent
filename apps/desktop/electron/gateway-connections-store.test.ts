@@ -40,7 +40,12 @@ vi.mock('node:child_process', async importActual => {
 })
 
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import { mergeConnectionInput, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
+import {
+  mergeConnectionInput,
+  normalizeConnectionInput,
+  normalizeRegistry,
+  reconcileAppliedGlobalConnection
+} from './connection-registry'
 import {
   createGatewayConnectionsStore,
   GATEWAY_CONNECTION_TOKENS_FILE,
@@ -711,6 +716,35 @@ test('a write made from a stale read keeps the other writer’s save', () => {
     readJson(path.join(root, GATEWAY_CONNECTIONS_FILE)).connections.map((c: any) => c.id),
     ['local', 'web', 'desk']
   )
+})
+
+test('Webapp saves preserve Light’s Portal pick without granting it machine-sync ownership', async () => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const picked = reconcileAppliedGlobalConnection(
+    store.read(),
+    { mode: 'cloud', remote: { name: 'Atlas', url: 'https://atlas.example', authMode: 'oauth' } },
+    'agent-atlas'
+  )
+  store.write(picked)
+
+  const web = async (action: string) => {
+    const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+    const script = `from hermes_cli import gateway_connections as g\n${action}`
+    await promisify(execFile)(python, ['-c', script], { env })
+    return store.read().connections.find(row => row.id === picked.primary)
+  }
+
+  const afterRename = await web('g.save_connection({"kind": "local", "id": "local", "label": "Workstation"})')
+  assert.equal(afterRename?.portalAgentId, 'agent-atlas')
+  const edited = await web(
+    'g.save_connection({"kind": "cloud", "id": g.read_registry()["primary"], "label": "New", "portalAgentId": "other"})'
+  )
+  assert.equal(edited?.label, 'New')
+  assert.equal(edited?.portalAgentId, 'agent-atlas')
+  assert.equal(edited?.cloudMachineId, undefined)
+  assert.equal(await web('g.remove_connection(g.read_registry()["primary"])'), undefined)
+  assert.deepEqual(store.read().disconnectedCloudMachines ?? [], [])
 })
 
 test('the Python writer and this module share one file, one lock and each other’s saves', async () => {

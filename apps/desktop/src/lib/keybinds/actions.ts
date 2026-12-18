@@ -531,20 +531,8 @@ const SEND_KEY_ROWS: Record<ComposerSendKey, readonly KeybindReadonly[]> = {
   none: [{ id: 'composer.newline', category: 'composer', keys: ['enter', 'shift+enter'] }]
 }
 
-/** The read-only shortcut map with the composer rows for `sendKey`. */
-export function readonlyKeybindsFor(sendKey: ComposerSendKey): readonly KeybindReadonly[] {
-  if (sendKey === 'enter') {
-    return KEYBIND_READONLY
-  }
-
-  const rest = KEYBIND_READONLY.slice(4)
-
-  // No chord sends under `none`, so the send-next-queued chord is off too.
-  return [...SEND_KEY_ROWS[sendKey], ...(sendKey === 'none' ? rest.filter(row => row.id !== 'composer.sendQueued') : rest)]
-}
-
-export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
-  ...SEND_KEY_ROWS.enter,
+// The rows every send key shares, after its own send / newline / steer / queue rows.
+const FIXED_READONLY: readonly KeybindReadonly[] = [
   { id: 'composer.sendQueued', category: 'composer', keys: ['mod+shift+k'] },
   { id: 'composer.mention', category: 'composer', keys: ['@'] },
   { id: 'composer.slash', category: 'composer', keys: ['/'] },
@@ -571,3 +559,13 @@ export const KEYBIND_READONLY: readonly KeybindReadonly[] = [
   // Global OS chord registered in main while HUD mode is up.
   { id: 'hud.snapToPointer', category: 'view', keys: ['mod+shift+g'] }
 ]
+
+export const KEYBIND_READONLY: readonly KeybindReadonly[] = [...SEND_KEY_ROWS.enter, ...FIXED_READONLY]
+
+/** The read-only shortcut map with the composer rows for `sendKey`. */
+export function readonlyKeybindsFor(sendKey: ComposerSendKey): readonly KeybindReadonly[] {
+  // No chord sends under `none`, so the send-next-queued chord is off too.
+  const fixed = sendKey === 'none' ? FIXED_READONLY.filter(row => row.id !== 'composer.sendQueued') : FIXED_READONLY
+
+  return [...SEND_KEY_ROWS[sendKey], ...fixed]
+}

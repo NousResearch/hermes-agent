@@ -274,9 +274,14 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
         return None
     provider, url = _idle_route(config, model, row)
     block = config.get('model') if isinstance(config.get('model'), dict) else {}
-    if (runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/')
-            or _configured_url(config, provider, launch_url).rstrip('/') != url.rstrip('/')
-            or (block.get('api_mode') or runtime.api_mode) != runtime.api_mode):
+    if runtime.provider != provider or (runtime.base_url or '').rstrip('/') != url.rstrip('/'):
+        return None
+    if provider == 'openai-codex':
+        from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+        _, configured = _pool_entry_mode_and_url(provider, None, block, model, '')
+    else:
+        configured = _configured_url(config, provider, launch_url)
+    if configured.rstrip('/') != url.rstrip('/') or (block.get('api_mode') or runtime.api_mode) != runtime.api_mode:
         return None
     route = SimpleNamespace(provider=provider, base_url=url, model=model, api_mode=runtime.api_mode)
     return _policy_replay(authority, policy, route, config)

@@ -192,7 +192,7 @@ async def test_an_idle_meter_draws_against_a_locally_known_window_and_asks_no_pr
 
 
 @pytest.mark.asyncio
-async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(owner):
+async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(owner, monkeypatch):
     """A compacted chat can fill the window on disk while the next request only replays a small tail."""
     from agent.usage_anchor import capture_usage_anchor
     from gateway.session_tui_reads import _model_history
@@ -216,6 +216,14 @@ async def test_idle_meter_follows_checkpoint_replay_and_the_owners_live_opt_out(
     assert compact['context_max'] == 32000
     assert 500 < compact['context_used'] == compact['estimated_total'] < 8000
     assert compact['context_estimated'] and compact['context_source'] == 'local_estimate'
+
+    with monkeypatch.context() as env:
+        env.setenv('OPENROUTER_BASE_URL', 'https://router.example/v1')
+        unrelated = await owner.call('session.context_breakdown', session_id=sid)
+        assert unrelated['estimated_total'] == compact['estimated_total']
+        env.setenv('HERMES_CODEX_BASE_URL', 'https://other.example/v1')
+        redirected = await owner.call('session.context_breakdown', session_id=sid)
+        assert redirected['estimated_total'] > 32000
 
     profile.write_text(json.dumps({**config, 'compression': {'codex_responses_native': False}}))
     full = await owner.call('session.context_breakdown', session_id=sid)

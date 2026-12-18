@@ -26,6 +26,7 @@ const TERMINAL_UNAVAILABLE_KEYS = {
   missing: 'rightSidebar.terminalGatewayRemovedBody',
   'no-shell': 'rightSidebar.terminalGatewayNoShellBody',
   'too-old': 'rightSidebar.terminalGatewayTooOldBody',
+  'unsupported-surface': 'rightSidebar.terminalGatewayUnsupportedSurfaceBody',
   unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'
 } as const
 

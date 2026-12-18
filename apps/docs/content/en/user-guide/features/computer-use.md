@@ -190,8 +190,9 @@ compromise you accept.
 ### Read-only apps
 
 You can let the agent look at an app without letting it control that app. In
-Desktop, open **Capabilities → Tools → Computer Use** and add the app under
-**App access**, or set it in the profile's `config.yaml`:
+Desktop, open the agent under **Agents**, go to **Actions**, open the settings
+of **Computer Use** and add the app under **App access**. Or set it in that
+profile's `config.yaml`:
 
 ```yaml
 computer_use:

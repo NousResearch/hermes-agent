@@ -1099,7 +1099,7 @@ class AIAgent(
         """Replay the most recent todo tool response (the gateway builds a fresh AIAgent per message). Only
         results paired with an earlier assistant Todo-tool call count — a forged bare ``role: tool`` message
         must not seed the store (GHSA-5g4g-6jrg-mw3g)."""
-        found = self._latest_todo_response(history)
+        found = self._latest_todo_response(history) or self._stored_todo_response()
         if found is not None:
             last_todo_response, last_todo_revision = found
             # Restore only when history carries a newer revision than the store holds; empty lists are an
@@ -1113,6 +1113,25 @@ class AIAgent(
                 if not self.quiet_mode:
                     self._vprint(f"{self.log_prefix}📋 Restored {len(last_todo_response)} todo item(s) from history")
         _set_interrupt(False)
+
+    def _stored_todo_response(self) -> Optional[tuple]:
+        """The session's newest stored todo result → ``(todos, revision)``: compression summarizes the plan's
+        tool row out of the loaded history, but the store still holds it (the same read a viewer's resume
+        shows the plan from), so a fresh process keeps the open task."""
+        from tools.todo_tool import MAX_TODO_RESULT_CHARS
+
+        db, sid = self._session_db, getattr(self, "session_id", None)
+        if db is None or not sid:
+            return None
+        try:
+            content = db.messages.latest_todo_result(sid, max_chars=MAX_TODO_RESULT_CHARS)
+            data = json.loads(content) if isinstance(content, str) else None
+        except Exception:
+            logger.debug("stored todo result unavailable: session=%s", sid, exc_info=True)
+            return None
+        if isinstance(data, dict) and isinstance(data.get("todos"), list):
+            return data["todos"], data.get("revision", 1)
+        return None
 
     def _latest_todo_response(self, history: list[dict[str, Any]]) -> Optional[tuple]:
         """Walk history backwards for the newest paired, size-bounded todo result → ``(todos, revision)``."""

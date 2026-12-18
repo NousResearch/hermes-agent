@@ -193,11 +193,11 @@ def guard_launch_skills(conn, claimed, lane, result, *, board, failure_limit) ->
     from hermes_cli import kanban_db as _kbd
     payload = {"skills": sorted(unresolved), "fatal": fatal}
     with _kbd.write_txn(conn):
-        last = conn.execute(
-            "SELECT kind, payload FROM task_events WHERE task_id = ? "
-            "ORDER BY created_at DESC, id DESC LIMIT 1", (claimed.id,)).fetchone()
-        if (last is None or last["kind"] != "worker_skill_missing"
-                or last["payload"] != _kbd._json_or_null(payload)):
+        seen = conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'worker_skill_missing' AND payload = ? LIMIT 1",
+            (claimed.id, _kbd._json_or_null(payload)),
+        ).fetchone()
+        if seen is None:
             _kbd._append_event(conn, claimed.id, "worker_skill_missing", payload)
     if not fatal:
         return False

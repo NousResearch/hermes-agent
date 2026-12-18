@@ -25,6 +25,7 @@ from hermes_cli._subprocess_compat import (
     noninteractive_git_env,
     workspace_git,
 )
+from hermes_cli._wsl_workspace_git import WslPath, run_wsl_git, wsl_path
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
     claim_maintenance_slot,
@@ -479,6 +480,13 @@ _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")
 _LOCAL_TRUNK_CANDIDATES = ("main", "master")
 
 
+def _worktree_git_out(args, path: str, *, timeout: float) -> Optional[str]:
+    if wsl := wsl_path(path):
+        result = run_wsl_git(wsl, args, timeout=timeout)
+        return result.stdout.strip() if result.returncode == 0 else None
+    return _git_out(args, path, timeout=timeout)
+
+
 def _worktree_local_trunk(path: str, timeout: float = 5) -> Optional[str]:
     """Local trunk of a repo with NO remote-tracking refs: ``main``/``master``, else the branch
     checked out in the main worktree. None = no baseline at all; callers must preserve.
@@ -487,9 +495,9 @@ def _worktree_local_trunk(path: str, timeout: float = 5) -> Optional[str]:
     that can tell redundant scratch work from unique commits. May raise like ``_git``.
     """
     for name in _LOCAL_TRUNK_CANDIDATES:
-        if _git_out(["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], path, timeout=timeout):
+        if _worktree_git_out(["rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], path, timeout=timeout):
             return name
-    porcelain = _git_out(["worktree", "list", "--porcelain"], path, timeout=timeout) or ""
+    porcelain = _worktree_git_out(["worktree", "list", "--porcelain"], path, timeout=timeout) or ""
     for line in porcelain.split("\n\n", 1)[0].splitlines():  # first block = the main worktree
         if line.startswith("branch refs/heads/"):
             return line[len("branch refs/heads/"):].strip() or None
@@ -518,7 +526,7 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
     ``_deepen_shallow_repo`` first if affordable.
     """
     try:
-        remote_refs = _git_out(["for-each-ref", "--format=%(refname)", "refs/remotes"], worktree_path,
+        remote_refs = _worktree_git_out(["for-each-ref", "--format=%(refname)", "refs/remotes"], worktree_path,
                                timeout=timeout)
         if remote_refs is None:
             return True
@@ -528,7 +536,7 @@ def _worktree_has_unpushed_commits(worktree_path: str, timeout: int = 10) -> boo
             if trunk is None:
                 return True
             baseline = [trunk]
-        unpushed = _git_out(["log", "--no-show-signature", "--oneline", "HEAD", "--not", *baseline],
+        unpushed = _worktree_git_out(["log", "--no-show-signature", "--oneline", "HEAD", "--not", *baseline],
                             worktree_path, timeout=timeout)
         return unpushed is None or bool(unpushed)
     except Exception:
@@ -554,6 +562,13 @@ def _include_symlink_paths(worktree_path: str, repo_root) -> set:
     return paths
 
 
+def _wsl_has_hidden_entries(wsl: WslPath, timeout: float) -> bool:
+    result = run_wsl_git(wsl, ["ls-files", "-v", "-z"], timeout=timeout)
+    return result.returncode != 0 or any(
+        entry[0] == "S" or entry[0].islower() for entry in result.stdout.split("\0") if entry
+    )
+
+
 def _worktree_is_dirty(worktree_path: str, repo_root, timeout: int = 10) -> bool:
     """Whether a worktree has staged/unstaged/untracked changes. Fails SAFE toward True.
 
@@ -565,14 +580,22 @@ def _worktree_is_dirty(worktree_path: str, repo_root, timeout: int = 10) -> bool
     """
     try:
         # Reclaimers run this unattended; status reads the index (core.fsmonitor, clean filters).
-        git, env = workspace_git(worktree_path) or (None, None)
-        if env is None:
-            return True
-        result = _git(["status", "--porcelain", "-z", "--untracked-files=normal"], worktree_path,
-                      timeout=timeout, stdin=subprocess.DEVNULL, env=env, executable=git)
+        args = ["status", "--porcelain", "-z", "--untracked-files=normal"]
+        wsl = wsl_path(worktree_path)
+        if wsl:
+            result = run_wsl_git(wsl, args, timeout=timeout)
+        else:
+            git, env = workspace_git(worktree_path) or (None, None)
+            if env is None:
+                return True
+            result = _git(args, worktree_path, timeout=timeout, stdin=subprocess.DEVNULL, env=env, executable=git)
         if result.returncode != 0:
             return True
         entries = [e for e in result.stdout.split("\0") if e]
+        if wsl:
+            # Do not use Windows stat/readlink to prove that a Linux index entry is unchanged.
+            # Preserve checkouts with skip-worktree or assume-unchanged entries instead.
+            return bool(entries) or _wsl_has_hidden_entries(wsl, timeout)
         if not entries:
             from hermes_cli.worktree_retention import hidden_index_edits
             return bool(hidden_index_edits(worktree_path))

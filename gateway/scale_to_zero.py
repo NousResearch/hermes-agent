@@ -18,7 +18,7 @@ import socket
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ FLY_API_SOCKET = "/.fly/api"
 SLEEP_URL_ENV = "GATEWAY_RELAY_SLEEP_URL"
 
 _malformed_sleep_url_logged = False
+# Profile homes whose config kept their store from opening, warned about once until it opens again.
+_unopenable_store_warned: set[str] = set()
 
 # Short is safe: real work always blocks the suspend, resume is sub-second; longer bills idle RAM.
 DEFAULT_IDLE_TIMEOUT_MINUTES = 2
@@ -83,11 +85,119 @@ def should_arm(*, enabled: bool, relay_only_or_absent: bool, wake_url: Optional[
 def is_idle(*, active_work_count: int, seconds_since_last_inbound: float,
             idle_timeout_seconds: float, has_live_background_work: bool) -> bool:
     """Pure idle predicate: no active work, no inbound within the window, no live background work.
-    ``active_work_count`` is the BROAD aggregate (agent turns + cron + API runs) — passing only
+    ``active_work_count`` includes agent turns, session runtime work, cron and API runs. Passing only
     ``len(_running_agents)`` reopens the mid-cron-job suspend hole. Callers that cannot read a
     work source must fail AWAKE (pass a positive sentinel), never fail to 0."""
     return (active_work_count <= 0 and not has_live_background_work
             and seconds_since_last_inbound >= idle_timeout_seconds)
+
+
+def _delegation_owner_may_be_live(pid, started) -> bool:
+    from gateway.status import _pid_exists, get_process_start_time, start_time_fingerprints_match
+
+    # Legacy records may lack an identity. Uncertainty must not authorize suspend.
+    if not pid:
+        return True
+    if not _pid_exists(int(pid)):
+        return False
+    current = get_process_start_time(int(pid))
+    return started is None or current is None or start_time_fingerprints_match(started, current)
+
+
+def profile_has_durable_work(home: Path, *, now: float) -> bool:
+    """Whether a profile's existing turn leases or delegation records show live work.
+
+    The dashboard can run a turn in a process other than the gateway, and that turn outlives its
+    client's heartbeat. Opens the store through the storage reader, which loads that profile's config; never
+    creates a store or reclaims another process's work. A missing table means no work of its kind; a store that
+    cannot be opened or read raises, which keeps the gateway awake."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from persistence_assembly import open_persistence_reader
+    from process_identity import holder_process_is_dead
+
+    path = home / "state.db"
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    try:
+        with open_persistence_reader(path, patience_s=0.05, record_init_error=False) as store:
+            try:
+                store.ready()
+            except ValueError as exc:
+                # An unknown persistence provider: this profile's work cannot be read, so the machine stays awake.
+                _warn_unopenable_once(home, f"{exc}; check persistence.provider in its config.yaml")
+                raise
+            _unopenable_store_warned.discard(str(home))
+            holders = store.coordination.list_unexpired_turn_lease_holders(now=now)
+            if holders and any(not holder_process_is_dead(holder) for holder in holders):
+                return True
+            owners = store.coordination.list_active_delegation_owners()
+            return bool(owners) and any(_delegation_owner_may_be_live(o.pid, o.started_at) for o in owners)
+    except ConfigBackendUnavailable as exc:
+        # A SystemExit subclass, which the idle check's ``except Exception`` would let through: re-raise it as an
+        # ordinary error so the gateway stays awake instead of exiting.
+        _warn_unopenable_once(home, f"its config cannot be read: {exc}")
+        raise RuntimeError(f"config backend cannot serve profile {home}") from exc
+
+
+def _warn_unopenable_once(home: Path, detail: str) -> None:
+    if str(home) not in _unopenable_store_warned:
+        _unopenable_store_warned.add(str(home))
+        logger.warning("scale-to-zero: the config of profile %s keeps its store from opening (%s). The gateway "
+                       "stays awake until it opens.", home, detail)
+
+
+def has_durable_work() -> bool:
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import get_process_hermes_home
+
+    # Suspension freezes every process, including work in a standalone or parked profile's
+    # dashboard. Enumerate this install, ignoring any request's scope.
+    homes = {home for _name, home in profiles_to_serve(True, include_standalone=True, include_parked=True)}
+    homes.add(get_process_hermes_home())
+    now = time.time()
+    return any(profile_has_durable_work(home, now=now) for home in homes)
+
+
+def gateway_is_idle(runner) -> bool:
+    from gateway.run_runtime import managed_turn_count
+
+    # Drain counters can swallow errors to zero. An unreadable source must keep the gateway awake.
+    def read_or_awake(label: str, read: Callable[[], Any], busy: Any) -> Any:
+        try:
+            return read()
+        except Exception:
+            logger.debug("scale-to-zero: %s unreadable. Staying awake", label, exc_info=True)
+            return busy
+
+    def relay_reply_in_flight() -> bool:
+        adapter = runner._relay_adapter_for_dormancy()
+        # Classic inbound tasks stay live through the reply send. Durable delivery is
+        # covered separately by managed_turn_count below.
+        return any(not task.done() for task in getattr(adapter, "_background_tasks", ()))
+
+    cron_count = read_or_awake("cron work count", runner._running_cron_job_count, 1)
+    api_count = read_or_awake("api work count", lambda: runner._api_server_hook("active_agent_work_count"), 1)
+    # The session authority owns durable turns through settlement and delivery, including the
+    # interval after the agent slot is released and before the relay send starts.
+    runtime_count = read_or_awake("session runtime work count", lambda: managed_turn_count(runner), 1)
+    relay_busy = read_or_awake("relay work", relay_reply_in_flight, True)
+    durable_busy = read_or_awake("cross-process work", has_durable_work, True)
+
+    # A connected dashboard/desktop/TUI client is inbound activity. Its marker ages out normally.
+    last_inbound = runner._last_inbound_at
+    seen = read_or_awake("dashboard heartbeat", dashboard_client_last_seen, time.time())
+    if seen is not None and seen > last_inbound:
+        last_inbound = seen
+    return is_idle(
+        active_work_count=runner._running_agent_count() + runtime_count + cron_count + api_count,
+        seconds_since_last_inbound=time.time() - last_inbound,
+        idle_timeout_seconds=runner._scale_to_zero_idle_timeout_seconds(),
+        has_live_background_work=(
+            relay_busy or durable_busy or runner._scale_to_zero_has_live_background_work()
+        ),
+    )
 
 
 def dashboard_client_heartbeat_path(hermes_home: Optional[os.PathLike | str] = None):

@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_NOUN } from '@/i18n/ru_plural'
 
 /** Branched chat sidebar & transcript copy across all 9 bundled desktop locales. */
@@ -91,9 +92,7 @@ const COPY: Record<BundledLocale, PortalBranchCopy> = {
   }
 }
 
-export function portalBranchCopyFor(locale: string): PortalBranchCopy {
-  return isBundledLocale(locale) ? COPY[locale] : COPY.en
-}
+export const portalBranchCopyFor = redesignCopy('portalBranch', COPY)
 
 export function usePortalBranchCopy(): PortalBranchCopy {
   return portalBranchCopyFor(useI18n().locale)

@@ -101,6 +101,8 @@ def gateway(tmp_path, monkeypatch):
         response.status = 200
         return response
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("hermes_cli.nous_billing.open_credentialed_url", urlopen)
+    monkeypatch.setattr("hermes_cli.nous_account.open_credentialed_url", urlopen)
 
     from hermes_cli import mcp_startup
     from hermes_cli.web_routers import chat_ws

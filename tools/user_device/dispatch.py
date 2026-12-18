@@ -12,15 +12,20 @@ started may still be read).
 from __future__ import annotations
 
 import json
+import threading
 from typing import Any, Callable
 
+from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
-from tools.patch_parser import PatchShape, patch_shape
-from tools.registry import tool_error
-from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
-from tools.user_device.descriptor import device_tool_names
-from tools.user_device.binding import device_env_key, register_env_route, route_for_task
+from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.registry import registry, tool_error
+from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
+from tools.user_device.binding import (
+    bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
+    ssh_machine_env_key, ssh_machine_shell_chain)
+from tools.user_device.machines import list_agent_machines, ssh_machine_overrides
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
 NOT_CONNECTED_ERROR = (
@@ -28,10 +33,10 @@ NOT_CONNECTED_ERROR = (
     "computer\" turned on must be open and connected to this chat. Ask the user to open it, or use "
     "device=\"agent\".")
 WITHDRAWN_ERROR = (
-    "The user turned off \"Execution on this computer\" in the Hermes Desktop app, so nothing can run on their "
-    "computer right now. Tell them they can turn it back on in Settings ▸ Machines ▸ Your computer, or use "
-    "device=\"agent\".")
-_AUTHORIZE_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
+    "The user turned off \"Execution on this computer\" for you in the Hermes Desktop app, so nothing can run on "
+    "their computer right now. Tell them they can turn it back on with the This computer switch on your "
+    "agent's page in the app, or use device=\"agent\".")
+_AUTHORIZE_TIMEOUT_S = 600  # an older app's Ask-every-time card waits for the person
 _RELEASE_TIMEOUT_S = 10
 _DETAIL_MAX = 1_000_000  # the consent card scrolls; the contract's cap (DeviceAuthorizeRequestParams.detail)
 _SUMMARY_MAX = 500
@@ -77,20 +82,23 @@ def _describe(name: str, args: dict) -> tuple[str, str]:
 
 
 class _Refused(Exception):
-    def __init__(self, result: str) -> None:
-        self.result = result
+    def __init__(self, message: str) -> None:
+        self.message = message
+        self.result = _failure(message)
 
 
 def _failure(message: str) -> str:
     return json.dumps({"success": False, "error": message}, ensure_ascii=False)
 
 
-def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted) -> tuple[str, bool]:
-    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise."""
+def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted,
+               described: tuple[str, str] | None = None) -> tuple[str, bool]:
+    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise.
+    *described* is the card's ``(summary, detail)`` when the call is not a registry tool's (a file transfer)."""
     grant = route.grants.session_grant()
     if grant:
         return grant, False
-    summary, detail = _describe(name, args)
+    summary, detail = described or _describe(name, args)
     params = {"device_id": route.descriptor.get("device_id"), "tool": name, "summary": summary, "detail": detail}
     if tool_call_id:
         params["tool_call_id"] = str(tool_call_id)[:200]
@@ -98,16 +106,16 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
         answer = route.request("device.authorize", params, timeout=_AUTHORIZE_TIMEOUT_S, cancelled=cancelled)
     except DeviceRequestError as exc:
         if exc.code == 0 and not route.connected():
-            raise _Refused(_failure(NOT_CONNECTED_ERROR)) from exc
-        raise _Refused(_failure(f"The user's computer did not allow this action ({exc.message}).")) from exc
+            raise _Refused(NOT_CONNECTED_ERROR) from exc
+        raise _Refused(f"The user's computer did not allow this action ({exc.message}).") from exc
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
-        why = (" because \"Execution on this computer\" is turned off in the Hermes Desktop app" if reason == "off"
+        why = (" because \"Execution on this computer\" is turned off for you in the Hermes Desktop app" if reason == "off"
                else f" ({reason})" if reason else "")
-        raise _Refused(_failure(
+        raise _Refused(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "
-            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\"."))
+            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\".")
     if answer.get("scope") == "session":
         route.grants.keep_session(grant, answer.get("expires_in_s"))
         return grant, False
@@ -123,16 +131,75 @@ def _ensure_device_env(route, env_task: str) -> None:
         record_session_cwd(env_task, str(route.descriptor.get("cwd") or ""))
 
 
+_ssh_bind_locks_guard = threading.Lock()
+_ssh_bind_locks: dict[str, threading.Lock] = {}
+
+
+def _ssh_bind_lock_for(env_task: str) -> threading.Lock:
+    with _ssh_bind_locks_guard:
+        lock = _ssh_bind_locks.get(env_task)
+        if lock is None:
+            lock = threading.Lock()
+            _ssh_bind_locks[env_task] = lock
+        return lock
+
+
+def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call: Callable[[Any, dict], Any]) -> Any:
+    task_id = kwargs.get("task_id")
+    machines = list_agent_machines()
+    machine = next((m for m in machines if m["id"] == device), None)
+    if machine is None:
+        choices = ['"agent"']
+        if route_for_task(task_id) is not None:
+            choices.append('"user"')
+        choices.extend(f'"{m["id"]}"' for m in machines)
+        return tool_error(f"Unknown or disabled device {device!r}. Valid choices: {', '.join(choices)}.")
+    if name not in DEVICE_TOOL_NAMES:
+        return tool_error(f'device="{device}" is not supported for {name}.')
+    owner = str(task_id or "default")
+    env_task = ssh_machine_env_key(machine["id"], owner)
+    desired = ssh_machine_overrides(machine)
+    with _ssh_bind_lock_for(env_task):
+        current = resolve_task_overrides(env_task)
+        if any(current.get(k) != v for k, v in desired.items()):
+            if current:
+                cleanup_vm(env_task)
+                for key in current.get("ssh_child_cwds", ()):
+                    clear_session_cwd(key)
+            register_task_env_overrides(env_task, desired)
+            record_session_cwd(env_task, "~")
+            current = desired
+        chain = ssh_machine_shell_chain(env_task, owner, current)
+
+    def record_cwd(key: str, cwd: str) -> None:
+        # A late result must not recreate a directory cleared by a host change.
+        with _ssh_bind_lock_for(env_task):
+            if resolve_task_overrides(env_task) is current:
+                record_session_cwd(key, cwd)
+
+    with (
+        bind_machine_shell(env_task, chain, record_cwd),
+        bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
+    ):
+        return call(args, {**kwargs, "task_id": env_task})
+
+
 def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Callable[[Any, dict], Any]) -> Any:
     """Run ``call(args, kwargs)`` (the registry dispatch) where *args*' ``device`` says."""
     if not isinstance(args, dict) or "device" not in args:
         return call(args, kwargs)
+    # Let the registry validate plugin and MCP arguments against their served schemas.
+    # Built-ins only warn on unknown arguments, so keep refusing unsupported targets here.
+    if name not in DEVICE_TOOL_NAMES and name != "computer_use":
+        entry = registry.get_entry(name)
+        if entry is not None and not registry.is_builtin(entry):
+            return call(args, kwargs)
     args = dict(args)
     device = args.pop("device")
     if device in (None, "", "agent"):
         return call(args, kwargs)
     if device != "user":
-        return tool_error(f"device must be \"agent\" or \"user\", not {device!r}.")
+        return _dispatch_ssh_machine(name, str(device), args, kwargs, call)
     task_id = kwargs.get("task_id")
     route = route_for_task(task_id)
     if route is None or name not in device_tool_names(route.descriptor):
@@ -159,9 +226,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize)
+    held = CallGrant(grant, reauthorize, owner_task_id=task_id)
     token = current_call.set(held)
-    running_before = process_registry.snapshot_running_ids(env_task)
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
@@ -169,7 +235,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         current_call.reset(token)
         # A process the call left running (background=true, or a trailing `&` the terminal promoted) is polled
         # and killed later under the call's grant: keep it, whatever the arguments said.
-        keep = bool(process_registry.snapshot_running_ids(env_task) - running_before)
+        job = process_registry.get(held.background_id) if held.background_id else None
+        keep = job is not None and not job.exited
         for used in ([grant] if once else []) + renewed:
             if keep:
                 route.grants.keep_for_background(used)

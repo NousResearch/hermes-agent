@@ -159,25 +159,51 @@ def test_free_plan_impression_and_click_keep_only_closed_dimensions(marks):
     _assert_valid(marks.rows)
 
 
-def test_onboarding_is_once_per_step_event_across_processes(marks, monkeypatch):
-    _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="reached")
-    monkeypatch.setattr(desktop, "_daily", {})  # a fresh backend process: only the file latch remains
-    _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="reached")
-    _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="abandoned")
-    _rpc("shared_metrics.desktop_onboarding", step="not_a_step", event="reached")
+def _onboarding_rows() -> list[tuple[str, str, int]]:
+    return sorted((d["step"], d["event"], v) for _, d, v in _stored(contract.DESKTOP_ONBOARDING_METRIC))
 
-    assert [(d["step"], d["event"]) for _, d in marks.rows] == [
-        ("provider_setup", "reached"), ("provider_setup", "abandoned")]
-    _assert_valid(marks.rows)
+
+def test_onboarding_is_once_per_step_event_across_processes(marks, monkeypatch):
+    # An older build's latch file: that row was already counted, so it settles without a second one.
+    legacy = marks.home / "telemetry" / "shared_metrics" / desktop.ONBOARDING_LATCH_DIRNAME
+    legacy.mkdir(parents=True)
+    (legacy / "guide.reached").touch()
+    _rpc("shared_metrics.desktop_onboarding", step="provider_setup", event="reached")
+    monkeypatch.setattr(desktop, "_daily", {})  # a fresh backend process: only the store's claim remains
+    replies = [_rpc("shared_metrics.desktop_onboarding", step=step, event=event)["result"] for step, event in (
+        ("provider_setup", "reached"), ("provider_setup", "abandoned"), ("not_a_step", "reached"), ("guide", "reached"))]
+
+    assert all(reply == {"ok": True, "recorded": True} for reply in replies)  # all settled: never resent
+    assert _onboarding_rows() == [("provider_setup", "abandoned", 1), ("provider_setup", "reached", 1)]
+
+
+def test_onboarding_claim_commits_with_its_row_so_a_failed_write_is_retried(marks, monkeypatch):
+    real = SharedMetricsStore._record_counter_in_transaction
+    fail = {"once": True}
+
+    def flaky(*args, **kwargs):
+        if fail.pop("once", False):
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(SharedMetricsStore, "_record_counter_in_transaction", staticmethod(flaky))
+    first = _rpc("shared_metrics.desktop_onboarding", step="guide", event="reached")["result"]
+    assert first["recorded"] is False and _onboarding_rows() == []  # no claim left behind without its row
+
+    for _ in range(2):  # the client's retry lands once; a duplicate resend is acknowledged, not re-counted
+        assert _rpc("shared_metrics.desktop_onboarding", step="guide", event="reached")["result"]["recorded"] is True
+    assert _onboarding_rows() == [("guide", "reached", 1)]
 
 
 def test_turning_collection_off_drops_the_onboarding_latches(marks):
     _rpc("shared_metrics.desktop_onboarding", step="guide", event="reached")
-    latches = marks.home / "telemetry" / "shared_metrics" / desktop.ONBOARDING_LATCH_DIRNAME
-    assert (latches / "guide.reached").exists()
+    legacy = marks.home / "telemetry" / "shared_metrics" / desktop.ONBOARDING_LATCH_DIRNAME
+    legacy.mkdir(parents=True)
+    assert SharedMetricsStore()._latched(desktop.ONBOARDING_STATE_PREFIX) == {"guide.reached"}
 
     assert _rpc("shared_metrics.set", enabled=False)["result"]["enabled"] is False
-    assert not latches.exists()
+    assert not legacy.exists()
+    assert SharedMetricsStore()._latched(desktop.ONBOARDING_STATE_PREFIX) == frozenset()
 
 
 def test_disabled_profile_records_nothing_and_leaves_no_latch(marks):
@@ -442,6 +468,23 @@ def test_a_visible_day_without_long_frames_still_counts_toward_the_rate(marks):
     _rpc("shared_metrics.desktop_long_frames", day="2026-09-26", visible_ms=10 * 60_000)
     assert _stored(contract.DESKTOP_LONG_FRAMES_METRIC) == [
         ("2026-09-26", {"frame_bucket": "none", "visible_minutes_bucket": "5m_to_30m"}, 1)]
+
+
+def test_long_frame_rows_name_the_windows_os_not_the_backends(marks, monkeypatch):
+    """#165875: a Windows window driving a Linux backend reports its stutter as Windows. The resource keeps
+    the backend's OS; a value outside the closed set is left off the row, never recorded as sent."""
+    from hermes_cli.observability import shared_metrics_install
+
+    monkeypatch.setattr(shared_metrics_install, "client_os_name", lambda: "Linux")
+    frames = [{"bucket": "100ms_to_250ms", "count": 4}]
+    _rpc("shared_metrics.desktop_long_frames", day="2026-09-25", visible_ms=60_000, frames=frames, desktop_os="windows")
+    # The wire model refuses junk; the recorder is the privacy boundary, so feed it directly.
+    assert desktop.record_desktop_long_frames(day="2026-09-26", visible_ms=60_000, frames=frames, desktop_os="Windows 11 Pro")
+
+    rows = [r for r in SharedMetricsStore().counter_snapshot() if r["metric_name"] == contract.DESKTOP_LONG_FRAMES_METRIC]
+    assert [(r["period_start"], r["dimensions"].get("desktop_os"), r["resource"]["os_family"]) for r in rows] == [
+        ("2026-09-25", "windows", "linux"), ("2026-09-26", None, "linux")]
+    assert all(contract.counter_dimensions_are_valid(r["metric_name"], r["dimensions"]) for r in rows)
 
 
 def test_connection_day_lands_once_as_bucketed_counts_and_closed_outcomes(marks):

@@ -1,20 +1,29 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeAll, expect, it } from 'vitest'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { TreeGroup } from '@/components/pane-shell/tree/renderer/tree-group'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport, $newSessionTabAction } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
 import { en } from '@/i18n/en'
+import { $simpleChatChipHosts } from '@/lib/simple-chat-chip-host'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { CHAT_SIDEBAR_PANE_ID } from '@/store/layout'
+import {
+  $sidebarOpen,
+  $sidebarWidth,
+  CHAT_SIDEBAR_PANE_ID,
+  setSidebarOpen,
+  setSidebarWidth,
+  SIDEBAR_DEFAULT_WIDTH
+} from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $previewTabs, closeRightRail, newBrowserTab } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
@@ -26,7 +35,7 @@ import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 import { $widthClass } from './breakpoints'
 import { PageStickyBar } from './page-header'
 import { usePortalZoneHeader } from './portal-conversation-header'
-import { classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
+import { $portalConversationZones, classifyPortalZone, isPortalZoneStripless } from './portal-zone-stripless'
 
 // The contrib controller installs this at boot; TreeGroup alone draws only the shared strip.
 beforeAll(() => provideZoneHeader(usePortalZoneHeader))
@@ -37,7 +46,7 @@ const panes = () => {
       area: 'panes',
       id: 'workspace',
       title: 'My chat',
-      data: { placement: 'main', newTab: () => {} },
+      data: { placement: 'main' },
       render: () => null
     }),
     registry.register({ area: 'panes', id: 'test-tool', title: 'Tool', data: { placement: 'main' }, render: () => null })
@@ -49,6 +58,7 @@ const panes = () => {
 afterEach(() => {
   cleanup()
   $connection.set(null)
+  $newSessionTabAction.set(null)
   $widthClass.set('wide')
   $narrowViewport.set(false)
   $workspaceIsPage.set(false)
@@ -71,10 +81,12 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
 
-it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
+it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a + that opens a chat tab, and top-right controls', () => {
   const dispose = panes()
+  const openTab = vi.fn()
   $shellChoice.set(true)
   setInterfaceMode('advanced')
+  $newSessionTabAction.set(openTab)
 
   try {
     const { container } = renderZone()
@@ -83,7 +95,10 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, n
     // The lone chat tab now lives in the bar (the band pill is gone).
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
-    expect(screen.queryByRole('button', { name: /New (session )?tab/ })).toBeNull()
+    // The bar's "+" mints another chat tab (the strip's own action, openNewSessionTab).
+    const newTab = screen.getByRole('button', { name: /New (chat|session) tab/ })
+    fireEvent.click(newTab)
+    expect(openTab).toHaveBeenCalledTimes(1)
 
     // The strip is window-drag chrome (tabs and tools carve themselves out); the tablist keeps
     // inheriting that region so the bar's empty space, gaps and vertical padding move the window.
@@ -102,7 +117,7 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
   setInterfaceMode('simple')
 
   try {
-    const { container } = renderZone()
+    const { container, unmount } = renderZone()
 
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
@@ -117,27 +132,36 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
     for (const toggle of wrap.querySelectorAll('.portal-simple-panel-toggle')) {
       expect(toggle.className).toContain('[-webkit-app-region:no-drag]')
     }
+
+    // The band publishes its chip slot for as long as it is up: that is how the chat chip docks.
+    const slot = wrap.querySelector<HTMLElement>('[data-slot="portal-simple-chip-host"]')!
+    expect($simpleChatChipHosts.get()[slot.id]).toBe(slot)
+    unmount()
+    expect($simpleChatChipHosts.get()[slot.id]).toBeUndefined()
   } finally {
     dispose()
   }
 })
 
-it('Simple mode at wide widths: only the right-sidebar toggle, no nav toggle', () => {
+it('Simple mode at wide widths keeps its own Hide chats toggle beside the right-sidebar toggle', () => {
   const dispose = panes()
   $shellChoice.set(true)
   setInterfaceMode('simple')
+  act(() => setSidebarOpen(true))
 
   try {
     const { container } = renderZone()
 
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-nav-toggle"]')).toBeNull()
+    const chats = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(chats.getAttribute('data-slot')).toBe('portal-simple-chats-toggle')
+    expect(chats.getAttribute('aria-expanded')).toBe('true')
   } finally {
     dispose()
   }
 })
 
-it('Simple mode below wide: the nav toggle opens the left sheet (HADESK-318)', () => {
+it('Simple mode below wide: the chats toggle opens the left sheet (HADESK-318, HADESK-602)', () => {
   const dispose = panes()
   $shellChoice.set(true)
   $widthClass.set('medium')
@@ -148,16 +172,95 @@ it('Simple mode below wide: the nav toggle opens the left sheet (HADESK-318)', (
 
   try {
     const { container } = renderZone()
-    const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-nav-toggle"]')
+    const nav = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')
 
     expect(nav).not.toBeNull()
     expect(nav?.className).toContain('portal-simple-panel-toggle-left')
+    expect(nav?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
 
     fireEvent.click(nav!)
     expect(reveals).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }])
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
+    dispose()
+  }
+})
+
+it('Simple mode at compact keeps the menu glyph for the combined nav + chats drawer', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  $widthClass.set('compact')
+  $narrowViewport.set(true)
+  setInterfaceMode('simple')
+  act(() => $narrowOverlayPaneIds.set(new Set()))
+
+  try {
+    const { container } = renderZone()
+    const chats = container.querySelector<HTMLButtonElement>('[data-slot="portal-simple-chats-toggle"]')!
+
+    expect(chats).not.toBeNull()
+    expect(chats.querySelector('.codicon-menu')).not.toBeNull()
+    expect(chats.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(chats.getAttribute('aria-expanded')).toBe('false')
+  } finally {
+    act(() => $narrowOverlayPaneIds.set(new Set()))
+    dispose()
+  }
+})
+
+it('Advanced mode keeps the chats toggle in the conversation header and restores the docked width', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+  act(() => {
+    setSidebarOpen(true)
+    setSidebarWidth(300)
+  })
+
+  try {
+    renderZone()
+    const hide = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(hide.getAttribute('aria-expanded')).toBe('true')
+    expect(hide.getAttribute('data-slot')).toBe('portal-chats-toggle')
+
+    fireEvent.click(hide)
+    expect($sidebarOpen.get()).toBe(false)
+    const show = screen.getByRole('button', { name: en.simplifiedAgents.showChats })
+    expect(show.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(show)
+    expect($sidebarOpen.get()).toBe(true)
+    expect($sidebarWidth.get()).toBe(300)
+    expect(screen.queryAllByRole('button', { name: en.simplifiedAgents.hideChats })).toHaveLength(1)
+  } finally {
+    act(() => {
+      setSidebarOpen(true)
+      setSidebarWidth(SIDEBAR_DEFAULT_WIDTH)
+    })
+    dispose()
+  }
+})
+
+it('below wide the chat bar reuses its one chats sheet control, never two', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  $widthClass.set('medium')
+  setInterfaceMode('advanced')
+  act(() => $narrowOverlayPaneIds.set(new Set()))
+
+  try {
+    const { container } = renderZone()
+    expect(container.querySelectorAll('[data-slot="portal-chats-toggle"]')).toHaveLength(1)
+    const show = screen.getByRole('button', { name: en.simplifiedAgents.showChats })
+    expect(show.getAttribute('aria-expanded')).toBe('false')
+
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    const hide = screen.getByRole('button', { name: en.simplifiedAgents.hideChats })
+    expect(hide.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelectorAll('[data-slot="portal-chats-toggle"]')).toHaveLength(1)
+  } finally {
+    act(() => $narrowOverlayPaneIds.set(new Set()))
     dispose()
   }
 })
@@ -195,7 +298,7 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   }
 })
 
-it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
+it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and restores the 48px bar in Engineer mode', () => {
   const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
   const dispose = panes()
   const disposeGroup = registry.register({
@@ -210,9 +313,15 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
   try {
     act(() => setInterfaceMode('simple'))
     const { container, rerender } = renderZone(group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' }))
-    expect(header(container)).toBeNull()
-    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    // Two tabs are stacked in the chat column: the narrow strip is the only way to switch
+    // between them or close the active one, so it stays even in the chat's Simple layout.
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Design Team/ })).toBeTruthy()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
     act(() => setInterfaceMode('advanced'))
     rerender(
@@ -224,6 +333,49 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
   } finally {
     disposeGroup()
+    dispose()
+  }
+})
+
+it('keeps a visible chat switcher in Simple mode for stacked session tabs and restores the 48px bar in Engineer mode', () => {
+  const dispose = panes()
+  const disposeSession = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:one',
+    render: () => <div data-testid="second-chat" />,
+    title: 'Second chat'
+  })
+  $shellChoice.set(true)
+
+  try {
+    act(() => setInterfaceMode('simple'))
+    const { container, rerender } = renderZone(
+      group(['workspace', 'session-tile:one'], { active: 'session-tile:one', id: 'main' })
+    )
+
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Second chat/ })).toBeTruthy()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
+
+    act(() => setInterfaceMode('advanced'))
+    rerender(
+      <MemoryRouter>
+        <TreeGroup
+          node={group(['workspace', 'session-tile:one'], { active: 'session-tile:one', id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
+      </MemoryRouter>
+    )
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+  } finally {
+    disposeSession()
     dispose()
   }
 })
@@ -247,24 +399,34 @@ it('Engineer mode at compact: leading left Menu button replaces trailing sidebar
 
     expect(leading).not.toBeNull()
     expect(leading?.querySelector('.codicon-menu')).not.toBeNull()
+    expect(leading?.getAttribute('aria-label')).toBe(en.simplifiedAgents.showChats)
+    expect(leading?.getAttribute('aria-expanded')).toBe('false')
     expect(strip).not.toBeNull()
     expect(tools).not.toBeNull()
-    // Leading Menu comes before the tab strip; trailing cluster has no duplicate sidebar toggle.
+    // Leading Menu takes the sheet footer: compact keeps no trailing chats toggle.
     expect(leading!.compareDocumentPosition(strip!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(tools?.querySelector('[data-slot="portal-sidebar-toggle"]')).toBeNull()
+    expect(tools?.querySelector('[data-slot="portal-chats-toggle"]')).toBeNull()
 
     fireEvent.click(leading!)
     expect(reveals).toEqual([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }])
 
+    // The open chats sheet names the same control Hide chats, with a real expanded state on the
+    // native window too (no browser-host-only `expanded` to fall back to).
+    act(() => $narrowOverlayPaneIds.set(new Set([CHAT_SIDEBAR_PANE_ID])))
+    expect(leading?.getAttribute('aria-label')).toBe(en.simplifiedAgents.hideChats)
+    expect(leading?.getAttribute('aria-expanded')).toBe('true')
+    act(() => $narrowOverlayPaneIds.set(new Set()))
+
     // Compact View menu hides desktop-only Layout editor.
     const viewTrigger = screen.getByRole('button', { name: en.keybinds.categories.view })
     fireEvent.pointerDown(viewTrigger, { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    expect(screen.getByRole('menuitem', { name: en.rightSidebar.aria })).toBeTruthy()
     expect(screen.queryByRole('menuitem', { name: en.titlebar.layoutEditor })).toBeNull()
 
-    // Crossing back to medium restores trailing sidebar button and removes leading compact Menu.
+    // Crossing back to medium restores the trailing chats toggle and removes leading compact Menu.
     act(() => $widthClass.set('medium'))
     expect(bar.querySelector('[data-slot="portal-compact-nav-toggle"]')).toBeNull()
-    expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).not.toBeNull()
+    expect(bar.querySelector('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).not.toBeNull()
   } finally {
     window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, onReveal)
     dispose()
@@ -861,14 +1023,15 @@ it('opens a second Browser from Engineer "+ → Browser" while Overview is the a
   }
 })
 
-// With Overview the only tab on the strip there is nothing to close, hide or
-// minimize from its empty space: the right-click opened an empty menu, or,
-// with the default layout's tool tabs toggled off but still in the group,
-// one "Close all" row for tabs nobody could see.
+// The side panel's empty header is the shell's, not the zone's: with Overview
+// the only tab on the strip there is nothing to close, hide or minimize from
+// its empty space (the right-click used to open an empty or dead menu), so the
+// gap press now serves the panel's OWN shared rows — the ⋮ menu's Hide/Show
+// right sidebar and Layout editor — and no tab verbs ride along.
 it.each([
   ['Overview alone', [OVERVIEW_PANE_ID]],
   ['a hidden tool tab beside it', [OVERVIEW_PANE_ID, 'test-tool']]
-])('opens no zone menu from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
+])('opens the panel menu, not the zone menu, from the Engineer side panel strip gap with %s', (_label, sidePanes) => {
   const dispose = panes()
   const disposeTools = registry.registerMany([
     { area: 'panes', data: { placement: 'right', uncloseable: true }, id: OVERVIEW_PANE_ID, render: () => null, title: 'Overview' }
@@ -881,16 +1044,294 @@ it.each([
   $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), side]))
 
   try {
+    stubMenuDomApis()
     const { container } = renderZone(side)
     const strip = container.querySelector('[data-zone-tabstrip]')!
 
     expect(strip).not.toBeNull()
     fireEvent.contextMenu(strip, { button: 2 })
-    expect(screen.queryByRole('menu')).toBeNull()
+
+    const rows = screen.getAllByRole('menuitem').map(row => row.textContent ?? '')
+    expect(rows.some(row => /right sidebar/i.test(row))).toBe(true)
+    expect(rows.some(row => /layout editor/i.test(row))).toBe(true)
+    // The zone's own tab verbs stay off the empty header.
+    expect(rows.some(row => /close/i.test(row))).toBe(false)
+    expect(rows.some(row => /reload/i.test(row))).toBe(false)
   } finally {
     $hiddenTreePanes.set(new Set())
     $layoutTree.set(null)
     disposeTools()
+    dispose()
+  }
+})
+
+it('Simple mode: a page or plugin workspace tab keeps the right-sidebar toggle in its zone; a tool zone does not', () => {
+  const pagePane = 'route-tile:/capabilities'
+  const pluginPane = 'plugin-workspace:probe:board'
+  const dispose = panes()
+
+  const disposeExtra = [pagePane, pluginPane].map(id =>
+    registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
+  )
+
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  const toggle = () => screen.queryByRole('button', { name: en.titlebar.showRightSidebar })
+
+  try {
+    // A page tabbed into the chat's own zone and selected: the chat's floating toggle goes with the
+    // chat, so the zone's strip carries it.
+    renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    // A plugin workspace in a zone whose tabs are hidden: the floating band carries it.
+    renderZone(group([pluginPane, pagePane], { active: pluginPane, id: 'plugin', tabStrip: 'never' }))
+    expect(globalThis.document.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(toggle()).not.toBeNull()
+    cleanup()
+
+    renderZone(group(['test-tool', 'workspace'], { active: 'test-tool', id: 'tools' }))
+    expect(toggle()).toBeNull()
+    cleanup()
+
+    // A narrow touch window trades the chat zone's strip for the compact tab picker.
+    const origMatchMedia = window.matchMedia
+
+    window.matchMedia = (() => ({ addEventListener: () => {}, matches: true, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    globalThis.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $narrowViewport.set(true)
+
+    try {
+      const { container } = renderZone(group(['workspace', pagePane], { active: pagePane, id: 'main' }))
+      expect(container.querySelector('[data-slot="compact-tab-picker"]')).not.toBeNull()
+      expect(toggle()).not.toBeNull()
+    } finally {
+      window.matchMedia = origMatchMedia
+    }
+  } finally {
+    act(() => disposeExtra.forEach(dispose => dispose()))
+    dispose()
+  }
+})
+
+it('Simple mode: one unsplit conversation keeps the floating toggle and draws no bar', () => {
+  const dispose = panes()
+  const main = group(['workspace'], { id: 'grp-main' })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  $layoutTree.set(main)
+
+  try {
+    const { container } = renderZone(main)
+
+    expect(header(container)).toBeNull()
+    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-stacked-tools"]')).toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    dispose()
+  }
+})
+
+it('Simple mode: both panes of a split chat show their closeable tab; the window toggles stay top-right only', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:split',
+    render: () => null,
+    title: 'Split chat'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:split'], { active: 'session-tile:split', id: 'grp-right' })
+  $layoutTree.set(split('row', [left, right]))
+
+  try {
+    const leftView = renderZone(left)
+
+    expect(header(leftView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(leftView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(leftView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    // Window-level controls belong to the top-right chat panel only.
+    expect(leftView.container.querySelector('[data-slot="portal-simple-stacked-tools"]')).toBeNull()
+    expect(leftView.container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    leftView.unmount()
+
+    const rightView = renderZone(right)
+
+    expect(header(rightView.container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(rightView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /Split chat/ })).toBeTruthy()
+    expect(rightView.container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    expect(rightView.container.querySelector('[data-slot="portal-simple-stacked-tools"]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTile()
+    dispose()
+  }
+})
+
+it('Engineer mode: a row of split chats plus a stacked right column renders the top-bar controls only top-right', () => {
+  const dispose = panes()
+  const disposeTiles = registry.registerMany([
+    { area: 'panes', data: { placement: 'main' }, id: 'session-tile:top-right', render: () => null, title: 'Top right' },
+    { area: 'panes', data: { placement: 'main' }, id: 'session-tile:bottom-right', render: () => null, title: 'Bottom right' }
+  ])
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const topRight = group(['session-tile:top-right'], { active: 'session-tile:top-right', id: 'grp-top-right' })
+  const bottomRight = group(['session-tile:bottom-right'], {
+    active: 'session-tile:bottom-right',
+    id: 'grp-bottom-right'
+  })
+  $layoutTree.set(split('row', [left, split('column', [topRight, bottomRight])]))
+
+  try {
+    const leftView = renderZone(left)
+    expect(leftView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(leftView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    leftView.unmount()
+
+    const topView = renderZone(topRight)
+    expect(topView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+    expect(topView.container.querySelector('[data-slot="portal-chats-toggle"]')).not.toBeNull()
+    topView.unmount()
+
+    const bottomView = renderZone(bottomRight)
+    // The bottom-right zone is not the window's top-right corner even though it
+    // is last in reading order — its header must not duplicate the window controls.
+    expect(bottomView.container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
+    expect(bottomView.container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    disposeTiles()
+    dispose()
+  }
+})
+
+it('keeps the conversation-zone summary identical across sash-drag weight rewrites (no pane re-render churn)', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:split',
+    render: () => null,
+    title: 'Split chat'
+  })
+  $shellChoice.set(true)
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:split'], { active: 'session-tile:split', id: 'grp-right' })
+
+  try {
+    $layoutTree.set(split('row', [left, right], [1, 1], 'root'))
+    const before = $portalConversationZones.get()
+
+    expect(before.count).toBe(2)
+    expect(before.leadingId).toBe('grp-left')
+    expect(before.trailingId).toBe('grp-right')
+
+    // A sash drag rewrites only `weights` (fresh nodes, same ids/panes): the summary
+    // must come back as the very same object or every zone would re-render on each frame.
+    $layoutTree.set(split('row', [left, right], [3, 1], 'root'))
+
+    expect($portalConversationZones.get()).toBe(before)
+  } finally {
+    $layoutTree.set(null)
+    disposeTile()
+    dispose()
+  }
+})
+
+it('recomputes the conversation zones when a persisted pane registers late, without a layout write', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+
+  const left = group(['workspace'], { active: 'workspace', id: 'grp-left' })
+  const right = group(['session-tile:late'], { active: 'session-tile:late', id: 'grp-right' })
+  const tree = split('row', [left, right], [1, 1], 'root')
+
+  try {
+    $layoutTree.set(tree)
+
+    // Relaunch order: the persisted tree loads before the session/plugin panes exist in the
+    // registry, so the right zone currently displays no pane and is not a conversation.
+    expect($portalConversationZones.get().count).toBe(1)
+
+    const disposeLate = registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:late',
+      render: () => null,
+      title: 'Late chat'
+    })
+
+    try {
+      // Registration alone must rebuild `{ count, leadingId, trailingId }`; the layout tree is
+      // untouched and stays referentially identical.
+      const zones = $portalConversationZones.get()
+
+      expect(zones.count).toBe(2)
+      expect(zones.leadingId).toBe('grp-left')
+      expect(zones.trailingId).toBe('grp-right')
+      expect($layoutTree.get()).toBe(tree)
+    } finally {
+      disposeLate()
+    }
+
+    // Unregistering a plugin pane must shrink the summary the same way.
+    expect($portalConversationZones.get().count).toBe(1)
+  } finally {
+    $layoutTree.set(null)
+    dispose()
+  }
+})
+
+it('Simple mode: a lone session chat beside a full page keeps its 48px bar, closeable tab and window toggles', () => {
+  const dispose = panes()
+  const disposeTile = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:x',
+    render: () => null,
+    title: 'Side chat'
+  })
+  $shellChoice.set(true)
+  setInterfaceMode('simple')
+  $workspaceIsPage.set(true)
+
+  const workspace = group(['workspace'], { active: 'workspace', id: 'grp-main' })
+  const chat = group(['session-tile:x'], { active: 'session-tile:x', id: 'grp-chat' })
+  $layoutTree.set(split('row', [workspace, chat], [1, 1], 'root'))
+
+  try {
+    // Settings/Kanban replace the chat column, so the session beside it is the only
+    // conversation zone left even though the canvas is split.
+    const zones = $portalConversationZones.get()
+
+    expect(zones.count).toBe(1)
+    expect(zones.trailingId).toBe('grp-chat')
+
+    const { container } = renderZone(chat)
+
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /Side chat/ })).toBeTruthy()
+    expect(container.querySelector('[data-slot="pane-tab-close"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-stacked-tools"]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+  } finally {
+    $layoutTree.set(null)
+    $workspaceIsPage.set(false)
+    disposeTile()
     dispose()
   }
 })

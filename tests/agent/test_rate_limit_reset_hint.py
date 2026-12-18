@@ -33,6 +33,134 @@ def test_relative_resets_in_seconds_becomes_reset_at_when_no_epoch_is_given():
     assert reset_hint(Exception("HTTP 429")) == "" and reset_hint(_codex_429(resets_in_seconds=-5)) == ""
 
 
+@pytest.mark.parametrize("field", ["resets_at", "reset_at"])
+def test_429_reset_instant_agrees_across_chat_and_pool(field):
+    from datetime import datetime
+    from email.utils import formatdate
+    from agent.credential_pool_timestamps import _parse_absolute_timestamp
+    from agent.error_classifier import classify_api_error
+
+    deadline = int(time.time()) + 750
+    for value in (deadline, str(deadline), deadline * 1000, str(deadline * 1000),
+                  datetime.fromtimestamp(deadline, UTC).isoformat(), formatdate(deadline, usegmt=True)):
+        error = _codex_429(**{field: value})
+        error.status_code = 429
+        assert _parse_absolute_timestamp(extract_api_error_context(error)["reset_at"]) == deadline
+        assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=1)
+
+
+@pytest.mark.parametrize("fields", [
+    {"resets_in_seconds": "750"}, {"reset_at": "n/a", "retry_after": 750},
+    {"reset_at": 1, "resets_in_seconds": 750}, {"resets_in_seconds": "-5", "retry_after": 750},
+    {"reset_at": "inf", "retry_after": 750}, {"resets_at": 10**400, "retry_after": 750},
+])
+def test_429_usable_duration_survives_missing_or_invalid_epoch(fields):
+    from agent.error_classifier import classify_api_error
+
+    error = _codex_429(**fields)
+    error.status_code = 429
+    deadline = time.time() + 750
+    assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
+    assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
+@pytest.mark.parametrize("invalid", [10**400, "inf", "NaN", 0, -1])
+def test_invalid_retry_after_does_not_mask_a_usable_outer_wait(invalid):
+    from agent.error_classifier import classify_api_error
+
+    error = _codex_429(reset_at="bad", retry_after=invalid)
+    error.status_code = 429
+    error.body["retry_after"] = 750
+    from agent.retry_utils import provider_retry_after_seconds
+    assert provider_retry_after_seconds(error) == 750
+    deadline = time.time() + 750
+    assert extract_api_error_context(error)["reset_at"] == pytest.approx(deadline, abs=2)
+    assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
+@pytest.mark.parametrize("value", [-19, "19s", "19-20", "1e999", 10**400],
+                         ids=["negative", "suffix", "range", "exponent", "huge"])
+def test_invalid_reset_is_not_recovered_from_sdk_error_text(value):
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import reset_delay_from_message
+
+    import httpx
+    import openai
+
+    body = {"error": {"message": "rate limit exceeded", "resets_in_seconds": value}}
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1"), json=body)
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    assert "reset_at" not in classify_api_error(error).error_context
+    assert reset_delay_from_message(str(body)) is None
+    assert reset_delay_from_message("{'resets_in_seconds': 30995}") == 30995
+
+
+@pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3), ("0", 19), ("-1", 19),
+                                               ("Sun, 06 Nov 1994 08:49:37 GMT", 19)])
+@pytest.mark.parametrize("inner", [{"message": "rate limit exceeded"}, "rate limit exceeded"])
+def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected, inner):
+    import httpx
+    import openai
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import provider_retry_after_seconds
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1/chat/completions"),
+                              headers={"Retry-After": header} if header else {},
+                              json={"error": inner, "retry_after": 19})
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = error
+    for exc in (error, wrapped):
+        deadline = time.time() + expected
+        assert provider_retry_after_seconds(exc) == expected
+        assert extract_api_error_context(exc)["reset_at"] == pytest.approx(deadline, abs=2)
+        assert classify_api_error(exc).error_context["reset_at"] == pytest.approx(deadline, abs=2)
+
+
+def test_welcome_refusal_keeps_sibling_wait(monkeypatch):
+    import httpx
+    import openai
+    from agent.error_classifier import classify_api_error
+
+    monkeypatch.setattr("hermes_cli.anon_auth.is_anonymous_request", lambda *_: True)
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1"),
+                              json={"error": {"reason": "at_capacity", "message": "busy"}, "retry_after": 19})
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    ctx = classify_api_error(error, provider="nous").error_context
+    assert ctx["welcome_refusal"]["reason"] == "at_capacity"
+    assert ctx["reset_at"] == pytest.approx(time.time() + 19, abs=2)
+
+
+def test_429_does_not_borrow_wait_from_an_earlier_response():
+    import httpx
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import provider_retry_after_seconds
+
+    request = httpx.Request("POST", "https://provider.test/v1")
+    earlier = httpx.HTTPStatusError("previous failure", request=request,
+                                    response=httpx.Response(429, headers={"Retry-After": "19"}))
+    error = httpx.HTTPStatusError("rate limited", request=request, response=httpx.Response(429))
+    error.__cause__ = earlier
+    wrapped = RuntimeError("wrapped")
+    wrapped.__cause__ = error
+    cycle = RuntimeError("cycle")
+    cycle.__cause__ = cycle
+    timeout = TimeoutError("unrelated failure during error handling")
+    timeout.__context__ = earlier
+    assert provider_retry_after_seconds(timeout) is None
+    assert "reset_at" not in extract_api_error_context(timeout)
+    suppressed = RuntimeError("another failure")
+    suppressed.__context__ = earlier
+    suppressed.__suppress_context__ = True
+    for exc in (error, wrapped, cycle, suppressed):
+        assert provider_retry_after_seconds(exc) is None
+        assert "reset_at" not in extract_api_error_context(exc)
+        assert "reset_at" not in classify_api_error(exc).error_context
+
+
 def test_rate_limit_retry_status_names_the_reset_window():
     agent = MagicMock()
     from agent.status_output import StatusOutputMixin

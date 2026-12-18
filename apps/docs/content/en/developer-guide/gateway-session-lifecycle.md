@@ -28,7 +28,7 @@ The session system lives primarily in two modules:
 
 ## 1. SessionSource — Message Origin Descriptor
 
-`SessionSource` is a frozen record of *where a message came from*. It is attached to every
+`SessionSource` (`gateway/session.py`) is a record of *where a message came from*. It is attached to every
 incoming `MessageEvent` and used for routing, isolation, and context injection.
 
 ### Fields
@@ -36,7 +36,7 @@ incoming `MessageEvent` and used for routing, isolation, and context injection.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `platform` | `Platform` | *(required)* | Enum identifying the messaging platform (telegram, discord, slack, signal, whatsapp, matrix, local, etc.). |
-| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier. Routed through the adapter's `chat_id_key` transform. |
+| `chat_id` | `str` | *(required)* | Platform-level chat/group/channel identifier, as the adapter reports it. |
 | `chat_name` | `Optional[str]` | `None` | Human-readable name of the chat or group. |
 | `chat_type` | `str` | `"dm"` | One of `"dm"`, `"group"`, `"channel"`, `"thread"`. Controls session key generation and isolation. |
 | `user_id` | `Optional[str]` | `None` | Platform-specific user identifier. Used for authorization and per-user session isolation. |
@@ -398,6 +398,28 @@ session that was mid-turn when the drain timeout fired. Reasons:
 
 All three reasons are in `_AUTO_RESUME_REASONS` and eligible for startup auto-resume.
 
+A turn whose adapter reports `reply_is_private(event)` gets neither marker, and its final is
+not ledgered. Today that is a Slack native slash command in a channel. Its private lane (the
+command's `response_url`) does not survive the process, while the ledger sweep and auto-resume
+deliver through the public lane. Such a turn is not recovered through these paths after a
+restart; the user runs the command again. The check judges the turn running now: an in-band
+follow-up run in the opener's task, and for the outer final of a queued chain its last turn.
+A follow-up with no event of its own (a late `/steer`, interrupt text) is judged by the event the
+runner resolves for it (`_follow_up_turn_event`), the one its processing hook binds.
+A private turn starts only once no marker stands for its session (`_private_turn_may_start`):
+in-band, the opener's marker is cleared first; a fresh turn clears a stale stored one. If every
+clear write fails, an in-band follow-up goes back to the queue head and the opener keeps its
+token; a fresh turn does not start and replies with the history-unavailable notice. A private
+follow-up also goes back to the queue once a shutdown is under way after a public opener, which
+may already be marked. A normal follow-up run in-band after a private turn gets no marker: until
+its own input is stored the transcript's unanswered tail is the private turn's input, so it is
+not recovered after an unclean restart. From the in-band hand-off on, the shutdown resume mark
+takes the same verdict as the marker. These are the paths covered: the active-turn marker, the
+shutdown resume mark and the delivery ledger. Native session-queue admissions replayed at boot
+do not consult this check. A row the session drain runs is judged by its invocation's owner in
+`_admission_raw` (its event is rebuilt with no `raw_message`); a row recovered after a restart has
+none and is judged public.
+
 ### Auto-Resume on Next Access
 
 When `get_or_create_session()` encounters `resume_pending=True`:
@@ -489,8 +511,12 @@ interrupt_for_session`, selected by routing key and by the spawner's durable ses
 does the same for an idle session whose dispatching turn already ended (replying "Stopped" rather
 than "No active task to stop"). The turn's own hard interrupt never reaches those units — they are
 detached from `_active_children` at dispatch — so without the fan-out they run to completion and wake
-the chat minutes later. Each stopped unit still finalizes normally and re-enters as its completion
-notice with `status="interrupted"` and the child's partial output. `/new` and `/reset` already did this
+the chat minutes later. Before interrupting, `interrupt_for_session` calls
+`auto_resume.supersede_for_session`: for a person's stop (not an automatic end reason) it sets
+`delivery_state='dropped'` on each of the session's still-running units with any durable
+`resumable_subagents` row, so that whole unit's late outcome is saved but queues nothing and is not
+replayed at boot. `delegate_task(action='stop')` interrupts one child without that drop; its unit's
+completion follows the normal delivery and replay rules. `/new` and `/reset` already ran the fan-out
 in `_handle_reset_command`; the shared helper's earlier call is idempotent there (a hard interrupt
 requested twice is one stop).
 

@@ -47,11 +47,12 @@ def frozen(monkeypatch):
     import time
 
     import agent.message_metadata
-    from persistence.sqlite.conversation._store import messages, rules
+    import session_rules.tool_call_uids
+    from persistence.sqlite.conversation._store import rules
 
     monkeypatch.setattr(time, "time", lambda: NOW)
     UIDS.next = 1
-    for module in (agent.message_metadata, rules, messages):
+    for module in (agent.message_metadata, rules, session_rules.tool_call_uids):
         monkeypatch.setattr(module, "mint_uid", UIDS)
     return NOW
 

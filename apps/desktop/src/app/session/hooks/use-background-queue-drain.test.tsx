@@ -121,6 +121,41 @@ describe('useBackgroundQueueDrain', () => {
     await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
   })
 
+  it('drains a background queue as one message per pop and removes every member', async () => {
+    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+    const submitText = vi.fn(async () => true)
+    const doc = { id: 'file-b', kind: 'file', label: 'b.md', path: '/home/u/b.md' } as const
+
+    const first = enqueueQueuedPrompt('stored-session-a', { text: 'first', attachments: [] })!
+    enqueueQueuedPrompt('stored-session-a', { text: 'second', attachments: [doc] })
+    clearAllSessionStates()
+
+    render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+
+    await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
+
+    expect(submitText).toHaveBeenCalledTimes(1)
+    expect(submitText).toHaveBeenCalledWith('first\n\nsecond', {
+      attachments: [doc],
+      fromQueue: true,
+      sessionId: 'rt-session-a',
+      storedSessionId: 'stored-session-a',
+      submission_id: expect.stringMatching(new RegExp(`^${first.id}\\+1\\.`))
+    })
+  })
+
+  it('keeps the quote when a local reply drains after switching chats', async () => {
+    const replyTo = { author: 'assistant' as const, messageId: 'a1', excerpt: 'first option' }
+    const submitText = vi.fn(async () => true)
+    const runtimeMap = { current: new Map([['stored-session-a', 'rt-session-a']]) }
+    const entry = enqueueQueuedPrompt('stored-session-a', { text: 'why?', attachments: [], replyTo })!
+
+    render(<Harness runtimeMap={runtimeMap} submitText={submitText} />)
+
+    await waitFor(() => expect(getQueuedPrompts('stored-session-a')).toHaveLength(0))
+    expect(submitText).toHaveBeenCalledWith('why?', expect.objectContaining({ replyTo, submission_id: entry.id }))
+  })
+
   it('submits a queued entry once when two idle windows both drain it', async () => {
     // Web Locks are arbitrated across windows by the browser; jsdom has none.
     // A FIFO mutex per lock name stands in for it.

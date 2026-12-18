@@ -780,6 +780,20 @@ function Invoke-Logged {
         $logPath = Join-Path (Join-Path $HermesHome 'logs') 'install.log'
         try {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $logPath) | Out-Null
+            # Restrict both new and existing logs before appending any child output.
+            $logPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($logPath)
+            if (-not (Test-Path -LiteralPath $logPath)) {
+                [IO.File]::Open($logPath, 'CreateNew', 'Write').Dispose()
+            }
+            $item = Get-Item -LiteralPath $logPath -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Expected a regular install log'
+            }
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [Security.AccessControl.FileSecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+            Set-Acl -LiteralPath $logPath -AclObject $acl -ErrorAction Stop
             $logWriter = New-Object System.IO.StreamWriter($logPath, $true, (New-Object System.Text.UTF8Encoding($false)))
         } catch {
             # An unwritable log must not stop the install: stream instead.
@@ -1121,7 +1135,7 @@ function Stage-Repository {
         # just the first clone.
         if ($env:HERMES_REPO_URL) {
             Invoke-Native { git -C $InstallDir remote set-url origin $RepoUrl }
-            if ($LASTEXITCODE) { Fail "cannot point origin at $RepoUrl" git_fetch_failed }
+            if ($LASTEXITCODE) { Fail "cannot update origin URL" git_fetch_failed }
         }
         # No recorded choice: an official checkout tracks stable, as `hermes update` does.
         if (-not $chosen) {
@@ -1299,7 +1313,7 @@ function Stage-Repository {
                 # still resolve), file contents fetched on demand. Not treeless:
                 # a long-lived treeless checkout re-downloads whole trees on every
                 # checkout and history walk (#129712).
-                $cloneLabel = "Cloning $RepoUrl ($Branch) into $InstallDir"
+                $cloneLabel = "Cloning repository ($Branch) into $InstallDir"
                 if ($attempt -gt 1) { $cloneLabel += " (attempt $attempt of 3)" }
                 Invoke-Logged $cloneLabel { git clone @progress @longPaths --filter=blob:none @checkout --branch $Branch $RepoUrl $tree }
                 if (-not $LASTEXITCODE) { $cloned = $true; break }

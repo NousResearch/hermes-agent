@@ -42,12 +42,13 @@ export const deApproval: Partial<ApprovalCopy> = {
       'Die Website wird den erlaubten Websites dieses Profils hinzugefügt. Hermes fragt in keinem Chat mehr danach.'
   },
   device: {
-    title: 'Auf deinem Computer ausführen?',
-    allowOnce: 'Einmal erlauben',
-    allowSession: 'Für diesen Chat erlauben',
-    deny: 'Ablehnen',
     badge: 'Dein Computer',
     badgeHint: 'Lief auf deinem Computer, nicht auf dem Rechner des Agenten.',
-    sendFailed: 'Antwort konnte nicht gesendet werden'
+    askTitle: (agent, machine) => `${agent} auf ${machine} diesen Computer nutzen lassen?`,
+    askBody:
+      'Der Agent kann hier Befehle ausführen, Dateien bearbeiten und Apps nutzen – mit deinen üblichen Befehlsfreigaben. „Nicht erlauben“ schaltet das für diesen Agenten aus; auf seiner Seite kannst du es wieder einschalten.',
+    allow: 'Erlauben',
+    deny: 'Nicht erlauben',
+    askFailed: 'Deine Antwort konnte nicht gespeichert werden'
   }
 }

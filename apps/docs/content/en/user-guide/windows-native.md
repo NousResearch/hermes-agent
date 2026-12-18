@@ -183,6 +183,14 @@ Idempotent. No-op on non-Windows.
 
 **Opt out:** `HERMES_DISABLE_WINDOWS_UTF8=1` in the environment falls back to the legacy cp1252 stdio path. Useful for bisecting an encoding bug; unlikely to be the right setting in normal operation.
 
+## No implicit current-folder search for bare program names
+
+Windows looks for a bare program name (`git`, `rg`, `node`, `powershell`) in the **parent process's current directory before `PATH`** — both `CreateProcess` and `cmd.exe` do. Hermes's working directory is the repository it is working in, so a `git.exe` committed to that repo's root would run as you on the next `git status`.
+
+Hermes's entry points (the CLI, gateway, TUI and desktop backend) import `hermes_bootstrap` first, which defines `NoDefaultCurrentDirectoryInExePath` in the process environment; the standalone update check sets the same variable (the OS checks only that the variable exists, not its value). That removes only the **implicit** current-directory lookup: an explicit path (`.\tools\foo.exe`) and a relative entry you put on `PATH` yourself (`.`) still work. On Python 3.11, in processes started through those entry points, `shutil.which()` skips the implicit entry for a bare program name looked up as an executable, as Python 3.12+ does when the variable is set; the standalone update check sets only the variable.
+
+Child processes inherit the variable, including MCP stdio servers. bash (Hermes's terminal tool) never searched the current folder for its own lookups, so nothing changes there. Inside `cmd.exe` children, including npm/npx lifecycle scripts, a program in the current folder must be called as `.\foo`, not `foo`, if its folder is not already on `PATH`; the tools npm puts in `node_modules\.bin` are on `PATH` and keep working.
+
 ## The editor (`Ctrl-X Ctrl-E`, `/edit`)
 
 Pre-#21561, pressing `Ctrl-X Ctrl-E` or typing `/edit` silently did nothing on Windows. prompt_toolkit has a hardcoded POSIX-absolute fallback list (`/usr/bin/nano`, `/usr/bin/pico`, `/usr/bin/vi`, …) that never resolves on Windows — even with full Git for Windows installed.
@@ -235,6 +243,8 @@ What happens under the hood:
 
 Flags used when spawning: `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`.
 
+On a terminal, `hermes gateway install` asks two questions, both defaulting to yes: start the gateway now, and start it automatically at login. Answer them ahead of time with `--start-now` / `--no-start-now` and `--start-on-login` / `--no-start-on-login`, or with `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` set to `1` or `0`; without a terminal the defaults apply. `--start-on-login --no-start-now` registers login start without starting the gateway now. `--no-start-on-login` registers nothing: it only starts the gateway in the background (or, together with `--no-start-now`, does nothing and suggests `hermes gateway run`).
+
 ### Manage
 
 ```powershell
@@ -255,10 +265,10 @@ Services require admin rights to install and tie the gateway's lifecycle to mach
 
 ## Moving a dashboard backend to the gateway [#moving-a-dashboard-backend-to-the-gateway]
 
-Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows: this command exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt (with `--detach` too, which starts nothing here). When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
+Hermes never sets up `hermes dashboard` or `hermes serve` to start by itself, so a dashboard that runs at sign-in on Windows is a Task Scheduler task or a Startup-folder entry you made. It is a second copy of Hermes beside the gateway: chats started in it run in its own process. The gateway's Webapp can serve its address instead. Automatic migration is not available on Windows. The preview exits 6, changes nothing and prints the steps for the backend it found, one command per line, each valid as typed in PowerShell or Command Prompt. When it exits 3 instead, something blocks the move and it prints no steps: fix what it names and run it again.
 
 ```powershell
-hermes gateway migrate --backends --apply
+hermes gateway migrate --backends
 ```
 
 Run them one at a time, in the order printed; lines that start with `#` tell you what to do instead of being run. Every `hermes` command names the agent (`hermes -p default ...` for the default one), so an agent chosen with `hermes profile use` does not redirect it. Under a Hermes root other than the standard one, every `hermes` line also sets it (`$env:HERMES_HOME='C:\Teams\hermes'; hermes -p work ...`) and the steps start with `# these lines set HERMES_HOME for this Hermes root: run them in PowerShell, not Command Prompt`: those steps are PowerShell only. For a Task Scheduler task named `Hermes Dashboard` that runs `hermes dashboard --no-open --host 0.0.0.0 --port 9119` in the default agent, they are:
@@ -314,12 +324,13 @@ Windows package removal instead of deleting that root to repair an app.
 ## Browser tool
 
 The browser tool (`browser_exec`) is part of Hermes's Python environment, and
-the self-contained MSIX ships its driver (`browser-harness`) in its payload.
-For local browsing, Hermes launches the pinned Chromium that PM installs on
-first browser use into `%LOCALAPPDATA%\hermes\tools` (gated by
-`security.allow_lazy_installs`, or pre-install with `hermes pm install chromium`);
-set `browser.executable_path` to use another Chromium-family binary. Cloud
-browsers are selected in `hermes tools`.
+the self-contained MSIX ships its driver (`browser-harness`) and the pinned
+Chromium in its payload. The MSIX signs that Chromium with the app's
+certificate, so Smart App Control allows it. Without the MSIX, Hermes launches
+the pinned Chromium that PM installs (`hermes pm install chromium`). That build
+is unsigned, and Smart App Control can block it. Set `browser.executable_path`
+to use another Chromium-family binary. Cloud browsers are selected in
+`hermes tools`.
 
 On Windows ARM64, the pinned Chromium is the x64 build and runs under
 Windows' x64 emulation. This differs from the native ARM64 Python runtime.

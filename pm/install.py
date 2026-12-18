@@ -22,8 +22,8 @@ from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
 from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
-from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name, merge_tree,
-                      tree_digest)
+from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
+                      matching_tree_digest, merge_tree, tree_digest)
 
 LOG = logging.getLogger(__name__)
 
@@ -100,6 +100,8 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
     for root in search_roots:
         store = Store(root)
         if root_facts is not None:
+            if root not in root_facts:
+                root_facts[root] = Facts(root / "facts.json")
             facts = root_facts[root]
         else:
             facts = _facts() if root == primary else Facts(root / "facts.json")
@@ -456,16 +458,22 @@ def _refresh_found_env(package, location, target, operation) -> None:
                               previous, target)
 
 
-def _copy_verified_source(package, lockfile, copy_from, staged, version, target) -> None:
+def _copy_verified_source(
+    package, lockfile, copy_from, staged, version, target, *, source_verified: bool = False
+) -> str:
     source_facts, source_store = copy_from
     source = source_facts.get(package.name)
-    if (not source_facts.installed(package.name, version, source_store.root,
+    if not source_verified and (
+        not source_facts.installed(package.name, version, source_store.root,
                                    _identity(lockfile, package.name, target))
-            or not _entry_verified(package, source, source_store, target)):
+        or not _entry_verified(package, source, source_store, target)
+    ):
         raise InstallError(package.name, "bundled copy source failed verification")
     shutil.copytree(source_store.entry(source["entry"]), staged, symlinks=True)
-    if not digest_matches(staged, source["digest"]):
+    copied_digest = matching_tree_digest(staged, source["digest"])
+    if copied_digest is None:
         raise InstallError(package.name, "copied bytes do not match the bundled source")
+    return copied_digest
 
 
 def _log_repair(package, previous, version, artifacts) -> None:
@@ -492,6 +500,8 @@ def _install(
     copy_from: tuple[Facts, Store] | None = None,
     _lock_held: bool = False,
     _fresh_copy: bool = False,
+    _source_verified: bool = False,
+    _commit_lock: threading.Lock | None = None,
 ) -> Path:
     """Realize one pin. Host installs commit facts; cross-target stages carry a marker."""
     version = lockfile.version(package.name)
@@ -511,29 +521,35 @@ def _install(
     entry_component(entry_name)
     artifacts = lockfile.artifacts(package.name, target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
+    commit_guard = _commit_lock if _commit_lock is not None else nullcontext()
 
     with nullcontext() if _lock_held else store.install_lock():
         if pause_event is not None and pause_event.is_set():
             raise DownloadPaused("install paused")
-        if facts is not None:
-            facts.reload()
-        previous = facts.get(package.name) if facts is not None else None
-        if facts is not None:
-            previous = next((row for row in facts.variants(package.name)
-                             if row["entry"] == entry_name), previous)
-        selected_facts = facts.selected(package.name, previous) if previous is not None else facts
-        previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
-        _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
-        _reclaim_set_aside(store)
-        if (_entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)
-                and not _fresh_copy):
+        with commit_guard:
             if facts is not None:
-                # A hit on another pin's history row re-selects it: build admission and the
-                # staged-store prune read the selected row, not this lock's pin.
-                _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
-                                      select=(facts.get(package.name) or {}).get("entry") != entry_name)
-            _remove_downloads(store, artifacts)
-            return entry
+                facts.reload()
+            previous = facts.get(package.name) if facts is not None else None
+            if facts is not None:
+                previous = next((row for row in facts.variants(package.name)
+                                 if row["entry"] == entry_name), previous)
+            selected_facts = facts.selected(package.name, previous) if previous is not None else facts
+            previous_entry = store.entry(f".previous-{'stage-' if facts is None else ''}{entry_name}")
+            _settle_previous_entry_naming_lockout(package, store, entry, previous_entry, previous, target)
+            _reclaim_set_aside(store)
+            source_digest = (
+                (copy_from[0].get(package.name) or {}).get("digest") if copy_from is not None else None
+            )
+            digest_stale = bool(source_digest) and (previous or {}).get("digest") != source_digest
+            if (not _fresh_copy and not digest_stale
+                    and _entry_current(package, lockfile, selected_facts, store, entry, previous, version, pin, target)):
+                if facts is not None:
+                    # A hit on another pin's history row re-selects it: build admission and the
+                    # staged-store prune read the selected row, not this lock's pin.
+                    _refresh_recorded_env(package, selected_facts, store, entry, previous, target,
+                                          select=(facts.get(package.name) or {}).get("entry") != entry_name)
+                _remove_downloads(store, artifacts)
+                return entry
         if not artifacts:
             raise InstallError(
                 package.name,
@@ -543,8 +559,12 @@ def _install(
         with store.scratch() as scratch:
             staged = scratch / "tree"
             try:
+                copied_digest: str | None = None
                 if copy_from is not None:
-                    _copy_verified_source(package, lockfile, copy_from, staged, version, target)
+                    copied_digest = _copy_verified_source(
+                        package, lockfile, copy_from, staged, version, target,
+                        source_verified=_source_verified,
+                    )
                 else:
                     staged = _prepare_artifacts(package, store, scratch, artifacts, version, target,
                                                 progress=progress, pause_event=pause_event,
@@ -554,20 +574,30 @@ def _install(
                 if progress is not None:
                     progress("verify", 0, 0, "")
                 reason, remedy = package.verify(staged, target), ""
+                repaired = False
                 if reason:
+                    repaired = True
                     reason, remedy = package.repair_staged_verification(staged, target, reason)
                 if reason:
                     raise InstallError(package.name, f"staged entry failed verification: {reason}", remedy)
                 if facts is None:
                     (staged / ".pm-stage-pin.json").write_text(pin, encoding="utf-8")
-                with _publish_entry(package, store, staged, entry, previous_entry, target):
-                    if facts is not None:
-                        facts.record(
-                            package.name, version, entry_name, package.env(entry, target), store.root,
-                            target=target, artifacts=[a["sha256"] for a in artifacts],
-                            digest=tree_digest(entry),
-                        )
-                _remove_downloads(store, artifacts)
+                with commit_guard:
+                    if facts is not None and _commit_lock is not None:
+                        facts.reload()
+                    with _publish_entry(package, store, staged, entry, previous_entry, target):
+                        if facts is not None:
+                            final_digest = (
+                                copied_digest
+                                if copied_digest is not None and not repaired
+                                else tree_digest(entry)
+                            )
+                            facts.record(
+                                package.name, version, entry_name, package.env(entry, target), store.root,
+                                target=target, artifacts=[a["sha256"] for a in artifacts],
+                                digest=final_digest,
+                            )
+                    _remove_downloads(store, artifacts)
             except (InstallError, DownloadPaused):
                 raise
             except Exception as e:
@@ -684,6 +714,14 @@ def ensure(
     return Runner(name, env_for(name, base_env=base_env))
 
 
+def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
+    """Share installed facts within a single lookup, never across commands."""
+    primary = paths.store_root()
+    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
+    # Only consult the writable fallback when a package misses the primary.
+    return roots, {primary: _facts()}
+
+
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
@@ -700,10 +738,12 @@ def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     # One deps-first walk over every name: walking each name alone repeats a shared
     # dependency after an earlier dependent (node after npm, again for pnpm), and the
     # repeat would put node's bundled npm ahead of the pinned one on PATH.
-    for package in walk(known):
-        if package.internal:
-            continue
-        location = _installed_location(package, lockfile, target)
+    packages = [package for package in walk(known) if not package.internal]
+    if not packages:
+        return compose_env(diffs, base=base_env)
+    roots, root_facts = _store_snapshot()
+    for package in packages:
+        location = _installed_location(package, lockfile, target, roots=roots, root_facts=root_facts)
         if location:
             facts, store = location
             diffs.append(facts.env_for(package.name, store.root))
@@ -1151,13 +1191,15 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         receipt.finalize(outcome, 0 if outcome == "ok" else 1, token=token)
 
 
-def drift(*, include_venv: bool = True) -> dict[str, str]:
+def drift(*, include_venv: bool = True, venv_current: bool | None = None) -> dict[str, str]:
     """Cheap stamp comparisons of the installed state
     against the lockfile. Maps package names to reasons; empty means healthy. Never
     installs, never touches the network. An install pm has never touched
     (no installed-state file) reports nothing — pm only vouches for what
     it installed. Lockfile packages this build doesn't know (version skew
-    during a partial update) are skipped, not fatal."""
+    during a partial update) are skipped, not fatal. *venv_current* is a
+    verdict the caller computed moments ago (the launch's), used instead of
+    recomputing the dependency stamp."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
         return {}
     if nix_package() is not None:
@@ -1186,16 +1228,17 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
         venv = None
     if include_venv and venv is not None and (paths.runtime_facts_path().is_file() or facts.get("venv") is not None):
         try:
-            if not venv_is_current():
+            if not (venv_is_current() if venv_current is None else venv_current):
                 problems["venv"] = "out of sync with uv.lock"
         except (OSError, RuntimeError, ValueError) as exc:
             problems["venv"] = str(exc)
     return problems
 
 
-def check(*, include_venv: bool = True) -> list[str]:
+def check(*, include_venv: bool = True, venv_current: bool | None = None) -> list[str]:
     """Human-readable startup diagnostics. Use drift() for package identities."""
-    return [f"{name}: {reason}" for name, reason in drift(include_venv=include_venv).items()]
+    return [f"{name}: {reason}"
+            for name, reason in drift(include_venv=include_venv, venv_current=venv_current).items()]
 
 
 def _dependents_first(names: list[str]) -> list[str]:
@@ -1232,9 +1275,7 @@ def _store_path_dirs() -> list[str]:
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).
-    primary = paths.store_root()
-    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
-    root_facts = {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
+    roots, root_facts = _store_snapshot()
     locations: dict[str, object] = {}
 
     def located(package):
@@ -1271,7 +1312,7 @@ def _store_path_dirs() -> list[str]:
     return dirs
 
 
-def activate(*, allow_incomplete: bool = False) -> list[str]:
+def activate(*, allow_incomplete: bool = False, venv_current: bool | None = None) -> list[str]:
     """Make the installed store usable: put its tool dirs at the FRONT of
     os.environ['PATH'] so reactive `shutil.which('git'|'node'|'ffmpeg'|...)`
     resolves the bundled binaries, never a user copy that sorts earlier.
@@ -1294,7 +1335,7 @@ def activate(*, allow_incomplete: bool = False) -> list[str]:
 
     # The venv verdict is discarded here, and computing it imports application
     # config readers (ruamel) that the bare update interpreter does not carry.
-    problems = check(include_venv=not allow_incomplete)
+    problems = check(include_venv=not allow_incomplete, venv_current=venv_current)
     path = os.environ.get("PATH", "")
     first = store_first_path(path)
     if first != path:

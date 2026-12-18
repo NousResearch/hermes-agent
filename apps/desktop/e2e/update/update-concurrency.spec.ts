@@ -100,7 +100,7 @@ test('Update now while a terminal update runs is refused, and the panel is truth
       await test.step('clicking Update now is refused while it runs', async () => {
         const offset = desktopLog(facts).length
         await page
-          .getByRole('button', { name: /^update now$/i })
+          .getByRole('button', { name: /^update( now)?$/i })
           .first()
           .click()
         await expect(page.getByText(/An update is already running/).first()).toBeVisible({ timeout: 30_000 })
@@ -159,7 +159,7 @@ test('Update now while a terminal update runs is refused, and the panel is truth
           await send(reopened.page, `${U(1)} still here?`, 'Enter', ws2)
           await expect(reopened.page.getByText(`${A(1)} after terminal update`)).toBeVisible({ timeout: 120_000 })
           await openAbout(reopened.page)
-          await expect(reopened.page.getByRole('button', { name: /^update now$/i })).toHaveCount(0, { timeout: 60_000 })
+          await expect(reopened.page.getByRole('button', { name: /^update( now)?$/i })).toHaveCount(0, { timeout: 60_000 })
         } finally {
           await closeQuietly(reopened.app)
         }

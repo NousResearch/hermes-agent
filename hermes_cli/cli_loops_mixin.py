@@ -10,6 +10,26 @@ import time
 from agent.i18n import t
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
+from session_rules.automation import DEFAULT_MAX_TURNS
+
+
+class GoalReminder(str):
+    """Only automatic queue entries are revocable; identical user text is still a user message."""
+
+    owner: tuple
+
+    def __new__(cls, text, mgr):
+        item = super().__new__(cls, text)
+        item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
+        return item
+
+    def resolve(self, mgr):
+        # The preceding slash command or another viewer may have changed the goal.
+        if mgr is None or mgr.is_waiting(resuming=True) or not mgr.is_active():
+            return None
+        if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
+            return str(self)
+        return None
 
 
 def _fresh_start() -> str:
@@ -632,9 +652,9 @@ class CLILoopsMixin:
             from hermes_cli.config import load_config
             try:
                 goals_cfg = (load_config() or {}).get("goals") or {}
-                return int(goals_cfg.get("max_turns", 20) or 20)
-            except Exception:  # health: allow BLE001 -- main's fallback: an unreadable goals config is the 20-turn default
-                return 20
+                return int(goals_cfg.get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
+            except Exception:  # health: allow BLE001 -- main's fallback: an unreadable goals config is the default budget
+                return DEFAULT_MAX_TURNS
 
         def load():
             from hermes_cli.goals import GoalManager
@@ -721,17 +741,24 @@ class CLILoopsMixin:
                 return
             mgr = self._get_goal_manager()
             state = getattr(mgr, "state", None) if mgr is not None else None
+            if state is not None and mgr.blocker_check_due():
+                # Waiting on the user: the due re-check is one short verify turn, judged after it.
+                decision = mgr.start_blocker_verify()
+                _print_decision_message(decision)
+                if (pending := getattr(self, "_pending_input", None)) is not None and decision.get("continuation_prompt"):
+                    pending.put(decision["continuation_prompt"])
+                return
             if state is None or state.status != "active":
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
                 return  # not parked
-            if mgr.is_waiting():
+            if mgr.is_waiting(resuming=True):
                 return  # barrier still holds (is_waiting() also applies the age cap)
             prompt = mgr.next_continuation_prompt()
             if prompt:
                 from cli import _DIM, _RST, _cprint
                 _cprint(f"  {_DIM}{t('cli.goal.barrier_lifted')}{_RST}")
-                self._pending_input.put(prompt)
+                self._pending_input.put(GoalReminder(prompt, mgr))
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
 
@@ -843,7 +870,8 @@ class CLILoopsMixin:
         via ``/goal resume``. Empty-response skip mirrors ``gateway/run.py``."""
         from cli import _DIM, _RST, _cprint, _looks_like_slash_command
         mgr = self._get_goal_manager()
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
             return
 
         # Slash commands don't count as "real user messages": they're dispatched via
@@ -865,6 +893,11 @@ class CLILoopsMixin:
         except Exception:
             pass
         if getattr(self, "_last_turn_interrupted", False):
+            if not mgr.is_active():
+                # Already paused on the user: an interrupted reply is no blocker check, and an
+                # interrupted verify turn is a failed one (the next check is scheduled).
+                _print_decision_message(mgr.abandon_blocker_verify())
+                return
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
             except Exception as exc:
@@ -876,26 +909,24 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
-        if getattr(self, "_last_turn_failed", False):
-            return
-        last_response = self._last_assistant_response_text()
+        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
+            if not mgr.is_active():
+                _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
-        _active_deleg = 0
-        try:
-            from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
-            # Only THIS session's processes: subagents' pollers must not park the parent's goal.
-            _bg_procs = _gather_bg(owner_task_id=getattr(self, "session_id", None) or None)
-            _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
-        except Exception:
-            _bg_procs = None
+        # Live subagents hold the goal (the manager counts them by session id; the agent's id is passed
+        # too in case it rotated). Background processes are never a goal input.
+        from hermes_cli.goals import count_active_delegations
+        # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+            last_response, user_initiated=True,
+            active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),
+            count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")
             if prompt:
                 try:
-                    self._pending_input.put(prompt)
+                    self._pending_input.put(GoalReminder(prompt, mgr))
                 except Exception as exc:
                     logging.debug("goal continuation enqueue failed: %s", exc)

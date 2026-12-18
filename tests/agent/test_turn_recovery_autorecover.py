@@ -633,9 +633,21 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     verdicts = {}
     runs = [threading.Thread(target=lambda a=a, h=h, k=k: verdicts.__setitem__(k, ar.hop_reachable(a, h)), daemon=True)
             for a, h, k in ((profile_a, hop, "a"), (profile_b, hop, "b"), (other, other_hop, "other"))]
-    for run in runs:
+    for run in runs[1:]:
         run.start()
     wait_until(lambda: len(net.connects) == 2, timeout=5)
+    worker = ar._PROBES[hop][0]
+    joined = threading.Event()
+    join = worker.join
+
+    def observe_join(timeout=None):
+        if threading.current_thread() is runs[0]:
+            joined.set()
+        return join(timeout)
+
+    monkeypatch.setattr(worker, "join", observe_join)
+    runs[0].start()
+    assert joined.wait(5)
     profile_a._interrupt_requested = True  # Stop on profile A while the shared probe is still in flight
     runs[0].join(5)
     assert verdicts == {"a": None} and runs[1].is_alive()
@@ -650,12 +662,54 @@ def test_simultaneous_polls_share_one_probe_per_hop_and_stop_cancels_only_its_tu
     # A later poll by the same turn never reuses a finished check from before its last one (a check still running is joined).
     assert ar.hop_reachable(profile_b, hop, newer_than=__import__("time").monotonic()) is True
     assert len(net.connects) == 3
+    net.up.clear()
+    assert ar.hop_reachable(profile_b, hop) is False
+
+
+@pytest.mark.parametrize("overrun", ["poll", "probe", "stagger", "down"])
+def test_a_hop_answering_at_the_wait_limit_resumes_and_a_silent_one_gives_up(monkeypatch, overrun):
+    """The last poll (``poll``), a check (``probe``) or the reconnect stagger (``stagger``) ends past
+    the limit: the hop's check still decides, so a hop that answers resumes the same call, and the
+    spent budget sends a later connect failure to the ladder. ``down``: the check at the limit fails
+    and the wait gives up without another poll."""
+    from agent import turn_recovery_autorecover as ar
+    now = 0.0
+    probes = []
+
+    def check(*args, **kwargs):
+        nonlocal now
+        probes.append(now)
+        if len(probes) == 1 or overrun == "down":
+            return False
+        if overrun == "probe":
+            now = 2.1
+        return True
+
+    def sleep(agent, seconds, retry, **kwargs):
+        nonlocal now
+        now = 2.1 if overrun in ("poll", "down") or now else 1.0
+
+    monkeypatch.setattr(ar, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(ar, "offline_wait_seconds", lambda: 60.0)
+    monkeypatch.setattr(ar, "first_hop", lambda agent: ("example.test", 443))
+    monkeypatch.setattr(ar, "hop_reachable", check)
+    monkeypatch.setattr(ar, "poll_slice", lambda polls: 1.0)
+    monkeypatch.setattr(ar, "reconnect_delay", lambda hop: 0.5)
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", sleep)
+    agent, retry, err = _Agent(), TurnRetryState(offline_waited_s=58.0), _connect_error(443)
+    verdict = ar.wait_for_network(agent, err, classify_api_error(err, provider="custom"), retry,
+                                  messages=[], conversation_history=None, api_call_count=1)
+    resumed = overrun != "down"
+    assert verdict == ({"action": "continue"} if resumed else None)
+    assert probes == ([0.0, 2.1] if overrun in ("poll", "down") else [0.0, 1.0])
+    assert retry.offline_waited_s == 60.0
+    assert any("Network back" in s for s in agent.statuses) is resumed
+    assert any("wait limit reached" in s for s in agent.statuses) is not resumed
 
 
 def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_probe_tables, monkeypatch):
-    """Two profiles park on one outage; the hop comes back once. Exactly one probe sees it, one turn
-    resumes at once and the other a spacing slot later — clamped to the remaining budget, its
-    transcript untouched — and Stop during that stagger ends the turn like any other poll."""
+    """Two profiles share the reconnect check. A stagger is skipped if it would spend the
+    remaining budget, and Stop during a stagger ends the turn like any other poll."""
     import threading
     from agent.turn_recovery_autorecover import wait_for_network
     from tests.waiting import wait_until
@@ -708,6 +762,7 @@ def test_overlapping_waits_resume_staggered_inside_budget_and_stop_still_wins(_p
     assert set(out) == set(agents)  # both turns finished
     assert all(verdict == {"action": "continue"} and kept for verdict, kept in out.values())
     assert [up for _, up in net.connects].count(True) == 1  # one probe saw the reconnect for both
+    released.sort(key=lambda item: item[1])
     assert len(released) == 2 and released[0][1] == 0
     second, slot = released[1]
     assert 4.0 < slot <= 10.0

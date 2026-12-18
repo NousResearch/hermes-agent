@@ -18,7 +18,9 @@ from urllib.parse import urlparse
 import hermes_yaml as yaml
 
 from agent import model_metadata_http
-from agent.model_metadata_cache import _write_context_cache, locked_context_cache, validate_cached_context_length
+from agent.model_metadata_cache import (
+    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+)
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
@@ -1189,33 +1191,6 @@ def get_next_probe_tier(current_length: int) -> Optional[int]:
     return next((tier for tier in CONTEXT_PROBE_TIERS if tier < current_length), None)
 
 
-def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    """Context limit quoted in a provider error ("maximum context length is 32768 tokens"), if any.
-
-    A message about only an OUTPUT cap ("... model output limit of 16384") never says "context";
-    bail out so the generic "limit ... of N" pattern can't cache the output cap as the window."""
-    error_lower = error_msg.lower()
-    if ("output limit" in error_lower or "output tokens" in error_lower or "output token" in error_lower) and "context" not in error_lower:
-        return None
-    patterns = (
-        r'max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM: "max_model_len 32768", "=32768", ": 32768", "(32768)", "is 32768"
-        r'maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM alt: "maximum model length 131072", "... is 131072"
-        r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
-        r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
-        r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
-        r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
-        r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
-        # Gemini: "input token count is 32825 but model only supports up to
-        # 32768" — anchor on the phrase so the input count isn't captured.
-        r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
-    )
-    for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
-        limit = int(match.group(1))
-        if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window
-            return limit
-    return None
-
-
 def get_context_length_from_provider_error(error_msg: str, current_context_length: int) -> Optional[int]:
     """Provider-reported limit LOWER than the current window, else None. Overflow recovery must
     not invent a window: when the provider only says the input is too long, callers keep the
@@ -1380,7 +1355,7 @@ def _model_id_matches(candidate_id: str, lookup_model: str) -> bool:
     return candidate_id == lookup_model or ("/" in candidate_id and candidate_id.rsplit("/", 1)[1] == lookup_model)
 
 
-def _ollama_show(server_url: str, api_key: str, bare_model: str, timeout: float = 3.0, *, note_blackhole: bool = False, auth_url: str = "") -> Optional[dict[str, Any]]:
+def _ollama_show(server_url: str, api_key: object, bare_model: str, timeout: float = 3.0, *, note_blackhole: bool = False, auth_url: str = "") -> Optional[dict[str, Any]]:
     """Ollama ``/api/show`` JSON for ``bare_model``, or None on any failure (``note_blackhole``: connect timeouts condemn the host)."""
     import httpx
     try:
@@ -1393,7 +1368,7 @@ def _ollama_show(server_url: str, api_key: str, bare_model: str, timeout: float 
         return None
 
 
-def _is_ollama_server(base_url: str, api_key: str) -> bool:
+def _is_ollama_server(base_url: str, api_key: object) -> bool:
     try:
         # Forward the API key: a remote API-keyed endpoint answers the probe waterfall with 401s without it,
         # and an unauthorized probe can never produce a positive verdict (#89863).
@@ -1418,7 +1393,7 @@ def query_ollama_num_ctx(model: str, base_url: str, api_key: str = "") -> Option
     return ctx
 
 
-def query_ollama_supports_vision(model: str, base_url: str, api_key: str = "") -> Optional[bool]:
+def query_ollama_supports_vision(model: str, base_url: str, api_key: object = "") -> Optional[bool]:
     """True/False when Ollama ``/api/show`` reports vision support (``capabilities`` on 0.6.0+, else
     ``model_info.*.vision.block_count``); None when unreachable, not Ollama, or model unknown."""
     bare_model = _strip_provider_prefix(model)
@@ -1632,7 +1607,7 @@ def _query_anthropic_context_length(model: str, base_url: str, api_key: Any) -> 
 # Codex OAuth `context_window` values (what Codex enforces — lower than the direct API for the same
 # slugs). Fallback when the live probe fails; longest-key-first. gpt-5.3-codex-spark is listed so "gpt-5.3-codex" doesn't win.
 _CODEX_OAUTH_CONTEXT_FALLBACK: dict[str, int] = {
-    "gpt-6.2-astra": 272_000, "gpt-6.2-sol": 500_000, "gpt-6-astra": 272_000, "gpt-6.1-sol": 500_000, "gpt-6.1-terra": 500_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
+    "gpt-6.3-astra": 272_000, "gpt-6.2-astra": 272_000, "gpt-6.2-sol": 500_000, "gpt-6-astra": 272_000, "gpt-6.1-sol": 500_000, "gpt-6.1-terra": 500_000, "gpt-6-sol": 272_000, "gpt-6-luna": 272_000,
     "gpt-5.1-codex-max": 272_000, "gpt-5.1-codex-mini": 272_000, "gpt-5.3-codex": 272_000,
     "gpt-5.3-codex-spark": 128_000, "gpt-5.2-codex": 272_000, "gpt-5.4-mini": 272_000,
     "gpt-5.6-sol": 272_000, "gpt-5.6-terra": 272_000, "gpt-5.6-luna": 272_000, "gpt-daybreak-blue-latest": 272_000,
@@ -1651,7 +1626,7 @@ CODEX_CONTEXT_VARIANT_SUFFIX = "-900k"  # picker-only opt-in suffix; never sent 
 # dated snapshots of the 5.6 / gpt-6 tier bases also qualify. gpt-daybreak-blue-latest is a verified Sol alias.
 _CODEX_900K_SNAPSHOT_BASES = ("gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-luna")
 _CODEX_900K_ELIGIBLE_BASES = frozenset({*_CODEX_900K_SNAPSHOT_BASES, "gpt-5.4", "gpt-daybreak-blue-latest", "gpt-6-astra",
-                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"})
+                                        "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"})
 _CODEX_900K_SNAPSHOT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 

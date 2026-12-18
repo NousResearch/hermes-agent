@@ -39,7 +39,7 @@ _REASONING_FIELDS = ("reasoning", "reasoning_content", *_SIDECARS)
 _METADATA_FIELDS = ("display_kind", "display_metadata", "api_content", "codex_reasoning_items", "platform_message_id")
 _IDENTITY_FIELDS = ("message_uid", "absorbed_message_uids", "tool_call_uids", "tool_call_uid")
 _LIVE_MISSING_METADATA = ("display_kind", "display_metadata")
-_UNOWNED_FIELDS = frozenset({"role", "timestamp", "repair_target", "db_row_snapshot", "data_use", "restored_from_store", *_METADATA_FIELDS, *_IDENTITY_FIELDS})
+_UNOWNED_FIELDS = frozenset({"role", "timestamp", "repair_target", "db_row_snapshot", "data_use", "restored_from_store", "tool_write_retry", *_METADATA_FIELDS, *_IDENTITY_FIELDS})
 _OWNED_FIELDS = tuple(f.name for f in fields(NewMessage) if f.name not in _UNOWNED_FIELDS)
 _PR_URL = re.compile("/pull/", re.IGNORECASE | re.ASCII)
 # Multimodal content is stored NUL-sentinel-prefixed, and SQL ``length()`` counts characters before the first NUL.
@@ -53,6 +53,7 @@ class _StoredRow:
     visibility: RowVisibility = RowVisibility.ACTIVE
     # The display slot an in-place prune kept for a rewritten row (its group's first row id), else None.
     display_slot: Optional[int] = None
+    tool_attempts: dict[str, set[str]] = field(default_factory=dict)
 
     @property
     def reactions(self) -> list[dict[str, Any]]:

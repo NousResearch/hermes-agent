@@ -2,12 +2,13 @@
 
 import os
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 import pm
 import pytest
 
+from hermes_cli import tools_config_post_setup
 from hermes_cli.tools_config_post_setup import _run_post_setup
 
 
@@ -98,7 +99,7 @@ def test_importable_sdk_does_not_bypass_pm_constraints(monkeypatch, capsys, key,
     monkeypatch.setitem(sys.modules, key, sdk)
     error = pm.InstallError("venv", "outside frozen feature set") if refused else None
     with patch("pm.sync_venv", side_effect=error) as sync:
-        _run_post_setup(key)
+        assert _run_post_setup(key) is not refused
 
     sync.assert_called_once_with([extra], explicit=True)
     output = capsys.readouterr().out
@@ -108,3 +109,33 @@ def test_importable_sdk_does_not_bypass_pm_constraints(monkeypatch, capsys, key,
         assert "Restart Hermes" not in output
     else:
         assert "Restart Hermes" in output
+
+
+def test_failed_post_setup_hook_exits_nonzero(capsys):
+    """The Desktop runner trusts the exit code: a hook that reports failure must not exit 0."""
+    with patch.dict(tools_config_post_setup._POST_SETUP_HOOKS, {"chromium": lambda: False}):
+        code = tools_config_post_setup.run_post_setup_command(SimpleNamespace(post_setup_key="chromium"))
+
+    assert code == 1
+    output = capsys.readouterr().out
+    assert "did not complete" in output
+    assert "Post-setup 'chromium' complete" not in output
+
+
+def test_successful_post_setup_hook_exits_zero():
+    with patch.dict(tools_config_post_setup._POST_SETUP_HOOKS, {"chromium": lambda: True}):
+        assert tools_config_post_setup.run_post_setup_command(
+            SimpleNamespace(post_setup_key="chromium")) == 0
+
+
+def test_cua_driver_install_failure_propagates():
+    with patch.object(tools_config_post_setup, "install_cua_driver", return_value=False):
+        assert tools_config_post_setup._run_post_setup("cua_driver") is False
+
+
+def test_valid_post_setup_keys_includes_plugin_tts_providers(monkeypatch):
+    from hermes_cli import tools_config
+
+    monkeypatch.setattr(tools_config, "_plugin_tts_providers", lambda: [{"post_setup": "plugin_tts_hook"}])
+
+    assert "plugin_tts_hook" in tools_config_post_setup.valid_post_setup_keys()

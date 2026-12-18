@@ -51,6 +51,7 @@
         "hermes_cli.plugin_provider_requests",
         "hermes_constants",
         "hermes_platform",
+        "hermes_secret_port",
         "hermes_state:AsyncSessionDB",
         "hermes_state:DEFAULT_DB_PATH",
         "hermes_state:DeletedWalGenerationError",
@@ -360,6 +361,12 @@
         "agent.interrupt_control:register_delegated_interrupt_hooks",
         "agent.interrupt_control:clear_delegated_interrupt_hooks",
         "agent.turn_recovery:activate_delegated_runtime_fallback"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Hold new work while Hermes is paused",
+      "entries": [
+        "agent.estop:check_paused"
       ]
     }
   ]

@@ -67,6 +67,8 @@ export interface SidebarProjectTree {
   // claimed. It has no folder, so no repo/worktree structure — its one lane
   // exists only to carry the rows.
   isNoProject?: boolean
+  // An explicit project's declared folder paths. Absent on auto/Home nodes and from older backends.
+  folders?: null | string[]
   // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the
   // profile there that a new session in it starts on.
   connectionId?: string
@@ -135,6 +137,9 @@ const comparisonSegments = (path: string): string[] => {
 
 /** Canonical per-host comparison key (separator/case/trailing-slash agnostic). */
 const pathKey = (path: null | string | undefined): string => comparisonSegments(path ?? '').join('/')
+
+/** Segment depth of a path, counted like {@link isPathUnder} compares it. */
+export const pathDepth = (path: null | string | undefined): number => comparisonSegments(path ?? '').length
 
 /** Last path segment. */
 export const baseName = (path: string): string | undefined => segments(path).pop()
@@ -418,8 +423,8 @@ export function mergeRepoWorktreeGroups(
 
 const NO_OWNERS: ReadonlyMap<string, string> = new Map()
 
-/** True when `target` equals `folder` or is nested under it (segment-wise). */
-function isPathUnder(folder: string, target: string): boolean {
+/** True when `target` equals `folder` or is nested under it (segment-wise, NFC- and Windows-case-aware). */
+export function isPathUnder(folder: string, target: string): boolean {
   const f = comparisonSegments(folder)
   const t = comparisonSegments(target)
 

@@ -513,6 +513,8 @@ class GatewayBusySessionMixin:
     @staticmethod
     def _is_goal_continuation_event(event_or_text: Any) -> bool:
         """True for synthetic /goal continuation turns (so pause/clear can spare real /queue items)."""
+        if getattr(event_or_text, "_goal_round", None):
+            return True
         text = getattr(event_or_text, "text", event_or_text) or ""
         return str(text).startswith("[Continuing toward your standing goal]\nGoal:")
 
@@ -533,13 +535,17 @@ class GatewayBusySessionMixin:
             self._peek_session_state(session_key).conversation.queued_events = kept
         return removed
 
-    def _goal_still_active_for_session(self, session_id: str) -> bool:
-        """Best-effort fresh DB check before running a queued continuation."""
+    def _goal_still_active_for_session(self, session_id: str, round_key: str | None = None) -> bool:
+        """Best-effort fresh DB check before running a queued continuation: not while a delegation
+        of the session is live (its completion wakes the parent, whose judgment queues the next)."""
         if not session_id:
             return False
         try:
-            from hermes_cli.goals import GoalManager
-            return GoalManager(session_id=session_id).is_active()
+            from hermes_cli.goals import GoalManager, count_active_delegations
+            from gateway.run_goals import goal_round_key
+            mgr = GoalManager(session_id=session_id)
+            return (mgr.is_active() and (not round_key or goal_round_key(mgr.state) == round_key)
+                    and not mgr.is_waiting() and not count_active_delegations(session_id))
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False
@@ -776,7 +782,7 @@ class GatewayBusySessionMixin:
         enriched_text, successful_transcripts = await self._transcribe_and_echo_pending_voice(
             event, self._delivery_adapter_for(event.source), event.source, text, log_context="Busy-steer"
         )
-        return (enriched_text or text).strip() if successful_transcripts else text
+        return (enriched_text or '').strip() if successful_transcripts else (event.text or '').strip()
 
     def _steer_text_with_origin(self, text: str, event: MessageEvent) -> str:
         """Keep event origin in this injection, never in the cached system prompt. In a shared
@@ -1639,14 +1645,18 @@ class GatewayBusySessionMixin:
             return await self._handle_loop_command(event)
         return t("gateway.busy.reject_loop")
 
-    def _check_slash_access(self, source: SessionSource, canonical_cmd: str) -> Optional[str]:
+    def _check_slash_access(
+        self, source: SessionSource, canonical_cmd: str, *alternatives: str
+    ) -> Optional[str]:
         """Denial message if ``source`` cannot run ``canonical_cmd``, else None (both dispatch paths
         use it so an in-flight agent can't bypass admin gating; no ``allow_admin_from`` → None)."""
         from gateway.slash_access import display_command, policy_for_runner_source
         if not canonical_cmd:
             return None
         policy = policy_for_runner_source(self, source)
-        if not policy.enabled or policy.can_run(source.user_id, canonical_cmd):
+        if not policy.enabled or any(
+            policy.can_run(source.user_id, key) for key in (canonical_cmd, *alternatives)
+        ):
             return None
         logger.info(
             "Slash command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
@@ -1666,8 +1676,7 @@ class GatewayBusySessionMixin:
         """The denial when no key of ``invocation_keys`` admits ``/<canonical> <args>``, else None. A
         decision only: an admitted command then runs through the hooks and its handler as usual."""
         from gateway.slash_access import invocation_keys
-        denials = [self._check_slash_access(source, key) for key in invocation_keys(canonical, args)]
-        return None if None in denials else denials[0]
+        return self._check_slash_access(source, *invocation_keys(canonical, args))
 
     def _same_chat_runs(self, source: SessionSource, own_key: str) -> list[tuple[str, str, str]]:
         """``(key, chat_type, tail)`` for every OTHER running turn in the caller's chat (``tail`` is

@@ -59,6 +59,7 @@ with a name allows that one name only.
 | `hermes_cli.plugin_provider_requests` | whole module | developer-guide / plugins docs |
 | `hermes_constants` | whole module | developer-guide / plugins docs |
 | `hermes_platform` | whole module | developer-guide / plugins docs |
+| `hermes_secret_port` | whole module | developer-guide / plugins docs |
 | `hermes_state` | `AsyncSessionDB` | developer-guide / plugins docs |
 | `hermes_state` | `DEFAULT_DB_PATH` | developer-guide / plugins docs |
 | `hermes_state` | `DeletedWalGenerationError` | developer-guide / plugins docs |
@@ -243,3 +244,4 @@ with a name allows that one name only.
 | `agent.interrupt_control` | `register_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
 | `agent.interrupt_control` | `clear_delegated_interrupt_hooks` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
 | `agent.turn_recovery` | `activate_delegated_runtime_fallback` | delegated-loop runtime seam (agent/delegated_runtime.py, agent/interrupt_control.py) |
+| `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |

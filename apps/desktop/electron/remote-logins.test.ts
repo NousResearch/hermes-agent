@@ -178,6 +178,22 @@ it('discards a mint that crossed a replacement login', async () => {
   logins.signIn(url)
   await expect(pending).rejects.toMatchObject({ needsOauthLogin: true })
 })
+it.each(['cookies', 'confirmation'])('keeps Sign in available when another window replaces the login during %s', async phase => {
+  const { logins, deps } = setup()
+  const wait = Promise.withResolvers<boolean>()
+  if (phase === 'cookies') {
+    deps.clearCookies.mockReturnValue(wait.promise)
+  } else {
+    deps.post.mockReturnValue(wait.promise.then(revoked => ({ revoked })))
+  }
+  logins.signIn(url, phase === 'cookies' ? null : tokens)
+  const result = logins.logout(url, deps)
+  deps.load.mockReturnValue({ ...tokens, loginId: 'native:B' })
+  wait.resolve(true)
+  await expect(result).resolves.toMatchObject({ connected: false, replaced: true })
+  expect(logins.connected(url, false)).toBe(false)
+})
+
 it.each(['cookies', 'confirmation'])('reports the replacement login during %s', async phase => {
   const { logins, deps } = setup()
   const reply = Promise.withResolvers<{ revoked: boolean }>()

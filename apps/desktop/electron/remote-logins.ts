@@ -67,14 +67,17 @@ export class RemoteLogins {
       slot.ended = true
       this.closeChats(slot.id)
     }
-    const revoke = async (selected: NativeTokenSet) => {
+    const revoke = async () => {
+      if (cloud || !tokens?.loginId) {
+        return false
+      }
       const cached = this.cache.load(key)
-      const active = cached && cached.loginId === selected.loginId ? cached : selected
-      const body = { token: active.refreshToken || active.accessToken, access_token: active.accessToken, login_id: selected.loginId }
+      const active = cached?.loginId === tokens.loginId ? cached : tokens
+      const body = { token: active.refreshToken || active.accessToken, access_token: active.accessToken, login_id: tokens.loginId }
       const result = await deps.post(new URL('logout', nativeRefreshUrl(key)).href, body, { timeoutMs: 5000 })
       return (result as { revoked?: boolean })?.revoked === true
     }
-    const confirmed = !cloud && !!tokens?.loginId && revoke(tokens).catch(() => false)
+    const confirmed = revoke().catch(() => false)
     if (cloud || tokens) {
       deps.clear(key, cloud ? undefined : nativeLoginKey(tokens))
     }
@@ -84,8 +87,10 @@ export class RemoteLogins {
     const remoteConfirmed = await confirmed
     const cookies = await deps.liveCookies(key)
     const saved = this.cache.load(key)
-    const connected = cookies || !!saved
-    const replaced = connected && !cloud && (this.slots.get(key) !== slot || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
+    const remaining = cookies || !!saved
+    const replaced = remaining && !cloud && (this.slots.get(key) !== slot || Boolean(saved && nativeLoginKey(saved) !== nativeLoginKey(tokens)))
+    // Keep retry available for failed cleanup, not for a login selected only elsewhere.
+    const connected = replaced ? this.slots.has(key) && this.connected(key, cookies) : remaining
     return { ok: true, connected, remoteConfirmed, replaced }
   }
 }

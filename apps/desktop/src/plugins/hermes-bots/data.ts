@@ -1020,7 +1020,9 @@ async function fetchRosterSnapshot(
           .catch(() => null)
           .then(union => {
             fleetPending = Boolean(
-              union?.sources?.some(source => source.connectionId !== activeConnectionId && source.reachable && !source.error)
+              union?.sources?.some(
+                source => source.connectionId !== activeConnectionId && source.reachable && !source.error
+              )
             )
 
             return union as UnionRoster | null
@@ -1064,7 +1066,7 @@ async function fetchRosterSnapshot(
       const sources = Array.isArray(union?.sources) ? union.sources : []
       traceRosterSnapshot(local, sources, activeConnectionId, merged?.profiles || [])
       const annotated = (merged?.profiles || []).map(row => annotateBotSource(row, sources))
-      const profiles = await hydrateRemoteRoster(annotated)
+      const profiles = await hydrateRemoteRoster(annotated, checkOwner)
       await reconcileBotMeta(profiles, issuedAt, checkOwner)
 
       return {

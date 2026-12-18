@@ -16,13 +16,28 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { openSession } from '@/app/open-session'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  $unreadFinishedSessionIds,
+  forgetSessionOwnerHintsForSession,
+  markAllSessionsRead,
+  setSessionOwnerHint
+} from '@/store/session'
+import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
+
 import { BotRow, GroupRow } from './bot-row'
-import { $botMeta, botMetaKey } from './data'
+import { rosterWatermarks } from './bot-state'
+import { openBotCanonicalChat } from './canonical-chat'
+import { $botMeta, $lastRoster, botMetaKey } from './data'
 import { $groupChats } from './group-chat'
 import { translateBotsIn } from './i18n-test-helper'
+import { deleteBot } from './profile-ops'
+import type * as RosterActions from './roster-actions'
 import type * as ScreenOpen from './screen-open'
 import type { RosterRow } from './types'
 
@@ -53,7 +68,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
   return {
     ...sdk,
-    host: { ...sdk.host, ensureAgent, notify, notifyError, requestProfile, warmAgent, warmProfile },
+    host: { ...sdk.host, deleteProfile: vi.fn(), ensureAgent, notify, notifyError, requestProfile, warmAgent, warmProfile },
     // The plugin bundle normally lands via `ctx.i18n.register` at load, so
     // without this every localized label in the row renders empty.
     usePluginI18n: () => translateBotsIn('en')
@@ -95,6 +110,248 @@ beforeEach(() => {
   requestProfile.mockImplementation(async (_route: unknown, method: string) =>
     method === 'profiles.list' ? { profiles: [{ name: 'backend-worker' }] } : {}
   )
+})
+
+describe('remote Bot Chat status', () => {
+  const peer = (last_active: number): RosterRow => ({
+    name: 'research',
+    connectionId: 'studio',
+    route: { connectionId: 'studio', mode: 'remote', profile: 'research', targetProfile: 'research' },
+    remoteSource: true,
+    sourceReachable: true,
+    sourceScoped: true,
+    canonical_session: { id: 'shared', last_active }
+  })
+
+  it('keeps an unread reply with its gateway across a transient reset and a same-id local open', async () => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    const local = { name: 'research', connectionId: 'local', canonical_session: { id: 'shared' } }
+    const props = { onDelete: noop, onEdit: noop, onGroup: noop, onNewSection: noop }
+    const rows = render(
+      <>
+        <BotRow {...props} bot={local} />
+        <BotRow {...props} bot={peer(2)} />
+      </>
+    )
+    const unread = (key: string) =>
+      within(rows.container.querySelector<HTMLElement>(`[data-roster-key="${key}"]`)!).queryByRole('status', {
+        name: 'Finished — unread'
+      })
+    try {
+      act(() => {
+        actions.trackInboundActivity([peer(1)])
+        actions.trackInboundActivity([peer(2)])
+      })
+      expect(unread('studio::research')).toBeTruthy()
+      expect(unread('local::research')).toBeNull()
+      act(() => $unreadFinishedSessionIds.set([]))
+      expect(unread('studio::research')).toBeTruthy()
+      expect(unread('local::research')).toBeNull()
+      await act(async () => {
+        expect(await actions.openRosterBot(local)).toBe(true)
+      })
+      expect(unread('studio::research')).toBeTruthy()
+      await act(async () => {
+        expect(await actions.openRosterBot(peer(2))).toBe(true)
+      })
+      expect(unread('studio::research')).toBeNull()
+      expect($unreadFinishedMarkers.get().research).toBeUndefined()
+    } finally {
+      rows.unmount()
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it('keeps the local unread when the same stored id opens on Studio, including direct tab focus', async () => {
+    const { bindRosterReads, trackInboundActivity } = await vi.importActual<typeof RosterActions>('./roster-actions')
+    const unbind = bindRosterReads()
+    const local = (ts: number) => ({ ...peer(ts), route: undefined, remoteSource: false, connectionId: 'local' })
+    const route = peer(2).route!
+    const navigate = vi.fn()
+    try {
+      trackInboundActivity([local(1), peer(1)])
+      trackInboundActivity([local(2), peer(2)])
+      $lastRoster.set([local(2), peer(2)])
+      openSession('shared', navigate, 'main', { workspaceMode: 'bots', ownerRoute: route })
+      expect(navigate).toHaveBeenCalled()
+      setSessionOwnerHint('shared', route)
+      $selectedStoredSessionId.set('shared')
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+      const localRow = renderRow(local(2))
+      expect(within(localRow).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+      const compressed = { ...peer(3), canonical_session: { id: 'root', resolved_id: 'shared', last_active: 3 } }
+      act(() => {
+        $selectedStoredSessionId.set(null)
+        trackInboundActivity([local(2), compressed])
+        $lastRoster.set([local(2), compressed])
+      })
+      expect($unreadFinishedSessionIds.get()).toHaveLength(2)
+      act(() => $selectedStoredSessionId.set('shared'))
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+      expect(within(localRow).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+    } finally {
+      unbind()
+      act(() => {
+        $lastRoster.set([])
+        $selectedStoredSessionId.set(null)
+        forgetSessionOwnerHintsForSession('shared')
+        rosterWatermarks.clear()
+        $unreadFinishedSessionIds.set([])
+        $unreadFinishedMarkers.set({})
+      })
+    }
+  })
+
+  it('counts one unread Bot Chat across compression and retires it when the new tip opens', async () => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    const moved = (last_active: number, resolved_id: string) => ({
+      ...peer(last_active),
+      canonical_session: { id: 'root', resolved_id, last_active }
+    })
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'root', openedId: 'b' })
+    try {
+      actions.trackInboundActivity([moved(1, 'a')])
+      actions.trackInboundActivity([moved(2, 'a')])
+      actions.trackInboundActivity([moved(3, 'b')])
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+      const row = renderRow(moved(3, 'b'))
+      expect(within(row).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+      await act(async () => {
+        expect(await actions.openRosterBot(moved(3, 'b'))).toBe(true)
+        $sessions.set([])
+      })
+      expect($unreadFinishedSessionIds.get()).toEqual([])
+      expect($unreadFinishedMarkers.get().research).toBeUndefined()
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it('does not acknowledge an off-screen reply during an automatic chat refresh', async () => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    requestProfile.mockResolvedValue({ profiles: [peer(3)] })
+    try {
+      setSessionOwnerHint('shared', peer(2).route!)
+      $selectedStoredSessionId.set('shared')
+      actions.trackInboundActivity([peer(1)])
+      actions.trackInboundActivity([peer(2)])
+      $selectedStoredSessionId.set(null)
+      await vi.waitFor(() => expect(openBotCanonicalChat).toHaveBeenCalled())
+      actions.trackInboundActivity([peer(3)])
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+    } finally {
+      $selectedStoredSessionId.set(null)
+      forgetSessionOwnerHintsForSession('shared')
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it('removes only the deleted owner’s marker, not a namesake’s raw id', async () => {
+    const { trackInboundActivity } = await vi.importActual<typeof RosterActions>('./roster-actions')
+    try {
+      markSessionUnreadFinished('shared', 'research')
+      trackInboundActivity([peer(1)])
+      trackInboundActivity([peer(2)])
+      await deleteBot(peer(2))
+      expect($unreadFinishedMarkers.get().research).toEqual(['shared'])
+      expect($unreadFinishedSessionIds.get()).toEqual(['shared'])
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it('keeps Mark all as read effective on hidden chats after a refresh', async () => {
+    const { trackInboundActivity } = await vi.importActual<typeof RosterActions>('./roster-actions')
+    try {
+      trackInboundActivity([peer(1)])
+      trackInboundActivity([peer(2)])
+      const row = renderRow(peer(2))
+      expect(within(row).getByRole('status', { name: 'Finished — unread' })).toBeTruthy()
+      act(() => {
+        $unreadFinishedSessionIds.set([])
+        $sessions.set([])
+      })
+      expect($unreadFinishedSessionIds.get()).toHaveLength(1)
+      act(markAllSessionsRead)
+      trackInboundActivity([peer(2)])
+      expect(within(row).queryByRole('status', { name: 'Finished — unread' })).toBeNull()
+      expect($unreadFinishedMarkers.get().research).toBeUndefined()
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it.each(['working', undefined] as const)('does not re-light a reply read between polls (last turn: %s)', async turn => {
+    const actions = await vi.importActual<typeof RosterActions>('./roster-actions')
+    vi.mocked(openBotCanonicalChat).mockResolvedValue({ registryId: 'shared', openedId: 'shared' })
+    requestProfile.mockResolvedValue({ profiles: [peer(3)] })
+    const running = { ...peer(2), remoteTurn: turn }
+    try {
+      actions.trackInboundActivity([peer(1)])
+      actions.trackInboundActivity([running])
+      expect(await actions.openRosterBot(running)).toBe(true)
+      actions.trackInboundActivity([peer(3)])
+      expect($unreadFinishedMarkers.get().research).toBeUndefined()
+      actions.trackInboundActivity([peer(4)])
+      expect($unreadFinishedMarkers.get().research).toHaveLength(1)
+    } finally {
+      rosterWatermarks.clear()
+      $unreadFinishedSessionIds.set([])
+      $unreadFinishedMarkers.set({})
+    }
+  })
+
+  it('does not call an unknown chat a draft or preview the newest unrelated session', () => {
+    const bot: RosterRow = {
+      connectionId: 'studio',
+      name: 'research',
+      remoteSource: true,
+      last_session: { id: 'side', preview: 'Side conversation' }
+    }
+    const { rerender } = render(<BotRow bot={bot} onDelete={noop} onEdit={noop} onGroup={noop} onNewSection={noop} />)
+
+    expect(screen.queryByTitle(/nothing sent yet/i)).toBeNull()
+    expect(screen.queryByText('Side conversation')).toBeNull()
+    rerender(
+      <BotRow
+        bot={{ ...bot, canonical_session: null, sourceReachable: true }}
+        onDelete={noop}
+        onEdit={noop}
+        onGroup={noop}
+        onNewSection={noop}
+      />
+    )
+    expect(screen.getByTitle(/nothing sent yet/i)).toBeTruthy()
+    rerender(
+      <BotRow
+        bot={{
+          ...bot,
+          retained: true,
+          sourceReachable: false,
+          canonical_session: { id: 'old' },
+          remoteTurn: 'working'
+        }}
+        onDelete={noop}
+        onEdit={noop}
+        onGroup={noop}
+        onNewSection={noop}
+      />
+    )
+    expect(screen.queryByRole('status', { name: 'Session running' })).toBeNull()
+    expect(screen.queryByTitle(/nothing sent yet/i)).toBeNull()
+  })
 })
 
 describe('group-turn presence', () => {

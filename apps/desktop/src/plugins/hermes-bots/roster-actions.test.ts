@@ -116,6 +116,28 @@ describe('the first poll only seeds watermarks', () => {
 })
 
 describe('new activity after the seed', () => {
+  it('seeds late gateway history, then tracks its canonical chat independently of newer side chats', async () => {
+    const { trackInboundActivity } = await loadActions()
+    const remote = (lastActive: number): RosterRow => ({
+      name: 'research',
+      connectionId: 'studio',
+      remoteSource: true,
+      sourceScoped: true,
+      canonical_session: { id: 'remote-root', resolved_id: 'remote-tip', last_active: lastActive },
+      last_session: { id: 'side', last_active: 300 }
+    })
+
+    trackInboundActivity([chatting('research', 100)])
+    trackInboundActivity([remote(100)])
+    trackInboundActivity([{ ...remote(200), remoteTurn: 'working' }])
+    trackInboundActivity([{ ...remote(200), remoteTurn: 'unknown' }])
+    trackInboundActivity([{ ...remote(200), retained: true, sourceReachable: false }])
+    expect(markUnreadMock).not.toHaveBeenCalled()
+    trackInboundActivity([remote(200)])
+    trackInboundActivity([remote(200)])
+    expect(markUnreadMock.mock.calls).toEqual([['remote-root', 'research', 'studio']])
+  })
+
   it('marks the canonical chat unread through core’s store', async () => {
     const { trackInboundActivity } = await loadActions()
 
@@ -361,7 +383,7 @@ describe('new activity after the seed', () => {
 
     expect(markUnreadMock.mock.calls).toEqual([
       ['s1', 'beta'],
-      ['s1', 'alpha']
+      ['s1', 'alpha', 'ssh-box']
     ])
     expect(hostMock.notify).toHaveBeenCalledTimes(2)
   })
@@ -398,7 +420,7 @@ describe('new activity after the seed', () => {
     trackInboundActivity([aliased(5000)])
     trackInboundActivity([aliased(6000)])
 
-    expect(markUnreadMock).toHaveBeenCalledWith('bot-chat', 'backend-worker')
+    expect(markUnreadMock).toHaveBeenCalledWith('bot-chat', 'backend-worker', 'remote-a')
   })
 
   it('tracks two same-named bots on different connections independently', async () => {
@@ -416,7 +438,7 @@ describe('new activity after the seed', () => {
     trackInboundActivity([scoped('a', 5000), scoped('b', 5000)])
     trackInboundActivity([scoped('a', 6000), scoped('b', 5000)])
 
-    expect(markUnreadMock.mock.calls).toEqual([['a-chat', 'default']])
+    expect(markUnreadMock.mock.calls).toEqual([['a-chat', 'default', 'a']])
   })
 })
 

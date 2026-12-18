@@ -35,6 +35,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
+import { botUnreadConnection, botUnreadProfile } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
@@ -542,6 +543,22 @@ interface CliExecResult {
   output?: string
 }
 
+function forgetBotUnread(bot: RosterRow) {
+  // The marker may be filed under either end of the compression lineage.
+  const ids = [bot.canonical_session?.id, bot.canonical_session?.resolved_id]
+  const profile = botUnreadProfile(bot)
+  const connection = botUnreadConnection(bot)
+
+  if (connection) {
+    forgetSessionUnread(ids, profile, connection)
+  }
+
+  // Only the active gateway can own a raw live-edge marker.
+  if (!bot.remoteSource) {
+    forgetSessionUnread(ids, profile)
+  }
+}
+
 /** Permanently delete a bot's Hermes profile, then remove plugin-local state
  * that would otherwise leave stale appearance/unread data behind.
  *
@@ -598,9 +615,7 @@ export async function deleteBot(bot: RosterRow) {
     /* profile is deleted; stale local appearance is harmless if storage fails */
   }
 
-  // Both ids: the marker may have been filed under either tip of the chat's
-  // compression lineage.
-  forgetSessionUnread([bot.canonical_session?.id, bot.canonical_session?.resolved_id], bot.name)
+  forgetBotUnread(bot)
   rosterWatermarks.delete(botSelectionKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))

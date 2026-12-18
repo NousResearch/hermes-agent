@@ -48,6 +48,7 @@ from fastapi import Request
 from fastapi.responses import Response
 
 from hermes_cli import browser_credential
+from hermes_cli.dashboard_auth import native_logins
 
 _MESSAGE = b"webapp-sign-in"
 _log = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ RECORD_PATH = Path("webapp") / "native-sign-in-tokens.json"
 REFRESH_TOKEN_LIFETIME = 30 * 24 * 60 * 60
 
 _records_lock = threading.Lock()
-#: Per gateway home: token digest -> expiry in Unix seconds. Read from the home's file once per
+#: Per gateway home: digest -> expiry, login:<digest> -> native login id. Read once per
 #: process; this process is its only writer.
 _records: dict[Optional[Path], dict[str, int]] = {}
 
@@ -124,7 +125,11 @@ def token_works_alone(request: Request, token: str) -> bool:
     if not applies(request):
         return True
     with _records_lock:
-        expires = _loaded(_home(request)).get(_digest(token))
+        records = _loaded(_home(request))
+        digest = _digest(token)
+        expires = records.get(digest)
+        if expires and (login := records.get("login:" + digest)) is not None:
+            request.state.webapp_sign_in = f"native:{login}"
     return expires is not None and expires > time.time()
 
 
@@ -158,11 +163,10 @@ def gave_native_app(request: Request, session) -> None:
     home = _home(request)
     with _records_lock:
         records = _loaded(home)
-        for token, expires in given:
-            if token:
-                records[_digest(token)] = expires
+        native_logins.record(request, records, given)
         for key in [key for key, expires in records.items() if expires <= now]:
-            del records[key]
+            records.pop(key, None)
+            records.pop("login:" + key, None)
         if home is not None:
             _write(home / RECORD_PATH, records)
 
@@ -209,14 +213,16 @@ def _loaded(home: Optional[Path]) -> dict[str, int]:
     return records
 
 
-def _write(path: Path, records: dict[str, int]) -> None:
+def _write(path: Path, records: dict[str, int]) -> bool:
     from utils import atomic_write_text
 
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_write_text(path, json.dumps(records, separators=(",", ":")) + "\n", mode=0o600)
+        return True
     except OSError as exc:  # this process still accepts them; after a restart native apps sign in again
         _log.warning("Could not save the Webapp's record of native sign-ins: %s", exc)
+        return False
 
 
 def _reset_for_tests() -> None:

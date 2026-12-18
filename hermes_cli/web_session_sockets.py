@@ -14,8 +14,8 @@ generation as ``sign_in`` and likewise opens nothing once it is replaced.
 
 Every socket the browser credential admits, directly or through such a ticket, is tracked here under
 that generation until it ends; ``close_all``, which ``browser_credential.rotate`` runs when ``hermes
-webapp --sign-out`` replaces the credential, closes them all at once. Sockets admitted on any other
-credential (a native client's grant or sign-in, a dashboard login off the Webapp) are never tracked.
+webapp --sign-out`` replaces the credential, closes them all at once. Native sign-ins are tracked
+separately under their own login. Other grants and standalone dashboard logins are not tracked.
 """
 from __future__ import annotations
 
@@ -130,7 +130,7 @@ def ticket_refusal(info: dict[str, Any], socket: Optional[str], *, auth_required
     if named != socket and (named is not None or socket in OWN_TICKET_SOCKETS):
         return f"ticket for {named or 'any socket'} presented to {socket or 'an unnamed socket'}"
     granted = admitted_with(info)
-    if granted is not None and not browser_credential.is_current(granted):
+    if granted is not None and not _admission_current(granted):
         return "ticket minted under a browser credential that has since been replaced"
     if auth_required and info.get("session_token") is not None:
         return "ticket minted with the session token, which opens nothing behind the sign-in gate"
@@ -141,6 +141,12 @@ def admitted_with(info: dict[str, Any]) -> Optional[str]:
     """The browser credential generation a redeemed ticket was minted under, which its socket is
     tracked under; None when it was minted with another credential."""
     return info.get("session_token") or info.get("sign_in")
+
+
+def _admission_current(binding: str) -> bool:
+    from hermes_cli.dashboard_auth.native_logins import current
+
+    return current(binding) if binding.startswith("native:") else browser_credential.is_current(binding)
 
 
 def track(ws, admitted_with: str) -> None:
@@ -159,7 +165,7 @@ def track(ws, admitted_with: str) -> None:
         for key in [key for key, (ref, *_rest) in _live.items() if ref() is None]:
             del _live[key]
         _live[id(ws)] = (weakref.ref(ws), loop, admitted_with)
-    if not browser_credential.is_current(admitted_with):
+    if not _admission_current(admitted_with):
         _close_on(ws, loop)
 
 
@@ -185,15 +191,16 @@ def _close_on(ws, loop: asyncio.AbstractEventLoop) -> bool:
     return True
 
 
-def close_all() -> int:
-    """Close every live socket the browser credential admitted, directly, through a ticket or through
+def close_all(login: str | None = None) -> int:
+    """Close the named native login or every socket the browser admitted directly, by ticket or through
     a login bound to it, each on its own event loop. Safe from any thread; returns how many were
     asked to close."""
     with _lock:
-        live = list(_live.values())
-        _live.clear()
+        keys = [key for key, (_, _, binding) in _live.items()
+                if (binding == login if login else not binding.startswith("native:"))]
+        live = [_live.pop(key) for key in keys]
     closing = sum(_close_on(ws, loop) for ref, loop, _digest in live if (ws := ref()) is not None)
-    _log.info("Closing %d browser sockets opened with the replaced browser credential", closing)
+    _log.info("Closing %d sockets at sign-out", closing)
     return closing
 
 

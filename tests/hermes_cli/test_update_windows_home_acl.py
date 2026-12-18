@@ -145,14 +145,20 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
             hermes_dir_acl._whoami_sid.cache_clear()
         assert len(waits) == 2 and max(waits) <= 5  # whoami and icacls, clamped to what is left
         return
-    for name in ("sessions", "gateway-locks", "logs"):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "gateway.log").write_text("not Hermes's")
+    for name in ("sessions", "gateway-locks", "memories"):
         (home / name).mkdir()
-    for name in ("config.yaml", "state.db", "sessions/sessions.json", "gateway-locks/old.lock", "logs/gateway.log"):
+    (home / "logs").symlink_to(outside, target_is_directory=True)  # a linked parent: never granted through
+    for name in ("config.yaml", "state.db", "sessions/sessions.json", "gateway-locks/old.lock", "memories/MEMORY.md",
+                 "memories/USER.md"):
         (home / name).write_text("{}")
     for i in range(30):
         (home / "zzz-cache" / f"f{i}").write_bytes(b"x")
     named = {str(home / p).rstrip(os.sep) for p in ("", "config.yaml", "state.db", "sessions", "sessions/sessions.json",
-                                                    "gateway-locks", "gateway-locks/old.lock", "logs", "logs/gateway.log")}
+                                                    "gateway-locks", "gateway-locks/old.lock", "memories",
+                                                    "memories/MEMORY.md", "memories/USER.md")}
     budget = len(named) if case.startswith("named first") else 2
     monkeypatch.setattr(hermes_dir_acl, "time", SimpleNamespace(
         monotonic=lambda: 0.0 if len(granted) < budget else float("inf")))
@@ -169,7 +175,7 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
 
     maint.repair_windows_home_acl(budget_s=60)  # deferred after the named paths: returns
 
-    assert {p.rstrip(os.sep) for p in granted} == named
+    assert {p.rstrip(os.sep) for p in granted} == named  # and nothing through the `logs` link
     err = capsys.readouterr().err
     assert "stopped at its" in err and "/T" not in err  # never advise a junction-following icacls /T
 

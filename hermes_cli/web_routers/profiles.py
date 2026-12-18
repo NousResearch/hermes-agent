@@ -44,10 +44,10 @@ from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
-from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
+from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_count, _session_rows
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
-from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
@@ -640,11 +640,7 @@ def get_profiles_sessions(
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return
-            sources_in = [filters["source"]] if filters["source"] else (filters["sources"] or [])
-            totals[name] = store.sessions.count_sessions(SessionCountQuery(
-                sources=tuple(sources_in) or None, exclude_sources=tuple(exclude or ()),
-                min_message_count=filters["min_message_count"], include_archived=filters["include_archived"],
-                archived_only=filters["archived_only"], exclude_children=True, include_subagents=include_subagents))
+            totals[name] = _session_count(store, **scoped)
             merged.extend(_tag_rows(rows, name, now))
         _read_profile_db(name, home, errors, _read)
 
@@ -724,9 +720,7 @@ def _sidebar_sessions_payload(
         # real size. Counted here, inside the per-store cache, so it costs one COUNT per change
         # of the store and nothing per refresh.
         include_subagents, exclude = recents_subagents
-        sessions = store.sessions.count_sessions(SessionCountQuery(
-            exclude_sources=tuple(exclude or ()), min_message_count=1, exclude_children=True,
-            include_subagents=include_subagents))
+        sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents)
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
                   "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}

@@ -28,6 +28,7 @@ import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
 import type { ChatBarState } from '../types'
+import { usePaneGatedMenu } from '../use-pane-gated-menu'
 import { useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -54,6 +55,7 @@ export function PortalMoreMenu({
   const navigate = useNavigate()
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
+  const menu = usePaneGatedMenu()
   const wake = useStore($wakeWord)
   // On only while the ear listens; a wake word that could not arm reads off and says why.
   const wakeOn = wake.listening
@@ -62,7 +64,7 @@ export function PortalMoreMenu({
   const phrase = wake.phrase || 'hey hermes'
 
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={menu.setOpen} open={menu.open}>
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.moreOptions} placement="control">
         <DropdownMenuTrigger asChild>
           <Button
@@ -77,7 +79,15 @@ export function PortalMoreMenu({
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="min-w-56">
+      <DropdownMenuContent
+        align="end"
+        className="min-w-56"
+        onCloseAutoFocus={event => {
+          if (!menu.paneVisible) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DropdownMenuItem className={dropdownMenuRow} onSelect={() => setModelPickerOpen(true)}>
           <Codicon name="chip" size="0.875rem" />
           <span>{c.changeModel}</span>

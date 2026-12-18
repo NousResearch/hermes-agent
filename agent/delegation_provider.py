@@ -104,6 +104,14 @@ class DelegationProvider(ProviderBase):
         so an older plugin never gets a setting it would ignore. The backend validates their values itself."""
         return ()
 
+    @property
+    def forwarded_route_keys(self) -> tuple[str, ...]:
+        """Core route keys (:data:`ROUTE_KEYS`) this backend copies from its own route entries into
+        :meth:`route_task`'s result. Editors use it to tell whether a key they write will reach the child: a key a
+        backend stores but never returns is silently ignored, so an editor refuses a safety key (``requires``) the
+        backend does not list instead of saving a setting that does nothing. Older plugins never define it."""
+        return ()
+
     def is_available(self) -> bool:
         """Whether this provider can run here. MUST NOT make network calls. False fails delegation closed: a
         ``delegate_task`` call under this backend is a tool error naming it, never a run on another route."""

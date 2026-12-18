@@ -171,8 +171,14 @@ the plugin host. Core code calls `agent.delegation_backends` directly:
 
 | Call | Does |
 |---|---|
-| `list_backends() -> list[BackendInfo]` | `default` first, then every registered backend: `name`, `label`, `description`, `available`, `reason` (the fix, when unavailable). |
+| `list_backends() -> list[BackendInfo]` | `default` first, then every registered backend: `name`, `label`, `description`, `available`, `reason` (the fix, when unavailable), `route_keys` and `forwarded_route_keys`. |
 | `set_global_backend(name, *, session_key="", apply_now=False)` | Write `delegation.backend` to the active profile's `config.yaml`. `apply_now=True` also rebuilds the tool list of the session `session_key` names at its next turn. Raises `PermissionError` on a package-manager-managed install, and `ValueError` with the reason for a backend that cannot run (or `apply_now` without a `session_key`); nothing is written then. |
+
+A backend that keeps its routes in its own settings block (like `model_map` options) declares which core route keys it
+copies from those entries into `route_task`'s result with the `forwarded_route_keys` property (default `()`). Settings
+editors read it to tell whether a key they write reaches the child: Settings › Subagents refuses to save a model route
+with `requires` unless the `model_map` backend lists it, because a stored-but-dropped `requires` would run the task on a
+model without the capability.
 
 A plugin command that edits model routes can reuse the interactive model picker under its own heading:
 `hermes_cli.auth_model_picker.prompt_model_selection(model_ids, current_model="", title="Select the model for this route:")`

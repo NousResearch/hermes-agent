@@ -365,7 +365,7 @@ delegation:
 - `result_chars` (at least 200) caps that route's result below the shared `delegation.max_summary_chars`; the full text is saved to a file the parent can page through, as with any trimmed result.
 - `usage_label` appears in the result's `route` beside the worker's own `tokens` and `cost_usd`.
 
-These keys work on the default backend (the `delegation` section, as above) and on any backend route that passes them through.
+These keys work on the default backend (the `delegation` section, as above) and on any backend route that passes them through. The official Model routes backend (`advanced-delegation`) does not pass them through yet, so Settings › Subagents refuses to save a model route with `requires` until the installed backend says it applies it, instead of storing a check that would never run.
 
 The model only ever sees the names and descriptions you configured, never raw provider, model or key fields. Each result of a backend-routed task carries `route`: the backend, the option or profile name, and the provider, model, reasoning effort and speed tier the child actually ran on (`fallback_activated: true` when a fallback provider took over). Writing your own: [Delegation Provider Plugins](../../developer-guide/delegation-provider-plugin.md).
 

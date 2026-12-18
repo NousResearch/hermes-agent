@@ -24,21 +24,40 @@ use crate::kernel::{CodeExecutionKernel, CodeExecutionRequest, CodeLanguage, MAX
 /// Model-facing tool executing snippets through [`CodeExecutionKernel`].
 pub struct CodeExecutionTool {
     kernel: Arc<CodeExecutionKernel>,
+    description: String,
 }
 
 impl CodeExecutionTool {
     /// Create a tool backed by `kernel`.
     #[must_use]
     pub fn new(kernel: CodeExecutionKernel) -> Self {
+        let description = Self::description_for_limits(kernel.limits());
         Self {
             kernel: Arc::new(kernel),
+            description,
         }
     }
 
     /// Create a tool sharing an already-managed kernel.
     #[must_use]
     pub fn with_kernel(kernel: Arc<CodeExecutionKernel>) -> Self {
-        Self { kernel }
+        let description = Self::description_for_limits(kernel.limits());
+        Self {
+            kernel,
+            description,
+        }
+    }
+
+    fn description_for_limits(limits: &crate::kernel::KernelLimits) -> String {
+        let timeout = if limits.timeout_secs == 0 {
+            "configured".to_owned()
+        } else {
+            format!("{}-second", limits.timeout_secs)
+        };
+        format!(
+            "Execute a bounded code snippet (python, javascript, bash, sh, rust_script) in the sandboxed code-execution kernel and return captured stdout, stderr, and structured metadata. Limits: {timeout} timeout, max {} KiB output per stream.",
+            limits.max_output_bytes / 1024
+        )
     }
 
     /// Kernel backing this tool.
@@ -137,7 +156,7 @@ impl Tool for CodeExecutionTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a bounded code snippet (python, javascript, bash, sh, rust_script) in the sandboxed code-execution kernel and return captured stdout, stderr, and structured metadata."
+        &self.description
     }
 
     fn toolset(&self) -> &str {
@@ -238,7 +257,12 @@ mod tests {
         let tool = tool(&directory);
         assert_eq!(tool.name(), "code_execution");
         assert_eq!(tool.toolset(), "code_execution");
-        assert_ne!(tool.description(), "");
+        let description = tool.description();
+        assert_ne!(description, "");
+        assert!(
+            description.chars().all(|character| !character.is_control()),
+            "{description:?}"
+        );
         let schema = tool.parameters_schema();
         assert_eq!(schema["required"], json!(["language", "code"]));
         let mut languages: Vec<&str> = schema["properties"]["language"]["enum"]
@@ -256,6 +280,48 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(languages, expected);
         assert_eq!(tool.kernel().workspace_root(), directory.path());
+    }
+
+    #[test]
+    fn description_shows_default_kernel_limits() {
+        let directory = tempdir().unwrap();
+        let tool = tool(&directory);
+        let description = tool.description();
+        assert!(description.starts_with(
+            "Execute a bounded code snippet (python, javascript, bash, sh, rust_script) in the sandboxed code-execution kernel and return captured stdout, stderr, and structured metadata."
+        ));
+        assert!(
+            description.ends_with("Limits: 120-second timeout, max 256 KiB output per stream.")
+        );
+    }
+
+    #[test]
+    fn description_shows_custom_kernel_limits() {
+        let directory = tempdir().unwrap();
+        let limits = KernelLimits {
+            timeout_secs: 45,
+            max_output_bytes: 64 * 1024,
+            ..KernelLimits::default()
+        };
+        let tool = tool_with_limits(&directory, limits);
+        assert!(
+            tool.description()
+                .ends_with("Limits: 45-second timeout, max 64 KiB output per stream.")
+        );
+    }
+
+    #[test]
+    fn description_uses_configured_wording_for_zero_timeout() {
+        let directory = tempdir().unwrap();
+        let limits = KernelLimits {
+            timeout_secs: 0,
+            max_output_bytes: 32 * 1024,
+            ..KernelLimits::default()
+        };
+        let tool = tool_with_limits(&directory, limits);
+        let description = tool.description();
+        assert!(description.contains("Limits: configured timeout, max 32 KiB output per stream."));
+        assert!(!description.contains("0-second"));
     }
 
     #[tokio::test]

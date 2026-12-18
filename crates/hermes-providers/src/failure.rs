@@ -1,5 +1,6 @@
 //! Privacy-safe provider failure classification and turn-scoped attempt accounting.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -416,11 +417,140 @@ fn parse_http_status(message: &str) -> Option<u16> {
     (100..=599).contains(&code).then_some(code)
 }
 
+const CONTEXT_OVERFLOW_PATTERNS: [&str; 8] = [
+    "context length",
+    "context window",
+    "maximum context",
+    "too many tokens",
+    "token limit",
+    "request_too_large",
+    "payload too large",
+    "prompt is too long",
+];
+
+const RESPONSE_SIZE_PREFIX_EXCLUSIONS: [&str; 6] = [
+    "tool ",
+    "function ",
+    "function_response.",
+    "request/",
+    "request and ",
+    "request or ",
+];
+
+fn mask_response_size_phrases(message: &str) -> Cow<'_, str> {
+    let mut masked: Option<String> = None;
+    let mut copied_through = 0;
+    for (start, _) in message.match_indices("response") {
+        if start < copied_through {
+            continue;
+        }
+        let Some(end) = response_size_match_end(message, start) else {
+            continue;
+        };
+        let output = masked.get_or_insert_with(|| String::with_capacity(message.len()));
+        output.push_str(&message[copied_through..start]);
+        output.push(' ');
+        copied_through = end;
+    }
+    if let Some(mut output) = masked {
+        output.push_str(&message[copied_through..]);
+        Cow::Owned(output)
+    } else {
+        Cow::Borrowed(message)
+    }
+}
+
+fn response_size_match_end(message: &str, start: usize) -> Option<usize> {
+    let prefix = &message[..start];
+    if prefix.chars().next_back().is_some_and(is_word_character)
+        || RESPONSE_SIZE_PREFIX_EXCLUSIONS
+            .iter()
+            .any(|exclusion| prefix.ends_with(exclusion))
+    {
+        return None;
+    }
+    let mut rest = &message[start + "response".len()..];
+    if let Some(after_colon) = rest.strip_prefix(':') {
+        rest = after_colon.trim_start_matches(char::is_whitespace);
+    } else {
+        rest = skip_required_regex_whitespace(rest)?;
+    }
+    if let Some(after_decoded) = rest.strip_prefix("decoded")
+        && let Some(after_whitespace) = skip_required_regex_whitespace(after_decoded)
+    {
+        rest = after_whitespace;
+    }
+    let subject = [
+        "content-length",
+        "content length",
+        "payload",
+        "body",
+        "size",
+    ]
+    .into_iter()
+    .find(|subject| rest.starts_with(subject))?;
+    let end = message.len() - rest.len() + subject.len();
+    if message[end..].chars().next().is_some_and(is_word_character) {
+        return None;
+    }
+    Some(response_overflow_end(message, end).unwrap_or(end))
+}
+
+fn response_overflow_end(message: &str, subject_end: usize) -> Option<usize> {
+    let mut rest = &message[subject_end..];
+    if let Some(after_whitespace) = skip_required_regex_whitespace(rest)
+        && let Some(after_size) = after_whitespace.strip_prefix("size")
+    {
+        rest = after_size;
+    }
+    if let Some(after_whitespace) = skip_required_regex_whitespace(rest)
+        && let Some(after_is) = after_whitespace.strip_prefix("is")
+    {
+        rest = after_is;
+    }
+    if let Some(after_whitespace) = skip_required_regex_whitespace(rest) {
+        let digits_end = after_whitespace
+            .find(|character: char| !character.is_numeric())
+            .unwrap_or(after_whitespace.len());
+        if digits_end > 0 {
+            rest = &after_whitespace[digits_end..];
+        }
+    }
+    let rest = skip_required_regex_whitespace(rest)?;
+    for phrase in [
+        "too large",
+        "too big",
+        "exceeds the limit",
+        "exceed the limit",
+        "exceeds",
+        "exceed",
+    ] {
+        if let Some(after_phrase) = rest.strip_prefix(phrase)
+            && !after_phrase.chars().next().is_some_and(is_word_character)
+        {
+            return Some(message.len() - after_phrase.len());
+        }
+    }
+    None
+}
+
+fn skip_required_regex_whitespace(text: &str) -> Option<&str> {
+    let trimmed = text.trim_start_matches(char::is_whitespace);
+    (trimmed.len() != text.len()).then_some(trimmed)
+}
+
+fn is_word_character(character: char) -> bool {
+    character == '_' || character.is_alphanumeric()
+}
+
 fn classify_transport(message: &str, transport_fallback: bool) -> ProviderFailureClass {
     let message = message.to_ascii_lowercase();
+    let size_text = mask_response_size_phrases(&message);
     if contains_any(&message, &["timed out", "timeout", "deadline exceeded"]) {
         ProviderFailureClass::Timeout
-    } else if is_hosted_byte_cap(&message) {
+    } else if contains_any(size_text.as_ref(), &CONTEXT_OVERFLOW_PATTERNS)
+        || is_hosted_byte_cap(size_text.as_ref())
+    {
         ProviderFailureClass::ContextOverflow
     } else if transport_fallback {
         ProviderFailureClass::Transport
@@ -503,6 +633,7 @@ fn skip_required_ascii_whitespace(text: &str) -> Option<&str> {
 
 fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
     let message = message.to_ascii_lowercase();
+    let size_text = mask_response_size_phrases(&message);
     if contains_any(
         &message,
         &[
@@ -537,25 +668,14 @@ fn classify_status(status: u16, message: &str) -> ProviderFailureClass {
     ) {
         return ProviderFailureClass::ContentPolicy;
     }
-    if contains_any(
-        &message,
-        &[
-            "context length",
-            "context window",
-            "maximum context",
-            "too many tokens",
-            "token limit",
-            "request_too_large",
-            "payload too large",
-        ],
-    ) {
+    if contains_any(size_text.as_ref(), &CONTEXT_OVERFLOW_PATTERNS) {
         return ProviderFailureClass::ContextOverflow;
     }
     match status {
         402 => ProviderFailureClass::Billing,
         401 | 403 => ProviderFailureClass::Auth,
         408 => ProviderFailureClass::Timeout,
-        400 if is_hosted_byte_cap(&message) => ProviderFailureClass::ContextOverflow,
+        400 if is_hosted_byte_cap(size_text.as_ref()) => ProviderFailureClass::ContextOverflow,
         400 | 404 if names_missing_model_lower(&message) => ProviderFailureClass::ModelNotFound,
         413 => classify_413(&message),
         429 if contains_any(&message, &["overloaded", "at capacity", "over capacity"]) => {
@@ -641,7 +761,22 @@ fn classify_413(message: &str) -> ProviderFailureClass {
 /// bytes". The `message size` wording is anchored to `the` so system, tool,
 /// and image message length caps stay format errors, token-cap wording keeps
 /// its own class, and non-byte `maximum size of N <unit>` caps are excluded.
+/// Response-qualified subjects remain only for tool, function, and shared
+/// request/response caps after response-only phrases have been masked.
 fn is_hosted_byte_cap(message: &str) -> bool {
+    if contains_any(
+        message,
+        &[
+            "request body too large",
+            "response size exceeds",
+            "response body exceeds",
+            "response payload exceeds",
+            "response content-length exceeds",
+            "response content length exceeds",
+        ],
+    ) {
+        return true;
+    }
     if message.contains("the message size (")
         && message.contains("exceeds")
         && names_byte_quantity(message)
@@ -1120,6 +1255,97 @@ mod tests {
                 expected,
                 "non-body 400 cap: {message}"
             );
+        }
+    }
+
+    #[test]
+    fn response_size_errors_do_not_trigger_request_compression() {
+        for message in [
+            "Response payload too large",
+            "Response size exceeds the limit of 8000 bytes",
+            "Response body is larger than the maximum allowed size",
+            "Response: body size exceeds 50331648 bytes",
+            "Response content-length exceeds 50331648 bytes",
+            "Response content-length exceeds the limit of 50331648 bytes",
+            "Response content-length 50331649 exceeds 50331648 bytes",
+            "Response content-length 50331649 exceeds the limit of 50331648 bytes",
+            "Response  decoded body exceeds 50331648 bytes",
+        ] {
+            for (wire, expected) in [
+                (message.to_owned(), ProviderFailureClass::Transport),
+                (format!("HTTP 400: {message}"), ProviderFailureClass::Format),
+            ] {
+                assert_eq!(
+                    ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                    expected,
+                    "response-only cap: {message}"
+                );
+            }
+            for mixed in [
+                format!("{message}; prompt is too long"),
+                format!("{message}; request body too large"),
+            ] {
+                for wire in [mixed.clone(), format!("HTTP 400: {mixed}")] {
+                    assert_eq!(
+                        ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                        ProviderFailureClass::ContextOverflow,
+                        "mixed cap: {mixed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn request_history_response_caps_still_compress() {
+        for message in [
+            "MCP tool response payload too large",
+            "function response size exceeds the limit",
+            "function_response.response payload exceeds the limit of 1048576 bytes",
+            "The request/response size exceeds the limit",
+            "request and response size exceeds the limit",
+            "request or response size exceeds the limit",
+        ] {
+            for wire in [message.to_owned(), format!("HTTP 400: {message}")] {
+                assert_eq!(
+                    ProviderFailureClass::from_provider_error(&ProviderError::Http(wire)),
+                    ProviderFailureClass::ContextOverflow,
+                    "request-history cap: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn response_size_mask_is_utf8_safe_and_matches_upstream_boundaries() {
+        assert_eq!(mask_response_size_phrases(""), "");
+        for (message, expected) in [
+            ("🦀 雪; response body too large; λ", "🦀 雪;  ; λ"),
+            ("response\u{a0}decoded\u{2003}content length too large", " "),
+            ("response:size 42 exceeds the limit", " "),
+            ("response payload too big", " "),
+            (
+                "response body is larger than the maximum allowed size",
+                "  is larger than the maximum allowed size",
+            ),
+            ("preresponse size too large", "preresponse size too large"),
+            ("response sizes too large", "response sizes too large"),
+            ("response_body too large", "response_body too large"),
+            ("\0🦀\u{200b}", "\0🦀\u{200b}"),
+        ] {
+            assert_eq!(mask_response_size_phrases(message), expected, "{message:?}");
+        }
+        for prefix in [
+            "tool ",
+            "function ",
+            "function_response.",
+            "request/",
+            "request and ",
+            "request or ",
+        ] {
+            let message = format!("{prefix}response size exceeds the limit");
+            let masked = mask_response_size_phrases(&message);
+            assert_eq!(masked.as_ref(), message.as_str());
         }
     }
 

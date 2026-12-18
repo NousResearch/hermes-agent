@@ -58,17 +58,16 @@ function composerView(state: {
   attachments: number
   composing: boolean
   dictating: boolean
-  hasTypedChar: boolean
+  hasDraftContent: boolean
 }) {
   return {
     // Dictation keeps the whole card: chips, the queued line and every control stay put.
     showAttachments: state.attachments > 0,
-    // Any typed character takes the hint down, a space included, as in the classic editor
-    // (`markEditorEmptiness`); only line breaks, which the editor's scaffolding can leave in an
-    // emptied draft, keep it. An IME keeps its preedit in the editor before committing it to
-    // composer state, so the text stays empty the whole time; the cycling headline must not
-    // paint over that text either (#164399).
-    showPlaceholder: !state.hasTypedChar && !state.dictating && !state.composing
+    // Any typed character takes the hint down, spaces and line breaks included. The break an emptied
+    // editor keeps for its caret never reaches the text. An IME keeps its preedit in the editor
+    // before committing it to composer state, so the text stays empty the whole time; the cycling
+    // headline must not paint over that text either (#164399).
+    showPlaceholder: !state.hasDraftContent && !state.dictating && !state.composing
   }
 }
 
@@ -153,10 +152,9 @@ export function PortalComposer(props: PortalComposerProps) {
   const aui = useAui()
   // Subscribe only to the empty/non-empty boolean edge instead of full `composer.text` so typing
   // characters 2..N never re-renders the entire Portal composer card chrome.
-  // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
-  // then undid) must not keep the dictation card in its two-row shape.
+  // Whitespace alone does not keep the dictation card in its two-row shape.
   const empty = useAuiState(selector => selector.composer.text.trim().length === 0)
-  const hasTypedChar = useAuiState(selector => /[^\r\n]/.test(selector.composer.text))
+  const hasDraftContent = useAuiState(selector => selector.composer.text.length > 0)
   // Subscribe to the per-session boolean atom instead of assistant-ui's thread selector so
   // streaming deltas (~30/s) and keystrokes never run a Proxy snapshot check here.
   const messagesEmpty = useStore(useSessionView().$messagesEmpty)
@@ -200,7 +198,7 @@ export function PortalComposer(props: PortalComposerProps) {
   // Automatic wake-ups (a blocked Kanban card, a background result) are the queue panel's to
   // label; the card's line previews only what the user queued themselves (HADESK-1478).
   const queued = queuedPrompts.find(entry => !entry.automatic)
-  const view = composerView({ attachments: attachments.length, composing, dictating, hasTypedChar })
+  const view = composerView({ attachments: attachments.length, composing, dictating, hasDraftContent })
 
   if (conversation.active) {
     return (

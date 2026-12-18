@@ -38,27 +38,6 @@ from hermes_cli.mission.prompts import EVALUATOR_PROMPT, EXECUTOR_GO_PROMPT
 from hermes_cli.mission.store import VERDICTS, MissionStore
 
 
-def _unsettled_failure(output: str) -> bool:
-    """True when the child's captured output shows a failure whose session
-    settlement the gateway itself reports as unknown (a lost connection:
-    the turn may or may not have completed server-side). The quiet CLI
-    emits a JSON result record carrying failure_reason; only that
-    machine-readable marker counts — never prose."""
-    for line in output.splitlines():
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict) and record.get("failure_reason") in (
-            "gateway_connection",
-        ):
-            return True
-    return False
-
-
 SESSION_ID_RE = re.compile(r"session_id:\s+(\S+)")
 VERDICT_RE = re.compile(r"MISSION-VERDICT:\s*(\S+)")
 
@@ -214,6 +193,11 @@ class Supervisor:
         # True when the child's process group was confirmed empty/released
         # after exit (no surviving descendants still writing).
         self._cleanup_confirmed = True
+        # The pending-evaluation generation this supervisor last observed on
+        # disk: operator transitions (resumes) bump it; our resolutions of an
+        # older generation are conditional no-ops (the operator's newer
+        # request always wins).
+        self._pending_gen = 0
         # Crash accounting is durable: a supervisor restart must not reset it.
         self.consecutive_executor_crashes = int(
             self.state.get("consecutive_crashes", 0)
@@ -336,6 +320,14 @@ class Supervisor:
         # per-launch by the state tunable (the --yolo flag), never by the
         # environment this supervisor happened to start under.
         env = {k: v for k, v in os.environ.items() if k != "HERMES_YOLO_MODE"}
+        # The quiet child records its turn's outcome (exit code, error,
+        # failure_reason) to this PID-bound report the moment the turn ends
+        # — the machine-readable settlement signal, read back after exit.
+        report_path = log_dir / f"{role}-{tag}.report.json"
+        env["HERMES_QUIET_TURN_REPORT_FILE"] = str(report_path)
+        with contextlib.suppress(OSError):
+            report_path.unlink()
+        self._last_turn_report: dict | None = None
         with log_path.open("w", encoding="utf-8") as fh:
             self.child = self.runner.spawn(argv, env=env, stdout=fh)
             self.killed_by_watchdog = False
@@ -349,6 +341,20 @@ class Supervisor:
                 if not self._cleanup_confirmed:
                     self._stop_survivors_of(child)
                     self._cleanup_confirmed = self._release_group(child)
+                with contextlib.suppress(Exception):
+                    from hermes_cli.quiet_single_query import read_turn_report
+
+                    self._last_turn_report = read_turn_report(
+                        str(report_path), child.pid
+                    )
+
+    def _unsettled_turn(self) -> bool:
+        """True when the child's own turn report says the gateway could not
+        settle the turn (a lost connection: the outcome is unknown
+        server-side). Only the report's machine-readable failure_reason
+        counts — never stdout prose."""
+        report = getattr(self, "_last_turn_report", None) or {}
+        return report.get("failure_reason") == "gateway_connection"
 
     # --- executor cycle --------------------------------------------------------
     def executor_cycle(self) -> tuple[int, int, str]:
@@ -469,7 +475,7 @@ class Supervisor:
                 self.interrupted_stop
                 or rc < 0
                 or rc in (130, 143)
-                or (rc != 0 and _unsettled_failure(out))
+                or (rc != 0 and self._unsettled_turn())
             ):
                 self._log(
                     "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
@@ -481,7 +487,7 @@ class Supervisor:
                     "evaluator stopped mid-run (interrupt or signal death) — "
                     "settlement unconfirmed; manual resume required"
                 )
-                return None
+                return "INTERRUPTED"  # already escalated: the caller must not
             if not self._cleanup_confirmed:
                 self.escalate("evaluator process group cleanup could not be confirmed")
                 return None
@@ -557,9 +563,12 @@ class Supervisor:
         self.store.save_state(self.state)
 
     def _clear_pending_eval(self) -> None:
-        """Commit the verdict's action: the pending evaluation is resolved."""
-        self.state["pending_eval"] = None
-        self.store.save_state(self.state)
+        """Commit the verdict's action: the pending evaluation is resolved —
+        unless the operator filed a newer request (a resume) while the
+        evaluation ran: that one survives for the next loop iteration."""
+        newer = self.store.resolve_pending_eval(self._pending_gen)
+        if newer:
+            self._log("pending-superseded", f"operator request {newer} survives")
 
     def _evaluate_and_apply(self, trigger: str) -> bool:
         """Evaluate, act on the verdict, then clear the pending marker.
@@ -571,6 +580,10 @@ class Supervisor:
         verdict = self.evaluate(trigger)
         if verdict is None:
             self.escalate(f"evaluator failed ({trigger})")
+            return False
+        if verdict == "INTERRUPTED":
+            # the interrupted path already escalated; a second escalation
+            # would re-pause a resume answered from the first notification
             return False
         should_exit = self.handle_verdict(verdict)
         self._clear_pending_eval()
@@ -663,13 +676,21 @@ class Supervisor:
                 # that interrupted a turn (settlement unconfirmed). Both
                 # pause durably for a manual decision instead of running on.
                 in_flight = self.state.get("in_flight")
-                if in_flight:
+                if in_flight and self.state.get("pending_eval") != "INBOX":
+                    # No operator resume on file: the execution is unresolved
+                    # and unacknowledged — pause for a manual decision. (A
+                    # pending INBOX means the operator already resumed: that
+                    # IS the explicit acknowledgement.)
                     self._log("recovery", f"unresolved in-flight execution {in_flight}")
                     self.escalate(
                         f"supervisor died while {in_flight.get('role')} was "
                         "running — execution unresolved; verify side effects, "
                         "answer in INBOX, then resume"
                     )
+                elif in_flight:
+                    self._log("recovery", "in-flight execution acknowledged by resume")
+                    self.state["in_flight"] = None
+                    self.store.save_state(self.state)
                 elif self.state.get(
                     "last_stop"
                 ) == "interrupted" and not self.store.has_flag("PAUSE"):
@@ -694,25 +715,29 @@ class Supervisor:
 
     def _run_loop(self) -> int:
         while True:
-            # Disk is authoritative at every admission point: reload before
-            # deciding anything, so an operator transition written while we
-            # were inside the previous iteration (a fast resume: PAUSE set
-            # AND cleared between iterations) is always consumed.
-            self.state = self.store.load_state()
+            # Disk is authoritative at every admission point, read ATOMICICALLY
+            # with the flags: state + SLEEP + PAUSE under one lock, so an
+            # operator transition written while we were inside the previous
+            # iteration (a fast resume: PAUSE set AND cleared between
+            # iterations) is always consumed, and a pause can never land
+            # between the state read and the flag checks.
+            self.state, sleeping, paused = self.store.admission_snapshot()
+            self._pending_gen = int(self.state.get("pending_gen", 0))
             self.store.refresh_tunables(self.state)
-            if self.store.has_flag("SLEEP"):
+            if sleeping:
                 self._log("sleep-flag", "draining and exiting")
                 self.store.append_log("supervisor", "sleep flag — exiting")
                 return 0
-            if self.store.has_flag("PAUSE"):
+            if paused:
                 if self._wait_for_unpause():
                     return 0  # SLEEP arrived while paused
-                # Reload transition state from disk: the operator's resume
-                # (acknowledged last_stop, pending_eval=INBOX) is the
-                # authority over our stale in-memory snapshot.
-                self.state = self.store.load_state()
-                self.state["pending_eval"] = "INBOX"
-                self.store.save_state(self.state)
+                # The operator's resume already queued pending_eval=INBOX (a
+                # locked transition with a generation bump); queue it
+                # ourselves only if they have not — the generation guard
+                # makes the double write harmless.
+                self.state, _sleeping, _paused = self.store.admission_snapshot()
+                self._pending_gen = int(self.state.get("pending_gen", 0))
+                self.store.set_pending_eval("INBOX", self._pending_gen)
                 should_exit = self._evaluate_and_apply("INBOX")
                 self.store.archive_escalation()
                 if should_exit:
@@ -726,8 +751,7 @@ class Supervisor:
                     return 0
                 continue
             if self.store.next_directive_no() == 0:
-                self.state["pending_eval"] = "BOOTSTRAP"
-                self.store.save_state(self.state)
+                self.store.set_pending_eval("BOOTSTRAP", self._pending_gen)
                 if self._evaluate_and_apply("BOOTSTRAP"):
                     return 0
                 continue
@@ -736,7 +760,7 @@ class Supervisor:
 
     def _run_one_iteration(self) -> bool:
         """One executor cycle + evaluation; True when the supervisor should exit."""
-        cycle, rc, out = self.executor_cycle()
+        cycle, rc, _out = self.executor_cycle()
         if rc != 0:
             trigger = "CRASH"
             self.consecutive_executor_crashes += 1
@@ -752,7 +776,7 @@ class Supervisor:
             or rc < 0
             or rc in (130, 143)
             or not self._cleanup_confirmed
-            or (rc != 0 and _unsettled_failure(out))
+            or (rc != 0 and self._unsettled_turn())
         )
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — a crash after this
@@ -760,11 +784,15 @@ class Supervisor:
         # uncertain stop is visible to recovery even if we die before the
         # escalation lands.
         self.state["cycle"] = cycle
-        self.state["pending_eval"] = None if uncertain else trigger
         self.state["last_stop"] = "interrupted" if uncertain else "exited"
         self.state["consecutive_crashes"] = self.consecutive_executor_crashes
         self.state["in_flight"] = None
-        self.store.save_state(self.state)
+        # ONE atomic save: cycle completion, its pending evaluation, the stop
+        # disposition and the crash count move together — while preserving
+        # any operator request filed during the cycle (generation guard).
+        self._pending_gen = self.store.commit_cycle(
+            self.state, None if uncertain else trigger, self._pending_gen
+        )
         if uncertain:
             # The executor's turn ended without confirmed settlement: our
             # stop ladder signaled it, it died by signal (external kill, the
@@ -822,7 +850,6 @@ class Supervisor:
     def _write_pidfile(self) -> None:
         """Identity-carrying pidfile (see spines.daemon_pid)."""
         import contextlib
-        import json
 
         birth = None
         with contextlib.suppress(Exception):

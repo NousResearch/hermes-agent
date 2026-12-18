@@ -281,18 +281,26 @@ def stop_daemon(store: MissionStore) -> bool:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal_module.SIGTERM)
     for _ in range(30):
-        if dead():
+        if dead() or daemon_pid(store) is None:
+            # gone, or the pid no longer carries OUR identity (recycled):
+            # either way the supervisor we targeted is dead — never signal
+            # the replacement
             stopped = True
             break
         time.sleep(1)
     if not stopped:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal_module.SIGKILL)
-        for _ in range(10):
-            if dead():
-                stopped = True
-                break
-            time.sleep(1)
+        # identity re-verified under the same check daemon_pid uses: only a
+        # process that is STILL verifiably ours may receive SIGKILL
+        if daemon_pid(store) == pid:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal_module.SIGKILL)
+            for _ in range(10):
+                if dead() or daemon_pid(store) is None:
+                    stopped = True
+                    break
+                time.sleep(1)
+        else:
+            stopped = True  # the pid changed hands: ours is gone
     if stopped:
         (store.run / "pid").unlink(missing_ok=True)
         return True
@@ -343,19 +351,25 @@ def stop_tmux(store: MissionStore) -> bool:
     tmux = locate_command("tmux").command
     if not tmux:
         return False
-    subprocess.run(
+    kill = subprocess.run(
         [*tmux, "kill-session", "-t", tmux_session_name(store)],
         capture_output=True,
         timeout=30,
         check=False,
+        text=True,
     )
+    if kill.returncode == 0:
+        return True  # the kill itself succeeded
     probe = subprocess.run(
         [*tmux, "has-session", "-t", tmux_session_name(store)],
         capture_output=True,
         timeout=30,
         check=False,
+        text=True,
     )
-    return probe.returncode != 0  # has-session fails once the session is gone
+    # A failing probe proves absence only when it says so: "can't find
+    # session". A permission error or a dead server is UNKNOWN, not gone.
+    return probe.returncode != 0 and "can't find session" in (probe.stderr or "")
 
 
 def stop(store: MissionStore) -> bool:

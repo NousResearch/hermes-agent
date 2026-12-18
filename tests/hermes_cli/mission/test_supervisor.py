@@ -140,6 +140,22 @@ class FakeRunner:
             proc = FakePopen(
                 step.get("rc", 0), out, alive_ticks=step.get("alive_ticks", 0)
             )
+        # a real quiet child records its turn outcome to the report file the
+        # spawner provides (the settlement signal the supervisor reads back)
+        report_path = (env or {}).get("HERMES_QUIET_TURN_REPORT_FILE")
+        if report_path and step.get("failure_reason"):
+            import json as json_mod
+
+            Path(report_path).write_text(
+                json_mod.dumps(
+                    {
+                        "pid": proc.pid,
+                        "exit_code": step.get("rc", 0),
+                        "failure_reason": step["failure_reason"],
+                    }
+                ),
+                encoding="utf-8",
+            )
         if stdout is not None and out:
             stdout.write(out)
             stdout.flush()  # a real child's writes are visible immediately
@@ -377,10 +393,9 @@ def test_pending_evaluation_runs_before_next_cycle_after_restart(tmp_path):
     store = _mission(tmp_path, "s7")
     # Cycle 1 finished; the supervisor died before evaluating it.
     state = store.load_state()
-    state.update(
-        {"cycle": 1, "executor_session": "local-r", "pending_eval": "CYCLE_END"}
-    )
+    state.update({"cycle": 1, "executor_session": "local-r"})
     store.save_state(state)
+    store.set_pending_eval("CYCLE_END", 0)
     runner = FakeRunner(
         store,
         executor_steps=[{"rc": 0}],
@@ -671,7 +686,10 @@ def test_delayed_contender_uses_post_lock_state(tmp_path):
     its pre-lock state snapshot (round-2 review, finding 1)."""
     store = _mission(tmp_path, "s16")
     state = store.load_state()
-    state.update({"cycle": 4, "pending_eval": "CRASH"})
+    state.update({"cycle": 4})
+    store.save_state(state)
+    store.set_pending_eval("CRASH", 0)
+    state = store.load_state()
     store.save_state(state)
     # supervisor A holds the lock while paused
     store.set_flag("PAUSE")
@@ -1195,20 +1213,16 @@ def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
     record: the gateway calls the outcome unknown — the mission pauses
     instead of running a crash evaluation (executor) or retrying
     (evaluator). A plain rc=1 stays a settled crash."""
-    from hermes_cli.mission import supervisor as supervisor_mod
-
-    disconnect_out = (
-        '{"type": "result", "session_id": "local-x", "exit_code": 1, '
-        '"error": "gateway disconnected", "failure_reason": "gateway_connection"}\n'
-    )
-    assert supervisor_mod._unsettled_failure(disconnect_out) is True
-    assert supervisor_mod._unsettled_failure("some ordinary failure\n") is False
-
-    # executor: gateway disconnect pauses (no CRASH evaluation on top)
+    # executor: gateway disconnect pauses (no CRASH evaluation on top).
+    # The child reports failure_reason through the quiet turn-report file —
+    # the same transport production uses (round-6 review: JSON stdout was
+    # never emitted by the real -Q runner).
     store = _mission(tmp_path, "s32")
     runner = FakeRunner(
         store,
-        executor_steps=[{"rc": 1, "session": "local-x", "out": disconnect_out}],
+        executor_steps=[
+            {"rc": 1, "session": "local-x", "failure_reason": "gateway_connection"}
+        ],
         evaluator_steps=[{"directive": "CONTINUE"}],  # bootstrap only
     )
     sup = make_supervisor(store, runner)
@@ -1227,7 +1241,7 @@ def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
         executor_steps=[{"rc": 0, "session": "local-x2"}],
         evaluator_steps=[
             {"directive": "CONTINUE"},  # bootstrap
-            {"rc": 1, "out": disconnect_out},  # CYCLE_END attempt 1
+            {"rc": 1, "failure_reason": "gateway_connection"},  # attempt 1
             {"directive": "GOAL_MET"},  # must never run
         ],
     )
@@ -1238,7 +1252,7 @@ def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
     store2.clear_flag("PAUSE")
     thread2.join(timeout=10)
 
-    # a settled rc=1 (no failure_reason marker) stays the CRASH path
+    # a settled rc=1 (no failure_reason in the report) stays the CRASH path
     store3 = _mission(tmp_path, "s32c")
     runner3 = FakeRunner(
         store3,
@@ -1293,3 +1307,201 @@ def test_unvalidated_goal_met_never_sleeps(tmp_path):
     assert not store.has_flag("SLEEP")  # never slept on an unvalidated verdict
     store.clear_flag("PAUSE")
     thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_fast_resume_after_blocking_verdict_keeps_inbox(tmp_path):
+    """BLOCKED/ESCALATE + a resume from the escalation notifier: the
+    supervisor's own pending resolution must not overwrite the operator's
+    newer INBOX request (round-6 review P0-2). No second escalation, no
+    executor cycle on top of the operator's answer."""
+    store = _mission(tmp_path, "s35")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-b"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "BLOCKED"},  # CYCLE_END -> escalate + PAUSE
+            {"directive": "GOAL_MET"},  # the INBOX evaluation after resume
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    original_escalate = sup.escalate
+
+    def escalate_then_resume(reason: str) -> None:
+        original_escalate(reason)
+        (store.root / "INBOX.md").write_text(
+            "## answer\nunblocked, continue\n", encoding="utf-8"
+        )
+
+        class _Args:
+            pass
+
+        args = _Args()
+        args.mission_dir = str(store.root)
+        mission_cli.cmd_resume(args)
+
+    sup.escalate = escalate_then_resume
+    thread, result = run_in_thread(sup)
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+    assert result["rc"] == 0
+    log = _sup_log(store)
+    assert "trigger=INBOX" in log  # the operator's request survived
+    assert "executor-start | cycle 2" not in log
+    assert log.count("escalat") <= 2  # no duplicate escalation spam
+    assert store.has_flag("SLEEP")
+
+
+@pytest.mark.platforms("posix")
+def test_resume_preserves_live_in_flight_marker(tmp_path):
+    """cmd_resume must not erase an in-flight marker while an incumbent may
+    still own live work (round-6 review P0-3). With the supervisor DOWN, a
+    resume (pending INBOX) IS the explicit acknowledgement: recovery clears
+    the marker and runs the INBOX evaluation instead of pausing."""
+    store = _mission(tmp_path, "s36")
+    state = store.load_state()
+    state["in_flight"] = {"role": "executor", "cycle": 3}
+    store.save_state(state)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+    mission_cli.cmd_resume(args)
+    # the marker survives the CLI transition...
+    assert store.load_state()["in_flight"] == {"role": "executor", "cycle": 3}
+    assert store.load_state()["pending_eval"] == "INBOX"
+    # ...and recovery treats the resume as its acknowledgement
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-f"}],
+        evaluator_steps=[{"directive": "GOAL_MET"}],
+    )
+    assert make_supervisor(store, runner).run() == 0
+    log = _sup_log(store)
+    assert "in-flight execution acknowledged by resume" in log
+    assert "trigger=INBOX" in log
+    assert store.load_state()["in_flight"] is None
+    assert store.has_flag("SLEEP")
+
+
+@pytest.mark.platforms("posix")
+def test_operator_resume_during_evaluation_supersedes_clear(tmp_path):
+    """An INBOX queued by the operator WHILE an evaluation runs survives the
+    evaluation's own pending resolution (generation guard)."""
+    store = _mission(tmp_path, "s37")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-g"}],
+        evaluator_steps=[
+            {"directive": "CONTINUE"},  # bootstrap
+            {"directive": "REDIRECT"},  # CYCLE_END (operator interrupts it)
+            {"directive": "GOAL_MET"},  # the superseding INBOX evaluation
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    from hermes_cli.subcommands import mission as mission_cli
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+
+    # hook: queue the operator INBOX from inside the CYCLE_END evaluation's
+    # spawn (i.e. while the evaluation runs, before its resolution)
+    original_spawn = runner.spawn
+
+    def spawn_with_operator_interrupt(argv, env=None, stdout=None):
+        proc = original_spawn(argv, env=env, stdout=stdout)
+        if runner.evaluator_steps and "d0001" in str(argv[0]):
+            mission_cli.cmd_resume(args)  # operator acts mid-evaluation
+        return proc
+
+    runner.spawn = spawn_with_operator_interrupt
+    thread, result = run_in_thread(sup)
+    thread.join(timeout=15)
+    assert not thread.is_alive()
+    assert result["rc"] == 0
+    log = _sup_log(store)
+    assert "pending-superseded" in log or "trigger=INBOX" in log
+    assert "trigger=INBOX" in log  # the operator's request was processed
+
+
+@pytest.mark.platforms("posix")
+def test_stop_daemon_never_kills_a_recycled_pid(tmp_path, monkeypatch):
+    """If the TERM'd pid dies and the number is recycled, the ladder must
+    confirm OUR process is gone — never SIGKILL the replacement
+    (round-6 review P1)."""
+    import json as json_mod
+
+    from hermes_cli.mission import spines
+
+    store = _mission(tmp_path, "s38")
+    # a live "replacement" process occupying the pidfile's pid
+    replacement = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    try:
+        import psutil
+
+        birth = psutil.Process(replacement.pid).create_time()
+        (store.run / "pid").write_text(
+            json_mod.dumps({"pid": replacement.pid, "birth": birth - 100}) + "\n",
+            encoding="utf-8",
+        )
+        # identity: initially ours (pretend), then gone after the TERM
+        states = {"ours": True}
+
+        def fake_daemon_pid(_store):
+            return replacement.pid if states["ours"] else None
+
+        monkeypatch.setattr(spines, "daemon_pid", fake_daemon_pid)
+        # dead() probe: the replacement is verifiably ALIVE
+        monkeypatch.setattr(
+            spines.time, "sleep", lambda _s: states.update(ours=False) or None
+        )
+        assert spines.stop_daemon(store) is True
+        assert replacement.poll() is None  # never signaled
+        assert (store.run / "pid").exists() is False  # ours confirmed gone
+    finally:
+        with contextlib.suppress(Exception):
+            replacement.kill()
+            replacement.wait(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_stop_tmux_requires_positive_absence_evidence(tmp_path, monkeypatch):
+    """A failing has-session probe proves absence only when it says so; a
+    permission error is unknown, not gone (round-6 review P1)."""
+    from hermes_cli.mission import spines
+
+    store = _mission(tmp_path, "s39")
+
+    class Proc:
+        def __init__(self, rc, err=""):
+            self.returncode = rc
+            self.stderr = err
+
+    def run_perm_denied(cmd, **_kw):
+        return Proc(1, "permission denied")
+
+    monkeypatch.setattr(spines.subprocess, "run", run_perm_denied)
+    assert spines.stop_tmux(store) is False
+
+    def run_gone(cmd, **_kw):
+        if "kill-session" in cmd:
+            return Proc(1, "error connecting")
+        return Proc(1, "can't find session: x")
+
+    monkeypatch.setattr(spines.subprocess, "run", run_gone)
+    assert spines.stop_tmux(store) is True
+
+    def run_killed(cmd, **_kw):
+        return Proc(0, "")
+
+    monkeypatch.setattr(spines.subprocess, "run", run_killed)
+    assert spines.stop_tmux(store) is True

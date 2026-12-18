@@ -30,6 +30,13 @@ VERDICTS = ("CONTINUE", "REDIRECT", "GOAL_MET", "ESCALATE", "BLOCKED")
 # `mission start` write made while it was running).
 OPERATOR_KEYS = ("profile", "spine")
 
+# Disk-owned pending-evaluation transition state: supervisor saves always
+# take the disk value — the ONLY writers are the locked conditional
+# operations (set_pending_eval / resolve_pending_eval / commit_cycle /
+# set_operator_transition), so an operator resume issued while a child runs
+# survives every routine save the incumbent makes afterwards.
+TRANSITION_KEYS = ("pending_eval", "pending_gen")
+
 
 def default_plans_root() -> Path:
     """Default root for mission directories (``~/plans``)."""
@@ -200,6 +207,33 @@ class MissionStore:
             if key in disk:
                 state[key] = disk[key]
 
+    @contextlib.contextmanager
+    def _state_lock(self):
+        """Hold the run/state.lock flock for a read-modify-write section."""
+        import fcntl
+
+        lock_path = self.run / "state.lock"
+        with lock_path.open("w", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_fh, fcntl.LOCK_UN)
+
+    def _read_state_locked(self) -> dict:
+        """Read state.json assuming malformed JSON is ABSENT (callers that
+        must refuse malformed state use load_state instead)."""
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads(self.state_file.read_text(encoding="utf-8-sig"))
+        return {}
+
+    def _write_state_locked(self, state: dict) -> None:
+        import time
+
+        tmp = self.state_file.with_suffix(f".tmp.{os.getpid()}.{time.time_ns()}")
+        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(self.state_file)
+
     def _locked_state_write(
         self, state: dict | None = None, updates: dict | None = None
     ) -> None:
@@ -246,8 +280,10 @@ class MissionStore:
                 else:
                     new = dict(state)
                     # disk-owned keys survive supervisor saves: tunables
-                    # (operator/evaluator edits) and operator launch settings
-                    for key in (*TUNABLE_KEYS, *OPERATOR_KEYS):
+                    # (operator/evaluator edits), operator launch settings,
+                    # and the pending-evaluation transition (its writers are
+                    # the locked conditional ops, never a routine save)
+                    for key in (*TUNABLE_KEYS, *OPERATOR_KEYS, *TRANSITION_KEYS):
                         if key in disk:
                             new[key] = disk[key]
                 tmp = self.state_file.with_suffix(
@@ -438,6 +474,70 @@ class MissionStore:
         with contextlib.suppress(OSError):
             staging.rmdir()
         return promoted
+
+    # --- pending-evaluation transitions (all locked + conditional) ---------
+    def set_operator_transition(self, updates: dict) -> None:
+        """An operator transition (resume): bump the pending generation and
+        apply `updates` atomically. The generation bump is what makes a
+        supervisor's in-flight resolution of an OLDER request a no-op."""
+        with self._state_lock():
+            disk = self._read_state_locked() or self.default_state()
+            disk.update(updates)
+            disk["pending_gen"] = int(disk.get("pending_gen", 0)) + 1
+            self._write_state_locked(disk)
+
+    def set_pending_eval(self, trigger: str, base_gen: int) -> str:
+        """Queue a pending evaluation unless the operator superseded us.
+
+        Writes `trigger` only when the disk generation still matches the
+        generation this supervisor observed (base_gen); a newer operator
+        request (a resume) wins and is returned unchanged."""
+        with self._state_lock():
+            disk = self._read_state_locked()
+            gen = int(disk.get("pending_gen", 0))
+            if gen != base_gen:
+                return str(disk.get("pending_eval") or "")
+            disk["pending_eval"] = trigger
+            self._write_state_locked(disk)
+            return trigger
+
+    def resolve_pending_eval(self, base_gen: int) -> str | None:
+        """Mark the pending evaluation resolved — unless the operator filed a
+        newer request while it ran (base_gen superseded): then the newer
+        request survives and is returned for immediate processing."""
+        with self._state_lock():
+            disk = self._read_state_locked()
+            gen = int(disk.get("pending_gen", 0))
+            if gen != base_gen:
+                return disk.get("pending_eval")
+            disk["pending_eval"] = None
+            self._write_state_locked(disk)
+            return None
+
+    def commit_cycle(self, state: dict, trigger: str | None, base_gen: int) -> int:
+        """The atomic cycle-completion save: cycle number, crash accounting,
+        in-flight marker AND the next pending evaluation move together —
+        while preserving any operator request filed during the cycle (a
+        newer pending generation wins over our own trigger)."""
+        with self._state_lock():
+            disk = self._read_state_locked()
+            state = dict(state)
+            gen = int(disk.get("pending_gen", 0))
+            if gen != base_gen:
+                state["pending_eval"] = disk.get("pending_eval")
+            else:
+                state["pending_eval"] = trigger
+            state["pending_gen"] = gen
+            self._write_state_locked(state)
+            return gen
+
+    def admission_snapshot(self) -> tuple[dict, bool, bool]:
+        """State + SLEEP/PAUSE flags read atomically under the admission
+        lock: an operator pause/resume can never land between the state read
+        and the flag checks that gate executor admission."""
+        with self._state_lock():
+            state = self._read_state_locked() or self.default_state()
+            return state, self.has_flag("SLEEP"), self.has_flag("PAUSE")
 
     def archive_escalation(self) -> None:
         """Retire a resolved escalation file so the reason cannot linger."""

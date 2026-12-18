@@ -201,14 +201,16 @@ def cmd_pause(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     store = _store(args)
-    # ONE locked durable transition, THEN release PAUSE: the operator's
-    # resume acknowledges an interrupted stop (and any unresolved in-flight
-    # execution) AND requests the INBOX evaluation. A restart between the
-    # two writes can never skip the evaluation (pending_eval=INBOX survives),
-    # re-pause on a stale interrupted disposition, or re-pause on the
-    # in-flight marker.
-    store.set_session_config(
-        {"last_stop": "acknowledged", "pending_eval": "INBOX", "in_flight": None}
+    # ONE locked durable transition (with a pending-generation bump), THEN
+    # release PAUSE: the resume acknowledges an interrupted stop and requests
+    # the INBOX evaluation. The generation bump means a supervisor resolving
+    # an OLDER pending request can never overwrite this one. in_flight is
+    # deliberately NOT touched: a live incumbent still owns that marker and
+    # resolves it at cycle completion; a resume alone does not abandon a
+    # running execution (recovery treats pending INBOX as the explicit
+    # acknowledgement when the supervisor is down).
+    store.set_operator_transition(
+        {"last_stop": "acknowledged", "pending_eval": "INBOX"}
     )
     store.clear_flag("PAUSE")
     print("resumed — the supervisor processes INBOX on its next loop")

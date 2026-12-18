@@ -224,8 +224,9 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
 
 
 def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any]) -> int:
-    """Carry an end-of-batch rewrite of already-flushed tool results (the turn budget's spill
-    stubs) onto their durable rows; returns the rows rewritten.
+    """Carry a rewrite of already-flushed tool results onto their durable rows; returns the rows
+    rewritten. Callers: the turn budget's end-of-batch spill stubs, and the guardrail output a
+    concurrent result that finished ahead gets once it joins the transcript mid-batch.
 
     Each result was flushed as it landed, so its row holds the full body. Replay reads the
     store, so a row left stale reloads the spilled bytes next turn: the request grows by

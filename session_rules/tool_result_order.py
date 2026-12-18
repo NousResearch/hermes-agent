@@ -1,13 +1,23 @@
 """The tool-run passes of ``session_rules.turns.repair_message_sequence``: pair every result with a call.
 
-Each pass reads the contiguous tool run that directly follows one assistant row: a result that answers
-no call of that row is dropped, and a call the run does not answer is pruned.
+Each pass reads the contiguous tool run that directly follows one assistant row. A result that answers
+no call of that row is dropped, a call the run does not answer is pruned, and a run whose results are
+out of call order is put back in call order.
+
+The order pass exists because a concurrent batch makes each result durable as soon as it finishes
+(``agent.tool_batch_publication``): a fast call that finished before a slow, earlier one is stored
+first, so the rows of ``assistant(calls A, B)`` can read ``B, A`` while the live transcript, and so the
+request the model saw, said ``A, B``. Replaying the stored order would send a prefix the model never
+saw, so the first request after a reload would miss the prompt cache. It moves rows only when every
+result in the run pairs with exactly one distinct call; anything ambiguous is left as stored.
 
 ``session_rules.turns`` builds its pass table from this module at import, so the turns helpers these
 passes share are imported inside each pass.
 """
 
 from __future__ import annotations
+
+from typing import Any, Optional
 
 from session_rules.recovery import immediate_results
 
@@ -96,3 +106,50 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
         pruned.append(msg)
     _retire_leading_drops(pruned, leading)
     return pruned, repairs
+
+
+def _call_slots(assistant: dict, run: list[dict]) -> Optional[list[int]]:
+    """Each result's call position in ``assistant``'s ``tool_calls``; None when any pairing is ambiguous."""
+    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+
+    owners: dict[str, set[int]] = {}  # an alias two calls share pairs a result with both
+    for index, call in enumerate(assistant.get("tool_calls") or ()):
+        for variant in tool_call_id_variants(call):
+            owners.setdefault(variant, set()).add(index)
+    slots: list[int] = []
+    for result in run:
+        hits = set().union(*(owners.get(v, ()) for v in tool_result_id_variants(result.get("tool_call_id"))))
+        if len(hits) != 1:
+            return None
+        slots.append(hits.pop())
+    return slots if len(set(slots)) == len(slots) else None
+
+
+def order_tool_results_by_call(messages: list[Any]) -> tuple[list[Any], int]:
+    """Sort each assistant's following tool run into call order; returns ``(messages, repairs)``."""
+    from session_rules.turns import coalesce_tool_call_id
+
+    ordered: Optional[list[Any]] = None
+    repairs = 0
+    index = 0
+    while index < len(messages):
+        msg = messages[index]
+        index += 1
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
+            continue
+        start = index
+        while index < len(messages) and isinstance(messages[index], dict) and messages[index].get("role") == "tool":
+            index += 1
+        run = messages[start:index]
+        # This pass runs on every request and replay: a run whose ids already read as the calls' own
+        # (the common case) skips the alias pairing below.
+        if len(run) < 2 or [result.get("tool_call_id") for result in run] == [
+                coalesce_tool_call_id(call) for call in msg["tool_calls"][:len(run)]]:
+            continue
+        slots = _call_slots(msg, run)
+        if slots is None or slots == sorted(slots):
+            continue
+        ordered = list(messages) if ordered is None else ordered
+        ordered[start:index] = [result for _slot, result in sorted(zip(slots, run), key=lambda pair: pair[0])]
+        repairs += 1
+    return (messages if ordered is None else ordered), repairs

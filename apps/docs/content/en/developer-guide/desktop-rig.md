@@ -71,6 +71,13 @@ viewport is 1440 x 900: headless Electron lays out at a few hundred pixels until
 override, and the override lives only as long as one socket, so a scenario drives and shoots in
 one session. `scripts/desktop_rig/scenarios/about_updates.py` is the worked example.
 
+When a case needs the Electron main process to misbehave (a failed or slow IPC read) without
+touching the renderer, start the run with `DESKTOP_RIG_ELECTRON_REQUIRE=<file.cjs>` set inline on
+`up`: each leg's Electron loads that file through `NODE_OPTIONS=--require` and gets
+`DESKTOP_RIG_FIXTURE_DIR=<run>/legs/<leg>/fixture` for its control files.
+`scenarios/fixtures/review_diff_gate.cjs` (used by `review_reread_guard.py`) rejects or holds the
+review-diff read of chosen files and logs every call.
+
 ## Caches and where things live
 
 | What | Where | Reused by |

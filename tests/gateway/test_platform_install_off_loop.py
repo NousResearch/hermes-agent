@@ -193,6 +193,33 @@ async def test_secondary_boot_install_waits_for_the_background_primary_install(t
 
 
 @pytest.mark.asyncio
+async def test_healthy_secondary_does_not_wait_for_the_background_primary_install(tmp_path, monkeypatch):
+    """A secondary platform with nothing to install never takes the boot install lock: startup (which
+    awaits every secondary's preparation before opening the inbound gate) finishes while the launch
+    profile's install still runs."""
+    runner, release, installed, _installs, _slow, healthy = _boot_with_slow_install(tmp_path, monkeypatch)
+    home = tmp_path / "profile-b"
+    home.mkdir()
+    runner._served_profile_signatures = {}
+    profile_cfg = GatewayConfig(platforms={healthy: PlatformConfig(enabled=True, token="t2")})
+    monkeypatch.setattr(runner, "_load_secondary_profile_config", AsyncMock(return_value=profile_cfg))
+
+    async def secondaries():
+        return await runner._start_secondary_profiles_parallel(
+            "default", [("profile-b", home)], {}, set(), lambda h: ("sig",), RuntimeError)
+
+    monkeypatch.setattr(runner, "_start_secondary_profile_adapters", secondaries)
+    try:
+        await asyncio.wait_for(runner.start(), timeout=60)
+        assert not installed.is_set(), "startup waited for the launch profile's install"
+        assert runner._running and healthy in runner._profile_adapters["profile-b"]
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.gather(*runner._deferred_install_tasks), timeout=30)
+    await runner.stop()
+
+
+@pytest.mark.asyncio
 async def test_resumed_boot_install_platform_refuses_a_bot_another_profile_serves(tmp_path, monkeypatch):
     """Paused during its boot install, then resumed: the watcher starts it as the install would have,
     with the mid-run start's claim check, so a bot a secondary profile took meanwhile gets no second

@@ -28,6 +28,10 @@ def _reply(i, step):
         msg = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_a", "type": "function", "function": {
             "name": "read_file", "arguments": _CUT_ARGS}}]}
         usage = None if step == "missing" else _usage(1000 if step == "cutbig" else 5)
+    elif step == "baretool":  # a complete tool call from a provider that omits usage
+        finish, usage = "tool_calls", None
+        msg = {"role": "assistant", "content": None, "tool_calls": [{"id": "call_b", "type": "function", "function": {
+            "name": "read_file", "arguments": '{"path":"/work/example"}'}}]}
     elif step == "refuse":
         finish, msg = "content_filter", {"role": "assistant", "content": ""}
     return ChatCompletion(id=f"c{i}", model="test/model", created=100, object="chat.completion",
@@ -98,3 +102,16 @@ def test_refusal_is_booked_and_keeps_the_accepted_anchor(run):
     assert ledger() == (2, 208, 10, 8192)
     # The refused turn is left out of the transcript; the previous accepted reading still prices it.
     assert anchored_reading(history, agent._usage_anchor) == (4205, "provider_usage")
+
+
+def test_dropped_cut_never_triggers_compression_on_the_next_tool_round(run):
+    agent, go, ledger, _ = run
+    agent.compression_enabled = True
+    agent.context_compressor.threshold_tokens = 4700  # real prompt 4,200 + dropped 1,000 output would cross it
+    compress = []
+    agent._compress_context = lambda messages, system, *a, **kw: (
+        compress.append(kw.get("trigger")) or (messages, agent._cached_system_prompt))
+    with patch("tools.calls.handle_function_call", return_value="OK"):
+        go(["cutbig", "baretool", "stop"])
+    assert compress == []
+    assert ledger() == (3, 208, 1005, 8192)

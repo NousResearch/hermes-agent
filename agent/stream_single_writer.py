@@ -82,6 +82,24 @@ def claim_writer_for_attempt(call: Any, attempt_id: int | None) -> int:
         return claim_stream_writer(call.agent, lambda: _attempt_admitted_locked(call, attempt_id))
 
 
+def attempt_still_admitted(call: Any, attempt_id: int | None) -> bool:
+    """Per-emission re-check, as each streamed chunk gets: a replay paused in a callback when /stop
+    landed emits nothing more. Reads state under the attempt lock; never runs a callback inside it."""
+    if getattr(call, "stream_attempt_lock", None) is None:
+        return True
+    with call.stream_attempt_lock:
+        return _attempt_admitted_locked(call, attempt_id)
+
+
+def claim_replay_writer(call: Any, attempt_id: int | None) -> bool:
+    """A completed response (5xx recovery, completed-object adoption) never reached ``on_stream_created``:
+    claim under the ORIGINAL attempt's admission before replaying; an earlier claim by this attempt is
+    kept, never doubled. False = refused (cancelled or superseded): replay nothing."""
+    if call._writer_token is None:
+        call._writer_token = claim_writer_for_attempt(call, attempt_id)
+    return call._writer_token != REFUSED_WRITER_TOKEN
+
+
 def newer_attempt_open(call: Any, attempt_id: int | None) -> bool:
     """True for a stale open callback: a newer attempt owns the response slot and the writer."""
     if attempt_id is None:

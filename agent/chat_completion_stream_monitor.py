@@ -226,7 +226,7 @@ class StreamingWaitMonitor:
             self.first_delta_fired["done"] = False
         return tool_in_flight
 
-    def _issue_unmask_probe(self, e: Exception) -> bool:
+    def _issue_unmask_probe(self, e: Exception, stream_attempt_id: int | None = None) -> bool:
         """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
         host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
         its duration (the probe has its own watchdog). True = handled; False = propagate ``e``."""
@@ -302,7 +302,7 @@ class StreamingWaitMonitor:
             # The failed attempt already emitted its terminal on_stream_end(finished=False),
             # so the recovered delivery opens and closes its OWN stream pair — consumers must
             # never see deltas after that error event.
-            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe, stream_attempt_id))  # ty: ignore[missing-attribute]
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
             h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)

@@ -57,8 +57,8 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import (admit_attempt_headers, claim_stream_writer, claim_writer_for_attempt,
-    newer_attempt_open, skip_stale_open, stream_writer_is_current)
+from agent.stream_single_writer import (admit_attempt_headers, attempt_still_admitted, claim_replay_writer,
+    claim_stream_writer, claim_writer_for_attempt, newer_attempt_open, skip_stale_open, stream_writer_is_current)
 from agent.stream_delivery import capture_stream_hook_identity, stream_hook_identity
 from agent.rate_limit_credits import capture_model_switch_admitted
 from agent.codex_persistent_turn import apply_codex_persistent_turn
@@ -3148,7 +3148,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
-            return self._adopt_final_response(stream.final_response)
+            return self._adopt_final_response(stream.final_response, stream_attempt_id)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
@@ -3167,27 +3167,27 @@ class _StreamingCall(StreamingWaitMonitor):
             getattr(self.agent, "log_prefix", ""), channel, self.api_kwargs.get("model", "unknown"),
             getattr(self.agent, "provider", "") or "unknown")
 
-    def _adopt_final_response(self, final_response):
+    def _adopt_final_response(self, final_response, stream_attempt_id: int | None = None):
         """Adapter returned a completed response for ``stream=True``: switch this
         route to non-streaming and replay its content as deltas."""
         logger.info("Streaming request returned a final response object instead of an iterator; "
             "switching %s/%s to non-streaming on this route.", self.agent.provider or "unknown",
             self.agent.model or "unknown")
         self.agent._disable_streaming = True
-        return self._replay_final_response(final_response)
+        return self._replay_final_response(final_response, stream_attempt_id)
 
-    def _replay_final_response(self, final_response):
-        """Replay a completed chat-completions response's reasoning/content as deltas."""
+    def _replay_final_response(self, final_response, stream_attempt_id: int | None = None):
+        """Replay a completed chat-completions response's reasoning/content as deltas (when admitted)."""
         choices = final_response.choices
         message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
-        if message is not None:
+        if message is not None and claim_replay_writer(self, stream_attempt_id):  # refused: receipt only, no display
             reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
             if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
                 reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
             if isinstance(reasoning_text, str) and reasoning_text:
                 self._emit_reasoning(reasoning_text)
             content = getattr(message, "content", None)
-            if isinstance(content, str) and content:
+            if isinstance(content, str) and content and attempt_still_admitted(self, stream_attempt_id):
                 self._fire_first_delta()
                 self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
         return final_response
@@ -3517,7 +3517,7 @@ class _StreamingCall(StreamingWaitMonitor):
             diagnostic=True,
         )
 
-    def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int) -> bool:
+    def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int, stream_attempt_id: int | None = None) -> bool:
         """Classify a failed attempt: True = retry; False = stop with
         ``result["error"]`` set (unless our own interrupt force-closed the
         socket). Runs inside the ``except`` so ``logger.exception`` works."""
@@ -3588,13 +3588,13 @@ class _StreamingCall(StreamingWaitMonitor):
         else:
             self._maybe_disable_streaming(e)
             logger.exception("Streaming failed before delivery: %s", e)
-            if self._unmask_server_error_with_nonstreaming(e):
+            if self._unmask_server_error_with_nonstreaming(e, stream_attempt_id):
                 return False
         # Propagate to the main retry loop (credential rotation, fallback, backoff).
         self.result["error"] = e
         return False
 
-    def _unmask_server_error_with_nonstreaming(self, e: Exception) -> bool:
+    def _unmask_server_error_with_nonstreaming(self, e: Exception, stream_attempt_id: int | None = None) -> bool:
         """One non-streaming re-issue when a 5xx killed the stream before any delta.
 
         Some gateways validate the request only on their non-streaming path and crash
@@ -3623,8 +3623,8 @@ class _StreamingCall(StreamingWaitMonitor):
         status = _extract_status_code(e)
         if status is None or status < 500 or self.deltas_were_sent["yes"]:
             return False
-        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
-            return False  # replay handles chat-completions shapes only
+        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions") or self._request_cancelled["value"]:
+            return False  # replay handles chat-completions shapes only; a known cancel buys no request
         now = time.monotonic()
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
@@ -3640,7 +3640,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._book_owned_receipts()
         if self._request_cancelled["value"] or self.agent._interrupt_requested or self._route_switched_under_request():
             return False
-        return self._issue_unmask_probe(e)
+        return self._issue_unmask_probe(e, stream_attempt_id)
 
     def _call_wire(self, stream_attempt_id: int):
         if self.agent.api_mode != "anthropic_messages":
@@ -3684,7 +3684,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     return
                 except Exception as e:
                     self._close_managed_stream()
-                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
+                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries, stream_attempt_id):
                         return
                     if self._route_switched_under_request():
                         self.result["error"] = e

@@ -1012,8 +1012,11 @@ def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
         # Every free-tier 429 is the allowance talking, so even one without a ``reason`` (header-only,
         # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
         from agent.nous_rate_guard import welcome_refusal_from_headers
-        refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, reset_envelope(c.rate_limit_error, c.body), c.headers))
+        refusal = parse_welcome_refusal(c.body)
+        if not refusal or not refusal["retry_after"]:
+            wait = _rate_limit_reset_seconds(c.msg, reset_envelope(c.rate_limit_error, c.body), c.headers)
+            fallback = welcome_refusal_from_headers(c.headers, body_wait=wait)
+            refusal = {**refusal, "retry_after": fallback["retry_after"]} if refusal else fallback
         ctx = {"welcome_refusal": refusal}
         if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
             return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)

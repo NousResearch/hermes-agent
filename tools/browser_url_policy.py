@@ -25,6 +25,7 @@ from utils.url_safety import (
     is_always_blocked_url,
     is_safe_url,
     normalize_url_for_request,
+    whatwg_ipv4,
 )
 from tools.website_policy import check_website_access
 from agent.redaction.url import url_carries_secret
@@ -77,7 +78,7 @@ def url_is_private(url: str) -> bool:
         hostname = (urllib.parse.urlparse(url).hostname or "").strip().lower().rstrip(".")
         if not hostname:
             return False
-        literal = _private_ip(hostname)
+        literal = _private_ip(whatwg_ipv4(hostname) or hostname)  # 0177.0.0.1 is 127.0.0.1 to the browser
         if literal is not None:
             return literal
         if hostname == "localhost" or hostname.endswith(_PRIVATE_HOST_SUFFIXES):

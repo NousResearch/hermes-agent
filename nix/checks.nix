@@ -1084,6 +1084,8 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
                   authFile = "/run/hermes-test/auth.json";
                   workingDirectory = "/var/lib/hermes/workspace";
                   documents."AGENTS.md" = "test document";
+                  documents."notes/oncall.md" = "updated";
+                  hermesHomeFiles."extra/docs.md" = "updated";
                 };
                 systemd.services.hermes-agent.wantedBy = lib.mkForce [ ];
                 # Named like the sops-nix snippet, so the module orders its
@@ -1110,6 +1112,20 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
               machine.succeed(f"test $(stat -c %U:%G:%a {home}/config.yaml) = localuser:hermes:660")
               machine.succeed("/run/current-system/activate >&2")
               machine.succeed(f"grep -q concise {home}/config.yaml && grep -q test/model {home}/config.yaml")
+
+              # Older activations used root's install -D for nested documents.
+              parents = ["/var/lib/hermes/workspace/notes", f"{home}/extra"]
+              for parent, name in zip(parents, ["oncall.md", "docs.md"]):
+                  machine.succeed(f"chown root:hermes {parent} && chmod 2755 {parent} && echo old > {parent}/{name}")
+              machine.fail("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx old {parents[0]}/oncall.md && grep -qx old {parents[1]}/docs.md")
+              for parent in parents:
+                  machine.succeed(
+                      f"runuser -u hermes -- sh -c 'mv {parent} {parent}.old && mkdir {parent} "
+                      f"&& cp -R {parent}.old/. {parent}/'"
+                  )
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx updated {parents[0]}/oncall.md && grep -qx updated {parents[1]}/docs.md")
 
               machine.succeed(f"rm {home}/auth.json {home}/.env")
               machine.succeed("printf 'probe: original\\n' > /etc/hermes-probe && chmod 0644 /etc/hermes-probe")

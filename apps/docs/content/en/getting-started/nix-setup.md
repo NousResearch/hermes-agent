@@ -493,6 +493,16 @@ Each value is a string or a path. A key in either option can contain subdirector
 
 `hermesHomeFiles` needs no `workingDirectory`, because the module owns the `HERMES_HOME` directory. Most users want `hermesHomeFiles`.
 
+:::warning[NixOS upgrades with nested paths]
+Older versions may have created directories such as `notes/` for `documents."notes/oncall.md"` as root.
+Before switching, check nested paths under both `workingDirectory` and `HERMES_HOME`.
+If the service user cannot write to a parent directory, activation can fail and leave the old file in place.
+
+Stop writers and back up the affected directories. As the configured service user, move each affected
+real directory aside, recreate it and copy its contents back without preserving root ownership.
+Rebuild and verify the updated documents before removing the backups.
+:::
+
 ---
 
 ## MCP Servers

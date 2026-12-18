@@ -122,6 +122,7 @@ const deviceAuthorize: Handler = ctx => {
     if (state && agentUserDeviceMode(state, agentOf(request)) === 'unset') {
       parkDeviceConsent({
         agent: agentOf(request),
+        gone,
         params: params(request),
         requestId: request.id,
         sessionId: ctx.sessionId,

@@ -69,6 +69,8 @@ export function RunReviewDialog({ actions }: { actions: RoutineActions }) {
   }
 
   const { job, preview } = review
+  // Only worth offering when the run would send somewhere: otherwise the run already stays in Runs.
+  const sends = Boolean(preview.manifest?.delivery.length)
 
   return (
     <ConfirmDialog
@@ -78,6 +80,7 @@ export function RunReviewDialog({ actions }: { actions: RoutineActions }) {
       onClose={actions.cancelReview}
       onConfirm={actions.confirmReview}
       open
+      secondaryAction={sends ? { label: words.testCopy, onClick: actions.runTestCopy } : undefined}
       title={words.title(routineTitle(job))}
     >
       {preview.manifest ? (
@@ -88,6 +91,11 @@ export function RunReviewDialog({ actions }: { actions: RoutineActions }) {
         </p>
       )}
       {preview.paused && <p className="routines-field-note">{words.staysPaused}</p>}
+      {sends && (
+        <p className="routines-field-note" data-slot="run-review-test-copy-note">
+          {words.testCopyNote}
+        </p>
+      )}
     </ConfirmDialog>
   )
 }

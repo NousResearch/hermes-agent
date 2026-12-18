@@ -783,6 +783,19 @@ def _preview_cron_job_run_sync(job_id: str, profile: Optional[str] = None):
         return preview_run(job)
 
 
+def _test_copy_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None):
+    """Run a test copy (``cron/copy_for_test.py``): a new paused job with the same saved setup whose
+    output stays in Runs, run once and left paused. The original job is never written."""
+    selected = _job_profile(job_id, profile)
+    job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
+    _profile_name, home = _cron_profile_home(selected)
+    from cron.copy_for_test import create_test_copy
+
+    with _cron_store_scope(home):
+        created = _found(create_test_copy(job["id"]))
+    return _trigger_cron_job_sync(created["id"], selected, app, keep_paused=True)
+
+
 def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
     """Stop the job's live run; ``cancelled: false`` when nothing is in flight. Schedule untouched."""
     selected = _job_profile(job_id, profile)
@@ -876,6 +889,13 @@ async def trigger_cron_job(job_id: str, profile: Optional[str] = None,
                            keep_paused: bool = False):
     return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
                                         request.app if request is not None else None, keep_paused)
+
+
+@router.post("/api/cron/jobs/{job_id}/test-copy")
+async def run_cron_job_test_copy(job_id: str, profile: Optional[str] = None,
+                             request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    return await _run_cron_dashboard_io(_test_copy_cron_job_sync, job_id, profile,
+                                        request.app if request is not None else None)
 
 
 @router.get("/api/cron/jobs/{job_id}/run-preview")

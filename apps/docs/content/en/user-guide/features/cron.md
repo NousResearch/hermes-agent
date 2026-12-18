@@ -416,6 +416,15 @@ ran with exactly that setup. A paused routine runs once and **stays paused**
 (`POST /api/cron/jobs/{id}/trigger?keep_paused=true`); without that flag Run now
 resumes a paused job, as before.
 
+When the run would send somewhere, the check also offers **Run a test copy**. It
+adds a paused copy of the routine named "… (test copy)" with the same prompt, skills,
+model, tools, script and folder, but with delivery set to Runs only (no destination,
+no origin chat, no session attach), and runs it once. The original routine is not
+run or changed: its destinations, schedule and pause stay as they were. The copy is
+not a sandbox: its tools can still change whatever the routine's tools can. The copy
+stays in the list, paused, until you delete it. The endpoint is
+`POST /api/cron/jobs/{id}/test-copy`.
+
 Every attempt, scheduled or manual, records a digest of the setup it actually ran
 with on its execution record, so the check can say whether a manual run matches the
 last scheduled one. The read-only endpoint is `GET /api/cron/jobs/{id}/run-preview`.

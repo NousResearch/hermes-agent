@@ -44,6 +44,7 @@ const api = vi.hoisted(() => ({
   getOwnerCronDeliveryTargets: vi.fn(),
   pauseCronJob: vi.fn(),
   resumeCronJob: vi.fn(),
+  runCronJobTestCopy: vi.fn(),
   triggerCronJob: vi.fn(),
   updateCronJob: vi.fn()
 }))
@@ -537,6 +538,31 @@ describe('the Routines page', () => {
       await waitFor(() =>
         expect(api.triggerCronJob).toHaveBeenCalledWith(paused.id, { profile: 'default' }, { keepPaused: true })
       )
+    })
+
+    it('offers a test copy that sends nothing instead of the real run; the routine is not triggered', async () => {
+      api.getCronRunPreview.mockResolvedValue(preview({ job_id: paused.id, paused: true }))
+      api.runCronJobTestCopy.mockResolvedValue({ ...paused, id: 'copy1', deliver: 'local' })
+      selectRoutine({ id: paused.id, profile: 'default' })
+      renderPage()
+
+      fireEvent.click(screen.getByRole('button', { name: copy.actions.runRoutine }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText(copy.runReview.testCopyNote)).toBeTruthy()
+      fireEvent.click(within(dialog).getByRole('button', { name: copy.runReview.testCopy }))
+      await waitFor(() => expect(api.runCronJobTestCopy).toHaveBeenCalledWith(paused.id, { profile: 'default' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.triggerCronJob).not.toHaveBeenCalled()
+    })
+
+    it('does not offer a test copy when the run already keeps its results in Runs', async () => {
+      api.getCronRunPreview.mockResolvedValue(preview({ manifest: { ...manifest, delivery: [] } }))
+      selectRoutine({ id: brief.id, profile: 'default' })
+      renderPage()
+
+      fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).queryByRole('button', { name: copy.runReview.testCopy })).toBeNull()
     })
 
     it('asks before the first manual run of a setup, then not again until the setup changes', async () => {

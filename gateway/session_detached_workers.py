@@ -126,13 +126,37 @@ def start_reserved_resume_slots(authority):
         return
     for sid, (row, record) in tuple(authority.detached_resume_slots.items()):
         live = authority.sessions.get(sid)
-        if live is None or (live.task is not None and not live.task.done()):
+        if live is None:
+            continue
+        if live.task is not None and not live.task.done():
+            # That drain ends without looking at the slot (a hold promoted while it ran): the slot
+            # is retried once it ends, through the same gate as a boot or hot-serve start.
+            live.task.add_done_callback(lambda _task: _retry_resume_slots(authority))
             continue
         ref = SessionRef(authority.profile_id, sid)
         live.task = asyncio.create_task(_resume(authority, ref, live, row, record))
         del authority.detached_resume_slots[sid]
         live.task.add_done_callback(_log_drain_failure)
         live.task.add_done_callback(lambda task: persist_work_count(authority, task))
+
+
+def _retry_resume_slots(authority):
+    from gateway.run_runtime import _start_detached_resumes
+    _start_detached_resumes(authority.runner, authority)
+
+
+def _owner_stopping(authority):
+    return authority.retiring or getattr(authority.runner, '_draining', False)
+
+
+def _wake_released(authority, session_id):
+    live = authority.sessions.get(session_id)
+    if live is not None and live.task is not None and not live.task.done():
+        # That drain may hold the refusal the released hold caused and pause without reading the
+        # wake (``_schedule`` only sets ``rescan``): wake the session again once it ends.
+        live.task.add_done_callback(
+            lambda _task: None if _owner_stopping(authority) else authority.wake_after_worker(session_id))
+    authority.wake_after_worker(session_id)
 
 
 def _unverified_check_due_times(hold):
@@ -150,12 +174,12 @@ async def _run_unverified_check_loop(authority, hold):
     due_times = _unverified_check_due_times(hold)
     try:
         for due in due_times:
-            if authority.retiring or getattr(authority.runner, '_draining', False):
+            if _owner_stopping(authority):
                 return
             wait_s = due - time.time()
             if wait_s > 0:
                 await asyncio.sleep(wait_s)
-            if authority.retiring or getattr(authority.runner, '_draining', False):
+            if _owner_stopping(authority):
                 return
             try:
                 verdict = await asyncio.to_thread(
@@ -165,10 +189,16 @@ async def _run_unverified_check_loop(authority, hold):
             except AuthorityRefusal as exc:
                 logger.warning('Detached-worker hold recheck for %s refused: %s', execution_id, exc.reason)
                 return
+            # Retirement does not wait for this check: an owner that began stopping while it ran
+            # starts nothing, and what the check wrote stays durable for the next owner's boot.
+            if _owner_stopping(authority):
+                return
             if verdict.status == 'alive' and verdict.reservation is not None:
                 admission = await asyncio.to_thread(
                     persistence.admissions.get, admission_id=verdict.reservation['admission_id'],
                 )
+                if _owner_stopping(authority):
+                    return
                 if (admission is not None and admission.status == 'started'
                         and admission.owner_epoch == authority.epoch
                         and admission.generation == verdict.reservation['generation']):
@@ -176,18 +206,27 @@ async def _run_unverified_check_loop(authority, hold):
                     authority.detached_resume_slots[row['target_session_id']] = (row, verdict.reservation)
                     start_reserved_resume_slots(authority)
                 return
-            if verdict.status in ('dead', 'missing'):
+            if verdict.status == 'dead':
+                # The hold is gone and the turn is an ordinary lost one: the paused drain settles an
+                # automation turn and runs what was queued behind it, or shows a person's turn as lost.
+                _wake_released(authority, hold['target_session_id'])
+                return
+            if verdict.status == 'missing':
                 return
             if verdict.check_window_expired:
-                logger.warning(
-                    'Detached-worker hold %s verification window expired; automatic checks stopped, hold retained.',
-                    execution_id,
-                )
+                _warn_hold_outlived_checks(hold)
                 return
     finally:
         tasks = getattr(authority, '_detached_hold_checks', None)
         if isinstance(tasks, dict):
             tasks.pop(execution_id, None)
+
+
+def _warn_hold_outlived_checks(hold):
+    logger.warning('Session %s is held: its detached worker (pid %s) could not be verified alive or gone, so the '
+                   'turn and every message queued behind it wait and /discard is refused while it may still run. '
+                   'If pid %s is not a running Hermes worker, end it, then restart the gateway to release them.',
+                   hold['target_session_id'], hold['pid'], hold['pid'])
 
 
 def read_hold_slots(authority):
@@ -211,6 +250,7 @@ def schedule_unverified_checks(authority):
             continue
         if now >= float(hold['check_deadline_at']):
             holds.pop(execution_id, None)
+            _warn_hold_outlived_checks(hold)
             continue
         task = asyncio.create_task(_run_unverified_check_loop(authority, hold))
         tasks[execution_id] = task

@@ -13,6 +13,7 @@ from gateway.session import SessionSource
 from gateway.session_authorities import SessionAuthorities
 from gateway.session_authority import LiveSession, SessionAuthority
 from persistence.core.errors import AuthorityRefusal
+from tests.waiting import async_wait_until
 
 
 @pytest.fixture
@@ -115,3 +116,28 @@ async def test_reserved_fifo_starts_when_cold_route_restores(reserved, monkeypat
     await asyncio.wait_for(task, 5)
     assert order == ['resume', 'follower']
     assert not owner.detached_resume_slots
+
+
+@pytest.mark.asyncio
+async def test_a_slot_skipped_for_a_running_drain_resumes_once_that_drain_ends(reserved, monkeypatch):
+    """A hold promoted while the session's ordinary drain runs finds that drain busy. The drain ends
+    without looking at the slot, so the resume must start then, not wait for an unrelated message
+    or for the worker's grace to run out."""
+    owner, source, row, _ = reserved
+    owner.sessions['s'] = live = LiveSession(source, 'route')
+    release = asyncio.Event()
+    drain = live.task = asyncio.create_task(release.wait())
+    resumed = []
+
+    async def execute_claim(_ref, _live, claimed, **_kwargs):
+        resumed.append(claimed)
+        return False
+
+    monkeypatch.setattr(owner, '_run_claimed', execute_claim)
+    detached.start_reserved_resume_slots(owner)
+    assert 's' in owner.detached_resume_slots and live.task is drain
+    release.set()
+    await drain
+    await async_wait_until(lambda: live.task is not drain, timeout=5, what='the resume to start after the drain')
+    await asyncio.wait_for(live.task, 5)
+    assert resumed == [row] and not owner.detached_resume_slots

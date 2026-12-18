@@ -682,6 +682,7 @@ export interface FreeTierStatusResult {
   challenge?: FreeTierChallengePayload | null
   nudge_due_in?: number | null
   connector_nudge_due_in?: number | null
+  notices?: FreeTierNotice[] | null
 }
 /** ``hermes_cli/anon_challenge.py::BrowserChallenge.as_payload``: the ``free_tier.challenge`` event, and ``free_tier.status``'s ``challenge`` field for a client that connected after it. */
 export interface FreeTierChallengePayload {
@@ -693,6 +694,28 @@ export interface FreeTierChallengePayload {
   attempt?: number
   [key: string]: unknown
 }
+/** One backend-authored free-tier announcement (trial heads-up, trial ended, payment confirmed). Desktop drops a malformed entry and any link off the Portal origin. */
+export interface FreeTierNotice {
+  id: string
+  placement: FreeTierNoticePlacement
+  title: string
+  body?: string | null
+  compact_title?: string | null
+  compact_body?: string | null
+  badge?: string | null
+  tone?: FreeTierNoticeTone | null
+  cta_label?: string | null
+  cta_url?: string | null
+  secondary_cta_label?: string | null
+  secondary_cta_url?: string | null
+  dismissible?: boolean | null
+  expires_at?: number | null
+  experiment?: string | null
+  experiment_variant?: string | null
+}
+/** Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the composer's place on a chat owned by the connection that sent it. */
+export type FreeTierNoticePlacement = 'limit_card' | 'tray'
+export type FreeTierNoticeTone = 'neutral' | 'warning' | 'danger' | 'success'
 export interface FreeTierChallengeResultParams {
   profile?: string | null
   url: string

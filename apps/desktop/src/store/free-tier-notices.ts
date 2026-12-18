@@ -9,6 +9,7 @@
  * Nothing in this module fetches, polls, or opens a connection of its own.
  */
 
+import type { FreeTierNotice as WireFreeTierNotice } from '@hermes/shared'
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { evaluateExperiments } from '@/lib/experiments'
@@ -74,6 +75,50 @@ export function sanitizePortalNoticeUrl(raw: string | undefined): string | null 
   } catch {
     return null
   }
+}
+
+/** Wire (`free_tier.status` → `notices`, snake_case) field → renderer field. */
+const WIRE_FIELDS = {
+  badge: 'badge',
+  body: 'body',
+  compact_body: 'compactBody',
+  compact_title: 'compactTitle',
+  cta_label: 'ctaLabel',
+  cta_url: 'ctaUrl',
+  dismissible: 'dismissible',
+  experiment: 'experiment',
+  experiment_variant: 'experimentVariant',
+  expires_at: 'expiresAt',
+  id: 'id',
+  placement: 'placement',
+  secondary_cta_label: 'secondaryCtaLabel',
+  secondary_cta_url: 'secondaryCtaUrl',
+  title: 'title',
+  tone: 'tone'
+} as const satisfies Record<keyof WireFreeTierNotice, keyof FreeTierNotice>
+
+/** The gateway contract's notices, renamed for the renderer. Validation stays in `sanitizeFreeTierNotices`. */
+export function noticesFromWire(wire: unknown): unknown[] {
+  if (!Array.isArray(wire)) {
+    return []
+  }
+
+  return wire.map(entry => {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      return entry
+    }
+
+    const record = entry as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+
+    for (const [wireKey, key] of Object.entries(WIRE_FIELDS)) {
+      if (record[wireKey] !== undefined && record[wireKey] !== null) {
+        out[key] = record[wireKey]
+      }
+    }
+
+    return out
+  })
 }
 
 /** A URL field off the wire: only a string is offered to the origin allowlist. */
@@ -214,30 +259,56 @@ const $failedFreeTierExperimentKeys = atom<readonly string[]>([])
 let noticeGeneration = 0
 const pendingExperimentKeys = new Set<string>()
 
-/** Allow failed or control fallback evaluations to retry on a fresh display attempt while preserving active treatments. */
-export function clearFailedFreeTierNoticeExperiments() {
-  if ($failedFreeTierExperimentKeys.get().length > 0) {
-    $failedFreeTierExperimentKeys.set([])
+/** When each `control`/failed answer settled. `evaluateExperiments` reports a timeout as
+ *  `control`, so those answers are retryable, but an automatic status read (every window
+ *  focus, every finished turn) re-asks the Portal only once this long has passed. */
+const settledFallbackAt = new Map<string, number>()
+
+export const FALLBACK_RETRY_AFTER_MS = 10 * 60_000
+
+/**
+ * Let `control` or failed answers settled at least `minAgeMs` ago be evaluated again on the
+ * next display attempt; treatments are kept. An explicit Notifications reopen passes 0.
+ */
+export function clearFailedFreeTierNoticeExperiments(minAgeMs = 0) {
+  const cutoff = Date.now() - minAgeMs
+  const retry = new Set([...settledFallbackAt].filter(([, at]) => at <= cutoff).map(([key]) => key))
+
+  if (!retry.size) {
+    return
   }
 
-  const current = $freeTierExperimentVariants.get()
-  const entries = Object.entries(current)
+  for (const key of retry) {
+    settledFallbackAt.delete(key)
+  }
 
-  if (entries.some(([, variant]) => variant === 'control')) {
-    $freeTierExperimentVariants.set(Object.fromEntries(entries.filter(([, variant]) => variant !== 'control')))
+  const failed = $failedFreeTierExperimentKeys.get()
+
+  if (failed.some(key => retry.has(key))) {
+    $failedFreeTierExperimentKeys.set(failed.filter(key => !retry.has(key)))
+  }
+
+  const entries = Object.entries($freeTierExperimentVariants.get())
+
+  if (entries.some(([key, variant]) => variant === 'control' && retry.has(key))) {
+    $freeTierExperimentVariants.set(
+      Object.fromEntries(entries.filter(([key, variant]) => variant !== 'control' || !retry.has(key)))
+    )
   }
 }
 
-/** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
-export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
+/** Replace the cache from the renderer shape: drops malformed entries, untrusted links, and expired notices. */
+export function setFreeTierNotices(notices: readonly unknown[], ownerConnectionId?: string | null) {
   const next = sanitizeFreeTierNotices(notices)
   const nextOwner = next.length ? ownerKey(ownerConnectionId) : null
 
-  clearFailedFreeTierNoticeExperiments()
+  clearFailedFreeTierNoticeExperiments(FALLBACK_RETRY_AFTER_MS)
 
   if (!next.length || nextOwner !== $freeTierNoticeConnectionId.get()) {
     noticeGeneration += 1
     pendingExperimentKeys.clear()
+    settledFallbackAt.clear()
+    $failedFreeTierExperimentKeys.set([])
     $freeTierExperimentVariants.set({})
   }
 
@@ -382,6 +453,10 @@ export async function evaluateFreeTierNoticeExperiments(
 
   if (generation !== noticeGeneration) {
     return
+  }
+
+  if (failed || variant === 'control') {
+    settledFallbackAt.set(key, Date.now())
   }
 
   if (failed) {

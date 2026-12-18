@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { FreeTierNotice as WireFreeTierNotice } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FreeTierStatus } from '@/types/hermes'
@@ -10,7 +11,6 @@ import {
   $limitCardFreeTierNotice,
   $trayFreeTierNotice,
   evaluateFreeTierNoticeExperiments,
-  type FreeTierNotice,
   setFreeTierNotices
 } from './free-tier-notices'
 const { evaluate } = vi.hoisted(() => ({
@@ -33,7 +33,8 @@ function status(overrides: Record<string, unknown> = {}): FreeTierStatus {
   } as FreeTierStatus
 }
 
-function notice(overrides: Partial<FreeTierNotice> = {}): FreeTierNotice {
+/** A notice as `free_tier.status` sends it (the gateway contract's snake_case shape). */
+function notice(overrides: Partial<WireFreeTierNotice> = {}): WireFreeTierNotice {
   return { id: 'notice-1', placement: 'tray', title: 'A free-tier note', ...overrides }
 }
 
@@ -72,13 +73,61 @@ describe('refreshFreeTierStatus notices', () => {
     expect($freeTierNoticeConnectionId.get()).toBe('conn-1')
   })
 
+  it('reads the contract snake_case fields into the rendered notice', async () => {
+    const expiresAt = Date.now() + 60_000
+
+    await refreshFreeTierStatus(
+      gateway(
+        status({
+          notices: [
+            notice({
+              id: 'trial-ended',
+              placement: 'limit_card',
+              compact_title: 'This chat is read-only',
+              compact_body: 'Your trial ended.',
+              cta_label: 'Choose a plan',
+              cta_url: 'https://portal.nousresearch.com/pricing',
+              secondary_cta_label: 'Continue locally',
+              secondary_cta_url: 'https://evil.example/x',
+              dismissible: false,
+              expires_at: expiresAt,
+              experiment: 'trial-limit',
+              experiment_variant: 'treatment',
+              tone: 'danger'
+            })
+          ]
+        })
+      ),
+      undefined,
+      'conn-1'
+    )
+
+    expect($freeTierNotices.get()).toEqual([
+      {
+        id: 'trial-ended',
+        placement: 'limit_card',
+        title: 'A free-tier note',
+        compactTitle: 'This chat is read-only',
+        compactBody: 'Your trial ended.',
+        ctaLabel: 'Choose a plan',
+        ctaUrl: 'https://portal.nousresearch.com/pricing',
+        secondaryCtaLabel: 'Continue locally',
+        dismissible: false,
+        expiresAt,
+        experiment: 'trial-limit',
+        experimentVariant: 'treatment',
+        tone: 'danger'
+      }
+    ])
+  })
+
   it('caches gated notices on status refresh without starting experiments early', async () => {
     await refreshFreeTierStatus(
       gateway(
         status({
           notices: [
             notice({ id: 'gated-tray', placement: 'tray', experiment: 'key-a' }),
-            notice({ id: 'gated-card', placement: 'limit_card', experiment: 'key-b', experimentVariant: 'variant' })
+            notice({ id: 'gated-card', placement: 'limit_card', experiment: 'key-b', experiment_variant: 'variant' })
           ]
         })
       ),

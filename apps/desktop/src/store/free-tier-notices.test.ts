@@ -12,6 +12,7 @@ import {
   clearFailedFreeTierNoticeExperiments,
   dismissFreeTierNotice,
   evaluateFreeTierNoticeExperiments,
+  FALLBACK_RETRY_AFTER_MS,
   type FreeTierNotice,
   limitCardNoticeForOwner,
   pendingLimitCardExperimentForOwner,
@@ -425,6 +426,34 @@ describe('experiment-gated notices', () => {
     await evaluateFreeTierNoticeExperiments('tray', undefined, evaluate({ 'key-b': 'treatment' }))
     expect($trayFreeTierNotice.get()?.id).toBe('recoverable')
   })
+
+  it('keeps a control answer across status reads until the retry window passes', async () => {
+    vi.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+
+    try {
+      const notices = [notice({ id: 'gated', placement: 'limit_card', experiment: 'key-a' })]
+      const evaluator = vi.fn(evaluate({ 'key-a': 'control' }))
+
+      setFreeTierNotices(notices, 'cloud-1')
+      await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluator)
+      expect(pendingLimitCardExperimentForOwner('cloud-1').get()).toBeNull()
+
+      // Every window focus and finished turn re-reads status: none of them may re-ask the Portal.
+      vi.advanceTimersByTime(FALLBACK_RETRY_AFTER_MS - 1)
+      setFreeTierNotices(notices, 'cloud-1')
+      expect(pendingLimitCardExperimentForOwner('cloud-1').get()).toBeNull()
+
+      // A timeout also reads as `control`, so a later status read retries once the window has passed.
+      vi.advanceTimersByTime(1)
+      setFreeTierNotices(notices, 'cloud-1')
+      expect(pendingLimitCardExperimentForOwner('cloud-1').get()).toBe('key-a')
+      await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluate({ 'key-a': 'treatment' }))
+      expect(limitCardNoticeForOwner('cloud-1').get()?.id).toBe('gated')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('preserves distinct variants sharing a logical (placement, id) and selects the assigned variant', async () => {
     const raw = [
       notice({

@@ -1,7 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { runFreeTierChallenge } from '@/store/free-tier-challenge'
-import { setFreeTierNotices } from '@/store/free-tier-notices'
+import { noticesFromWire, setFreeTierNotices } from '@/store/free-tier-notices'
 import { setModeContext } from '@/store/interface-mode'
 import { $onboardingSurfaceClear, onboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $connection } from '@/store/session'
@@ -108,12 +108,7 @@ export async function refreshFreeTierStatus(
     // copy behind. `setFreeTierNotices` validates every entry and every link;
     // gated notices are evaluated lazily by the surface that displays them so
     // startup reads never start a conversion window before exposure.
-    const statusWithNotices = status as FreeTierStatus & { notices?: unknown }
-
-    setFreeTierNotices(
-      Array.isArray(statusWithNotices.notices) ? statusWithNotices.notices : [],
-      ownerConnectionId
-    )
+    setFreeTierNotices(noticesFromWire(status.notices), ownerConnectionId)
     // A client that connected after the `free_tier.challenge` event still has
     // a window to open; the run is de-duplicated per URL.
     void runFreeTierChallenge(status.challenge, requestGateway)

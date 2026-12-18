@@ -51,13 +51,20 @@ const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'
 function persistedImageRefs(text: string) {
   const suffix = /\n\n((?:\[Image attached(?: at)?: [^\n]+\]\n)+)((?:\[screenshot\](?:\n|$))+)$/.exec(text)
 
-  if (!suffix) { return extractImageRefs(text) }
+  if (!suffix) {
+    return extractImageRefs(text)
+  }
   const paths = [...suffix[1].matchAll(/^\[Image attached(?: at)?: (.+)\]$/gm)].map(match => match[1])
 
-  if (paths.length !== suffix[2].split('[screenshot]').length - 1) { return extractImageRefs(text) }
+  if (paths.length !== suffix[2].split('[screenshot]').length - 1) {
+    return extractImageRefs(text)
+  }
   const extracted = extractImageRefs(text.slice(0, suffix.index))
 
-  return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
+  return {
+    cleanedText: extracted.cleanedText,
+    refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)]
+  }
 }
 
 const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/
@@ -97,7 +104,9 @@ function persistedMediaRefs(text: string) {
     const value = FILE_REF_LINE_RE.exec(line.trim())?.[1]
     const relative = value ? unwrapReferenceValue(value).replace(/\\/g, '/').replace(/^\.\//, '') : ''
 
-    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && paths.some(path => path.endsWith(`/${relative}`))
+    return (
+      Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && paths.some(path => path.endsWith(`/${relative}`))
+    )
   }
 
   const cleanedText = segments
@@ -414,9 +423,7 @@ function contentRefusedNotice(metadata: SessionMessage['display_metadata']): str
 // The spreadable contentRefused field for a hydrated row: present only on a
 // retained safety-refused turn, carrying its notice when the backend supplied
 // one. Extracted so toChatMessages keeps its complexity within the ratchet.
-function contentRefusedField(
-  message: SessionMessage
-): { contentRefused: { notice?: string } } | Record<string, never> {
+function contentRefusedField(message: SessionMessage): { contentRefused: { notice?: string } } | Record<string, never> {
   if (message.display_kind !== CONTENT_REFUSED_DISPLAY_KIND) {
     return {}
   }
@@ -448,7 +455,8 @@ function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissio
 // `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
 // header renders after reload and compaction even though the original may be gone.
 function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
-  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+  const replyTo =
+    message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
 
   return replyTo ? { replyTo } : {}
 }
@@ -965,7 +973,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     result.push({
       id:
-        foldedId ?? storedRendererId(message, displayRole) ?? `${message.timestamp || Date.now()}-${index}-${displayRole}`,
+        foldedId ??
+        storedRendererId(message, displayRole) ??
+        `${message.timestamp || Date.now()}-${index}-${displayRole}`,
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),

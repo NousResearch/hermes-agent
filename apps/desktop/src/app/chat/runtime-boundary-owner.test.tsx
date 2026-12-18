@@ -47,11 +47,7 @@ function NoticeProbe({ surfaceConnectionId }: { surfaceConnectionId?: null | str
   const owner = useFreeTierChatOwner('stored-beta', surfaceConnectionId)
 
   return (
-    <div
-      data-connection={owner.ownerConnectionId ?? ''}
-      data-readonly={String(owner.readOnly)}
-      data-testid="notice"
-    />
+    <div data-connection={owner.ownerConnectionId ?? ''} data-readonly={String(owner.readOnly)} data-testid="notice" />
   )
 }
 

@@ -83,10 +83,11 @@ describe('the trial-ended notice on an empty chat (4.2, Figma 666:1625)', () => 
     expect(card.getAttribute('data-tone')).toBe('danger')
     expect(screen.getByText('7-day free trial ended · Cloud Agent paused').className).toBe('free-tier-notice-pill')
     expect(screen.getByText(/safely kept for 14 days/)).toBeTruthy()
-    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual([
-      'Continue on local free model (Desktop)',
-      'Choose a plan'
-    ])
+    expect(
+      within(card)
+        .getAllByRole('button')
+        .map(button => button.textContent)
+    ).toEqual(['Continue on local free model (Desktop)', 'Choose a plan'])
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose a plan' }))
     expect(spy).toHaveBeenCalledWith(PRICING)
@@ -122,7 +123,11 @@ describe('the read-only composer bar over an existing chat (4.2b/4.2c, Figma 753
   it('draws one row: the paused status and Upgrade plan, with the secondary action when offered', () => {
     const spy = stubDesktop()
     setFreeTierNotices([
-      trialEndedNotice({ ctaLabel: 'Upgrade plan', secondaryCtaLabel: 'Start a free local chat', secondaryCtaUrl: LOCAL })
+      trialEndedNotice({
+        ctaLabel: 'Upgrade plan',
+        secondaryCtaLabel: 'Start a free local chat',
+        secondaryCtaUrl: LOCAL
+      })
     ])
 
     const { container } = render(<FreeTierTrialEndedSurface empty={false} />)

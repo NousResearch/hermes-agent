@@ -38,7 +38,9 @@ beforeEach(() => {
 describe('sanitizePortalNoticeUrl', () => {
   it('accepts the Portal origin and its paths', () => {
     expect(sanitizePortalNoticeUrl(`${PORTAL}/welcome`)).toBe(`${PORTAL}/welcome`)
-    expect(sanitizePortalNoticeUrl(`${PORTAL}/pricing?plan=pro`)).toBe('https://portal.nousresearch.com/pricing?plan=pro')
+    expect(sanitizePortalNoticeUrl(`${PORTAL}/pricing?plan=pro`)).toBe(
+      'https://portal.nousresearch.com/pricing?plan=pro'
+    )
     expect(sanitizePortalNoticeUrl(PORTAL)).toBe('https://portal.nousresearch.com/')
     expect(sanitizePortalNoticeUrl(`${PORTAL}:443/welcome`)).toBe(`${PORTAL}/welcome`)
   })
@@ -298,9 +300,7 @@ describe('experiment-gated notices', () => {
   const evaluate = (variants: Record<string, string>) => async () => variants
 
   it('sanitizes and keeps experiment identifiers', () => {
-    setFreeTierNotices([
-      notice({ id: 'gated', experiment: '  trial-banner  ', experimentVariant: '  treatment  ' })
-    ])
+    setFreeTierNotices([notice({ id: 'gated', experiment: '  trial-banner  ', experimentVariant: '  treatment  ' })])
 
     expect($freeTierNotices.get()).toEqual([
       {

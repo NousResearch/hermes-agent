@@ -533,7 +533,6 @@ function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string 
   return ''
 }
 
-
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly
  *  moves as tokens stream instead of freezing on that paragraph's first words. */

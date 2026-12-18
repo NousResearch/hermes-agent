@@ -550,7 +550,9 @@ describe('useComposerSubmit busy-turn routing', () => {
       options.onAttachmentsUnconsumed([file], { prefill: true, text })
       return true
     })
-    await act(async () => { h.hook.result.current.submitDraft() })
+    await act(async () => {
+      h.hook.result.current.submitDraft()
+    })
     expect(h.onSubmit).toHaveBeenCalledOnce()
     expect(h.stashAt).not.toHaveBeenCalledWith('origin', '', [])
   })
@@ -612,11 +614,18 @@ describe('useComposerSubmit busy-turn routing', () => {
       const native = renderSubmitHook({ attachments: [attachment], busy: true, text: 'read this' })
       native.onSubmit.mockResolvedValue(false)
       await act(async () => native.hook.result.current.submitDraft())
-      expect(native.onSubmit).toHaveBeenCalledWith('read this', expect.objectContaining({
-        interruptTurn: true, submission_id: expect.any(String), attachments: [attachment]
-      }))
+      expect(native.onSubmit).toHaveBeenCalledWith(
+        'read this',
+        expect.objectContaining({
+          interruptTurn: true,
+          submission_id: expect.any(String),
+          attachments: [attachment]
+        })
+      )
       expect(native.loadIntoComposer).toHaveBeenCalledWith('read this', [attachment])
-    } finally { $connection.set(null) }
+    } finally {
+      $connection.set(null)
+    }
     for (const busyInputMode of ['queue', 'steer', null] as const) {
       const held = renderSubmitHook({ attachments: [attachment], busy: true, busyInputMode })
       act(() => held.hook.result.current.submitDraft())

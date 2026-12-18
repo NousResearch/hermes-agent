@@ -21,13 +21,19 @@ export function serverOwnsComposerQueue(sessionId: string | null | undefined): b
   const connection = $connection.get()
   const wire = connectionWire(route ?? connection)
 
-  if (wire) { return wire === 'canonical' }
+  if (wire) {
+    return wire === 'canonical'
+  }
 
   // Before the owner's socket is ready: a local owner is a native dial, and so is a window whose
   // own socket carries the native-dial marker.
-  if (route?.mode === 'local') { return true }
+  if (route?.mode === 'local') {
+    return true
+  }
 
-  if (route && route.connectionId !== connection?.connectionId) { return false }
+  if (route && route.connectionId !== connection?.connectionId) {
+    return false
+  }
 
   return Boolean(connection?.wsUrl && new URL(connection.wsUrl).searchParams.has('native_dial'))
 }
@@ -95,7 +101,8 @@ export interface EnqueueQueuedPromptPayload {
 }
 
 export type ResolvedQueuedPromptTransport =
-  { ok: true; transportText: string; displayText?: string } | { ok: false; reason: 'missing-terminal-payload' }
+  | { ok: true; transportText: string; displayText?: string }
+  | { ok: false; reason: 'missing-terminal-payload' }
 
 /**
  * Frozen terminal transport for queued entries, keyed by stable `queuedPromptId`.
@@ -262,7 +269,9 @@ export function compileQueuedDrainBatch(
 
   const pinned = head.drainBatch
   const pinnedRun = pinned?.length && queue.slice(start, start + pinned.length).map(queuedSubmissionId)
-  const followPin = Boolean(pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i]))
+  const followPin = Boolean(
+    pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i])
+  )
 
   for (const entry of drainsAlone(head) ? [] : queue.slice(start + 1, followPin ? start + pinned!.length : undefined)) {
     if (entry.serverStatus || entry.id === stopAt || drainsAlone(entry)) {
@@ -438,8 +447,7 @@ const mutateSession = (sid: string, op: (queue: QueuedPromptEntry[]) => null | Q
 
 /** Replace one session's queue wholesale (canonical receipt reconciliation),
  *  through the same live-merge path as every other mutation. */
-export const writeSessionQueue = (sid: string, queue: QueuedPromptEntry[]): boolean =>
-  mutateSession(sid, () => queue)
+export const writeSessionQueue = (sid: string, queue: QueuedPromptEntry[]): boolean => mutateSession(sid, () => queue)
 
 if (typeof window !== 'undefined') {
   // Cross-window sync (#46732): every desktop window boots the queue atom from

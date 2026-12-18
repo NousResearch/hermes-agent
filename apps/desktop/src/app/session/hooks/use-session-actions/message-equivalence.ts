@@ -69,7 +69,14 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSpan', 'submissionId', 'submissionIds'] as const
+const IGNORED_FIELDS = [
+  'attachmentRefs',
+  'parts',
+  'resolvedError',
+  'serverRowSpan',
+  'submissionId',
+  'submissionIds'
+] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.

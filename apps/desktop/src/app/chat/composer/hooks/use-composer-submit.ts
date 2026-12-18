@@ -404,7 +404,16 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
+    [
+      activeQueueSessionKeyRef,
+      backendTransition,
+      inputDisabled,
+      paneVisible,
+      scope.target,
+      sessionId,
+      sessionLoading,
+      surfaceId
+    ]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply
@@ -434,17 +443,13 @@ export function useComposerSubmit({
   // is Stop, not a submission. During a backend change only a bare slash can still run.
   const staysInComposer = (text: string, payloadPresent: boolean) =>
     payloadPresent &&
-    (blockPendingPaste?.() || (changesBackend(backendTransition) && (attachments.length > 0 || !isSlashCommandText(text))))
+    (blockPendingPaste?.() ||
+      (changesBackend(backendTransition) && (attachments.length > 0 || !isSlashCommandText(text))))
 
   // The profile's backend restarts (the same backend and sessions come back): a message waits in the
   // chat's LOCAL queue, also with the connection down, and drains once the backend is back
   // (use-composer-queue). A slash command still runs at once.
-  const sendOrHold = (
-    text: string,
-    sent: ComposerAttachment[],
-    retry?: ComposerDraftRetry,
-    replyTo?: ReplyTarget
-  ) => {
+  const sendOrHold = (text: string, sent: ComposerAttachment[], retry?: ComposerDraftRetry, replyTo?: ReplyTarget) => {
     if (backendTransition !== 'restarting' || isSlashCommandText(text)) {
       dispatchSubmit(text, sent, undefined, {
         ...(retry ? { submission_id: retry.id } : {}),
@@ -879,7 +884,12 @@ export function useComposerSubmit({
 
   const queueDraft = () => {
     // A paused reply's chat queues like a busy one (see submitDraft).
-    if (sessionLoading || (disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
+    if (
+      sessionLoading ||
+      (disabled && !replyPaused) ||
+      !(busy || replyPaused) ||
+      refusedDuringSetup(draftRef.current)
+    ) {
       return
     }
 

@@ -69,4 +69,3 @@ export function requestUndo(): void {
 
   contents.undo()
 }
-

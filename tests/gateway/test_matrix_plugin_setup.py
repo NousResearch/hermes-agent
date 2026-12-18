@@ -131,3 +131,27 @@ def test_e2ee_setup_follows_the_python_olm_gate(monkeypatch, tmp_path, e2ee_gate
     # python-olm cannot install, prepares the plaintext set only.
     expected = ["matrix", "matrix-e2ee"] if (e2ee_gate is None and mode != "off") else ["matrix"]
     assert synced == [(expected, {"explicit": True})]
+
+
+@pytest.mark.parametrize("e2ee", [True, False])
+def test_failed_sync_names_every_extra_it_tried(monkeypatch, tmp_path, e2ee):
+    """A failed [matrix-e2ee] install is not fixed by reinstalling [matrix].
+
+    The recovery hint must name the extra that actually failed, and only the extras the sync
+    asked for: both when encryption was selected, the plaintext one alone when it was not.
+    """
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(extras_mod, "_PLATFORM_GATES", {})
+    monkeypatch.setattr(extras_mod, "_importable", lambda _anchor: True)
+    printed = []
+    _patch_setup_io(monkeypatch, _PROMPTS_BLANK, iter([e2ee]), {}, [], existing={})
+    monkeypatch.setattr(cli_output_mod, "print_info", lambda msg="", *a, **kw: printed.append(str(msg)))
+
+    def _boom(extras=None, **kw):
+        raise RuntimeError("python-olm build failed")
+
+    monkeypatch.setattr(pm_mod, "sync_venv", _boom)
+    interactive_setup()
+    expected = ["matrix", "matrix-e2ee"] if e2ee else ["matrix"]
+    assert [line for line in printed if "hermes pm install --extra" in line] == [
+        f"Run `hermes pm install --extra {extra}`" for extra in expected]

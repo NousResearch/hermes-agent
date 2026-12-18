@@ -134,7 +134,7 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/")  # docs app + legacy JSON + skill pages
+_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.
 _CI_CONFIG_FILES = {"justfile", "scripts/hermes-python"}

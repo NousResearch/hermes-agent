@@ -1,0 +1,113 @@
+---
+title: Write a Python plugin
+sidebar_label: Python SDK guide
+description: Build a tool and a reply hook, prepare plugin.yaml, and migrate a register(ctx) plugin without moving its data.
+---
+
+# Write a Python plugin
+
+The Python SDK ships with Hermes Agent. Use the checkout or installation that will run your plugin. `hermes plugins manifest --help` tells you whether that version includes the author command. The [SDK reference](./sdk/index.md) describes the API in this version of Agent. The [Desktop SDK](../desktop-plugin-sdk.md) is a separate JavaScript API.
+
+## Put one tool in a package
+
+Create a directory named `reply-note`. Save this as `plugin.yaml`:
+
+```yaml
+name: reply-note
+version: 1.0.0
+description: Attach a short note to the next reply in this chat.
+```
+
+Save this as `__init__.py` next to it:
+
+```python
+from hermes_sdk import Plugin, ToolCall
+
+plugin = Plugin()
+notes: dict[str, str] = {}
+
+@plugin.tool
+def attach_note(ctx: ToolCall, text: str) -> str:
+    """Add text to the next reply in this chat."""
+    notes[ctx.session_id] = text
+    return "Note queued"
+```
+
+The model supplies `text`. Hermes supplies `ctx` and rejects a model argument named `ctx`. A tool that needs no session or services can omit `ctx` entirely. Strings pass through unchanged. Return a JSON-compatible object for structured output.
+
+Append this hook to the same file:
+
+```python
+from hermes_sdk import HookContext, ModelOutput, model
+
+@plugin.on(model.output, hold_stream=True)
+def append_note(ctx: HookContext, event: ModelOutput) -> str | None:
+    note = notes.pop(event.session_id, None)
+    if note:
+        return f"{event.response_text} ({note})"
+    return None
+```
+
+If `attach_note` receives `draft` and the assistant replies `Ready`, the user sees `Ready (draft)`. The next reply is unchanged. `hold_stream=True` delays delivery until the transform finishes. If a held transform fails, Hermes withholds the unedited reply. An output hook is not a delivery receipt. This example stores one note per session in memory and loses pending notes on reload.
+
+## Prepare and check the package
+
+Run these commands from the parent directory. Only run them on code you trust. The subprocess imports the package, including its top-level code, but does not call `@plugin.setup`. A temporary profile is not a security sandbox.
+
+```bash
+hermes plugins manifest ./reply-note
+hermes plugins manifest ./reply-note --check
+hermes plugins validate ./reply-note --require-sdk
+```
+
+The first command updates `provides_tools`, `provides_hooks` and `provides_middleware` from the exported `plugin`. This example publishes `attach_note` and `transform_llm_output`. Empty lists can be absent. Keep the package name, version, description, dependencies and environment declarations in YAML. Review the diff and commit the manifest with the Python changes. Neither `--check` nor validation repairs stale files.
+
+Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
+
+## Add optional capabilities
+
+- Use `@plugin.tool(available=check)` to leave a tool out of the model's list until a local check succeeds. Keep the login command registered. Availability is not authorization.
+- For structured inputs, subclass `ToolParams` and use one instance as the tool's only model input. Pydantic field aliases become public parameter names. Declare defaults on the fields. Unknown keys, wrong primitive types and nonfinite numbers are rejected.
+- `plugin.include(group)` copies declarations in order. Import and include each group explicitly. Use ordinary Python objects, bound methods or closures to share dependencies. Only the root plugin can declare setup.
+- In `@plugin.setup`, call `ctx.on_cleanup(client.close)` immediately after acquiring a resource. Hermes also accepts a returned cleanup function. Use `ctx.services.settings`, `ctx.services.secrets.get(name)` for declared names, `ctx.services.redaction`, `ctx.services.llm` and `ctx.services.data_dir`. A setup context has no chat. A tool or hook can read `ctx.session.cwd` and `ctx.session.surface`.
+- `@plugin.command("voice-login")` receives `(ctx, raw_args)`. `@plugin.cli_command("voice-info", arguments=(CliArgument("user"),))` receives `(ctx, args)` with only declared values. `plugin.skill("listen", "guide/SKILL.md")` publishes a package-relative file as `reply-note:listen`. RPC methods registered with `@plugin.rpc("voice.name")` are served as `plugin.reply-note.voice.name`.
+
+## Choose the right point to change a call
+
+| Goal | Declaration | Result |
+| --- | --- | --- |
+| Replace a tool request before validation | `@plugin.middleware(middleware.tool_request)` | `middleware.ReplaceArgs` with the full input, or `None` |
+| Change individual arguments | `@plugin.on(tool.edit_args)` | `ModifyArgs` with a partial patch |
+| Decide whether to proceed | `@plugin.on(tool.before_call)` | `ToolBlock`, `RequestApproval` or `None` after edits and validation |
+| Wrap a checked tool | `@plugin.middleware(middleware.tool_execution)` | Forward once or return `middleware.Return`. A late argument change cannot reuse approval. |
+| Change model input | `@plugin.middleware(middleware.llm_request)` | `middleware.ReplaceRequest` with the complete visible fields |
+| Observe a model attempt | `@plugin.middleware(middleware.llm_execution)` | Return the exact `Forward` produced by `next_call()`. Live streams and clients stay in Hermes. |
+
+Import `middleware` and `tool` from `hermes_sdk`, and decision types from `hermes_sdk.hooks`. Request handlers receive `(ctx, event)`. Execution handlers also receive `next_call`, which expires when the handler returns. Returning `None` from a decision hook means no opinion. A block wins over a request for approval. Use `plugin.approval_transport` for a human-facing presenter. The presenter receives a redacted request and returns `request.respond(choice)`; Hermes checks the request ID, digest, deadline and permitted choices.
+
+## Providers and platforms
+
+Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes only `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
+
+`plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. Existing restrictions on in-process-only integrations, including browser vault fills, still apply. A dashboard backend or Desktop component keeps its own entry point.
+
+## Migrate a native plugin
+
+Move related callbacks together. A separate `register(ctx)` still takes precedence over the exported SDK object. Remove the legacy entry point when the SDK declarations cover the whole package.
+
+```diff
+-def register(ctx):
+-    ctx.register_hook("transform_llm_output", add_suffix)
++from hermes_sdk import Plugin, model
++plugin = Plugin()
+
+-def add_suffix(response_text, **kwargs):
+-    return response_text + " (draft)"
++@plugin.on(model.output)
++def add_suffix(ctx, event):
++    return event.response_text + " (draft)"
+```
+
+With SDK subscribers, output edits feed the next transform. An all-native list keeps its existing reduction rules. Use `turn.end` for per-turn cleanup, including interrupted turns, and `session.close` to release a whole conversation. Test both orders when two plugins edit a reply, then check the next turn for repeated output.
+
+Keep your plugin ID and storage layout. Regenerate the manifest locally and compare real results before and after the change. New applicable Python [catalog submissions](./catalog-submission.md) must use the public SDK. Existing installations still load. No removal is scheduled. The [deprecation policy](./index.md#deprecation-policy) requires migration guidance and coverage through at least two subsequent minor releases. Allow at least one full calendar month after notice as well.

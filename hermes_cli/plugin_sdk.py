@@ -2,6 +2,7 @@
 
 import json
 import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from inspect import isawaitable, iscoroutinefunction
 from pathlib import Path
@@ -321,6 +322,39 @@ def _declaration(module: object) -> "Plugin | None":
         return None
     legacy = vars(module).get("register")
     return None if callable(legacy) and not declaration.owns(legacy) else declaration
+
+
+_notice_lock = threading.Lock()
+_notified: set[str] = set()
+
+
+def legacy_entry(module: object) -> bool:
+    """Only a module with an active register function needs the author migration note."""
+    return (isinstance(module, ModuleType) and callable(vars(module).get("register"))
+            and _declaration(module) is None)
+
+
+def note_legacy_entry(name: str, source: str) -> None:
+    """The parent owns notices so a plugin-host restart cannot repeat one."""
+    if source not in {"user", "project"}:
+        return
+    with _notice_lock:
+        if name in _notified:
+            return
+        _notified.add(name)
+    logging.getLogger("hermes_cli.plugins").warning(
+        "Plugin %s uses register(ctx). New Python catalog entries use hermes_sdk.Plugin. "
+        "No removal is scheduled; support continues for at least one full calendar month "
+        "and through two subsequent minor releases after notice.", name,
+    )
+
+
+def declared_capabilities(module: object) -> dict[str, list[str]] | None:
+    """Read only the exported Plugin that the native loader would select."""
+    declaration = _declaration(module)
+    if declaration is None:
+        return None
+    return declaration.declarations()
 
 
 def publish_profiles(

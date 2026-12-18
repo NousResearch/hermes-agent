@@ -11,6 +11,7 @@ invariants that fakes cannot expose.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import threading
@@ -58,7 +59,11 @@ class FakePopen:
         self.returncode = -15
 
     def wait(self, timeout: float | None = None) -> int | None:
-        return self.poll()
+        rc = self.poll()
+        if rc is None:
+            # real semantics: a live child outlives the wait
+            raise subprocess.TimeoutExpired(f"fake:{self.pid}", timeout or 0)
+        return rc
 
 
 class FakeRunner:
@@ -356,44 +361,92 @@ def test_pending_evaluation_runs_before_next_cycle_after_restart(tmp_path):
 def test_verdict_matrix_fails_closed(tmp_path):
     store = _mission(tmp_path, "s8")
     sup = make_supervisor(store, FakeRunner(store, [], []))
-    query = store.run / "eval_prompt_d0001.md"
-    query.write_text("eval", encoding="utf-8")
 
-    def fresh_directive(verdict: str, slug: str = "t") -> Path:
+    def baseline() -> Path:
+        b = store.run / f"eval_baseline_d{store.next_directive_no():04d}_t"
+        b.touch()
+        return b
+
+    def fresh_directive(verdict_lines: list[str], slug: str = "t") -> int:
         no = store.next_directive_no()
-        path = store.directives / f"{no:04d}-{slug}.md"
-        path.write_text(
-            f"# Directive {no:04d} — {slug}\nverdict: {verdict}\ncycle: 0\n",
-            encoding="utf-8",
+        lines = "\n".join(f"verdict: {v}" for v in verdict_lines)
+        (store.directives / f"{no:04d}-{slug}.md").write_text(
+            f"# Directive {no:04d} — {slug}\n{lines}\ncycle: 0\n", encoding="utf-8"
         )
-        return path
+        return no
 
     # missing directive file entirely
     no = store.next_directive_no()
-    assert sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", no, query) is None
-    # stale directive: predates this evaluation
-    stale = fresh_directive("CONTINUE", "stale")
+    b = baseline()
+    assert sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", no, b) is None
+    # stale directive: predates this attempt's baseline
+    stale_no = fresh_directive(["CONTINUE"], "stale")
     old = time.time() - 500
-    os.utime(stale, (old, old))
-    assert sup._parse_verdict(0, "", store.next_directive_no() - 1, query) is None
+    os.utime(store.directive_path(stale_no), (old, old))
+    b = baseline()  # created AFTER the stale directive
+    assert sup._parse_verdict(0, "", stale_no, b) is None
     # unknown verdict word in the file
-    fresh_directive("MAYBE", "unknown")
-    assert sup._parse_verdict(0, "", store.next_directive_no() - 1, query) is None
-    # unknown verdict word on stdout only
-    fresh_directive("CONTINUE", "ok")
-    ok_no = store.next_directive_no() - 1
-    assert sup._parse_verdict(0, "MISSION-VERDICT: UNKNOWN", ok_no, query) is None
-    # conflicting stdout and file verdicts
-    assert sup._parse_verdict(0, "MISSION-VERDICT: GOAL_MET", ok_no, query) is None
-    # non-zero rc never yields a verdict
-    assert sup._parse_verdict(1, "MISSION-VERDICT: CONTINUE", ok_no, query) is None
-    # the one accepting path: fresh file + matching stdout marker
+    b = baseline()
+    unknown_no = fresh_directive(["MAYBE"], "unknown")
+    assert sup._parse_verdict(0, "", unknown_no, b) is None
+    # fresh directive for the cases below (baseline first: directive must
+    # be newer than the attempt baseline to count as this attempt's work)
+    b = baseline()
+    ok_no = fresh_directive(["CONTINUE"], "ok")
+    # contradictory stdout markers
     assert (
-        sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", ok_no, query) == "CONTINUE"
+        sup._parse_verdict(
+            0, "MISSION-VERDICT: BLOCKED\nMISSION-VERDICT: CONTINUE", ok_no, b
+        )
+        is None
     )
+    # an unknown marker alongside a valid one
+    assert (
+        sup._parse_verdict(
+            0, "MISSION-VERDICT: UNKNOWN\nMISSION-VERDICT: CONTINUE", ok_no, b
+        )
+        is None
+    )
+    # conflicting stdout and file verdicts
+    assert sup._parse_verdict(0, "MISSION-VERDICT: GOAL_MET", ok_no, b) is None
+    # non-zero rc never yields a verdict
+    assert sup._parse_verdict(1, "MISSION-VERDICT: CONTINUE", ok_no, b) is None
+    # the accepting path: fresh file + matching stdout marker
+    assert sup._parse_verdict(0, "MISSION-VERDICT: CONTINUE", ok_no, b) == "CONTINUE"
     # fresh file alone (stdout marker missing) still works
-    fresh_directive("REDIRECT", "fileonly")
-    assert sup._parse_verdict(0, "", store.next_directive_no() - 1, query) == "REDIRECT"
+    b = baseline()
+    file_no = fresh_directive(["REDIRECT"], "fileonly")
+    assert sup._parse_verdict(0, "", file_no, b) == "REDIRECT"
+    # ambiguous file: two different verdict lines
+    b = baseline()
+    amb_no = fresh_directive(["CONTINUE", "ESCALATE"], "ambiguous")
+    assert sup._parse_verdict(0, "", amb_no, b) is None
+
+
+@pytest.mark.platforms("posix")
+def test_failed_attempt_directive_cannot_authorize_retry(tmp_path):
+    """Attempt 1 writes a valid directive but exits non-zero; attempt 2 exits
+    clean without writing. Attempt 1's directive must not authorize attempt 2
+    (round-2 review: retries reused the freshness baseline)."""
+    store = _mission(tmp_path, "s15")
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-x"}],
+        evaluator_steps=[
+            {"rc": 1, "directive": "CONTINUE"},  # writes 0000, exits 1
+            {"rc": 0, "directive": None},  # exits 0, writes nothing
+        ],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert log.count("evaluator-failed") == 2
+    assert "escalated" in log
+    # the mission did NOT continue on attempt 1's directive
+    assert "verdict |" not in log
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
 
 
 # --- single-admission invariant ---------------------------------------------------
@@ -473,14 +526,19 @@ def test_sleep_wins_over_pause_without_spawning(tmp_path):
 
 
 @pytest.mark.platforms("posix")
-def test_evaluator_env_never_inherits_yolo(tmp_path, monkeypatch):
+def test_no_spawn_env_inherits_yolo(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_YOLO_MODE", "1")
     store = _mission(tmp_path, "s13")
-    runner = FakeRunner(store, [], [{"directive": "GOAL_MET"}])
+    runner = FakeRunner(
+        store,
+        executor_steps=[{"rc": 0, "session": "local-y"}],
+        evaluator_steps=[{"directive": "CONTINUE"}, {"directive": "GOAL_MET"}],
+    )
     sup = make_supervisor(store, runner)
     assert sup.run() == 0
-    assert runner.envs, "evaluator must have spawned"
-    assert all(env is None or "HERMES_YOLO_MODE" not in env for env in runner.envs)
+    # both roles spawned (evaluator, executor, evaluator), none inherited yolo
+    assert len(runner.envs) >= 3
+    assert all("HERMES_YOLO_MODE" not in (env or {}) for env in runner.envs)
 
 
 def test_executor_argv_freezes_session_settings_on_resume(monkeypatch):
@@ -498,12 +556,28 @@ def test_executor_argv_freezes_session_settings_on_resume(monkeypatch):
     assert argv[argv.index("--profile") + 1] == "work"
     assert "--max-turns" in argv and "--run-budget" in argv
     assert "--resume" not in argv
+    # quiet mode is the machine-readable contract (session_id on exit)
+    assert "-Q" in argv
 
     resumed = dict(fresh, executor_session="local-zz", max_turns=80)
     argv = runner.executor_argv(resumed, Path("/tmp/q.md"))
     # frozen at creation: no turn/budget flags on resume, session resumed
     assert "--max-turns" not in argv and "--run-budget" not in argv
     assert argv[argv.index("--resume") + 1] == "local-zz"
+    assert "-Q" in argv
+
+
+def test_evaluator_argv_is_quiet(monkeypatch):
+    monkeypatch.setattr(
+        "hermes_cli.chat_launch.hermes_command", lambda args: ["hermes", *args]
+    )
+    runner = CliHermesRunner()
+    argv = runner.evaluator_argv(
+        {"evaluator_profile": "mission-evaluator", "eval_run_budget_seconds": 600},
+        Path("/tmp/q.md"),
+    )
+    assert "-Q" in argv
+    assert argv[argv.index("--profile") + 1] == "mission-evaluator"
 
 
 def test_session_capture_is_machine_readable(tmp_path):
@@ -511,3 +585,175 @@ def test_session_capture_is_machine_readable(tmp_path):
     sup = make_supervisor(store, FakeRunner(store, [], []))
     sup._capture_session_id("localized: Sitzung: local-de\nsession_id: local-en\n")
     assert sup.state["executor_session"] == "local-en"
+
+
+# --- round-3 regression: admission, crash windows, uncertain stops ----------------
+@pytest.mark.platforms("posix")
+def test_delayed_contender_uses_post_lock_state(tmp_path):
+    """A supervisor constructed while another held the lock must not run on
+    its pre-lock state snapshot (round-2 review, finding 1)."""
+    store = _mission(tmp_path, "s16")
+    state = store.load_state()
+    state.update({"cycle": 4, "pending_eval": "CRASH"})
+    store.save_state(state)
+    # supervisor A holds the lock while paused
+    store.set_flag("PAUSE")
+    runner_a = FakeRunner(store, [], [{"directive": "GOAL_MET"}])
+    sup_a = make_supervisor(store, runner_a)
+    thread_a, _ = run_in_thread(sup_a)
+    assert wait_until(lambda: "paused |" in _sup_log(store))
+    # B is constructed NOW (pre-lock snapshot says cycle 4)...
+    runner_b = FakeRunner(store, [], [{"directive": "GOAL_MET"}])
+    sup_b = make_supervisor(store, runner_b)
+    # ...the incumbent finishes (its final save advances the mission)...
+    store.clear_flag("PAUSE")
+    thread_a.join(timeout=10)
+    assert not thread_a.is_alive()
+    # ...and the disk state moves past B's snapshot
+    disk = store.load_state()
+    disk["cycle"] = 9
+    disk["pending_eval"] = None
+    store.save_state(disk)
+    # B admits only after A released, and reloads state under the lock
+    assert sup_b.run() == 0
+    log = _sup_log(store)
+    assert "cycle=9" in log  # not the stale pre-lock cycle 4
+    assert "supervisor-lock" not in log
+
+
+@pytest.mark.platforms("posix")
+def test_crash_between_cycle_and_eval_recoverable(tmp_path):
+    """Window A: the supervisor dies after the executor cycle completed but
+    before the evaluation ran. The pending marker (saved atomically with the
+    cycle) forces the evaluation on restart — no executor cycle in between."""
+    store = _mission(tmp_path, "s17")
+    runner = FakeRunner(
+        store, [{"rc": 0, "session": "local-w"}], [{"directive": "CONTINUE"}]
+    )
+    sup = make_supervisor(store, runner)
+
+    real_evaluate = sup.evaluate
+
+    def die_on_cycle_end_eval(trigger):
+        if trigger == "CYCLE_END":
+            raise KeyboardInterrupt("simulated supervisor crash")
+        return real_evaluate(trigger)  # bootstrap runs normally
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sup, "evaluate", die_on_cycle_end_eval)
+        thread, _ = run_in_thread(sup)
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    # durable state: cycle 1 done, evaluation pending
+    state = store.load_state()
+    assert state["cycle"] == 1
+    assert state["pending_eval"] == "CYCLE_END"
+    # a fresh supervisor recovers: evaluation first, no new cycle before it
+    runner2 = FakeRunner(store, [], [{"directive": "GOAL_MET"}])
+    sup2 = make_supervisor(store, runner2)
+    assert sup2.run() == 0
+    log = _sup_log(store)
+    assert "recovery | pending evaluation CYCLE_END" in log
+    assert log.index("recovery") < log.index("verdict | GOAL_MET")
+    assert "executor-start | cycle 2" not in log
+
+
+@pytest.mark.platforms("posix")
+def test_crash_between_blocked_verdict_and_escalation(tmp_path):
+    """Window B: a BLOCKED verdict was accepted but the supervisor died
+    before acting on it. The pending marker is still set, so the restart
+    re-runs the evaluation instead of starting a cycle that ignores BLOCKED."""
+    store = _mission(tmp_path, "s18")
+    runner = FakeRunner(
+        store,
+        [{"rc": 0, "session": "local-v"}],
+        [{"directive": "CONTINUE"}, {"directive": "BLOCKED"}],
+    )
+    sup = make_supervisor(store, runner)
+
+    def die_on_handle(verdict):
+        if verdict == "BLOCKED":
+            raise KeyboardInterrupt("simulated crash before escalation")
+        return False  # CONTINUE: keep going
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sup, "handle_verdict", die_on_handle)
+        thread, _ = run_in_thread(sup)
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+    state = store.load_state()
+    assert state["pending_eval"] == "CYCLE_END"  # verdict action not committed
+    # restart: the evaluation re-runs (directive 0001), never a blind cycle
+    runner2 = FakeRunner(store, [], [{"directive": "GOAL_MET"}])
+    sup2 = make_supervisor(store, runner2)
+    assert sup2.run() == 0
+    log = _sup_log(store)
+    assert "recovery | pending evaluation CYCLE_END" in log
+    assert "executor-start | cycle 2" not in log
+
+
+@pytest.mark.platforms("posix")
+def test_uncertain_watchdog_stop_escalates_instead_of_continuing(tmp_path):
+    """When the stop ladder needs SIGKILL, gateway settlement is unknown:
+    the mission must pause for manual resume, not admit a successor cycle."""
+    store = _mission(tmp_path, "s19")
+    store.set_tunables({"stall_minutes": 1e-6})
+
+    class SignalIgnoringRunner(FakeRunner):
+        def spawn(self, argv, env=None, stdout=None):
+            proc = super().spawn(argv, env=env, stdout=stdout)
+
+            def ignore(sig):
+                proc.signals.append(sig)  # record but do NOT exit
+
+            proc.send_signal = ignore
+            return proc
+
+    runner = SignalIgnoringRunner(
+        store,
+        executor_steps=[{"rc": 0, "alive_ticks": 10000, "session": "local-u"}],
+        evaluator_steps=[{"directive": "CONTINUE"}],
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "uncertain-stop" in log
+    assert "escalated" in log
+    # no STALL evaluation ran and no successor cycle was admitted
+    assert "trigger=STALL" not in log
+    assert "executor-start | cycle 2" not in log
+    store.clear_flag("PAUSE")
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_stop_daemon_signals_then_waits_before_kill(tmp_path):
+    """The daemon stop ladder must TERM, wait for verified death, and only
+    then KILL — with the pidfile intact throughout (round-2 review 2a)."""
+    import json as json_mod
+
+    import psutil
+
+    from hermes_cli.mission import spines
+
+    store = _mission(tmp_path, "s20")
+    victim = subprocess.Popen(
+        # `wait` makes bash run the TERM trap immediately (a bare foreground
+        # sleep would defer it past the stop timeout)
+        ["bash", "-c", "trap 'exit 0' TERM; sleep 300 & wait $!"],
+        start_new_session=True,
+    )
+    try:
+        (store.run / "pid").write_text(
+            json_mod.dumps({"pid": victim.pid, "birth": None}) + "\n",
+            encoding="utf-8",
+        )
+        assert spines.stop_daemon(store) is True
+        victim.wait(timeout=15)
+        # died from SIGTERM (the trap exits 0), and the pidfile is cleaned up
+        assert victim.returncode == 0
+        assert not (store.run / "pid").exists()
+    finally:
+        with contextlib.suppress(Exception):
+            victim.kill()

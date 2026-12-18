@@ -192,8 +192,10 @@ def daemon_pid(store: MissionStore) -> int | None:
             return None
         if entry.get("birth") is not None and proc.create_time() != entry["birth"]:
             return None  # recycled pid
-        cmdline = " ".join(proc.cmdline())
-        if "mission" not in cmdline or "supervise" not in cmdline:
+        # exact argv-token match (never substrings: a foreign process must
+        # not be mistaken for the supervisor)
+        argv = proc.cmdline()
+        if "mission" not in argv or "supervise" not in argv:
             return None
         return pid
     except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -231,22 +233,51 @@ def start_daemon(store: MissionStore, extra: list[str]) -> int:
 
 
 def stop_daemon(store: MissionStore) -> bool:
-    pid = daemon_pid(store)
-    (store.run / "pid").unlink(missing_ok=True)
-    if pid is None:
+    """Stop the daemon supervisor: TERM, verified wait, KILL fallback.
+
+    The pidfile stays until the end: deleting it first would make the
+    identity check read nothing and every poll report "gone" while the
+    process still lives (round-2 review).
+    """
+    entry = _pidfile_entry(store)
+    if not entry:
+        return False
+    pid = entry.get("pid")
+    if not isinstance(pid, int):
+        (store.run / "pid").unlink(missing_ok=True)
         return False
     import os
     import signal as signal_module
 
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.kill(pid, signal_module.SIGTERM)
+    import psutil
+
+    def alive() -> bool:
+        try:
+            proc = psutil.Process(pid)
+            return proc.is_running() and (
+                entry.get("birth") is None or proc.create_time() == entry["birth"]
+            )
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
+
+    stopped = False
+    if alive():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal_module.SIGTERM)
         for _ in range(30):
-            if daemon_pid(store) is None:
+            if not alive():
                 break
             time.sleep(1)
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal_module.SIGKILL)
-    return True
+        if alive():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal_module.SIGKILL)
+            for _ in range(10):
+                if not alive():
+                    break
+                time.sleep(1)
+        stopped = True
+    (store.run / "pid").unlink(missing_ok=True)
+    return stopped
 
 
 # --- tmux ---------------------------------------------------------------------

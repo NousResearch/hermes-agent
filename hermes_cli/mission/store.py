@@ -274,6 +274,14 @@ class MissionStore:
             )
         self._locked_state_write(updates=overrides)
 
+    def set_session_config(self, config: dict) -> None:
+        """Change operator-owned launch settings (profile, spine) in place.
+
+        A locked read-modify-write of the disk state — never a full replace,
+        so a supervisor running concurrently keeps its progress.
+        """
+        self._locked_state_write(updates=config)
+
     # --- flags / journal ------------------------------------------------------
     def has_flag(self, name: str) -> bool:
         return (self.run / name).exists()

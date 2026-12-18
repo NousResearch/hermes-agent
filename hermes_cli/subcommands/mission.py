@@ -66,7 +66,19 @@ def _apply_overrides(store: MissionStore, args: argparse.Namespace) -> None:
 
 
 def _active_profile(args: argparse.Namespace) -> str:
-    return getattr(args, "profile", None) or os.environ.get("HERMES_PROFILE", "default")
+    """The profile this CLI invocation runs under.
+
+    ``main`` consumes the top-level ``--profile`` before subcommand parsing,
+    so the env var alone misses it — ask the profile resolver.
+    """
+    if getattr(args, "profile", None):
+        return args.profile
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+
+        return get_active_profile_name()
+    except Exception:  # health: allow BLE001 -- profile resolution is best-effort here: any failure falls back to the explicit env/default, never blocks mission start
+        return os.environ.get("HERMES_PROFILE", "default")
 
 
 # --- verbs ---------------------------------------------------------------------
@@ -93,10 +105,9 @@ def cmd_start(args: argparse.Namespace) -> int:
     _apply_overrides(store, args)
     # The executor profile is pinned at start (children pass --profile
     # explicitly) so later launches cannot silently switch profiles.
-    state = store.load_state()
-    state["profile"] = _active_profile(args)
-    state["spine"] = args.spine
-    store.save_state(state)
+    # Written via the locked read-modify-write path: an incumbent
+    # supervisor's progress between our read and write is never lost.
+    store.set_session_config({"profile": _active_profile(args), "spine": args.spine})
     store.clear_flag("SLEEP")
     extra = ["--poll-interval", str(args.poll_interval)]
     if args.spine == "systemd":

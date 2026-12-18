@@ -65,7 +65,10 @@ class CliHermesRunner:
         args: list[str] = ["--profile", str(state.get("profile", "default"))]
         if state.get("yolo"):
             args.append("--yolo")
-        args += ["chat", "--oneshot", "--checkpoints"]
+        # -Q: quiet mode is the machine-readable contract — the CLI then
+        # prints `session_id: <id>` on exit (resume depends on it) instead
+        # of the localized human summary.
+        args += ["chat", "--oneshot", "-Q", "--checkpoints"]
         # max_turns / run_budget are frozen at session creation: the gateway
         # rejects changed values on resume, so they are only passed when
         # bootstrapping a fresh executor session.
@@ -89,6 +92,7 @@ class CliHermesRunner:
                 str(state["evaluator_profile"]),
                 "chat",
                 "--oneshot",
+                "-Q",
                 "--ignore-rules",
                 "--run-budget",
                 str(state["eval_run_budget_seconds"]),
@@ -120,6 +124,8 @@ class _Flock:
 
     ``fcntl`` is imported lazily so the module (and the platform-neutral CLI
     verbs that never supervise) stays importable on non-POSIX systems.
+    Acquisition is explicit (``acquire``/``release``) so callers can scope
+    contention handling to the lock operation alone.
     """
 
     def __init__(self, path: Path) -> None:
@@ -133,13 +139,21 @@ class _Flock:
         self._fcntl = fcntl
         self._fh = path.open("w", encoding="utf-8")
 
-    def __enter__(self) -> _Flock:
+    def acquire(self) -> None:
         self._fcntl.flock(self._fh, self._fcntl.LOCK_EX | self._fcntl.LOCK_NB)
+
+    def release(self) -> None:
+        with contextlib.suppress(OSError):
+            self._fcntl.flock(self._fh, self._fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            self._fh.close()
+
+    def __enter__(self) -> _Flock:
+        self.acquire()
         return self
 
     def __exit__(self, *_exc) -> None:
-        self._fcntl.flock(self._fh, self._fcntl.LOCK_UN)
-        self._fh.close()
+        self.release()
 
 
 class Supervisor:
@@ -154,7 +168,7 @@ class Supervisor:
         notifier=None,
     ) -> None:
         self.store = store
-        self.state = store.load_state()
+        self.state = store.load_state()  # reloaded under the admission lock in run()
         self.runner = runner or CliHermesRunner()
         self.poll_interval = poll_interval
         self.evaluator_retries = evaluator_retries
@@ -162,6 +176,12 @@ class Supervisor:
         self.terminated = False
         self.child: subprocess.Popen | None = None
         self.killed_by_watchdog = False
+        # True when the last stop ended via the child's own signal handling
+        # (the CLI's graceful path requests a gateway interrupt and waits for
+        # settlement before exiting). False means SIGKILL was needed: the
+        # gateway-owned turn's fate is UNKNOWN and the mission must not
+        # blindly start a successor against the same session.
+        self.last_stop_graceful = True
         # Crash accounting is durable: a supervisor restart must not reset it.
         self.consecutive_executor_crashes = int(
             self.state.get("consecutive_crashes", 0)
@@ -184,6 +204,7 @@ class Supervisor:
         last_status = self.store.status_size()
         last_progress = started = time.monotonic()
         stall_seconds = float(self.state.get("stall_minutes", 20)) * 60
+        self.last_stop_graceful = True
         while proc.poll() is None:
             if self.terminated:
                 self._log("sigterm", f"terminating {role}")
@@ -193,7 +214,7 @@ class Supervisor:
                 self._log(
                     "hard-timeout", f"{role} exceeded {hard_timeout:.0f}s, stopping"
                 )
-                self._stop_child(proc, signal.SIGINT, 60)
+                self.last_stop_graceful = self._stop_child(proc, signal.SIGINT, 60)
             if watchdog:
                 current = self.store.status_size()
                 if current != last_status:
@@ -204,7 +225,7 @@ class Supervisor:
                         "stall-kill", f"no status progress for {stall_seconds:.0f}s"
                     )
                     self.killed_by_watchdog = True
-                    self._stop_child(proc, signal.SIGINT, 60)
+                    self.last_stop_graceful = self._stop_child(proc, signal.SIGINT, 60)
             time.sleep(self.poll_interval)
         try:
             output = log_path.read_text(encoding="utf-8-sig", errors="replace")
@@ -214,18 +235,21 @@ class Supervisor:
         return returncode, output
 
     @staticmethod
-    def _stop_child(proc: subprocess.Popen, sig: int, wait_s: int) -> None:
+    def _stop_child(proc: subprocess.Popen, sig: int, wait_s: int) -> bool:
         """Stop a child the way the CLI can honor: signal first.
 
         The CLI forwards SIGINT as an agent-interrupt request to the gateway,
         which owns the in-flight turn — a bare SIGKILL would orphan that turn
-        server-side. Group-SIGKILL is the final cleanup step only.
+        server-side. Group-SIGKILL is the final cleanup step only. Returns
+        True when the child exited via the signal (graceful: the CLI waits
+        for gateway settlement before exiting); False when SIGKILL was
+        required (settlement unknown).
         """
         with contextlib.suppress(ProcessLookupError):
             proc.send_signal(sig)
         try:
             proc.wait(timeout=wait_s)
-            return
+            return True
         except subprocess.TimeoutExpired:
             pass
         with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -238,24 +262,29 @@ class Supervisor:
             proc.kill()
         with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=10)
+        return False
 
     @staticmethod
-    def _release_group(proc: subprocess.Popen) -> None:
-        """Hand an exited owned child's group back to the spawn ledger."""
-        with contextlib.suppress(Exception):
+    def _release_group(proc: subprocess.Popen) -> bool:
+        """Hand an exited owned child's group back to the spawn ledger.
+
+        False means the group still has live members (or the release could
+        not be confirmed): the caller must stop the survivors before
+        admitting another role to this mission.
+        """
+        try:
             from hermes_cli.process_identity import release_process_group_once_empty
 
-            release_process_group_once_empty(proc.pid, proc=proc)
+            return bool(release_process_group_once_empty(proc.pid, proc=proc))
+        except Exception:  # health: allow BLE001 -- best-effort ledger release: cleanup must never kill the supervision loop, and the ledger API's failure modes are internal to process_identity
+            return False
 
-    def _stop_survivors(self) -> None:
-        """Final cleanup: stop anything left of the last child's group."""
-        if self.child is None:
-            return
+    def _stop_survivors_of(self, proc: subprocess.Popen) -> None:
+        """Stop anything left of an owned child's group after its exit."""
         with contextlib.suppress(Exception):
             from hermes_cli.process_identity import stop_owned_group_survivors
 
-            stop_owned_group_survivors(self.child.pid)
-        self.child = None
+            stop_owned_group_survivors(proc.pid)
 
     def _spawn_and_wait(
         self,
@@ -268,10 +297,10 @@ class Supervisor:
         log_dir = self.store.run / "logs"
         log_dir.mkdir(exist_ok=True)
         log_path = log_dir / f"{role}-{tag}.log"
-        # The evaluator must never inherit executor autonomy settings.
-        env = None
-        if role == "evaluator":
-            env = {k: v for k, v in os.environ.items() if k != "HERMES_YOLO_MODE"}
+        # No role ever inherits executor autonomy settings: yolo is decided
+        # per-launch by the state tunable (the --yolo flag), never by the
+        # environment this supervisor happened to start under.
+        env = {k: v for k, v in os.environ.items() if k != "HERMES_YOLO_MODE"}
         with log_path.open("w", encoding="utf-8") as fh:
             self.child = self.runner.spawn(argv, env=env, stdout=fh)
             self.killed_by_watchdog = False
@@ -281,10 +310,17 @@ class Supervisor:
                 )
             finally:
                 child, self.child = self.child, None
-                self._release_group(child)
+                if not self._release_group(child):
+                    self._stop_survivors_of(child)
 
     # --- executor cycle --------------------------------------------------------
-    def executor_cycle(self) -> int:
+    def executor_cycle(self) -> tuple[int, int, str]:
+        """Run one executor cycle; returns (cycle, rc, output).
+
+        Persists NOTHING: cycle completion (with its pending evaluation and
+        crash accounting) is committed atomically by the caller, so a crash
+        between cycle exit and state save can never skip the review.
+        """
         self.store.refresh_tunables(self.state)  # pick up mid-mission retunes
         cycle = self.state["cycle"] + 1
         query_file = self.store.run / f"go_prompt_cycle{cycle}.md"
@@ -306,9 +342,7 @@ class Supervisor:
             f"{time.monotonic() - started:.0f}s",
         )
         self._capture_session_id(out)
-        self.state["cycle"] = cycle
-        self.store.save_state(self.state)
-        return rc
+        return cycle, rc, out
 
     def _capture_session_id(self, output: str) -> None:
         if self.state.get("executor_session"):
@@ -322,6 +356,13 @@ class Supervisor:
 
     # --- evaluator run -----------------------------------------------------------
     def evaluate(self, trigger: str) -> str | None:
+        """Run the evaluator until a valid verdict or exhausted retries.
+
+        ``pending_eval`` must already be persisted by the caller; it is kept
+        set until the verdict's action is durable, so a crash between a
+        BLOCKED verdict and its escalation re-runs the evaluation instead of
+        discarding it.
+        """
         next_no = self.store.next_directive_no()
         query_file = self.store.run / f"eval_prompt_d{next_no:04d}.md"
         query_file.write_text(
@@ -338,11 +379,14 @@ class Supervisor:
         else:
             argv = [str(query_file)]
         budget = float(self.state.get("eval_run_budget_seconds", 1200))
-        # Persist the pending evaluation before running it: a supervisor
-        # death between executor exit and verdict must not skip the review.
-        self.state["pending_eval"] = trigger
-        self.store.save_state(self.state)
         for attempt in range(1, self.evaluator_retries + 1):
+            # A retry starts clean: a directive left by a failed attempt is
+            # a partial artifact, never authority for this one (round-2
+            # review: attempt 1's directive authorized attempt 2).
+            self.store.directive_path(next_no).unlink(missing_ok=True)
+            # Per-attempt freshness baseline (secondary guard).
+            baseline = self.store.run / f"eval_baseline_d{next_no:04d}_a{attempt}"
+            baseline.touch()
             self._log(
                 "evaluator-start",
                 f"directive {next_no:04d} trigger={trigger} attempt={attempt}",
@@ -353,10 +397,9 @@ class Supervisor:
                 f"d{next_no:04d}-a{attempt}",
                 hard_timeout=budget + 120,
             )
-            verdict = self._parse_verdict(rc, out, next_no, query_file)
+            verdict = self._parse_verdict(rc, out, next_no, baseline)
             if verdict:
                 self.state["last_directive"] = f"{next_no:04d}"
-                self.state["pending_eval"] = None
                 self.store.save_state(self.state)
                 self._log("verdict", f"{verdict} (directive {next_no:04d})")
                 return verdict
@@ -364,37 +407,59 @@ class Supervisor:
         return None
 
     def _parse_verdict(
-        self, rc: int, output: str, expected_no: int, eval_prompt: Path
+        self, rc: int, output: str, expected_no: int, baseline: Path
     ) -> str | None:
-        """Fail closed: a verdict counts only when it is fresh and valid.
+        """Fail closed: a verdict counts only when it is fresh and unambiguous.
 
-        Accepts a verdict only when the evaluator wrote a new directive with
-        the expected number during this run. Stale directives, unknown words,
-        and stdout/file conflicts are evaluator failures.
+        The evaluator must have written the expected directive AFTER this
+        attempt's baseline. Unknown markers, contradictory markers (stdout or
+        file), ambiguous files, and stdout/file conflicts are failures.
         """
         if rc != 0:
             return None
         marker_lines = VERDICT_RE.findall(output)
-        stdout_verdict = None
         if marker_lines:
-            valid = [v for v in marker_lines if v in VERDICTS]
-            if not valid:
-                return None  # markers exist but none is a verdict: failure
-            stdout_verdict = valid[-1]
+            if any(v not in VERDICTS for v in marker_lines):
+                return None  # an unknown marker means a misbehaving evaluator
+            if len(set(marker_lines)) > 1:
+                return None  # contradictory markers: ambiguous
+        stdout_verdict = marker_lines[-1] if marker_lines else None
         directive = self.store.directive_path(expected_no)
         if not directive.exists():
             return None  # no fresh directive: never fall back to an older one
-        if directive.stat().st_mtime < eval_prompt.stat().st_mtime - 1:
-            return None  # directive predates this evaluation: stale
-        file_match = DIRECTIVE_VERDICT_RE.search(
+        if directive.stat().st_mtime < baseline.stat().st_mtime:
+            return None  # predates this attempt: stale (earlier attempt/retry)
+        file_verdicts = DIRECTIVE_VERDICT_RE.findall(
             directive.read_text(encoding="utf-8-sig")
         )
-        file_verdict = file_match.group(1) if file_match else None
-        if file_verdict is not None and file_verdict not in VERDICTS:
+        if not file_verdicts:
             return None
-        if stdout_verdict and file_verdict and stdout_verdict != file_verdict:
+        if any(v not in VERDICTS for v in file_verdicts) or len(set(file_verdicts)) > 1:
+            return None  # unknown or ambiguous verdict lines in the file
+        file_verdict = file_verdicts[0]
+        if stdout_verdict and stdout_verdict != file_verdict:
             return None  # conflicting signals: treat as failure
         return stdout_verdict or file_verdict
+
+    def _clear_pending_eval(self) -> None:
+        """Commit the verdict's action: the pending evaluation is resolved."""
+        self.state["pending_eval"] = None
+        self.store.save_state(self.state)
+
+    def _evaluate_and_apply(self, trigger: str) -> bool:
+        """Evaluate, act on the verdict, then clear the pending marker.
+
+        Returns True when the supervisor should exit. A crash anywhere
+        before the clear re-runs the evaluation on restart — never skips it,
+        never discards a blocking verdict.
+        """
+        verdict = self.evaluate(trigger)
+        if verdict is None:
+            self.escalate(f"evaluator failed ({trigger})")
+            return False
+        should_exit = self.handle_verdict(verdict)
+        self._clear_pending_eval()
+        return should_exit
 
     # --- verdict handling ------------------------------------------------------------
     def handle_verdict(self, verdict: str) -> bool:
@@ -447,8 +512,26 @@ class Supervisor:
             signal.signal(signal.SIGINT, self._on_signal)
         try:
             # Invariant 1: admission is a mission-wide lock held for the
-            # supervisor's lifetime — before any state is trusted or spawned.
-            with _Flock(self.store.run / "supervisor.lock"):
+            # supervisor's lifetime — acquired before any state is trusted
+            # (a delayed contender must not run on a pre-lock snapshot) or
+            # any child is spawned. Contention handling is scoped to the
+            # acquisition itself: any other OSError is a real failure and
+            # must reach systemd's Restart=on-failure.
+            lock = _Flock(self.store.run / "supervisor.lock")
+            try:
+                lock.acquire()
+            except OSError as exc:
+                lock.release()
+                self._log(
+                    "supervisor-lock", f"another supervisor owns this mission: {exc}"
+                )
+                return 0  # not a failure: the incumbent keeps the mission
+            try:
+                # Authoritative state, loaded under the admission lock.
+                self.state = self.store.load_state()
+                self.consecutive_executor_crashes = int(
+                    self.state.get("consecutive_crashes", 0)
+                )
                 self._write_pidfile()
                 self._log(
                     "supervisor-start",
@@ -460,14 +543,15 @@ class Supervisor:
                     "supervisor", f"start (cycle {self.state['cycle']})"
                 )
                 return self._run_loop()
+            finally:
+                lock.release()
         except Terminated:
             self._log("terminated", "sigterm during child run")
             return 0
-        except OSError as exc:  # lock contention
-            self._log("supervisor-lock", f"another supervisor owns this mission: {exc}")
-            return 0  # not a failure: the incumbent keeps the mission
         finally:
-            self._stop_survivors()
+            if self.child is not None:
+                self._stop_survivors_of(self.child)
+                self.child = None
             if threading.current_thread() is threading.main_thread():
                 signal.signal(signal.SIGTERM, signal.SIG_DFL)
                 signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -482,29 +566,24 @@ class Supervisor:
             if self.store.has_flag("PAUSE"):
                 if self._wait_for_unpause():
                     return 0  # SLEEP arrived while paused
-                verdict = self.evaluate("INBOX")
-                if verdict is None:
-                    self.escalate("evaluator failed after unpause")
-                else:
-                    self.store.archive_escalation()
-                    if self.handle_verdict(verdict):
-                        return 0
+                self.state["pending_eval"] = "INBOX"
+                self.store.save_state(self.state)
+                should_exit = self._evaluate_and_apply("INBOX")
+                self.store.archive_escalation()
+                if should_exit:
+                    return 0
                 continue
             # Invariant 3: a persisted pending evaluation runs first.
             pending = self.state.get("pending_eval")
             if pending:
                 self._log("recovery", f"pending evaluation {pending} before next cycle")
-                verdict = self.evaluate(pending)
-                if verdict is None:
-                    self.escalate(f"evaluator failed on recovered {pending}")
-                elif self.handle_verdict(verdict):
+                if self._evaluate_and_apply(pending):
                     return 0
                 continue
             if self.store.next_directive_no() == 0:
-                verdict = self.evaluate("BOOTSTRAP")
-                if verdict is None:
-                    self.escalate("evaluator failed during bootstrap")
-                elif self.handle_verdict(verdict):
+                self.state["pending_eval"] = "BOOTSTRAP"
+                self.store.save_state(self.state)
+                if self._evaluate_and_apply("BOOTSTRAP"):
                     return 0
                 continue
             if self._run_one_iteration():
@@ -512,39 +591,49 @@ class Supervisor:
 
     def _run_one_iteration(self) -> bool:
         """One executor cycle + evaluation; True when the supervisor should exit."""
-        rc = self.executor_cycle()
+        cycle, rc, _out = self.executor_cycle()
         if self.killed_by_watchdog:
+            trigger = "STALL"
             self.consecutive_executor_crashes = 0  # a watchdog kill is not a crash
-            self.store.save_state(self.state)
-            self.store.append_log(
-                "supervisor",
-                f"stall — cycle {self.state['cycle']} killed by "
-                "watchdog, crash-review requested",
-            )
-            verdict: str | None = self.evaluate("STALL")
         elif rc != 0:
+            trigger = "CRASH"
             self.consecutive_executor_crashes += 1
-            self.state["consecutive_crashes"] = self.consecutive_executor_crashes
-            self.store.save_state(self.state)
+        else:
+            trigger = "CYCLE_END"
+            self.consecutive_executor_crashes = 0
+        # ONE atomic save: cycle completion, its pending evaluation and the
+        # crash count move together — a crash after this point re-runs the
+        # evaluation on restart, never skips it (review 4, window A).
+        self.state["cycle"] = cycle
+        self.state["pending_eval"] = trigger
+        self.state["consecutive_crashes"] = self.consecutive_executor_crashes
+        self.store.save_state(self.state)
+        if trigger == "CRASH":
             self._log(
                 "executor-crash", f"consecutive={self.consecutive_executor_crashes}"
             )
             if self.consecutive_executor_crashes >= 3:
                 self.escalate("executor crashed 3 consecutive cycles")
                 return False
+            self.store.append_log("supervisor", f"crash-review — cycle {cycle} rc!=0")
+        elif trigger == "STALL":
             self.store.append_log(
-                "supervisor", f"crash-review — cycle {self.state['cycle']} rc!=0"
+                "supervisor",
+                f"stall — cycle {cycle} killed by watchdog, crash-review requested",
             )
-            verdict = self.evaluate("CRASH")
-        else:
-            self.consecutive_executor_crashes = 0
-            self.state["consecutive_crashes"] = 0
-            self.store.save_state(self.state)
-            verdict = self.evaluate("CYCLE_END")
-        if verdict is None:
-            self.escalate("evaluator failed after retries")
+        if self.killed_by_watchdog and not self.last_stop_graceful:
+            # The stop ladder had to SIGKILL: the gateway-owned turn's
+            # settlement could not be confirmed. Do not admit a successor
+            # cycle against the same session on an uncertain outcome.
+            self._log(
+                "uncertain-stop", "SIGKILL was needed; gateway settlement unknown"
+            )
+            self.escalate(
+                "watchdog stop required SIGKILL — cannot confirm the previous "
+                "turn ended; resume manually after checking the session"
+            )
             return False
-        return self.handle_verdict(verdict)
+        return self._evaluate_and_apply(trigger)
 
     def _wait_for_unpause(self) -> bool:
         """Wait for PAUSE removal; True if SLEEP arrived while waiting."""

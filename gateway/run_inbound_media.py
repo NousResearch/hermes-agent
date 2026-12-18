@@ -128,13 +128,19 @@ def rehome_inbound_media(event: MessageEvent) -> None:
             shutil.move(str(src), str(dest))
         except OSError:
             logger.warning("Could not move inbound attachment %s into the routed profile's cache", raw, exc_info=True)
+            if src.is_file():
+                # The host can still transcribe the original even if the terminal cannot open it.
+                from gateway.run import _event_media_is_stt_input
+                if _event_media_is_stt_input(event, i) or to_agent_visible_cache_path(raw, host_spill=True):
+                    _render_attachment(event, raw, raw)
+                    continue
             _render_attachment(event, raw, None)
             failed.append(i)
             continue
         rewritten[i] = str(dest)
         _render_attachment(event, raw, str(dest))
     event.media_urls = rewritten
-    # A failed move supplies no file to downstream document, vision or voice renderers.
+    # Keep the parallel arrays aligned when a source cannot be used.
     if failed:
         for field in ('media_urls', 'media_types', 'media_text_inlined', 'media_filenames'):
             setattr(event, field, [item for i, item in enumerate(getattr(event, field)) if i not in failed])

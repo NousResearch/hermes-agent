@@ -342,7 +342,7 @@ class GatewayInboundTranscriptionMixin:
 
     @staticmethod
     def _agent_audio_path(path: str) -> str | None:
-        return to_agent_visible_cache_path(os.path.abspath(path))
+        return to_agent_visible_cache_path(os.path.abspath(path), host_spill=True)
 
     @classmethod
     def _untranscribed_audio_note(cls, path: str) -> str:

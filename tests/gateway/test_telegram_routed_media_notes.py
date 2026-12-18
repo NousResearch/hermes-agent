@@ -111,15 +111,19 @@ async def test_queued_reply_note_in_final_caption(two_homes, routed, monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('flow', ['steer', 'decline', 'queued', 'ssh', 'legacy', 'targetlegacy', 'missing', 'failed',
-                                  'retained', 'stt_failure'])
+                                  'retained', 'stt_failure', 'failed_steer', 'local', 'ssh_move', 'persistent'])
 async def test_voice_delivery(two_homes, flow, monkeypatch):
     from gateway.platforms.base import get_audio_cache_dir
 
     a, b = two_homes
-    target = a if flow == 'steer' else b
+    target = a if flow in ('steer', 'failed_steer') else b
+    readable = flow in ('local', 'ssh_move', 'persistent')
     for home in (a, b):
+        backend = 'ssh' if home == a and flow == 'ssh' else 'docker'
+        if home == b and flow in ('local', 'ssh_move'):
+            backend = flow.removesuffix('_move')
         (home / 'config.yaml').write_text(yaml.safe_dump({'terminal': {
-            'backend': 'ssh' if home == a and flow == 'ssh' else 'docker', 'container_persistent': home != target}}))
+            'backend': backend, 'container_persistent': home != target or readable}}))
     path = a / ('audio_cache' if flow == 'legacy' else 'cache/audio') / 'audio_12345678.ogg'
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'OggS')
@@ -140,7 +144,7 @@ async def test_voice_delivery(two_homes, flow, monkeypatch):
     monkeypatch.setattr(runner, '_echo_pending_stt_transcripts_once', AsyncMock())
     monkeypatch.setattr(runner, '_fold_into_running_turn', MagicMock())
     stt = MagicMock(return_value={'success': True, 'transcript': 'two cartons', 'provider': 'local'})
-    if flow == 'stt_failure':
+    if flow in ('stt_failure', 'failed_steer'):
         stt.return_value = {'success': False}
         monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio_local_fallback', stt)
     monkeypatch.setattr('speech.transcription.transcriber.transcribe_audio', stt)
@@ -156,12 +160,16 @@ async def test_voice_delivery(two_homes, flow, monkeypatch):
             with _profile_runtime_scope(target):
                 event = restore_native(snapshot_native(admission, event))
                 assert 'native-inputs' in event.media_urls[0]
-        if flow in ('steer', 'decline'):
+        if flow in ('steer', 'decline', 'failed_steer'):
             agent = MagicMock()
-            agent.steer.return_value = flow == 'steer'
+            agent.steer.return_value = flow != 'decline'
             outcome = await runner._resolve_busy_steer_or_redirect(event, 'key', 'steer', agent)
-            assert outcome.steered == (flow == 'steer')
+            assert outcome.steered == (flow != 'decline')
             text = agent.steer.call_args.args[0]
+            if flow == 'failed_steer':
+                assert 'summary' in text and 'unavailable in this sandbox' in text
+                assert path.name not in text and 'saved at:' not in text and stt.call_count == 2
+                return
             assert path.name not in text and 'two cartons' in text
         if flow == 'queued':
             preview = runner._busy_interrupt_text(event)
@@ -172,13 +180,19 @@ async def test_voice_delivery(two_homes, flow, monkeypatch):
             assert ('~/.hermes/' if flow == 'ssh' else '/root/.hermes/') in prepared
         if flow == 'missing':
             path.unlink()
-        if flow == 'failed':
+        if flow == 'failed' or readable:
             monkeypatch.setattr('gateway.run_inbound_media.shutil.move', MagicMock(side_effect=OSError))
         if flow != 'steer':
             text = await runner._prepare_profile_scoped_inbound_message_text(event=event, source=source, history=[])
-    assert text and 'summary' in text and 'unavailable in this sandbox' in text
+    assert text and 'summary' in text
+    if readable:
+        assert path.is_file() and stt.call_count == 1 and 'two cartons' in text
+        assert f'[User sent audio: {path}]' in text and f'saved at: {path}]' in text
+        assert 'unavailable' not in text
+        return
+    assert 'unavailable in this sandbox' in text
     assert path.name not in text and 'saved at:' not in text
     if flow == 'stt_failure':
         assert 'could not be transcribed' in text
-    elif flow not in ('missing', 'failed'):
+    elif flow != 'missing':
         assert 'two cartons' in text and stt.call_count == 1

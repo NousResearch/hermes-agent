@@ -78,7 +78,9 @@ export interface ComposerAttachment {
    * which is content/path-derived, this survives draft cloning but changes
    * when the user removes and re-adds the same attachment. */
   occurrenceId?: string
-  kind: 'audio' | 'file' | 'folder' | 'image' | 'terminal' | 'url' | 'video'
+  /** `context`: text a side-panel app view handed over; the user can edit `detail`
+   *  (and its `refText` twin) before sending, or remove the chip to exclude it. */
+  kind: 'audio' | 'context' | 'file' | 'folder' | 'image' | 'terminal' | 'url' | 'video'
   label: string
   detail?: string
   refText?: string

@@ -366,6 +366,20 @@ declare global {
       claimStartupLatency?: () => Promise<null | number>
       requestMicrophoneAccess: () => Promise<boolean>
       /** read_window_below tool: metadata for the OS window directly underneath this one (never pixels). */
+      /** Composer "Selection from Notes": one read-only read of the foreground note's selection. */
+      foregroundNote?: {
+        read: () => Promise<
+          | {
+              excerpt: { after: string; before: string; selection: string; source: string; truncated: boolean }
+              ok: true
+            }
+          | {
+              ok: false
+              reason: 'ambiguous' | 'changed' | 'locked' | 'no-selection' | 'not-notes' | 'unavailable' | 'unsupported'
+            }
+        >
+        supported: () => Promise<boolean>
+      }
       readWindowBelow?: () => Promise<{
         frontmost: { app: string; title: string } | null
         note?: string

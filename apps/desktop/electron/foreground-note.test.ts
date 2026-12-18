@@ -45,7 +45,11 @@ function native(windows: EnumeratedWindow[][], noteRead: NativeNoteRead): Foregr
 
 describe('readForegroundNote', () => {
   it('freezes only the selection and its neighbours from the foreground note', async () => {
-    const screen = [win(SELF, 'Hermes', 'Hermes'), win(NOTES, 'Notes', 'Lecture 3', 1), win(NOTES, 'Notes', 'Lecture 3 (copy)', 2)]
+    const screen = [
+      win(SELF, 'Hermes', 'Hermes'),
+      win(NOTES, 'Notes', 'Lecture 3', 1),
+      win(NOTES, 'Notes', 'Lecture 3 (copy)', 2)
+    ]
     const result = await readForegroundNote(native([screen], read()), SELF)
 
     expect(result).toEqual({

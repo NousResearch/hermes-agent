@@ -1,5 +1,6 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 
+import { registerForegroundNoteIpc, resolveForegroundNoteNative } from './foreground-note'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
@@ -14657,6 +14658,19 @@ ipcMain.handle('hermes:window:readBelow', async event => {
 
   return readWindowBelow(process.pid, { x, y, width, height }, titlesAvailable)
 })
+
+// Composer "Selection from Notes": one read-only read per explicit click.
+registerForegroundNoteIpc(
+  ipcMain,
+  resolveForegroundNoteNative({
+    enumerate: () =>
+      enumerateWindowsFrontToBack(process.pid, IS_MAC ? systemPreferences.getMediaAccessStatus?.('screen') === 'granted' : true),
+    env: process.env,
+    isPackaged: app.isPackaged,
+    platform: process.platform
+  }),
+  process.pid
+)
 
 // Re-route remote-profile session requests to the owning remote backend. Returns
 // `undefined` when not interceptable (caller takes the normal local path), else

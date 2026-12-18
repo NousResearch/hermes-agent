@@ -8,7 +8,18 @@ import { Tip } from '@/components/ui/tooltip'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
-import { AlertCircle, AudioLines, FileText, FolderOpen, ImageIcon, Link, Loader2, Play, Terminal } from '@/lib/icons'
+import {
+  AlertCircle,
+  AudioLines,
+  FileText,
+  FolderOpen,
+  ImageIcon,
+  Link,
+  Loader2,
+  NotebookTabs,
+  Play,
+  Terminal
+} from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import type { ComposerAttachment } from '@/store/composer'
@@ -58,6 +69,7 @@ const KIND_ICONS = {
   file: FileText,
   folder: FolderOpen,
   image: ImageIcon,
+  note: NotebookTabs,
   terminal: Terminal,
   url: Link,
   video: Play
@@ -107,7 +119,8 @@ function AttachmentPill({
   const isUploading = attachment.uploadState === 'uploading'
   const hasUploadError = attachment.uploadState === 'error'
 
-  const canPreview = attachment.kind !== 'folder' && attachment.kind !== 'terminal' && !isUploading
+  const canPreview =
+    attachment.kind !== 'folder' && attachment.kind !== 'terminal' && attachment.kind !== 'note' && !isUploading
 
   const detail = attachment.detail && attachment.detail !== attachment.label ? attachment.detail : undefined
   const shownLabel = attachmentDisplayLabel(attachment.label, portal)

@@ -68,7 +68,9 @@ export type ForegroundNoteFailure =
   | 'unavailable'
   | 'unsupported'
 
-export type ForegroundNoteResult = { excerpt: ForegroundNoteExcerpt; ok: true } | { ok: false; reason: ForegroundNoteFailure }
+export type ForegroundNoteResult =
+  | { excerpt: ForegroundNoteExcerpt; ok: true }
+  | { ok: false; reason: ForegroundNoteFailure }
 
 const isFailure = (value: unknown): value is EnumerationFailure =>
   typeof value === 'object' && value !== null && 'reason' in value

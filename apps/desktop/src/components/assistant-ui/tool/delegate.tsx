@@ -24,11 +24,11 @@ import {
   type DelegateRowStatus,
   isDelegateRowLive,
   mergeDelegateRows,
-  stopPendingText,
-  stopReceiptDetail
+  stopPendingText
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
+import { StopReceiptBlock } from './stop-receipt'
 
 // Activity lines kept mounted behind the visible one. Enough for the reel to
 // read as motion, few enough that a chatty child doesn't hold a hundred rows
@@ -71,21 +71,6 @@ function StopPendingNote({ stopRequestedAt }: { stopRequestedAt: number }) {
   )
 }
 
-/** After a stop: what the child's tool calls did, from their recorded outcomes. Never offers a replay. */
-function stopSettledText(row: DelegateRow, agents: ReturnType<typeof useI18n>['t']['agents']): string[] {
-  const receipt = row.stopReceipt
-
-  if (!receipt) {
-    return row.cleanupPending && !row.stopRequestedAt ? [agents.stopLeftRunning] : []
-  }
-
-  return [
-    agents.stopReceipt(receipt.succeeded, receipt.failed, receipt.skipped, receipt.unknown),
-    ...stopReceiptDetail(receipt, agents),
-    ...(receipt.omitted ? [agents.stopCallsOmitted(receipt.omitted, receipt.calls.length)] : [])
-  ]
-}
-
 /**
  * One delegated child: who it is on the first line, what it is doing on the
  * second.
@@ -104,7 +89,6 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const live = isDelegateRowLive(row.status)
   const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
   const activity = row.activity.slice(-TICKER_DEPTH)
-  const settledStop = live ? [] : stopSettledText(row, t.agents)
 
   const statusLabel = live
     ? copy.statusRunning
@@ -159,32 +143,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
           </ToolRunTicker>
         </div>
       )}
-      {settledStop.length > 0 ? (
-        <div className="min-w-0 max-w-full pl-5" data-slot="delegate-stop-receipt">
-          {settledStop.map(line => (
-            <p
-              className={cn(SCAFFOLD_LABEL_CLASS, 'text-(--conversation-scaffold-meta)')}
-              data-selectable-text="true"
-              key={line}
-            >
-              {line}
-            </p>
-          ))}
-          {open ? (
-            <button
-              className={cn(
-                SCAFFOLD_LABEL_CLASS,
-                'text-left underline-offset-2 hover:text-foreground hover:underline focus-visible:text-foreground'
-              )}
-              data-slot="delegate-stop-evidence"
-              onClick={open}
-              type="button"
-            >
-              {t.agents.stopReceiptEvidence}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      {live ? null : <StopReceiptBlock child={row} className="pl-5" />}
       {row.stopRequestedAt && (live || row.cleanupPending) ? (
         <div className="min-w-0 max-w-full pl-5">
           <StopPendingNote stopRequestedAt={row.stopRequestedAt} />

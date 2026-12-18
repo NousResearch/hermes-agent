@@ -1,7 +1,9 @@
+import { useStore } from '@nanostores/react'
 import { type ReactNode, useState } from 'react'
 
 import { SubagentRow } from '@/app/agents'
 import { stopPendingText } from '@/components/assistant-ui/tool/delegate-model'
+import { StopReceiptBlock } from '@/components/assistant-ui/tool/stop-receipt'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { StatusRow } from '@/components/chat/status-row'
 import { StatusSection } from '@/components/chat/status-section'
@@ -11,6 +13,7 @@ import { OverflowTip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { $interfaceMode } from '@/store/interface-mode'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
 import { $subagentsBySession, isSubagentStillRunning, type SubagentProgress } from '@/store/subagents'
 
@@ -130,8 +133,12 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const hasLive = live.length > 0
   const count = hasLive ? live.length : seedCount
+  // Simple mode hides the transcript's delegate card, so a settled stopped child's receipt (and the way to its
+  // recorded calls) stays here, beside the siblings still running.
+  const simple = useStore($interfaceMode) === 'simple'
+  const stopped = simple ? items.filter(item => !isSubagentStillRunning(item) && item.stopReceipt) : []
 
-  if (count === 0) {
+  if (count === 0 && stopped.length === 0) {
     return null
   }
 
@@ -193,7 +200,9 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       // A stop the worker has not honoured yet outranks its last activity: that activity is what it is stuck in.
       line: item.stopRequestedAt ? (
         <StopPendingLine stopRequestedAt={item.stopRequestedAt} />
-      ) : item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      ) : (
+        item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity)
+      ),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
       startedAt: item.startedAt,
       status: item.status === 'queued' ? 'queued' : 'running'
@@ -230,6 +239,14 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       >
         <div className="max-h-[25vh] overflow-y-auto overscroll-y-auto">
           {hasLive ? live.map(row) : seeds.map(seedRow)}
+          {stopped.map(item => (
+            <div className="px-2 py-1" data-slot="composer-subagent-stopped" key={item.id}>
+              <OverflowTip label={item.goal}>
+                <span className="block truncate text-xs text-(--ui-text-primary)">{item.goal}</span>
+              </OverflowTip>
+              <StopReceiptBlock child={item} />
+            </div>
+          ))}
         </div>
         {detail && sessionId && (
           <div

@@ -425,7 +425,13 @@ export function reconcileSubagentSnapshot(
     if (
       !delegationId ||
       retiredSubagents.get(previous)?.has(id) ||
-      next.some(item => item.id === id || (item.delegationId === delegationId && item.taskIndex === taskIndex))
+      next.some(
+        item =>
+          item.id === id ||
+          (item.delegationId === delegationId && item.taskIndex === taskIndex) ||
+          // The live frame may lack the unit id; the child's own session names the same child.
+          (Boolean(str(payload.child_session_id)) && item.sessionId === str(payload.child_session_id))
+      )
     ) {
       continue
     }

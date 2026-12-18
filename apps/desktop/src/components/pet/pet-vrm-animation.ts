@@ -1,4 +1,4 @@
-import type { PerspectiveCamera, Vector3 } from 'three'
+import type { Object3D, PerspectiveCamera, Vector3 } from 'three'
 
 import type { PetState } from '@/store/pet'
 
@@ -31,6 +31,10 @@ export function boundedSimulationDelta(deltaSeconds: number): number {
 
 export function dampingFactor(deltaSeconds: number, response: number): number {
   return 1 - Math.exp(-Math.max(0, response) * boundedSimulationDelta(deltaSeconds))
+}
+
+export function setPetRoamYaw(scene: Object3D, baseYaw: number, roamYaw: number): void {
+  scene.rotation.y = baseYaw + roamYaw
 }
 
 export function createPetDragMotion() {

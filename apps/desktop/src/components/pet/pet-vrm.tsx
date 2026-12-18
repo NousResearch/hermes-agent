@@ -8,7 +8,7 @@ import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $petRoamDir, $petState, petFrameWidth, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
 import { PetSprite } from './pet-sprite'
-import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
+import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, setPetRoamYaw, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
 import { CLIP_POOLS, clipUrl, createClipScheduler } from './pet-vrm-clips'
 import { type ArmSigns, createPetLiveness } from './pet-vrm-liveness'
 import { insideBodyCapsule, VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
@@ -104,6 +104,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     let rightArmX = 1
     let armSigns: ArmSigns = { left: -1, right: 1 }
     let roamYaw = 0
+    let baseYaw = 0
     const liveness = createPetLiveness()
     // VRMA clip layer (Path 2): state clips from the Shapeweld CC0 set.
     const clipScheduler = createClipScheduler(Math.random)
@@ -297,7 +298,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
           const roamYawTarget = $petRoamDir.get() * ROAM_FACING_YAW_SIGN * Math.PI * 0.5
 
           roamYaw += (roamYawTarget - roamYaw) * smoothing
-          vrm.scene.rotation.y = roamYaw
+          setPetRoamYaw(vrm.scene, baseYaw, roamYaw)
         }
 
         if (blinkStartedAt === null && elapsed >= nextBlinkAt) {
@@ -445,6 +446,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
 
           vrm = loaded
           VRMUtils.rotateVRM0(vrm)
+          baseYaw = vrm.scene.rotation.y
           mixer = new THREE.AnimationMixer(vrm.scene)
           preloadPool($petState.get())
           if (vrm.lookAt) {

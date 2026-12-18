@@ -1,7 +1,7 @@
-import { PerspectiveCamera, Vector3 } from 'three'
+import { Object3D, PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 
-import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, createPetDragMotion, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, setCameraGazeTarget, vrmPetPoseAt } from './pet-vrm-animation'
+import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, createPetDragMotion, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, setCameraGazeTarget, setPetRoamYaw, vrmPetPoseAt } from './pet-vrm-animation'
 import { distanceToSegment, insideBodyCapsule, vrmPoseTarget } from './pet-vrm-pose'
 
 function posedHeight(armX: number, angle: number): number {
@@ -124,6 +124,23 @@ describe('VRM pet poses', () => {
     expect(motion.update(3300, 1 / 30).x).toBeLessThan(moving.x)
     motion.reset()
     expect(motion.update(3333, 1 / 30)).toEqual({ x: 0, y: 0 })
+  })
+
+  it.each([
+    { version: '0.x', baseYaw: Math.PI, modelForward: -1 },
+    { version: '1.0', baseYaw: 0, modelForward: 1 }
+  ])('keeps VRM $version facing forward at rest and into the direction of travel', ({ baseYaw, modelForward }) => {
+    const scene = new Object3D()
+    const forward = () => new Vector3(0, 0, modelForward).applyEuler(scene.rotation)
+
+    setPetRoamYaw(scene, baseYaw, 0)
+    expect(forward().z).toBeCloseTo(1)
+    setPetRoamYaw(scene, baseYaw, Math.PI / 2)
+    expect(forward().x).toBeCloseTo(1)
+    setPetRoamYaw(scene, baseYaw, -Math.PI / 2)
+    expect(forward().x).toBeCloseTo(-1)
+    setPetRoamYaw(scene, baseYaw, 0)
+    expect(forward().z).toBeCloseTo(1)
   })
 
   it('places eye gaze targets in front of the avatar on the camera plane', () => {

@@ -52,7 +52,7 @@ def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, m
     """browser_exec registers the daemon it drives; teardown untracks it, then stops it outside
     ``_cleanup_lock``. A browser_exec call on that session in that gap keeps it running."""
     import json
-    import stat
+    import sys
 
     from browser import supervisor as browser_supervisor
 
@@ -68,10 +68,9 @@ def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, m
     monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", _NoSupervisor())
     monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
     monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
-    cli = tmp_path / "browser-harness"
-    cli.write_text("#!/bin/sh\ncat > /dev/null\necho ok\n", encoding="utf-8")
-    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
-    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(cli)])
+    cli = tmp_path / "harness_stand_in.py"
+    cli.write_text("import sys\nsys.stdin.read()\nprint('ok')\n", encoding="utf-8")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(cli)])
     monkeypatch.setattr(bu_cli, "_driven_daemons", {})
     reloaded: list = []
     monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))

@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import wave
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from PIL import Image
 
 from agent import media_input
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.transports import video_read
 from agent.transports.codex import ResponsesApiTransport
 from agent.turn_context import _reset_per_turn_agent_state
@@ -91,6 +93,83 @@ def test_codex_can_revisit_a_flash_missed_by_the_overview(tmp_path, monkeypatch)
     ]
 
 
+@pytest.fixture
+def cue(tmp_path, monkeypatch):
+    if not all(map(shutil.which, ("ffmpeg", "ffprobe"))):
+        pytest.skip("needs ffmpeg and ffprobe")
+    monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", shutil.which)
+    monkeypatch.setattr(video_read, "_tool", shutil.which)
+    clip = tmp_path / "cue.mp4"
+    # A tone starts at 1s, halfway through the requested window, and continues beyond it.
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=64x64:r=24:d=2",
+        "-f", "lavfi", "-i", "sine=duration=2:sample_rate=16000", "-af", "volume=0:enable='lt(t,1)'",
+        "-c:a", "aac", "-c:v", "mpeg4", str(clip),
+    ], check=True, stdin=subprocess.DEVNULL)
+    return clip
+
+
+def _attachment(clip, *, include_audio=True):
+    parts = media_input.prepare_video(clip, include_audio=include_audio, session_id=_SESSION).parts
+    (vid,) = re.findall(r"video_id=([\w-]+)", parts[0]["text"])
+    return [{"role": "user", "content": parts}], vid
+
+
+def test_segment_replays_only_the_requested_sound_alongside_frames(cue):
+    messages, vid = _attachment(cue)
+    args = dict(video_id=vid, start_seconds=0.5, end_seconds=1.5, fps=4, media="both")
+    result = _read(_agent(), messages, args)
+    assert isinstance(result, dict), result
+    messages.append({"role": "assistant", "tool_calls": [{
+        "id": "call_cue", "type": "function", "function": {"name": "video_read", "arguments": json.dumps(args)},
+    }]})
+    messages.append(make_tool_result_message("video_read", result["content"], "call_cue"))
+    request = _request(messages)
+    reader = next(t for t in request["tools"] if t.get("name") == "video_read")
+    assert "both" in reader["parameters"]["properties"]["media"]["enum"]
+    output = request["input"][-1]
+    assert (output["type"], output["call_id"]) == ("function_call_output", "call_cue")
+    *frames, label, audio = output["output"]
+    assert [p["type"] for p in frames] == ["input_text", "input_image"] * 4
+    assert label["type"] == "input_text" and "0.500s" in label["text"]
+    assert audio["type"] == "input_audio"
+    with wave.open(io.BytesIO(base64.b64decode(audio["audio_url"].split(",", 1)[1]))) as wav:
+        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getnframes()) == (16000, 1, 2, 16000)
+        pcm = memoryview(wav.readframes(16000)).cast("h")
+        assert max(map(abs, pcm[:6000])) < 50 and max(map(abs, pcm[-5000:])) > 1000
+
+
+def test_audio_only_skips_frame_decoding_and_respects_the_shared_budget(cue, monkeypatch):
+    messages, vid = _attachment(cue)
+    args = dict(video_id=vid, start_seconds=1, end_seconds=2, media="audio")
+    agent = _agent()
+    with monkeypatch.context() as m:
+        m.setattr(video_read, "_frames", lambda *a, **k: pytest.fail("decoded frames for audio alone"))
+        result = _read(agent, messages, args)
+        assert isinstance(result, dict), result
+        assert [p["type"] for p in result["content"]] == ["text", "input_audio"]
+        audio_size = len(result["content"][1]["input_audio"]["data"])
+        assert "unavailable" in _read(agent, messages, args | dict(start_seconds=3, end_seconds=4))
+    monkeypatch.setattr(video_read, "_SEGMENT_BYTES", audio_size)
+    assert "too large" in _read(agent, messages, args | dict(media="both", fps=1))
+    monkeypatch.setattr(video_read, "_SEGMENT_BYTES", audio_size - 1)
+    assert "too large" in _read(agent, messages, args)
+    assert "limit" in _read(agent, messages, args)
+
+
+def test_visual_only_attachment_cannot_be_upgraded_to_audio(cue, monkeypatch):
+    messages, vid = _attachment(cue, include_audio=False)
+    args = dict(video_id=vid, start_seconds=1, end_seconds=2, media="audio")
+    result = _read(_agent(), messages, args | dict(media="both", fps=1))
+    assert [p["type"] for p in result["content"]] == ["text", "image_url", "text"]
+    monkeypatch.setattr(video_read, "_run", lambda *a, **k: pytest.fail("disabled audio reached decoder"))
+    assert "unavailable" in _read(_agent(), messages, args)
+    forged = vid.replace("v-", "v-a-", 1)
+    label = messages[0]["content"][0]
+    label["text"] = label["text"].replace(vid, forged)
+    assert _read(_agent(), messages, args | {"video_id": forged}) == "Unknown video_id."
+
+
 @pytest.mark.skipif(not all(map(shutil.which, ("ffmpeg", "ffprobe"))), reason="needs ffmpeg and ffprobe")
 def test_seek_between_source_frames_preserves_output_timestamps(tmp_path, monkeypatch):
     monkeypatch.setattr(media_input, "_resolve_ffmpeg_tool", shutil.which)
@@ -106,6 +185,10 @@ def test_seek_between_source_frames_preserves_output_timestamps(tmp_path, monkey
     frames = _read(_agent(), messages, args)["content"]
     white = [label["text"] for label, frame in zip(frames[::2], frames[1::2]) if _brightness(frame) > 240]
     assert white == ["2.000s", "2.100s", "2.200s", "2.300s", "2.400s"]
+    messages, vid = _attachment(clip)
+    both = _read(_agent(), messages, args | dict(video_id=vid, media="both"))
+    assert both["content"][:-1] == frames
+    assert "audio unavailable" in both["content"][-1]["text"]
 
 
 @pytest.fixture
@@ -116,9 +199,8 @@ def attachment(tmp_path, monkeypatch):
     monkeypatch.setattr(media_input, "_require_ffmpeg", lambda: "ffmpeg")
     monkeypatch.setattr(media_input, "_probe", lambda path: SimpleNamespace(duration=6, has_audio=False))
     monkeypatch.setattr(media_input, "_extract_frames", lambda *a: ([frame], 1))
-    parts = media_input.prepare_video(clip, include_audio=False, session_id=_SESSION).parts
-    (vid,) = re.findall(r"video_id=([\w-]+)", parts[0]["text"])
-    return clip, [{"role": "user", "content": parts}], dict(video_id=vid, start_seconds=1, end_seconds=2, fps=24)
+    messages, vid = _attachment(clip)
+    return clip, messages, dict(video_id=vid, start_seconds=1, end_seconds=2, fps=24)
 
 
 @pytest.mark.parametrize("other_session", ["chat-b", None, "", "  "])
@@ -192,7 +274,8 @@ def test_segment_refuses_a_swap_between_lookup_and_open(attachment, monkeypatch)
 
 @pytest.mark.platforms("linux", "macos")  # atomic replacement of an open file
 @pytest.mark.parametrize("snapshot", [False, True])
-def test_segment_decoder_never_reopens_a_replaced_path(attachment, monkeypatch, snapshot):
+@pytest.mark.parametrize("media", ["frames", "audio"])
+def test_segment_decoder_never_reopens_a_replaced_path(attachment, monkeypatch, snapshot, media):
     clip, messages, args = attachment
     if snapshot:
         monkeypatch.setattr(video_read, "_PROC_FD", clip.parent / "no-proc")
@@ -210,7 +293,7 @@ def test_segment_decoder_never_reopens_a_replaced_path(attachment, monkeypatch, 
 
     monkeypatch.setattr(video_read, "_tool", lambda name: name)
     monkeypatch.setattr(video_read, "_run", decode)
-    _read(_agent(), messages, args)
+    _read(_agent(), messages, args | dict(media=media))
     assert seen == [b"video"]
 
 
@@ -223,12 +306,13 @@ def test_segment_fallback_refuses_oversized_snapshot(attachment, monkeypatch):
     assert isinstance(_read(_agent(), messages, args), str)
 
 
-def test_segment_decoder_only_accepts_self_contained_media(attachment, monkeypatch):
+@pytest.mark.parametrize("media", ["frames", "audio"])
+def test_segment_decoder_only_accepts_self_contained_media(attachment, monkeypatch, media):
     _, messages, args = attachment
     commands = []
     monkeypatch.setattr(video_read, "_tool", lambda name: name)
     monkeypatch.setattr(video_read, "_run", lambda cmd, **kw: commands.append(cmd) or SimpleNamespace(returncode=1))
-    assert isinstance(_read(_agent(), messages, args), str)
+    assert isinstance(_read(_agent(), messages, args | dict(media=media)), str)
     (cmd,) = commands
     options = cmd[:cmd.index("-i")]
     assert options[options.index("-protocol_whitelist") + 1] == "file"
@@ -264,6 +348,21 @@ def test_fractional_32_frame_ranges_keep_the_hard_ffmpeg_limit(attachment, monke
     assert cmd[cmd.index("-frames:v") + 1] == "32"
 
 
+def test_audio_read_limits_before_decode(attachment, monkeypatch):
+    _, messages, args = attachment
+    audio = dict(video_id=args["video_id"], start_seconds=32.4, end_seconds=64.4, media="audio")
+    calls = []
+    monkeypatch.setattr(video_read, "_tool", lambda name: name)
+    monkeypatch.setattr(video_read, "_run", lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=1))
+    for bad in [dict(end_seconds=64.4001), dict(fps=False), dict(media="both"), dict(path="other.mp4")]:
+        assert "Specify" in _read(_agent(), messages, audio | bad)
+    assert _read(_agent("chat-b"), messages, audio) == "Unknown video_id."
+    assert not calls
+    assert "unavailable" in _read(_agent(), messages, audio)
+    (cmd,) = calls
+    assert cmd[cmd.index("-t") + 1] == "32.000000"
+
+
 def test_invalid_or_excessive_reads_never_start_a_decoder(attachment, monkeypatch):
     _, messages, args = attachment
     agent = _agent()
@@ -275,7 +374,8 @@ def test_invalid_or_excessive_reads_never_start_a_decoder(attachment, monkeypatc
         raise LookupError("decode failed")
 
     monkeypatch.setattr(video_read, "_frames", decode)
-    for bad in [{"fps": 0}, {"fps": True}, {"fps": float("nan")}, {"fps": 61}, {"start_seconds": -1},
+    for bad in [{"media": None}, {"media": True}, {"media": []}, {"media": "other"},
+                {"fps": 0}, {"fps": True}, {"fps": float("nan")}, {"fps": 61}, {"start_seconds": -1},
                 {"end_seconds": 1}, {"end_seconds": float("inf")}, {"end_seconds": 3}, {"path": "other.mp4"},
                 {"start_seconds": 1.4, "end_seconds": 2.2001, "fps": 40},
                 {"start_seconds": 4.1, "end_seconds": 5.7001, "fps": 20},

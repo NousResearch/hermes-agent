@@ -33,6 +33,7 @@ import secrets
 import stat
 import subprocess
 import tempfile
+import wave
 from pathlib import Path
 from typing import Any, BinaryIO, Generator, Iterator, Optional
 
@@ -52,6 +53,7 @@ _RESULT_MARKER = "video_read result "
 _MAX_FRAMES = 240
 MAX_SEGMENT_READS = 4
 _SEGMENT_FRAMES = 32
+_SEGMENT_AUDIO_SECONDS = 32
 _SEGMENT_BYTES = 8 * 1024 * 1024
 _SEGMENT_SNAPSHOT_BYTES = 64 * 1024 * 1024  # Match the Desktop/TUI media upload ceiling.
 # A signed attachment authorizes a single container, not a playlist or network stream.
@@ -103,7 +105,8 @@ def _segment_label(path: Path, session_id: str, fingerprint: str) -> str:
     return f"v-{fingerprint}-{tag}"
 
 
-def segment_id(path: Path, session_id: Optional[str] = None, *, file_stat: Optional[os.stat_result] = None) -> Optional[str]:
+def segment_id(path: Path, session_id: Optional[str] = None, *, include_audio: bool = False,
+               file_stat: Optional[os.stat_result] = None) -> Optional[str]:
     """Sign only for a trusted transcript id, not a possibly shared prompt-cache scope."""
     if not isinstance(session_id, str) or not session_id.strip():
         return None
@@ -112,7 +115,8 @@ def segment_id(path: Path, session_id: Optional[str] = None, *, file_stat: Optio
         return None
     identity = (session_id, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     fingerprint = hmac.digest(_SEGMENT_KEY, json.dumps(identity).encode(), "sha256").hex()[:24]
-    return _segment_label(path, session_id, fingerprint)
+    # Sign the attachment's audio policy too. Editing a visual-only label cannot grant audio access.
+    return _segment_label(path, session_id, ("a-" if include_audio else "") + fingerprint)
 
 
 def _group_path(text: str) -> Optional[str]:
@@ -193,14 +197,14 @@ def _segment_sources(messages: list, session_id: Optional[str]) -> Iterator[tupl
             continue
         for i, part in enumerate(parts):
             text = _part_text(part) or ""
-            match = re.search(r"; video_id=(v-([0-9a-f]{24})-[0-9a-f]{24})\]\Z", text)
+            match = re.search(r"; video_id=(v-((?:a-)?[0-9a-f]{24})-[0-9a-f]{24})\]\Z", text)
             if not match or not (path := _real_group_path(parts, i)):
                 continue
             try:
                 source = Path(path).absolute()
                 if not hmac.compare_digest(match[1], _segment_label(source, session_id, match[2])):
                     continue
-                vid = segment_id(source, session_id)
+                vid = segment_id(source, session_id, include_audio=match[1].startswith("v-a-"))
             except (OSError, ValueError):
                 continue
             if vid and hmac.compare_digest(vid, match[1]):
@@ -211,14 +215,17 @@ def segment_tool(messages: list, session_id: Optional[str] = None) -> Optional[d
     if not next(_segment_sources(messages, session_id), None):
         return None
     return {
-        "type": "function", "name": VIDEO_READ_TOOL,
+        "type": "function", "name": VIDEO_READ_TOOL, "strict": False,
         "description": "Inspect a short interval missed by the video overview. Use the video_id in its label. "
-                       f"Returns timestamped frames, end exclusive. At most {_SEGMENT_FRAMES} frames per call, "
+                       "Choose timestamped frames (default), audio alone or both. End exclusive. "
+                       f"At most {_SEGMENT_FRAMES} frames and {_SEGMENT_AUDIO_SECONDS}s of sound per call, "
                        f"{MAX_SEGMENT_READS} calls per turn.",
         "parameters": {"type": "object", "additionalProperties": False, "properties": {
             "video_id": {"type": "string"}, "start_seconds": {"type": "number", "minimum": 0},
-            "end_seconds": {"type": "number"}, "fps": {"type": "number", "minimum": 1, "maximum": 60},
-        }, "required": ["video_id", "start_seconds", "end_seconds", "fps"]},
+            "end_seconds": {"type": "number"},
+            "fps": {"type": "number", "minimum": 1, "maximum": 60, "description": "Required unless media is audio."},
+            "media": {"type": "string", "enum": ["frames", "audio", "both"]},
+        }, "required": ["video_id", "start_seconds", "end_seconds"]},
     }
 
 
@@ -397,18 +404,23 @@ def _frames(ffmpeg: str, path: str, start: float, end: float, spec: dict, td: Pa
 
 
 def _valid_segment(args: Any) -> bool:
-    if not isinstance(args, dict) or args.keys() != {"video_id", "start_seconds", "end_seconds", "fps"}:
+    if not isinstance(args, dict) or args.keys() - {"media", "fps"} != {"video_id", "start_seconds", "end_seconds"}:
         return False
-    if not isinstance(args["video_id"], str):
+    media = args.get("media", "frames")
+    if not isinstance(args["video_id"], str) or media not in ("frames", "audio", "both"):
         return False
-    start, end, fps = args["start_seconds"], args["end_seconds"], args["fps"]
+    start, end = args["start_seconds"], args["end_seconds"]
+    fps = args.get("fps", 1 if media == "audio" else None)
     if not all(type(value) in (int, float) for value in (start, end, fps)):
         return False
     # Bound timestamps before arithmetic (including non-finite floats and arbitrarily large JSON ints).
     if not (0 <= start < end <= 1e9 and 1 <= fps <= 60):
         return False
-    # Decimal endpoints can round just above 32 (e.g. 4.1–5.7 at 20 fps). FFmpeg still has a hard cap.
-    return (end - start) * fps <= _SEGMENT_FRAMES + 1e-9
+    # Decimal endpoints can round just above 32 (e.g. 32.4–64.4s or 4.1–5.7s at 20 fps).
+    # FFmpeg enforces the duration at microsecond precision and has a hard frame cap.
+    if media != "frames" and end - start > _SEGMENT_AUDIO_SECONDS + 1e-9:
+        return False
+    return media == "audio" or (end - start) * fps <= _SEGMENT_FRAMES + 1e-9
 
 
 def _snapshot_segment(source: BinaryIO, size: int, target: Path) -> None:
@@ -435,7 +447,7 @@ def _segment_input(
 
     def verified_stat(fd: int) -> os.stat_result:
         st = os.fstat(fd)
-        if segment_id(path, session_id, file_stat=st) != vid:
+        if segment_id(path, session_id, file_stat=st, include_audio=vid.startswith("v-a-")) != vid:
             raise LookupError(_UNAVAILABLE)
         return st
 
@@ -453,16 +465,65 @@ def _segment_input(
             yield str(snapshot), ()
 
 
+def _segment_audio(ffmpeg: str, source: str, start: float, end: float, td: Path, fds: tuple[int, ...]) -> Optional[str]:
+    """Keep the same time origin as the frames, including a delayed soundtrack's leading silence."""
+    out = td / "segment.wav"
+    duration = f"{end - start:.6f}"
+    proc = _run([ffmpeg, "-v", "error", "-ss", f"{start:.6f}", "-t", duration, *_SEGMENT_INPUT_OPTIONS,
+                 "-i", source, "-map", "0:a:0", "-map_metadata", "-1", "-ac", "1", "-af", "aresample=16000:first_pts=0",
+                 "-t", duration, "-fs", str(_SEGMENT_BYTES), "-c:a", "pcm_s16le", str(out)], pass_fds=fds)
+    if proc.returncode or not out.is_file():
+        return None
+    if (out.stat().st_size + 2) // 3 * 4 > _SEGMENT_BYTES:
+        raise LookupError(_TOO_LARGE)
+    # FFmpeg can succeed with a header-only WAV for an interval beyond the soundtrack.
+    with wave.open(str(out), "rb") as wav:
+        if not wav.getnframes():
+            return None
+    return base64.b64encode(out.read_bytes()).decode("ascii")
+
+
+def _decode_segment(ffmpeg: str, source: str, fds: tuple[int, ...], td: Path, args: dict) -> Any:
+    media = args.get("media", "frames")
+    start, end = args["start_seconds"], args["end_seconds"]
+    audio = None
+    if media != "frames" and args["video_id"].startswith("v-a-"):
+        audio = _segment_audio(ffmpeg, source, start, end, td, fds)
+    parts: list[dict[str, Any]] = []
+    notes = []
+    if media != "audio":
+        budget = _SEGMENT_BYTES - len(audio or "")
+        stamps, urls, note = _frames(ffmpeg, source, start, end, {"fps": args["fps"]}, td, budget,
+                                     segment=True, pass_fds=fds)
+        if len(stamps) > _SEGMENT_FRAMES:
+            return _TOO_LARGE
+        notes.append(note)
+        for stamp, url in zip(stamps, urls):
+            parts.extend([{"type": "text", "text": f"{stamp:.3f}s"}, {"type": "image_url", "image_url": {"url": url}}])
+    if media != "frames":
+        sound = f"audio from {start:.3f}s" if audio else "audio unavailable for this range"
+        if not parts and not audio:
+            return sound
+        notes.append(sound)
+        parts.append({"type": "text", "text": sound})
+        if audio:
+            parts.append({"type": "input_audio", "input_audio": {"data": audio, "format": "wav"}})
+    if not parts:
+        return "Nothing could be read from that range."
+    summary = f"[video_read {start:g}-{end:g}s: {', '.join(notes)}]"
+    return {"_multimodal": True, "content": parts, "text_summary": summary}
+
+
 def serve_segment(args: Any, messages: list, session_id: Optional[str] = None) -> Any:
     """Only a prepared local attachment is addressable, never a path from function arguments."""
     from agent.file_safety import raise_if_read_blocked
 
     if not _valid_segment(args):
-        return f"Specify video_id, start_seconds < end_seconds and 1–60 fps, at most {_SEGMENT_FRAMES} frames."
+        return (f"Specify video_id, start_seconds < end_seconds and media (frames, audio or both). "
+                f"At most {_SEGMENT_AUDIO_SECONDS}s of audio. For frames specify 1–60 fps, at most {_SEGMENT_FRAMES} frames.")
     path = dict(_segment_sources(messages, session_id)).get(args["video_id"])
     if not path:
         return "Unknown video_id."
-    start, end, fps = args["start_seconds"], args["end_seconds"], args["fps"]
     try:
         raise_if_read_blocked(path)
         ffmpeg = _tool("ffmpeg")
@@ -471,20 +532,11 @@ def serve_segment(args: Any, messages: list, session_id: Optional[str] = None) -
         with tempfile.TemporaryDirectory(prefix="hermes_video_read_") as tmp:
             td = Path(tmp)
             with _segment_input(Path(path), args["video_id"], session_id, td) as (source, fds):
-                stamps, urls, note = _frames(ffmpeg, source, start, end, {"fps": fps}, td, _SEGMENT_BYTES,
-                                             segment=True, pass_fds=fds)
+                return _decode_segment(ffmpeg, source, fds, td, args)
     except LookupError as exc:
         return str(exc)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError, wave.Error, EOFError):
         return _UNAVAILABLE
-    if len(stamps) > _SEGMENT_FRAMES:
-        return _TOO_LARGE
-    if not stamps:
-        return "Nothing could be read from that range."
-    parts = []
-    for stamp, url in zip(stamps, urls):
-        parts.extend([{"type": "text", "text": f"{stamp:.3f}s"}, {"type": "image_url", "image_url": {"url": url}}])
-    return {"_multimodal": True, "content": parts, "text_summary": f"[video_read {start:g}-{end:g}s: {note}]"}
 
 
 def _audio(ffmpeg: str, path: str, start: float, end: float, td: Path) -> Optional[str]:

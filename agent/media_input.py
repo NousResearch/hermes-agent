@@ -400,7 +400,7 @@ def prepare_video(path: str | Path, *, include_audio: bool, session_id: Optional
 def _prepare_video(p: Path, path: str | Path, ffmpeg: str, include_audio: bool, session_id: Optional[str]) -> PreparedMedia:
     from agent.transports.video_read import segment_id
 
-    vid = segment_id(p, session_id)
+    vid = segment_id(p, session_id, include_audio=include_audio)
     probe = _probe(p)
     with tempfile.TemporaryDirectory(prefix="hermes_video_") as td:
         frames, fps = _extract_frames(ffmpeg, p, Path(td), probe.duration)

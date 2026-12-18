@@ -7,6 +7,7 @@ judge the author of the reply they carry with the same predicate. Humans, real a
 answers are unchanged on every route.
 """
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -59,15 +60,17 @@ class _Consumer:
 @pytest.mark.parametrize("kind", sorted(TEXTS))
 @pytest.mark.parametrize("bot", [True, False])
 async def test_stream_adoption_and_reconcile_withhold_the_terminal_from_a_bot(kind, bot):
-    """The stream consumer adopts the final text unless it is runtime copy for a bot; the reconcile then
-    never marks such a turn delivered (an open preview could otherwise be edited into the notice)."""
+    """The stream consumer adopts the displayed final text unless it is runtime copy for a bot; the
+    reconcile then never marks such a turn delivered (an open preview could otherwise be edited into the notice)."""
     withheld = bot and kind in EMPTY and kind != "sentinel"
     consumer = _Consumer()
     ctx = SimpleNamespace(source=_source(bot), result_holder=[None], stream_consumer_holder=[consumer],
                           session_key="k")
     result = _result(kind)
     TurnRunner(SimpleNamespace(), ctx)._finish_stream_consumer(result, [], consumer)
-    expected = None if withheld or kind in ("sentinel", "failed") else TEXTS[kind]
+    notice = t("gateway.shared.warn_passthrough", error=t("gateway.errors.empty_response_final", model=MODEL))
+    shown = notice if kind in EMPTY else TEXTS[kind]  # a human sees the presented notice, as final shaping
+    expected = None if withheld or kind in ("sentinel", "failed") else shown
     assert consumer.finished == [expected]
     runner = object.__new__(GatewayRunner)
     await runner._run_agent_mark_streamed_delivery(result, ctx)
@@ -105,3 +108,112 @@ async def test_queued_first_reply_withholds_the_terminal_from_a_bot(kind, bot, t
     human = notice if kind in EMPTY else TEXTS[kind]
     assert sent == ([] if bot and kind in RUNTIME else [(TEXTS[kind] if bot else human, bot)])
     assert result["final_response"] == TEXTS[kind]
+
+
+def _recording_adapter():
+    """A Discord-like edit-transport adapter that records every send and edit the chat receives."""
+    from gateway.platforms.base import BasePlatformAdapter, SendResult
+
+    cls = type("RecordingAdapter", (BasePlatformAdapter,), {"MAX_MESSAGE_LENGTH": 2000})
+    cls.__abstractmethods__ = frozenset()
+    adapter = cls.__new__(cls)
+    adapter._typing_paused, adapter._fatal_error_message, adapter.shown = set(), None, []
+
+    async def send(chat_id, content, reply_to=None, metadata=None, **kw):
+        adapter.shown.append(content)
+        return SendResult(success=True, message_id="m1")
+
+    async def edit(chat_id, message_id, content, **kw):
+        adapter.shown.append(content)
+        return SendResult(success=True, message_id=message_id)
+
+    adapter.send, adapter.edit_message = send, edit
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["final", "queued"])
+async def test_human_stream_finishes_with_the_presented_notice(route, tmp_path, monkeypatch):
+    """A real stream consumer holding only whitespace when the turn exhausts empty retries finishes with
+    the same localized "no final reply" notice final shaping builds, and the final and queued reconciles
+    compare against that displayed text, so the chat never shows the raw explainer and nothing is
+    re-sent. The agent result keeps its canonical explainer."""
+    from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+
+    adapter = _recording_adapter()
+    consumer = GatewayStreamConsumer(adapter, "c1", StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1, cursor=""))
+    task = asyncio.create_task(consumer.run())
+    consumer.on_delta(" ")  # queued ahead of finish(): the consumer holds whitespace when the turn ends
+    ctx = SimpleNamespace(source=_source(False), result_holder=[None], stream_consumer_holder=[consumer],
+                          session_key="k", mute_notification_reply=False, persist_user_display_kind=None,
+                          reply_expected=True, _status_thread_metadata={}, event_message_id="1",
+                          inbound_message_id="1", run_generation=None)
+    result = _result("explainer")
+    TurnRunner(SimpleNamespace(), ctx)._finish_stream_consumer(result, [], consumer)
+    await task
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions", streaming=StreamingConfig()))
+    queued = []
+
+    async def deliver(text, **kwargs):
+        queued.append((text, kwargs["text_already_delivered"]))
+        return True
+
+    monkeypatch.setattr(runner, "_deliver_queued_first_response", deliver)
+    try:
+        if route == "final":
+            await runner._run_agent_mark_streamed_delivery(result, ctx)
+            assert result.get("already_sent") is True
+        else:
+            await runner._run_agent_deliver_first_response(ctx, object(), result, dict(result), None)
+            assert queued == [(adapter.shown[-1], True)]
+    finally:
+        runner.session_store.close_all_db_handles()
+    notice = t("gateway.shared.warn_passthrough", error=t("gateway.errors.empty_response_final", model=MODEL))
+    assert adapter.shown and adapter.shown[-1] == notice and EXPLAINER not in adapter.shown
+    assert result["final_response"] == EXPLAINER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["explainer", "answer", "silence", "tagged_silence"])
+@pytest.mark.parametrize("bot", [True, False])
+async def test_auto_attached_media_and_peer_silence_on_every_route(kind, bot, tmp_path, monkeypatch):
+    """Attachment tags the runner auto-appended (recorded as ``auto_media_suffix``) never hide a runtime
+    notice: a bot gets the files without the notice, a human the presented notice plus the files, on
+    the queued first reply and final shaping alike, and the stream reconcile never marks a words-less
+    bot reply delivered. A bot peer's silence marker stays silent on the queued route as in final
+    shaping, and so does one whose only text beside runtime-attached files is the marker. Answers and
+    human replies are unchanged."""
+    from gateway.run_turn import _unexpected_silence_reply
+
+    media = "\nMEDIA:/tmp/img.png"
+    text = {"explainer": EXPLAINER, "answer": TEXTS["answer"], "silence": "NO_REPLY", "tagged_silence": "NO_REPLY"}[kind]
+    result = {**_result("answer"), "final_response": text + ("" if kind == "silence" else media)}
+    if kind != "silence":
+        result["auto_media_suffix"] = media
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions", streaming=StreamingConfig()))
+    sent = []
+
+    async def deliver(text, **kwargs):
+        sent.append((text, kwargs["deliver_media"]))
+        return True
+
+    monkeypatch.setattr(runner, "_deliver_queued_first_response", deliver)
+    ctx = SimpleNamespace(mute_notification_reply=False, session_key=None, stream_consumer_holder=[_Consumer()],
+                          source=_source(bot), persist_user_display_kind=None, reply_expected=None,
+                          _status_thread_metadata={}, event_message_id="1", inbound_message_id="1",
+                          run_generation=None)
+    try:
+        await runner._run_agent_deliver_first_response(ctx, object(), result, dict(result), None)
+        marked = dict(result)
+        await runner._run_agent_mark_streamed_delivery(marked, ctx)
+    finally:
+        runner.session_store.close_all_db_handles()
+    notice = t("gateway.shared.warn_passthrough", error=t("gateway.errors.empty_response_final", model=MODEL))
+    expected = {"explainer": "MEDIA:/tmp/img.png" if bot else notice + media, "answer": TEXTS["answer"] + media,
+                "silence": None, "tagged_silence": "MEDIA:/tmp/img.png" if bot else "NO_REPLY" + media}[kind]
+    if kind == "silence":
+        assert sent == ([] if bot else [(_unexpected_silence_reply(), True)])
+    else:
+        assert sent == [(expected, True)]
+        assert marked.get("already_sent") is (None if bot and kind != "answer" else True)
+    assert result["final_response"] == text + ("" if kind == "silence" else media)

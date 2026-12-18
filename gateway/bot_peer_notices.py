@@ -39,3 +39,56 @@ def runtime_copy_withheld(source: Any, result: dict, text: str) -> bool:
     answers already on screen are not ``text`` here and stay."""
     return not automatic_notices_allowed(source) and (
         bool(result.get("failed")) or text == "(empty)" or is_exhausted_empty_terminal(result, text))
+
+
+def present_reply(source: Any, result: dict, text: str) -> tuple[str, str]:
+    """What ``source`` (the author this reply answers) is shown for ``text``: ``(words, media)``.
+
+    The one presenter every egress of a turn's final text uses (stream finish, its reconcile, the queued
+    first reply, final shaping), so each compares and sends the same displayed text. ``media`` is the
+    exact attachment-tag suffix the runner auto-appended (``auto_media_suffix``, recorded at append
+    time): it is split off by that provenance before classifying, so a runtime notice stays one under
+    an attachment, and kept so the files are still delivered. A bot gets no runtime copy (a failed
+    turn's attachments are dropped too, as on every failed turn); a human gets the localized empty-turn
+    notice. The agent result is never changed.
+    """
+    media = str(result.get("auto_media_suffix") or "")
+    if media and text.endswith(media):
+        text = text[: -len(media)]
+    else:
+        media = ""
+    if runtime_copy_withheld(source, result, text):
+        return "", "" if result.get("failed") else media
+    if media and not automatic_notices_allowed(source):
+        from gateway.response_filters import is_intentional_silence_agent_result
+
+        # A bare silence marker stays silent for a bot peer when only the runtime added the files;
+        # a marker the model wrote beside its own tags carries no suffix and is left as authored.
+        if is_intentional_silence_agent_result(result, text):
+            return "", media
+    if text and automatic_notices_allowed(source):
+        text = present_empty_turn(result, text)
+    return text, media
+
+
+def reply_for_author(source: Any, result: dict, text: str) -> str:
+    """``present_reply`` joined back into one outbound text (attachment tags alone when no words)."""
+    words, media = present_reply(source, result, text)
+    return words + media if words else media.lstrip("\n")
+
+
+def present_empty_turn(agent_result: dict, response: str) -> str:
+    """Chat notice for a turn that ended without a final answer; any other text passes through.
+
+    An exhausted terminal (``is_exhausted_empty_terminal``) says the model gave no *final* reply:
+    earlier commentary may already be on screen. The agent result is untouched because cron, memory
+    and API status match on its canonical text.
+    """
+    from agent.i18n import t
+
+    exhausted = is_exhausted_empty_terminal(agent_result, response)
+    if not exhausted and response != "(empty)":
+        return response
+    key = "gateway.errors.empty_response_final" if exhausted else "explainer.empty_response"
+    model = str(agent_result.get("model") or "").strip() or t("gateway.errors.empty_response_model_label")
+    return t("gateway.shared.warn_passthrough", error=t(key, model=model))

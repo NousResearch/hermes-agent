@@ -18,7 +18,7 @@ from agent.turn_failure_copy import (
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, runtime_copy_withheld, is_exhausted_empty_terminal
+from gateway.bot_peer_notices import automatic_notices_allowed, reply_for_author
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -151,12 +151,9 @@ class GatewayTurnPersistenceMixin:
 
         # The reply's author is the chain's terminal sender (``_silence_source``), not the opener.
         _notices_allowed = automatic_notices_allowed(_silence_source)
-        if runtime_copy_withheld(_silence_source, agent_result, response):
-            # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
-            # peer would take it as a message to answer (#137027).
-            response = ""
-        elif _notices_allowed and not _intentional_silence:
-            response = _present_empty_turn(agent_result, response)
+        # Runtime copy is withheld from a bot peer (#137027); a human gets the presented notice.
+        if not (_notices_allowed and _intentional_silence):
+            response = reply_for_author(_silence_source, agent_result, response)
         agent_messages = agent_result.get("messages", [])
         logger.info(
             "response ready: platform=%s chat=%s session=%s time=%.1fs api_calls=%d response=%d chars",
@@ -1010,29 +1007,3 @@ class GatewayTurnPersistenceMixin:
             _quick_key or "?", run_generation,
         )
         self._pop_post_delivery_callback(self._delivery_adapter_for(source), _quick_key, run_generation)
-
-
-def reply_for_author(source, agent_result, text: str) -> str:
-    """The queued first reply as its ORIGINAL author (``source``, never the queued next sender) gets it:
-    nothing for a bot when it is runtime copy (#137027), the same localized empty-turn notice as a final
-    reply for a human. The failed-turn guidance and the streamed reconcile follow the chain's terminal
-    sender (``queued_terminal_source``) instead, since that is whose message the final text answers."""
-    if runtime_copy_withheld(source, agent_result, text):
-        return ""
-    return _present_empty_turn(agent_result, text) if text and automatic_notices_allowed(source) else text
-
-
-def _present_empty_turn(agent_result, response: str) -> str:
-    """Chat notice for a turn that ended without a final answer; any other text passes through.
-
-    An exhausted terminal (``is_exhausted_empty_terminal``) says the model gave no *final* reply:
-    earlier commentary may already be on screen. The agent result is untouched because cron, memory
-    and API status match on its canonical text.
-    """
-    exhausted = is_exhausted_empty_terminal(agent_result, response)
-    model = str(agent_result.get("model") or "")
-    if not exhausted and response != "(empty)":
-        return response
-    key = "gateway.errors.empty_response_final" if exhausted else "explainer.empty_response"
-    model = model.strip() or t("gateway.errors.empty_response_model_label")
-    return t("gateway.shared.warn_passthrough", error=t(key, model=model))

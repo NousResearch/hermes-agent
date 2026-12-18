@@ -573,16 +573,27 @@ class TestStreamingApiCall:
         pytest.param([0, {}], "stop", 0, id="zero_then_empty"),
         pytest.param([75, 101, 0], "stop", 0, id="explicit_zero_supersedes"),
         pytest.param([101, {}], None, 101, id="partial_then_empty"),
+        pytest.param([{}, {"input_tokens": 11, "output_tokens": 2}], "stop", 11, id="empty_then_alias"),
+        pytest.param([{}, {"prompt_tokens": 11}], "stop", 11, id="empty_then_single"),
+        pytest.param([{"input_tokens": 11, "output_tokens": 2}, {}], "retry", 11, id="alias_then_empty_retry"),
+        pytest.param([{}, {"prompt_tokens": 11}], "retry", 11, id="empty_then_single_retry"),
     ])
-    def test_counts_less_usage_never_replaces_snapshot(self, agent, tail, finish, expected):
-        """A parsed ``"usage": {}`` after an explicit snapshot (zero included) must not erase it."""
-        chunks = [_make_chunk(content="Hi"), _make_chunk(finish_reason=finish)] + [SimpleNamespace(
-            model="test/model", choices=[], usage=SimpleNamespace(**({} if u == {} else dict(
-                prompt_tokens=u, completion_tokens=2)))) for u in tail]
-        agent.client.chat.completions.create.return_value = iter(chunks)
-        response = agent._interruptible_streaming_api_call({"messages": []})
+    def test_counts_less_usage_never_replaces_snapshot(self, agent, monkeypatch, tail, finish, expected):
+        """A parsed ``"usage": {}`` never erases or blocks an explicit snapshot (alias, single counter, zero)."""
+        from openai._models import construct_type
+        from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
+        from agent.usage_pricing import normalize_usage
+        monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
+        answer = [_make_chunk(content="Hi"), _make_chunk(finish_reason="stop")]
+        chunks = ([] if finish == "retry" else answer[:1] + [_make_chunk(finish_reason=finish)]) + [construct_type(
+            type_=ChatCompletionChunk, value=dict(id="c", created=1, object="chat.completion.chunk", model="test/model",
+            choices=[], usage=u if isinstance(u, dict) else dict(prompt_tokens=u, completion_tokens=2))) for u in tail]
+        agent.client.chat.completions.create.side_effect = [iter(chunks), iter(answer)]
+        with patch("agent.turn_usage.record_response_usage") as record:
+            response = agent._interruptible_streaming_api_call({"messages": []})
         assert response.choices[0].message.content == "Hi"
-        assert response.usage.prompt_tokens == expected
+        usage = record.call_args.args[1].usage if finish == "retry" else response.usage  # retry: booked receipt
+        assert normalize_usage(usage).input_tokens == expected
 
     def test_late_receipt_after_request_close_is_dropped(self, agent):
         from agent.chat_completion_helpers import _StreamingCall

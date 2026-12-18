@@ -1,6 +1,6 @@
 """The ``/gate`` command's one body, shared by the gateway chat and the classic CLI.
 
-``/gate ok|wrong|cancel <id>`` answers a decision-model pass by the id in its notice, and
+``/gate ok|wrong <id>`` answers a decision-model pass by the id in its notice, and
 ``/gate status`` counts this profile's decision log. Only the record of the session that raised the
 pass may be answered — an id names a record in a profile-wide log — so the caller passes its own
 session key (the gateway's routing key for the chat, the approval session key in the CLI) and keeps
@@ -35,7 +35,7 @@ def run_gate_command(args: str, session_key: str) -> str:
     """Answer ``/gate <args>`` for *session_key*: the reply a surface returns to its chat.
 
     An unknown id, an id from another session and a bare command each answer with text, so no caller
-    has to tell those apart. ``cancel`` acknowledges nothing yet: the hold window is a later step.
+    has to tell those apart.
     """
     words = str(args or "").split()
     if not words:
@@ -43,7 +43,7 @@ def run_gate_command(args: str, session_key: str) -> str:
     action = words[0].lower()
     if action == "status":
         return status_text()
-    if action not in ("ok", "wrong", "cancel") or len(words) < 2:
+    if action not in ("ok", "wrong") or len(words) < 2:
         return t("gateway.gate.usage")
     verdict_id = words[1]
     record = decision_model.find_record(verdict_id)
@@ -51,8 +51,6 @@ def run_gate_command(args: str, session_key: str) -> str:
         return t("gateway.gate.unknown_id", verdict_id=verdict_id)
     if str(record.get("session_id") or "") != str(session_key or ""):
         return t("gateway.gate.other_session", verdict_id=verdict_id)
-    if action == "cancel":
-        return t("gateway.gate.cancel_nothing", verdict_id=verdict_id)
     keys = [str(key) for key in (record.get("pattern_keys") or [])]
     command = str(record.get("command") or "")
     if action == "ok":

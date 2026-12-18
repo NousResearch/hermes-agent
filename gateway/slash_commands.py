@@ -1152,7 +1152,7 @@ class GatewaySlashCommandsMixin(
         return run_approval_mode_command(requested).message
 
     async def _handle_gate_command(self, event: MessageEvent) -> str:
-        """Answer a decision-model pass by its record id: ``/gate ok|wrong|cancel <id>``.
+        """Answer a decision-model pass by its record id: ``/gate ok|wrong <id>``.
 
         The body is shared with the classic CLI (``approval.decision_model_command``); this handler
         adds the gateway's authorization, because answering a notice changes what the gate does with

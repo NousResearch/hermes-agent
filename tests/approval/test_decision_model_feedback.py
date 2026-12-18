@@ -281,15 +281,6 @@ def test_gate_prints_usage_without_a_usable_verb_and_id(args):
     assert "Usage" in decision_model_command.run_gate_command(args, SESSION)
 
 
-def test_gate_cancel_acknowledges_without_changing_anything():
-    _write_log(_record())
-
-    reply = decision_model_command.run_gate_command(f"cancel {VERDICT}", SESSION)
-
-    assert "not implemented yet" in reply
-    assert decision_model_feedback.denied_keys(SESSION) == frozenset()
-
-
 def test_gate_status_counts_records_passes_prompts_and_feedback():
     _write_log(_record(verdict_id="aaaa0001", disposition="passed_by_model"),
                _record(verdict_id="aaaa0002", disposition="prompted_by_model"),

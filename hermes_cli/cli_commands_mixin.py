@@ -1690,7 +1690,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _cp(f"  {result.message}")
 
     def _handle_gate_command(self, cmd_original: str) -> None:
-        """Answer a decision-model pass from this session: ``/gate ok|wrong|cancel <id>``, ``status``.
+        """Answer a decision-model pass from this session: ``/gate ok|wrong <id>``, ``status``.
 
         The body is the gateway chat's (``approval.decision_model_command``): one implementation, so
         a CLI session and a chat answer the same log by the same id. This session's approval key is

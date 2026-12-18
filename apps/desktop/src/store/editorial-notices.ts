@@ -77,17 +77,17 @@ export function editorialNoticeGlyph(category: string): PixelIconName {
 
 /** The hosts an editorial link may leave for. Company domains accept their subdomains; the social
  *  and code hosts must match exactly, so `github.com.evil.example` is refused. */
-const EDITORIAL_HOSTS: Readonly<Record<string, true>> = {
-  'discord.com': true,
-  'discord.gg': true,
-  'github.com': true,
-  'hermesagent.com': true,
-  'nousresearch.com': true,
-  'twitter.com': true,
-  'x.com': true
-}
+const EDITORIAL_HOSTS: ReadonlySet<string> = new Set([
+  'discord.com',
+  'discord.gg',
+  'github.com',
+  'hermesagent.com',
+  'nousresearch.com',
+  'twitter.com',
+  'x.com'
+])
 
-const EDITORIAL_SUBDOMAINS = ['hermesagent.com', 'nousresearch.com']
+const EDITORIAL_SUBDOMAINS: ReadonlySet<string> = new Set(['hermesagent.com', 'nousresearch.com'])
 
 /**
  * A safe destination for a CMS-authored card, or null to drop the link. Unlike
@@ -107,13 +107,14 @@ export function sanitizeEditorialNoticeUrl(raw: string | null | undefined): stri
     return null
   }
 
-  if (url.protocol !== 'https:' || url.username || url.password) {
+  if (url.protocol !== 'https:' || url.username || url.password || url.port !== '') {
     return null
   }
 
   const host = url.hostname.toLowerCase().replace(/^www\./, '')
+  const allowedSubdomain = [...EDITORIAL_SUBDOMAINS].some(domain => host.endsWith(`.${domain}`))
 
-  if (!EDITORIAL_HOSTS[host] && !EDITORIAL_SUBDOMAINS.some(domain => host.endsWith(`.${domain}`))) {
+  if (!EDITORIAL_HOSTS.has(host) && !allowedSubdomain) {
     return null
   }
 

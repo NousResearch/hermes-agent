@@ -90,6 +90,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetDesktopMetricsForTests()
+  vi.unstubAllGlobals()
 })
 
 describe('the rename splash in the shell', () => {
@@ -439,6 +440,23 @@ describe('the notifications tray', () => {
     )
   })
 
+  it('files an editorial card under the section it was authored for', () => {
+    setEditorialNotices([
+      { category: 'update', headline: 'A new engine', id: 'engine', section: 'app-updates' },
+      { category: 'article', headline: 'A field guide', id: 'guide', section: 'from-hermes' }
+    ])
+    renderShell()
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const updates = tray.querySelector<HTMLElement>('section[data-section="app-updates"]')!
+    const hermes = tray.querySelector<HTMLElement>('section[data-section="from-hermes"]')!
+    expect(within(updates).getByText('A new engine')).toBeTruthy()
+    expect(within(updates).queryByText('A field guide')).toBeNull()
+    expect(within(hermes).getByText('A field guide')).toBeTruthy()
+    expect(within(hermes).queryByText('A new engine')).toBeNull()
+  })
+
   it('ramps the scroll veil from 0 to 1 across the first 24px only', () => {
     renderShell()
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
@@ -505,6 +523,48 @@ describe('the notifications tray', () => {
     expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
 
     fireEvent.keyDown(close, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
+  })
+
+  it('clears the bell dot and the unread count the moment an unread row is dismissed', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-description')).toBe(copy.tray.unseen)
+    expect(window.document.querySelector('[data-slot="nav-unread-count"]')).not.toBeNull()
+
+    fireEvent.click(bell)
+    const tray = screen.getByRole('dialog', { name: copy.tray.title })
+    const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
+    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) }))
+
+    // Dismissing answers the news: the bell drops its dot and its count without waiting for the
+    // row's action to run.
+    expect(bell.getAttribute('aria-description')).toBeNull()
+    expect(window.document.querySelector('[data-slot="nav-unread-count"]')).toBeNull()
+    expect(within(tray).queryByText(copy.renameItem.title)).toBeNull()
+  })
+
+  it('sends the first Escape to a card’s open tooltip and the second to the tray', () => {
+    renderShell()
+    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
+    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
+    const card = screen.getByText(copy.renameItem.title).closest('article')!
+    const dismiss = within(card).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) })
+
+    vi.useFakeTimers()
+    fireEvent.pointerMove(dismiss, { pointerType: 'mouse' })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(screen.getByRole('tooltip').textContent).toContain(copy.tray.dismissNotification)
+    vi.useRealTimers()
+
+    fireEvent.keyDown(dismiss, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+
+    fireEvent.keyDown(dismiss, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
   })
 

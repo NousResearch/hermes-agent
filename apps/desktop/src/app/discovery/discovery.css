@@ -1814,6 +1814,9 @@
 /* A read card's ordinary action is a tertiary underlined text link: same label, destination and
    hit target, no fill. */
 :root[data-shell='portal'] button.discovery-tray-card-cta[data-emphasis='tertiary'] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
   padding: 0;
   border: 0;
   background: none;
@@ -1833,6 +1836,7 @@
 }
 
 :root[data-shell='portal'] .discovery-tray-card-cta-external {
+  flex-shrink: 0;
   inline-size: 0.875rem;
   block-size: 0.875rem;
 }

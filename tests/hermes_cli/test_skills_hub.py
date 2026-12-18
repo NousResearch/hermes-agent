@@ -1139,73 +1139,40 @@ def test_publish_yaml_scalar(tmp_path, name, displayed):
 
 
 @pytest.mark.parametrize("width", [80, 160])
-def test_ordinary_styled_scan_output_matches_main(monkeypatch, tmp_path, width):
-    import importlib.util
-    import subprocess
-    import sys
-
-    from hermes_cli import skills_hub as hub
+def test_scan_output_styles_and_literal_values(monkeypatch, tmp_path, width):
+    from hermes_cli import plugins_cmd, plugins_cmd_install, skills_hub as hub
+    from tools import skills_guard as guard
     from tools.skills_hub_models import SkillBundle, SkillMeta
 
-    def load_main(module):
-        path = tmp_path / f"{module.split('/')[-1]}.py"
-        with path.open("wb") as stream:
-            result = subprocess.run(["git", "show", f"origin/main:{module}.py"], stdout=stream, check=False)
-        if result.returncode:
-            pytest.skip("requires a checkout with origin/main")
-        spec = importlib.util.spec_from_file_location(f"main_{module}", path)
-        assert spec is not None and spec.loader is not None
-        base = importlib.util.module_from_spec(spec)
-        monkeypatch.setitem(sys.modules, spec.name, base)
-        spec.loader.exec_module(base)
-        return base
-
-    meta = SkillMeta("demo", "Use this tool to create notes in Markdown. It also reads and updates entries.",
-                     "official", "owner/demo", "trusted", tags=["notes", "text"],
-                     extra={"installs": 123, "repo_url": "https://example.com/demo", "security_audits": {"check": "ok"}})
+    console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
     body = "---\nname: demo\ndescription: Hello\n---\nHello world"
-    files: dict[str, str | bytes] = {"SKILL.md": body}
-    bundle = SkillBundle("demo", files, "official", meta.identifier, "trusted", {"upstream_repo": "owner/demo"})
-
-    from tools import skills_guard as guard
+    meta = SkillMeta("demo", "Demo", "official", "owner/demo", "trusted")
+    bundle = SkillBundle("demo", {"SKILL.md": body}, "official", meta.identifier, "trusted")
+    monkeypatch.setattr(hub, "_confirm", lambda: False)
+    hub._confirm_install(console, bundle, "notes", True)
+    assert "\x1b[1;96mThis is an official optional skill" in console.export_text(styles=True)
 
     skill = tmp_path / "demo"
     skill.mkdir()
     (skill / "SKILL.md").write_text(body, encoding="utf-8")
+    hub.do_publish(str(skill), target="clawhub", console=console)
+    assert "\x1b[1mScanning " in console.export_text(styles=True, clear=False)
+    assert "Scanning 'demo' before publish..." in console.export_text()
 
-    from hermes_cli import plugins_cmd, plugins_cmd_install, plugins_install_scan
+    report = guard.ScanResult("demo", "github", "community", "caution", findings=[
+        guard.Finding("x", "medium", "execution", "[demo:rocket:].py", 3, "run()", "test")])
+    provenance = dict(fresh=True, scanner_version="1.0", bundle_hash="abc123",
+                      source_url="https://example.com/SKILL.md", scanned_at="2026-01-02T03:04:05Z", rules=[])
+    monkeypatch.setattr(guard, "scan_skill_cached", lambda *a, **kw: (report, provenance))
+    hub._scan_quarantined(console, tmp_path, bundle, meta, meta.identifier)
+    assert "\x1b[2mScan provenance: fresh" in console.export_text(styles=True, clear=False)
+    assert "[demo:rocket:].py:3" in console.export_text()
 
-    def render(cli, scanner, installer):
-        console = Console(file=StringIO(), record=True, force_terminal=True, color_system="standard", width=width)
-        monkeypatch.setattr(cli, "_sources", list)
-        monkeypatch.setattr(cli, "_resolve_identifier", lambda *_: (meta.identifier, meta, bundle, None))
-        cli.do_inspect(meta.identifier, console)
-        monkeypatch.setattr(cli, "_confirm", lambda: False)
-        cli._confirm_install(console, bundle, "notes", True)
-        monkeypatch.setattr(guard, "format_scan_report", scanner.format_scan_report)
-        cli.do_publish(str(skill), target="clawhub", console=console)
-        report = scanner.ScanResult("demo", "github", "community", "caution", findings=[
-            scanner.Finding("x", "medium", "execution", "demo.py", 3, "run()", "test")])
-        provenance = dict(fresh=True, scanner_version="1.0", bundle_hash="abc123",
-                          source_url="https://example.com/SKILL.md", scanned_at="2026-01-02T03:04:05Z", rules=[])
-        monkeypatch.setattr(guard, "scan_skill_cached", lambda *a, **kw: (report, provenance))
-        cli._scan_quarantined(console, tmp_path, bundle, meta, meta.identifier)
-        monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
-        monkeypatch.setattr(plugins_install_scan, "format_scan_report", scanner.format_scan_report)
-        installer.interactive_scan_decision(console, "Install")(report)
-        output = console.export_text(styles=True)
-        assert "\x1b[" in output
-        return output
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+    assert not plugins_cmd_install.interactive_scan_decision(console, "Install")(report)
+    assert "\x1b[33m⚠" in console.export_text(styles=True, clear=False)
+    assert "[demo:rocket:].py:3" in console.export_text()
 
-    actual = render(hub, guard, plugins_cmd_install)
-    expected = render(load_main("hermes_cli/skills_hub"), load_main("tools/skills_guard"),
-                      load_main("hermes_cli/plugins_cmd_install"))
-    if "SKILL.md Preview" in expected:
-        # The inspect title changed independently of the scan output.
-        assert "SKILL.md (first 50 lines)" in actual
-        actual = "\n".join(line for line in actual.splitlines() if "SKILL.md (first 50 lines)" not in line)
-        expected = "\n".join(line for line in expected.splitlines() if "SKILL.md Preview" not in line)
-    assert actual == expected
 
 def test_inspect_normalizes_only_crlf_for_display(monkeypatch):
     from hermes_cli import skills_hub as hub

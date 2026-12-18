@@ -159,8 +159,8 @@ def _db_flush_seed_ids(agent) -> set:
 
 
 def _db_flush_uid_sets(agent) -> tuple[set[str], set[str]]:
-    """``message_uid``s seen durable in this session or reserved for a tool batch (a reservation is not proof of
-    commit), and the reserved ones whose write is not yet acknowledged."""
+    """``message_uid``s seen durable in this session or reserved for a batch (a reservation is not proof of
+    commit), and the subset awaiting acknowledgement of a tool batch."""
     session_id = getattr(agent, "session_id", None)
     scope = getattr(agent, "_db_store_uid_scope", None)
     if not (isinstance(scope, tuple) and scope[0] == session_id):
@@ -292,7 +292,7 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
     batch_rows: list[dict[str, Any]] = []
     batch_msgs: list[dict] = []
     tool_uid_owners: dict = {}  # tool_call_uid_from_history memo; the scanned dicts outlive this loop
-    # Uids proven ours (durable, or reserved for a tool batch) let the writer skip a re-sent copy; it skips only an
+    # Uids proven ours (durable, or reserved for a batch) let the writer skip a re-sent copy; it skips only an
     # ACTIVE row with the same replay payload, checked inside the write transaction.
     store_uids, pending = _db_flush_uid_sets(agent)
     for msg_idx in range(_db_flush_scan_start(agent, messages), len(messages)):
@@ -360,18 +360,21 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
         restored_from_store=row.get(RESTORED_FROM_STORE) is True, tool_write_retry=row.get(TOOL_WRITE_RETRY) is True)
 
 
-def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
+def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
     # A commit can outlive its acknowledgement. The request is written alone before its tools run, or
     # together with its results; a retry that does not carry the IDs of that first write inserts a
     # second request, and later results pair with only one of the two.
-    if not any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows):
-        return
+    tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
-    for row in rows:
+    # Turn start can flush accepted input alone, before the first tool request. Only reserve
+    # those user rows we own: a caller-supplied uid alone does not establish a retry.
+    for row, msg in zip(rows, messages):
         uid = row.get(MESSAGE_UID)
-        if uid and not row.get(RESTORED_FROM_STORE):
-            if row["role"] != "user" or staged_user != (agent.session_id, uid):
-                return
+        owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
+        if not tool_batch and not (owned_user or (row["role"] == "user" and msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT))):
+            return
+        if uid and not row.get(RESTORED_FROM_STORE) and not owned_user:
+            return
     issued, pending = _db_flush_uid_sets(agent)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
@@ -379,7 +382,7 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
                 if uids := tool_call_uid_map(msg.get(TOOL_CALL_UIDS), row["tool_calls"]):
                     msg[TOOL_CALL_UIDS] = uids
             row.update(message_identity(msg, with_tool_uids=True))
-            if not row.get(RESTORED_FROM_STORE):
+            if tool_batch and not row.get(RESTORED_FROM_STORE):
                 pending.add(row[MESSAGE_UID])
             issued.add(row[MESSAGE_UID])
 
@@ -396,7 +399,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         "turn_lease_ttl_seconds": getattr(agent, "_active_session_turn_lease_ttl_seconds", 300.0) or 300.0,
     }
     if (store := agent_interface(agent)) is not None:
-        _reserve_tool_batch_uids(agent, batch_rows, batch_msgs)
+        _reserve_batch_uids(agent, batch_rows, batch_msgs)
         result = store.messages.append_batch(agent.session_id, [_new_message(row) for row in batch_rows], **guards)
         # Stamp each row with the state the write gave it, as the store's own writer stamps the dicts it takes. A
         # restored row the store skipped (no row address, no snapshot) is only marked durable, as that writer marks it.

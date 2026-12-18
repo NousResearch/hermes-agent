@@ -253,7 +253,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         epochs = {**(batch or {}), admission_id: queued_owner_epoch}
         for member_id in (admission_id, *(member['admission_id'] for member in others)):
             member_epoch = epochs[member_id]
-            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL "
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
                          "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         return _row(_admission(conn, admission_id))

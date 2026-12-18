@@ -484,7 +484,9 @@ describe('list post-settle restore vs composer-only resize', () => {
   })
 
   it('reads the viewport box once per post-settle restore resize, even when it re-pins', async () => {
-    const { container } = render(<ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />)
+    const { container } = render(
+      <ScrollHarness messages={sessionMessages('restore-read-count')} sessionKey="restore-read-count" />
+    )
     const vp = viewportEl(container)
     const content = contentEl(container)
 

@@ -15,7 +15,11 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
-import { $pendingPortalProjectForNewChat, armPortalProjectNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import {
+  $pendingPortalProjectForNewChat,
+  armPortalProjectNewChat,
+  clearPendingPortalProjectNewChat
+} from '@/store/portal-projects'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
 import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'

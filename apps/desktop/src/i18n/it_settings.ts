@@ -565,7 +565,9 @@ export const itSettings = {
         turnOffFailed: 'Impossibile disattivare la mascotte.'
       },
       edgeHoverRevealTitle: 'Mostra le barre laterali nascoste dal bordo',
-      edgeHoverRevealDesc: 'Portando il puntatore contro un bordo della finestra compare una barra laterale nascosta o il pannello dei file. Se disattivato, restano chiusi finché non usi il relativo pulsante o la scorciatoia.'
+      edgeHoverRevealDesc: 'Portando il puntatore contro un bordo della finestra compare una barra laterale nascosta o il pannello dei file. Se disattivato, restano chiusi finché non usi il relativo pulsante o la scorciatoia.',
+      composerAutopredictTitle: 'Suggerimenti automatici nel composer',
+      composerAutopredictDesc: 'Mentre scrivi mostra in grigio i completamenti presi dai prompt precedenti e i suggerimenti per il prossimo messaggio.'
     },
     fieldLabels: defineFieldCopy({
       model: 'Modello predefinito',
@@ -1440,7 +1442,8 @@ export const itSettings = {
       computerUseOn: 'Uso del computer disponibile',
       computerUseOff: 'Uso del computer non disponibile',
       failed: 'Impossibile cambiare questa impostazione',
-      overviewDescription: 'Esegui comandi, modifica file e usa app su questo computer'
+      overviewDescription: 'Esegui comandi, modifica file e usa app su questo computer',
+      notAsked: 'Non ancora chiesto: Hermes lo chiede la prima volta che questo agente prova a usare questo computer.'
     },
 
 

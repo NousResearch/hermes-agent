@@ -672,7 +672,13 @@ export const itAssistant = {
       },
       device: {
         badge: 'Il tuo computer',
-        badgeHint: 'È stato eseguito sul tuo computer, non dove gira l’agente.'
+        badgeHint: 'È stato eseguito sul tuo computer, non dove gira l’agente.',
+        askTitle: (agent, machine) => `Permetti a ${agent} su ${machine} di usare questo computer?`,
+        askBody:
+          'Potrà eseguire comandi, modificare file e usare app qui, passando dalle solite approvazioni dei comandi. «Non permettere» disattiva questa possibilità per quell’agente; puoi riattivarla dalla sua pagina.',
+        allow: 'Permetti',
+        deny: 'Non permettere',
+        askFailed: 'Impossibile salvare la risposta'
       }
     },
     clarify: itClarify,

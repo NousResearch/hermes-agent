@@ -605,6 +605,7 @@ export const itWorkspace = {
     placeholderStarting: 'Avvio di Hermes...',
     placeholderReconnecting: 'Riconnessione a Hermes…',
     placeholderFollowUp: 'Inviare un follow-up',
+    useSuggestion: 'Usa il suggerimento',
     browseAllSessions: 'Sfoglia tutte le sessioni…',
     newSessionPlaceholders: [
       'Cosa costruiamo?',
@@ -1591,9 +1592,9 @@ export const itWorkspace = {
     zoomIn: 'Ingrandisci',
     zoomOut: 'Riduci',
     resetZoom: 'Ripristina zoom',
-    slashCommandIgnoredTitle: 'Comando non inviato',
+    slashCommandIgnoredTitle: 'Allegati non inviati',
     slashCommandIgnoredBody:
-      'I comandi slash non possono essere combinati con gli allegati. Rimuovi l’allegato oppure invia il comando separatamente.',
+      'Questo comando non ha inviato i tuoi allegati. Sono ancora nel composer.',
     sessionOpenFailed: 'Impossibile aprire questa sessione',
     sessionUnavailable: 'Sessione non disponibile',
     sessionOwnerConflictTitle: 'Impossibile aprire questa chat',
@@ -1690,7 +1691,6 @@ export const itWorkspace = {
     },
     attachFailed: 'Collegamento fallito',
     dropFilesMore: (count) => `e altri ${count}`,
-    steerAttachmentsIgnoredBody: 'Steer non può portare allegati; usa /queue oppure invialo dopo il turno.',
     stopRetry: 'Riprova',
     branchHistoryMissing: 'Questo turno non è più nella cronologia salvata della chat, quindi non c’è nulla da cui creare un branch.',
     branchHistoryTooLarge: 'Questa chat è troppo grande per essere caricata per intero, quindi non si può creare un branch da un turno più vecchio. Crea il branch da un turno più recente.',

@@ -65,6 +65,15 @@ it('names the machine of each pinned chat once the agents span several machines'
   ])
 })
 
+it('uses the renamed agent label rather than the raw profile name across machines', () => {
+  const agents = [agent('laptop', 'Laptop', 'R2D2'), agent('server', 'Build server', 'BB8')]
+
+  expect(pinnedAgentText(agents, [chat('a', 'laptop'), chat('b', 'server')])).toEqual([
+    'R2D2 · Laptop',
+    'BB8 · Build server'
+  ])
+})
+
 it('keeps the plain profile label on a single machine', () => {
   expect(pinnedAgentText([agent('laptop', 'Laptop', 'Coder')], [chat('a', 'laptop')])).toEqual(['Hermes'])
 })

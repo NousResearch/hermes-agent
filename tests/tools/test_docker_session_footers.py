@@ -173,3 +173,28 @@ def test_turn_budget_without_routed_container(monkeypatch, tmp_path, docker_scop
             assert all(str(home) not in msg["content"] for msg in messages)
     finally:
         reset_hermes_home_override(token)
+
+@pytest.mark.parametrize("mode", ["owned", "different", "persistent"])
+def test_batch_image_result_copy(monkeypatch, docker_scope, mode):
+    monkeypatch.setattr(terminal_tool, "_task_env_overrides", {})
+    terminal_tool.register_task_env_overrides("batch", {"docker_image": "ubuntu:24.04"})
+    copies = {}
+    env = _container(copies, "unmarked")
+    env._task_id = "other" if mode == "different" else "batch"
+    env._persistent = mode == "persistent"
+    monkeypatch.setattr(terminal_tool, "_active_environments", {"batch": env})
+    from agent.tool_executor import _commit_tool_result, _ToolCallRef
+
+    agent = MagicMock()
+    agent._subdirectory_hints.check_tool_call.return_value = ""
+    agent._tool_result_content_for_active_model.side_effect = lambda name, v: v
+    messages = []
+    text = "long result\n" * 12000
+    with bind_terminal_task("batch"):
+        _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, "batch", "large", []),
+                            text, budget=BudgetConfig(), tool_duration=1, is_error=False, blocked=False,
+                            effect_disposition=None)
+    if mode == "owned":
+        assert list(copies.values()) == [text] and next(iter(copies)) in str(messages)
+    else:
+        assert not copies and "Full output could not be saved" in str(messages)

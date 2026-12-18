@@ -946,9 +946,16 @@ def _session_container(task: str | None):
     backends = terminal_tool._planned_backends(task)
     with terminal_tool._env_lock:
         env = terminal_tool._cached_env_on_backend(key, backends)
-    if getattr(env, "env_type", None) != "docker" or not getattr(env, "_session_scoped", False):
+    if getattr(env, "env_type", None) != "docker":
         return None
-    return env
+    if getattr(env, "_session_scoped", False):
+        return env
+    # Batch images have a task-owned container but a different teardown policy.
+    if (terminal_tool._has_isolation_overrides(task)
+            and getattr(env, "_task_id", None) == key
+            and getattr(env, "_persistent", None) is False):
+        return env
+    return None
 
 
 def spill_session_text(content: str) -> str | None:

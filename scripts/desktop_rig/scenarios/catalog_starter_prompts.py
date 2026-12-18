@@ -2,7 +2,9 @@
 
 Serves both legs the same plugin feed: the published one, with ElevenLabs Music's ``starterPrompts``
 taken from this tree's ``plugin-catalog/elevenlabs-music.yaml`` the way ``apps/docs/scripts/extract-plugins.py``
-emits them (the published feed only gains the key once the catalog change deploys). Opens its
+emits them, or the reviewed examples below while the catalog entry does not carry them yet (the
+published feed only gains the key once the catalog change deploys). When a ``rig_recorder.py`` sits
+beside this file, the take is also recorded as continuous video. Opens its
 catalog detail (not installed on the seeded home), records whether starters show, then chooses the
 first one and records the new chat's composer draft and that nothing was sent:
 
@@ -21,8 +23,18 @@ PLUGIN = "elevenlabs-music"
 CARD = "Elevenlabs Music"
 
 
+# The entry's reviewed examples, used while the catalog file has none of its own.
+FALLBACK_STARTERS = [
+    "Write and generate a 30-second upbeat instrumental for a product demo",
+    "Make a short acoustic song from the lyrics I paste next",
+    "Split my last song into vocals and accompaniment",
+]
+
+
 def plugin_starters() -> list[str]:
     lines = (ROOT / "plugin-catalog" / f"{PLUGIN}.yaml").read_text(encoding="utf-8-sig").splitlines()
+    if "starter_prompts:" not in lines:
+        return FALLBACK_STARTERS
     start = lines.index("starter_prompts:") + 1
     out = []
     for line in lines[start:]:
@@ -57,7 +69,29 @@ DRAFT = """(async () => { const e = [...document.querySelectorAll('[data-slot="c
   .find(x => x.getBoundingClientRect().width > 0); return e ? e.innerText.trim() : null })()"""
 
 
+def recorder(leg):
+    """A continuous recording of the take when the optional recorder module is present."""
+    path = Path(__file__).with_name("rig_recorder.py")
+    if not path.exists():
+        return None
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rig_recorder", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Recorder(leg)
+
+
 def run(leg):
+    video = recorder(leg)
+    try:
+        steps(leg)
+    finally:
+        if video:
+            leg.record("video_frames", video.stop())
+
+
+def steps(leg):
     prompts = plugin_starters()
     leg.goto("/")
     leg.dismiss_first_run()

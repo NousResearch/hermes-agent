@@ -42,22 +42,42 @@ def _excerpt(command: str) -> str:
     return text
 
 
-def notice_model_pass(command: str, score: float | None, rule_name: str = "",
-                      policy_line: str = "", verdict_id: str = "") -> str:
-    """What the model passed: the command, the score, the top rule and its policy line, and the id.
-
-    The id is not meant to be typed from memory — it is in the log record — but it names the exact
-    pass ``gate ok`` / ``gate wrong`` answer, and the hint carries it so a copied message works.
-    """
+def _number(value, default: str = "unscored") -> str:
+    """A score to two decimals, or *default* when it is not a number."""
     try:
-        shown_score = f"{float(score):.2f}" if isinstance(score, (int, float)) else "unscored"
+        return f"{float(value):.2f}"
     except (TypeError, ValueError):
-        shown_score = "unscored"
-    rule = t("gateway.gate.notice_rule", rule=rule_name, policy=policy_line) if rule_name else \
-        t("gateway.gate.notice_no_rule")
-    head = t("gateway.gate.notice_pass_head", score=shown_score, rule=rule)
-    hint = t("gateway.gate.notice_pass_hint", verdict_id=verdict_id or "?")
-    return "\n".join((head, f"```\n{_excerpt(command)}\n```", hint))
+        return default
+
+
+def _card(head: str, command: str, lines: list[str], hint: str) -> str:
+    """One notice: a bold headline, the command in a block, one fact per line, the reply line."""
+    return "\n".join([head, t("gateway.gate.notice_command"), f"```\n{_excerpt(command)}\n```", *lines, hint])
+
+
+def _score_line(score, config: dict) -> str:
+    from approval.decision_model import DEFAULT_PASS_THRESHOLD, DEFAULT_PROMPT_THRESHOLD
+
+    try:
+        value = float(score)
+    except (TypeError, ValueError):
+        return t("gateway.gate.notice_score", score="unscored", band="unscored",
+                 prompt=_number(config.get("prompt_threshold", DEFAULT_PROMPT_THRESHOLD)))
+    prompt_threshold = float(config.get("prompt_threshold", DEFAULT_PROMPT_THRESHOLD) or DEFAULT_PROMPT_THRESHOLD)
+    pass_threshold = float(config.get("pass_threshold", DEFAULT_PASS_THRESHOLD) or DEFAULT_PASS_THRESHOLD)
+    band = "low" if value < pass_threshold else ("high" if value >= prompt_threshold else "mid")
+    return t("gateway.gate.notice_score", score=f"{value:.2f}", band=t(f"gateway.gate.notice_band_{band}"),
+             prompt=f"{prompt_threshold:.2f}")
+
+
+def notice_model_pass(command: str, score: float | None, rule_name: str = "",
+                      policy_line: str = "", verdict_id: str = "", config: dict | None = None,
+                      rule_score=None) -> str:
+    """What the model passed over a flag: command, score line, the rule that carried it, the reply."""
+    why = (t("gateway.gate.notice_why_rule", policy=policy_line, score=_number(rule_score, "0.00"))
+           if policy_line else t("gateway.gate.notice_no_rule_why"))
+    return _card(t("gateway.gate.notice_pass_head"), command, [_score_line(score, config or {}), why],
+                  t("gateway.gate.notice_pass_hint", verdict_id=verdict_id or "?"))
 
 
 def notice_calibration(record: dict, config: dict) -> str:
@@ -68,22 +88,22 @@ def notice_calibration(record: dict, config: dict) -> str:
     """
     from approval import decision_model
 
+    record = record if isinstance(record, dict) else {}
+    gate_score = record.get("gate")
+    rule_name, policy_line = decision_model.top_rule(record, config)
     try:
-        shown_score = f"{float(record.get('gate')):.2f}"
+        rule_score = float((record.get("rules") or {}).get(rule_name, 0.0))
     except (TypeError, ValueError):
-        shown_score = "unscored"
-    rule_name, policy_line = decision_model.top_rule(record if isinstance(record, dict) else {}, config)
-    if rule_name:
-        try:
-            rule_score = f"{float((record.get('rules') or {}).get(rule_name, 0.0)):.2f}"
-        except (TypeError, ValueError):
-            rule_score = "0.00"
-        rule = t("gateway.gate.notice_rule_at", policy=policy_line, score=rule_score)
+        rule_score = 0.0
+    if not policy_line:
+        why = t("gateway.gate.notice_no_rule_why")
+    elif rule_score >= 0.5:
+        why = t("gateway.gate.notice_why_rule", policy=policy_line, score=f"{rule_score:.2f}")
     else:
-        rule = t("gateway.gate.notice_no_rule")
-    head = t("gateway.gate.notice_calibration_head", score=shown_score, rule=rule)
-    hint = t("gateway.gate.notice_calibration_hint", verdict_id=str(record.get("id") or "?"))
-    return "\n".join((head, f"```\n{_excerpt(str(record.get('command') or ''))}\n```", hint))
+        why = t("gateway.gate.notice_why_none", policy=policy_line, score=f"{rule_score:.2f}")
+    return _card(t("gateway.gate.notice_calibration_head"), str(record.get("command") or ""),
+                  [_score_line(gate_score, config), why],
+                  t("gateway.gate.notice_calibration_hint", verdict_id=str(record.get("id") or "?")))
 
 
 def deliver_calibration(session_key: str, record: dict, config: dict) -> bool:
@@ -163,10 +183,12 @@ def deliver(session_key: str, text: str) -> bool:
 
 
 def deliver_pass(session_key: str, command: str, score: float | None, rule_name: str = "",
-                 policy_line: str = "", verdict_id: str = "") -> bool:
+                 policy_line: str = "", verdict_id: str = "", config: dict | None = None,
+                 rule_score=None) -> bool:
     """:func:`notice_model_pass` handed to :func:`deliver`; True when a transport took it."""
     try:
-        return deliver(session_key, notice_model_pass(command, score, rule_name, policy_line, verdict_id))
+        return deliver(session_key, notice_model_pass(command, score, rule_name, policy_line, verdict_id,
+                                                     config, rule_score))
     except Exception as exc:
         logger.debug("decision gate: pass notice failed (%s: %s)", type(exc).__name__, exc)
         return False

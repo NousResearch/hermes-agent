@@ -363,7 +363,7 @@ def test_the_pass_notice_names_the_command_the_score_the_rule_and_the_id():
         "rm -rf build", 0.05, "rule_0", POLICY, VERDICT)
 
     assert "```rm -rf build```" in text.replace("\n", "")
-    assert "score 0.05" in text
+    assert "**Score:** 0.05, low" in text
     assert POLICY in text and "rule_0" not in text
     assert f"gate wrong {VERDICT}" in text and f"gate ok {VERDICT}" in text
 
@@ -379,13 +379,13 @@ def test_the_pass_notice_truncates_a_long_command():
 def test_the_pass_notice_says_so_when_no_rule_scored():
     text = decision_model_notify.notice_model_pass("rm -rf build", 0.05)
 
-    assert "no rule scored" in text
+    assert "no policy rule scored" in text
 
 
 def test_the_down_notice_is_the_plain_sentence():
     assert decision_model_notify.notice_model_down(SESSION) == (
-        "the decision model has not answered for the last 5 commands; "
-        "approvals are back to the normal prompt")
+        "**Decision model: not answering**\n"
+        "Approvals are back to the normal prompt; the model gave no answer for the last 5 commands.")
 
 
 def test_delivery_without_a_transport_is_best_effort():
@@ -442,7 +442,7 @@ def test_the_gate_emits_the_down_notice_once_at_five_unanswered_calls(monkeypatc
     _guards()
 
     assert len(sent) == 1
-    assert sent[0].startswith("the decision model has not answered for the last 5 commands")
+    assert sent[0].startswith("**Decision model: not answering**")
     # And the streak is not restarted by the notice itself: the sixth call is a plain failure.
     _guards()
     assert len(sent) == 1

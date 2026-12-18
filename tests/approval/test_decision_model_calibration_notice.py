@@ -16,14 +16,16 @@ RECORD = {
 def test_the_notice_names_the_rule_by_its_text_and_carries_the_id():
     text = notice_calibration(RECORD, {"policy": POLICY})
     lines = text.splitlines()
-    assert lines[0] == '**Decision model scored a command that ran without a prompt** — score 0.02, policy rule "Read-only checks are allowed." at 0.08'
-    assert lines[1:4] == ["```", "mkdir -p build", "```"]
-    assert lines[4] == "Was this right? Reply `gate ok ab12cd34` or `gate wrong ab12cd34`."
+    assert lines[0] == "**Decision model: ran without asking you**"
+    assert lines[1:4] == ["**Command:**", "```", "mkdir -p build"]
+    assert lines[4:6] == ["```", "**Score:** 0.02, low (the prompt line is 0.50)"]
+    assert lines[6] == ('**Why:** nothing in the policy applied; the closest rule "Read-only checks are allowed." scored 0.08')
+    assert lines[7] == "**Was this right?** Reply `/gate ok ab12cd34` or `/gate wrong ab12cd34`"
 
 
 def test_an_unscored_or_rule_less_record_still_renders():
     text = notice_calibration({"id": "x", "command": "make", "gate": None, "rules": {}}, {"policy": POLICY})
-    assert "unscored" in text and "no rule scored" in text and "`gate wrong x`" in text
+    assert "unscored" in text and "no policy rule scored" in text and "/gate wrong x" in text
 
 
 def _patched(monkeypatch, tmp_path, *, calibration: bool, pending, result):

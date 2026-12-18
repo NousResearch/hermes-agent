@@ -1580,7 +1580,8 @@ def _fire_decision_model_pass(command: str, description: str, keys: list[str],
         rule_name, policy_line = decision_model.top_rule(result or {}, config or {})
         decision_model_notify.deliver_pass(
             session_key, payload["command"], (record or {}).get("gate"), rule_name, policy_line,
-            str((record or {}).get("id") or ""))
+            str((record or {}).get("id") or ""), config or {},
+            (record or {}).get("rules", {}).get(rule_name) if rule_name else None)
     except Exception as exc:
         logger.debug("Decision model pass notice failed (%s: %s)", type(exc).__name__, exc)
 

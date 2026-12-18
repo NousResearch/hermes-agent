@@ -56,12 +56,7 @@ import { primaryRouteSelectedSessionId, routeSessionId } from '../routes'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatHeader } from './chat-header'
-import {
-  composerAcceptsDrops,
-  composerShowsEmpty,
-  useDropOverlayKind,
-  useShowChatBar
-} from './chat-surface-state'
+import { composerAcceptsDrops, composerShowsEmpty, useDropOverlayKind, useShowChatBar } from './chat-surface-state'
 import { ChatSwitchIndicator } from './chat-switch-indicator'
 import { ChatBar, ChatBarFallback } from './composer'
 import { ComposerHeartField } from './composer/chat-bar-parts'
@@ -114,7 +109,10 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onAddUrl: (url: string) => void
   onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
-  onAttachDroppedItems: (candidates: DroppedFile[], isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
+  onAttachDroppedItems: (
+    candidates: DroppedFile[],
+    isCurrent?: () => boolean
+  ) => Promise<boolean | void> | boolean | void
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles: () => void
@@ -159,7 +157,6 @@ const NO_MESSAGES: ChatMessage[] = []
 function composerSessionKey(queueKey: null | string | undefined, runtimeId: null | string): null | string {
   return queueKey ?? runtimeId
 }
-
 
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
@@ -263,10 +260,7 @@ export function ChatRuntimeBoundary({
     connectionId: ownerConnection,
     profile: ownerProfile
   })
-  const composerScope = useMemo(
-    () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
-    [chatScope, sessionKey]
-  )
+  const composerScope = useMemo(() => (sessionKey ? { ...chatScope, sessionKey } : chatScope), [chatScope, sessionKey])
 
   const history = useHistoryWindow({
     scopeKey: JSON.stringify([runtimeId, storedId, tailProfile, connectionId, activeProfile, suppressMessages]),
@@ -407,7 +401,9 @@ export function ChatRuntimeBoundary({
   const olderAvailable = history.page ? history.page.olderAvailable : windowed || restBackfillAvailable
   const isHistorical = Boolean(history.page)
   const freeLimit = useFreePlanLimitOwner({
-    messages, busy, isHistorical,
+    messages,
+    busy,
+    isHistorical,
     sessionId: runtimeId,
     storedId,
     view,
@@ -507,16 +503,23 @@ const ChatViewContent = memo(function ChatViewContent({
   requestModelOptionsForOwner,
   onToggleSelectedPin,
   onDeleteSelectedSession,
-  onCancel, onChangeCwd,
-  onAddContextRef, onAddUrl,
+  onCancel,
+  onChangeCwd,
+  onAddContextRef,
+  onAddUrl,
   onAttachImageBlob,
   onAttachDroppedItems,
   onAttachPastedText,
   onBranchInNewChat,
   onPasteClipboardImage,
-  onPickFiles, onPickFilesOrPhotos, onPickFolders, onPickImages,
+  onPickFiles,
+  onPickFilesOrPhotos,
+  onPickFolders,
+  onPickImages,
   onRemoveAttachment,
-  onSteer, onSteerHidden, onStartVoiceChat,
+  onSteer,
+  onSteerHidden,
+  onStartVoiceChat,
   onSubmit,
   onThreadMessagesChange,
   onEdit,
@@ -797,7 +800,15 @@ const ChatViewContent = memo(function ChatViewContent({
         </div>
         {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
         {showChatBar && (
-          <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
+          <ComposerSlot
+            awaitingInput={awaitingInput}
+            busy={busy}
+            empty={composerEmpty}
+            fallback={<ChatBarFallback />}
+            focused={surfaceFocused}
+            onCancel={haltRun}
+            ownerConnectionId={ownerConnectionId}
+          >
             <FloatingComposerSurface
               overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
               suppressOverlay={routeSessionMismatch}

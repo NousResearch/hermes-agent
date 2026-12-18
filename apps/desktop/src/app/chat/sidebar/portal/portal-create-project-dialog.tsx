@@ -3,7 +3,14 @@ import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { PathText } from '@/components/ui/path-text'
 import { useI18n } from '@/i18n'
@@ -244,9 +251,7 @@ export function PortalCreateProjectDialog() {
                   {pickingFolder ? copy.choosingFolder : copy.attachFolder}
                 </Button>
               )}
-              <p className="portal-create-project-hint">
-                {copy.folderHint}
-              </p>
+              <p className="portal-create-project-hint">{copy.folderHint}</p>
             </div>
 
             <DialogFooter>

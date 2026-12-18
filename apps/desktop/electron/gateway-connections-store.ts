@@ -499,7 +499,9 @@ function rebaseDisconnectedCloudMachines(
 ): CloudMachineLink[] {
   const baseKeys = new Set((base || []).map(disconnectedKey))
   const nextKeys = new Set((next || []).map(disconnectedKey))
-  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const kept = (disk || []).filter(
+    item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item)))
+  )
   const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
 
   return normalizeDisconnectedCloudMachines([...kept, ...added])
@@ -944,8 +946,8 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
   function dropTokens(ids: string[], before: ConnectionRegistry, after: ConnectionRegistry): void {
     const now = new Map(after.connections.map(c => [c.id, c]))
     // Only a row still listed with another link is a detach; an absent row may be a rebuild's gap.
-    const detached = before.connections.filter(c =>
-      now.has(c.id) && cloudMachineLink(c) && !sameJson(cloudMachineLink(c), cloudMachineLink(now.get(c.id)))
+    const detached = before.connections.filter(
+      c => now.has(c.id) && cloudMachineLink(c) && !sameJson(cloudMachineLink(c), cloudMachineLink(now.get(c.id)))
     )
 
     if ((!ids.length && !detached.length) || !fs.existsSync(tokensFile)) {
@@ -1019,51 +1021,53 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     // Use the import lock order. Neither the watcher cache nor lastRead
     // describes the sign-in that started a network round trip.
     function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
-      return withStoreLockSync(file, registryOurs => withStoreLockSync(tokensFile, tokensOurs => {
-        const registry = readDoc<StoreDoc>(file).doc
-        const read = readDoc<TokensDoc>(tokensFile)
+      return withStoreLockSync(file, registryOurs =>
+        withStoreLockSync(tokensFile, tokensOurs => {
+          const registry = readDoc<StoreDoc>(file).doc
+          const read = readDoc<TokensDoc>(tokensFile)
 
-        if (!Array.isArray(registry?.connections) || read.corrupt) {
-          throw new Error('Cannot verify the saved gateway sign-in')
-        }
-
-        const current = normalizeRegistry(registry)
-        const id = connectionIdForUrl(current, url)
-        const entry = current.connections.find(row => row.id === id)
-        const doc = emptyTokens(read.doc)
-        const bound = id && doc.tokens[id]
-        const usable = bound && boundSet(bound, entry)
-        let stored = usable || doc.unbound[url]
-
-        if (!stored && doc.undecrypted[url]) {
-          stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
-        }
-
-        if (
-          !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
-          (next && !matchesMachine(next, entry))
-        ) {
-          throw new NativeAuthChangedError()
-        }
-
-        replaceUrlTokens(doc, url, id, next)
-        doc.revision += 1
-        const ownsBoth = () => registryOurs() && tokensOurs()
-
-        try {
-          replaceDoc(tokensFile, doc, false, ownsBoth)
-
-          return true
-        } catch (error) {
-          if (!ownsBoth()) {
-            throw error
+          if (!Array.isArray(registry?.connections) || read.corrupt) {
+            throw new Error('Cannot verify the saved gateway sign-in')
           }
 
-          log?.(`[native-oauth] failed to persist tokens: ${(error as Error).message}`)
+          const current = normalizeRegistry(registry)
+          const id = connectionIdForUrl(current, url)
+          const entry = current.connections.find(row => row.id === id)
+          const doc = emptyTokens(read.doc)
+          const bound = id && doc.tokens[id]
+          const usable = bound && boundSet(bound, entry)
+          let stored = usable || doc.unbound[url]
 
-          return false
-        }
-      }))
+          if (!stored && doc.undecrypted[url]) {
+            stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
+          }
+
+          if (
+            !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
+            (next && !matchesMachine(next, entry))
+          ) {
+            throw new NativeAuthChangedError()
+          }
+
+          replaceUrlTokens(doc, url, id, next)
+          doc.revision += 1
+          const ownsBoth = () => registryOurs() && tokensOurs()
+
+          try {
+            replaceDoc(tokensFile, doc, false, ownsBoth)
+
+            return true
+          } catch (error) {
+            if (!ownsBoth()) {
+              throw error
+            }
+
+            log?.(`[native-oauth] failed to persist tokens: ${(error as Error).message}`)
+
+            return false
+          }
+        })
+      )
     }
 
     return {
@@ -1099,8 +1103,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
             }
 
             // The Settings encryption toggle re-encodes through this io too: open it, never store it.
-            const plain =
-              wanted[url].encoding === 'plain' ? String(wanted[url].value || '') : deps.decrypt(wanted[url])
+            const plain = wanted[url].encoding === 'plain' ? String(wanted[url].value || '') : deps.decrypt(wanted[url])
             const set = plain ? (JSON.parse(plain) as NativeTokenSet) : null
 
             if (set?.machinePassSource && set.machinePassSource !== 'portal') {

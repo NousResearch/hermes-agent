@@ -232,11 +232,7 @@ function PortalProjectMenuItems({
         </>
       )}
       <kit.Separator />
-      <kit.Item
-        className="text-destructive focus:text-destructive"
-        onSelect={onRequestDelete}
-        variant="destructive"
-      >
+      <kit.Item className="text-destructive focus:text-destructive" onSelect={onRequestDelete} variant="destructive">
         <Trash2 aria-hidden className="size-3.5" />
         {copy.deleteProject}
       </kit.Item>
@@ -751,7 +747,6 @@ function PortalProjectRow({
           )}
         </div>
       </ActionsContextMenu>
-
 
       <ProjectChats
         hasDraftHere={hasDraftHere}

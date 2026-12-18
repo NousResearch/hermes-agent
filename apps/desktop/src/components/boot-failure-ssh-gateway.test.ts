@@ -34,48 +34,65 @@ const failures: Array<[string, string, string]> = [
   ['gateway still starting', 'gateway-attach-retry', 'gateway starting: deadline']
 ]
 
-const attachFailure = (kind: string, reason: string) => Object.assign(new Error(`${reason}\n${OPT_OUT_SENTENCE}`), { kind })
+const attachFailure = (kind: string, reason: string) =>
+  Object.assign(new Error(`${reason}\n${OPT_OUT_SENTENCE}`), { kind })
 
 // ipcRenderer.invoke rejects with a fresh Error: main's custom fields are gone, only the message is left.
-const throughInvoke = (channel: string, error: unknown) => new Error(`Error invoking remote method '${channel}': ${String(error)}`)
+const throughInvoke = (channel: string, error: unknown) =>
+  new Error(`Error invoking remote method '${channel}': ${String(error)}`)
 
 describe('an SSH gateway attach failure', () => {
-  it.each(failures)('%s: the boot overlay and the Settings toast show its own words and the way out', (_label, kind, reason) => {
-    const error = attachFailure(kind, reason)
+  it.each(failures)(
+    '%s: the boot overlay and the Settings toast show its own words and the way out',
+    (_label, kind, reason) => {
+      const error = attachFailure(kind, reason)
 
-    expect(error.message).toContain(OPT_OUT)
-    expect(sshBootFailureHeadline(ssh, error.message, copy, error.kind)).toBe(error.message)
-    expect(readableError(error, copy.sshErrUnknown).message).toBe(error.message)
-    // main's boot/connect wrapper carries the kind as `sshError`, and IPC wraps the message.
-    const wrapped = Object.assign(new Error(`Error invoking remote method 'hermes:connection-config:apply': Error: ${error.message}`), { sshError: kind })
+      expect(error.message).toContain(OPT_OUT)
+      expect(sshBootFailureHeadline(ssh, error.message, copy, error.kind)).toBe(error.message)
+      expect(readableError(error, copy.sshErrUnknown).message).toBe(error.message)
+      // main's boot/connect wrapper carries the kind as `sshError`, and IPC wraps the message.
+      const wrapped = Object.assign(
+        new Error(`Error invoking remote method 'hermes:connection-config:apply': Error: ${error.message}`),
+        { sshError: kind }
+      )
 
-    expect(readableError(wrapped, copy.sshErrUnknown).message).toBe(error.message)
-  })
+      expect(readableError(wrapped, copy.sshErrUnknown).message).toBe(error.message)
+    }
+  )
 
   it('leaves real SSH failures on their own wording', () => {
-    expect(sshBootFailureHeadline(ssh, 'SSH authentication failed (publickey).', copy, 'auth-failed')).toBe(copy.sshErrAuth)
+    expect(sshBootFailureHeadline(ssh, 'SSH authentication failed (publickey).', copy, 'auth-failed')).toBe(
+      copy.sshErrAuth
+    )
     expect(sshBootFailureHeadline(ssh, 'ssh timed out after 15000ms', copy, 'timeout')).toBe(copy.sshErrTimeout)
     expect(sshBootFailureHeadline(ssh, 'SSH authentication failed (publickey).', copy)).toBe(copy.sshErrAuth)
   })
 
-  it.each(failures)('%s: survives the invoke() rejection with its kind and its whole message', (_label, kind, reason) => {
-    const error = attachFailure(kind, reason)
-    const received = throughInvoke('hermes:connection', sshGatewayAttachIpcError(error))
+  it.each(failures)(
+    '%s: survives the invoke() rejection with its kind and its whole message',
+    (_label, kind, reason) => {
+      const error = attachFailure(kind, reason)
+      const received = throughInvoke('hermes:connection', sshGatewayAttachIpcError(error))
 
-    expect(Object.keys(received)).toEqual([])
-    expect(readableError(received, copy.sshErrUnknown)).toEqual({ message: error.message, category: 'other' })
+      expect(Object.keys(received)).toEqual([])
+      expect(readableError(received, copy.sshErrUnknown)).toEqual({ message: error.message, category: 'other' })
 
-    failDesktopBoot(received.message)
-    expect($desktopBoot.get()).toMatchObject({ error: error.message, errorKind: kind })
-    expect(sshBootFailureHeadline(ssh, $desktopBoot.get().error, copy, $desktopBoot.get().errorKind)).toBe(error.message)
-    expect($desktopBoot.get().message).not.toContain('[ssh-gateway-attach')
-  })
+      failDesktopBoot(received.message)
+      expect($desktopBoot.get()).toMatchObject({ error: error.message, errorKind: kind })
+      expect(sshBootFailureHeadline(ssh, $desktopBoot.get().error, copy, $desktopBoot.get().errorKind)).toBe(
+        error.message
+      )
+      expect($desktopBoot.get().message).not.toContain('[ssh-gateway-attach')
+    }
+  )
 
   it('leaves errors that are not attach failures untouched on the way through invoke()', () => {
     const transport = Object.assign(new Error('SSH authentication failed (publickey).'), { kind: 'auth-failed' })
 
     expect(sshGatewayAttachIpcError(transport)).toBe(transport)
-    const tagged = sshGatewayAttachIpcError(attachFailure('gateway-attach-refused', 'gateway inaccessible: authorization'))
+    const tagged = sshGatewayAttachIpcError(
+      attachFailure('gateway-attach-refused', 'gateway inaccessible: authorization')
+    )
 
     expect(sshGatewayAttachIpcError(tagged)).toBe(tagged)
   })
@@ -83,7 +100,16 @@ describe('an SSH gateway attach failure', () => {
   it('keeps the kind with the boot error it came with, and drops it with a new one', () => {
     const error = attachFailure(failures[0][1], failures[0][2])
 
-    applyDesktopBootProgress({ error: error.message, errorKind: error.kind, fakeMode: false, message: 'Desktop boot failed', phase: 'backend.error', progress: 40, running: false, timestamp: 1 })
+    applyDesktopBootProgress({
+      error: error.message,
+      errorKind: error.kind,
+      fakeMode: false,
+      message: 'Desktop boot failed',
+      phase: 'backend.error',
+      progress: 40,
+      running: false,
+      timestamp: 1
+    })
     expect($desktopBoot.get().errorKind).toBe('gateway-probe-indeterminate')
 
     failDesktopBoot(error.message)

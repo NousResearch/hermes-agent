@@ -274,11 +274,14 @@ function useOrphanRestore(selected: Phase, target?: TransferEndpoint) {
   const targets = useStore($busyTransferTargets)
   const orphan = selected.kind === 'confirm' ? targets.orphan(selected.agent, target) : undefined
   const key = orphan?.[0]
-  useEffect(() => () => {
-    if (key) {
-      pauseRestore(key)
-    }
-  }, [key])
+  useEffect(
+    () => () => {
+      if (key) {
+        pauseRestore(key)
+      }
+    },
+    [key]
+  )
   return orphan?.[1]
 }
 
@@ -336,12 +339,15 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const phase: Phase = pending?.status.kind === 'unknown' ? { ...pending.status, agent: pending.agent } : selected
   const target = 'agent' in phase ? phase.agent : undefined
   const activity = target && targets.activity(target, operation?.target, operation?.controller)
-  const busy = activity && target && {
-    backup: copy.backupRunning,
-    restore: copy.stepRestore(target.name),
-    undoing: copy.undoing,
-    upload: copy.stepUpload
-  }[activity]
+  const busy =
+    activity &&
+    target &&
+    {
+      backup: copy.backupRunning,
+      restore: copy.stepRestore(target.name),
+      undoing: copy.undoing,
+      upload: copy.stepUpload
+    }[activity]
 
   const signIn = () =>
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
@@ -382,19 +388,22 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
           busy={busy}
           copy={copy}
           onCancel={operation ? backToAgents : () => setSelection({ kind: 'agents', org: cloud.org, resume: true })}
-          onReplace={() => operation ? retryTransfer(operation) : startTransfer(owner, phase.agent, cloud.org)}
+          onReplace={() => (operation ? retryTransfer(operation) : startTransfer(owner, phase.agent, cloud.org))}
         />
       ),
     unknown: () =>
-      pending && phase.kind === 'unknown' && (
+      pending &&
+      phase.kind === 'unknown' && (
         <Outcome
           actions={[
             ...(detached ? [{ label: copy.cancel, onClick: backToAgents }] : []),
             { label: t.shell.gatewayMenu.checkAgain, onClick: () => void checkRestore(pending), primary: true }
           ]}
-          body={phase.error.cause instanceof TransferTargetChanged
-            ? `${copy.restoreUnknown}\n\n${t.prompts.reconnect}: ${phase.agent.name}`
-            : copy.restoreUnknown}
+          body={
+            phase.error.cause instanceof TransferTargetChanged
+              ? `${copy.restoreUnknown}\n\n${t.prompts.reconnect}: ${phase.agent.name}`
+              : copy.restoreUnknown
+          }
           title={t.shell.gatewayMenu.machineStatus(phase.agent.name, t.shell.statusbar.unknown)}
         />
       ),
@@ -457,9 +466,11 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       }
       const partial = phase.action === 'transfer' && operation.points.get(phase.agent.id)
       const changed = requiresConfirmation(operation)
-      const message = changed ? copy.sourceChanged : phase.error instanceof TransferTargetChanged
-        ? `${t.prompts.reconnect}: ${phase.agent.name}`
-        : transferErrorMessage(phase.error)
+      const message = changed
+        ? copy.sourceChanged
+        : phase.error instanceof TransferTargetChanged
+          ? `${t.prompts.reconnect}: ${phase.agent.name}`
+          : transferErrorMessage(phase.error)
       return (
         <Outcome
           actions={[
@@ -541,28 +552,26 @@ export function BackupSettings() {
   const support = useHostSupport(profile)
   const unavailable = !support.configFile
 
-  const transferSection = transfer
-    ? unavailable
-      ? redesign
-        ? (
-            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
-              <SettingsCard>
-                <div className="global-settings-card-body py-1">
-                  <UnavailableNote copy={copy} />
-                </div>
-              </SettingsCard>
-            </SettingsGroup>
-          )
-        : (
-            <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
-              <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+  const transferSection = transfer ? (
+    unavailable ? (
+      redesign ? (
+        <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+          <SettingsCard>
+            <div className="global-settings-card-body py-1">
               <UnavailableNote copy={copy} />
-            </SettingsSection>
-          )
-      : support.pending
-        ? null
-        : <TransferCard copy={copy} hint={hint} owner={owner} />
-    : null
+            </div>
+          </SettingsCard>
+        </SettingsGroup>
+      ) : (
+        <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
+          <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+          <UnavailableNote copy={copy} />
+        </SettingsSection>
+      )
+    ) : support.pending ? null : (
+      <TransferCard copy={copy} hint={hint} owner={owner} />
+    )
+  ) : null
 
   return (
     <SettingsContent>

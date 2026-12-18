@@ -3,7 +3,8 @@ import type { RedesignOverlay } from './types'
 // Japanese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const jaRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
+    emptyDesc:
+      'この受信トレイには、このエージェントのルーティンがここに送った結果が表示されます。ルーティンの配信設定と最近の実行はルーティンで確認できます。',
     newResultsTitle: (count: number) => `ルーティンの新しい結果が ${count} 件あります`
   },
   sharedMetrics: {
@@ -609,7 +610,8 @@ export const jaRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'エージェントごと',
-      perProfileDescription: '承認モードはエージェントごとに設定されます。変更するには、対象のエージェントを開いてください。'
+      perProfileDescription:
+        '承認モードはエージェントごとに設定されます。変更するには、対象のエージェントを開いてください。'
     },
     statusbar: {
       gateway: 'マシン',
@@ -624,8 +626,10 @@ export const jaRedesign: RedesignOverlay = {
       'このターミナルが動作していたマシンは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
       'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
-    terminalGatewayTooOldBody: 'このマシンの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
-    terminalGatewayUnresolvedBody: 'Desktop が保存済みのマシンを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。'
+    terminalGatewayTooOldBody:
+      'このマシンの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody:
+      'Desktop が保存済みのマシンを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。'
   },
   preview: {
     saveScopeChanged: 'この下書きを保存するには、元の接続とエージェントに戻ってください。',

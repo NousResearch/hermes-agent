@@ -82,10 +82,7 @@ function openWorkUnitSession(
   const connectionId = owner?.connectionId ?? conn?.connectionId ?? null
   const mode = ownerMode ?? conn?.mode
 
-  const ownerRoute =
-    connectionId && mode
-      ? { connectionId, mode, profile: unit.profile || 'default' }
-      : undefined
+  const ownerRoute = connectionId && mode ? { connectionId, mode, profile: unit.profile || 'default' } : undefined
 
   openSession(
     unit.session_id,

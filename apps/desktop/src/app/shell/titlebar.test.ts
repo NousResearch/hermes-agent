@@ -79,7 +79,6 @@ describe('titlebarToolsRightCss', () => {
     expect(titlebarToolsRightCss(144)).toBe('144px')
   })
 
-
   it('reserves the drawn cluster plus the 1px frame-stroke seat', () => {
     // The cluster sits on the workspace frame stroke's inner edge (portal-shell.css), so its
     // footprint measured from the window end is the 138px stage + the 6px trailing inset + 1px.
@@ -195,7 +194,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
@@ -205,7 +204,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: true,
-      nativeChrome: { end: 0, start: 0, top: 0 },
+      nativeChrome: { end: 0, start: 0, top: 0 }
     } as HermesConnection)
 
     expect(reserve()).toBe('0px')
@@ -215,7 +214,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)

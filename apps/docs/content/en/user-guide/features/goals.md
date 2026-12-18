@@ -72,6 +72,10 @@ When the chat on screen is linked to a tracked goal that links other chats too, 
 
 Each link points at one chat by its exact id in the goal's own agent. If that chat was deleted, its row reads **Unavailable** and cannot be opened; Desktop never opens a different chat in its place, even one with the same title. `hermes goals show` marks it `unavailable (chat removed)` the same way.
 
+### Briefings in Desktop
+
+Reports linked to a goal (`hermes goals link <goal> report:<path>`) appear under **Briefings · _goal title_ (N)** in every chat the goal links, each marked read, not read yet or unavailable. **Resume _report_** reopens the report you last read for that goal; if it was moved or deleted, the next readable report opens instead and the viewer says so. Click any report to open that one. A report is marked read only after it was actually read: if it cannot be opened (for example, no permission), the reason shows under the list and nothing is marked. The section only appears when the Hermes backend supports goal briefings.
+
 ## Quick start
 
 ```

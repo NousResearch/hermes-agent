@@ -8,5 +8,18 @@ export const frRelatedChats: RelatedChatsCopy = {
   unavailableHint:
     "Cette discussion a été supprimée. Le lien est conservé, mais aucune autre discussion n'est ouverte à sa place.",
   open: title => `Ouvrir ${title}`,
-  loadFailed: 'Impossible de charger les discussions liées'
+  loadFailed: 'Impossible de charger les discussions liées',
+  briefings: {
+    label: (goalTitle, count) => `Comptes rendus · ${goalTitle} (${count})`,
+    resume: report => `Reprendre ${report}`,
+    openNext: 'Ouvrir le compte rendu suivant',
+    open: report => `Ouvrir ${report}`,
+    read: 'Lu',
+    unread: 'Pas encore lu',
+    unavailable: 'Indisponible',
+    openFailed: "Impossible d'ouvrir le compte rendu",
+    notMarked: reason => `${reason} Rien n'a été marqué comme lu.`,
+    fellThrough: goalTitle => `Le compte rendu demandé a disparu ; le suivant pour ${goalTitle} a été ouvert.`,
+    viewerHint: goalTitle => `Compte rendu pour ${goalTitle}`
+  }
 }

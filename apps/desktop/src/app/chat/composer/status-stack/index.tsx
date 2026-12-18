@@ -40,6 +40,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 import { useAnimationsDisabled } from '../portal/portal-placeholder'
 
 import { buildVisibleGroups, durableStatusTarget, useDurableStatusItems } from './durable-status'
+import { GoalBriefingsSection, useGoalBriefings } from './goal-briefings-section'
 import { PreviewStatusRow } from './preview-row'
 import { goalsWithOtherChats } from './related-chats'
 import { RelatedChatsLoadFailed, RelatedChatsSection, useRelatedGoals } from './related-chats-section'
@@ -147,6 +148,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const previews = useSessionSlice($previewStatusBySession, sessionId)
   const controlEntry = useSessionValue($sessionControlBySession, sessionId)
   const related = useRelatedGoals(storedSessionId)
+  const briefings = useGoalBriefings(storedSessionId)
 
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
@@ -270,6 +272,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   }
 
   sections.push(...relatedChatSections(storedSessionId, related))
+  sections.push(...goalBriefingSections(storedSessionId, briefings))
 
   for (const group of groups) {
     if (group.type === 'subagent') {
@@ -429,6 +432,17 @@ function relatedChatSections(storedSessionId: null | string, related: ReturnType
   }
 
   return sections
+}
+
+function goalBriefingSections(storedSessionId: null | string, briefings: ReturnType<typeof useGoalBriefings>) {
+  if (!storedSessionId) {
+    return []
+  }
+
+  return briefings.goals.map(goal => ({
+    key: `goal-briefings:${goal.id}`,
+    node: <GoalBriefingsSection goal={goal} onOpened={briefings.reload} storedSessionId={storedSessionId} />
+  }))
 }
 
 function StatusTray({ outputs, scrolledUp, sections, sessionId }: StatusTrayProps) {

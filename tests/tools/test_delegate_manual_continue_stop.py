@@ -10,6 +10,7 @@ cannot see a stop, so it does not run either. The child stays continuable on pur
 import pytest
 import json
 import threading
+import time
 from unittest.mock import patch
 
 from tests.tools.test_delegate_auto_resume import _enable, _settled
@@ -151,3 +152,45 @@ class _UntilStopped(_ScriptedModel):
 
         child.run_conversation.side_effect = run_conversation
         return child
+
+
+def _ui_stop(server, ui_session, sid):
+    """The ``subagent.interrupt`` frame Desktop / the CLI dock / the TUI send, on the session's own transport."""
+    from types import SimpleNamespace
+    frames = []
+    transport = server._sessions[ui_session]["transport"]
+    transport.write = lambda frame: frames.append(frame) or True
+    resp = server.dispatch({"id": 1, "method": "subagent.interrupt",
+                            "params": {"session_id": ui_session, "subagent_id": sid}}, transport=transport)
+    deadline = time.monotonic() + 10
+    while resp is None and not frames and time.monotonic() < deadline:  # answered on a worker thread
+        time.sleep(0.02)
+    return SimpleNamespace(**((resp or frames[-1])["result"]))
+
+
+def test_the_ui_stop_rpc_records_a_stop_on_this_sessions_unstarted_continue(tmp_path, monkeypatch):
+    """Desktop / CLI dock / TUI Stop (``subagent.interrupt``) between the parent's continue claim and the child's
+    registration: only the owning session's stop is recorded on the claim; a stop on the same child from another
+    chat, or on a row no continue holds, changes nothing."""
+    import agent.subagents.resumable as dr
+    from types import SimpleNamespace
+    from tui_gateway import server
+    _enable()
+    parent = _parent()
+    sid, _first = _limited_child(tmp_path, parent)
+    monkeypatch.setattr(server, "_sessions", {
+        "ui-owner": {"session_key": "parent", "history": [], "transport": SimpleNamespace(), "agent": parent},
+        "other-ui": {"session_key": "other", "history": [], "transport": SimpleNamespace(),
+                     "agent": _parent(session_id="other-chat")}})
+    before = _db_rows(parent)[sid][0]
+    assert not _ui_stop(server, "ui-owner", sid).found  # waiting, not claimed by a continue: untouched
+    assert _db_rows(parent)[sid][0] == before
+    record, err = dr.claim(parent, sid)  # the parent's own continue, before its child is built or registered
+    assert record is not None, err
+    assert not _ui_stop(server, "other-ui", sid).found  # another chat's Stop
+    assert "auto_cancel" not in _db_rows(parent)[sid][2]
+    assert _ui_stop(server, "ui-owner", sid).found
+    state, _pinned, stored = _db_rows(parent)[sid]
+    assert state == "claimed" and stored.get("auto_cancel"), stored
+    dr.release(parent, sid, record)  # the continue gives up: the recorded stop wins over handing it back
+    assert _db_rows(parent)[sid][0] == "stopped"

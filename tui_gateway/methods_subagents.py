@@ -205,6 +205,13 @@ def _(rid, params):
         return _err(rid, 4001, "session not found or not owned by this transport")
     record = next((r for r in _owned_subagent_records(session_id, transport, owner)
                    if r.get("subagent_id") == subagent_id), None)
+    if record is None:  # not live yet: this session's own continue may hold it between its claim and its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        with _session_home_scope(owner):
+            if stop_unregistered_continue(owner.get("agent"), subagent_id):
+                return _ok(rid, {"found": True, "subagent_id": subagent_id})
+        record = next((r for r in _owned_subagent_records(session_id, transport, owner)  # it attached meanwhile
+                       if r.get("subagent_id") == subagent_id), None)
     agent = record.get("agent") if record else None
     # Interrupt the authorized object, never re-resolve a globally recyclable id.
     found = False

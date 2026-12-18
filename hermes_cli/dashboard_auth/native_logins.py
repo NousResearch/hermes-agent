@@ -24,7 +24,11 @@ def record(request, records, given):
         records.update({"login:" + key: login for key in pairs})
 
 
-def current(binding: str) -> bool:
+def is_current(binding: str) -> bool:
+    from hermes_cli import browser_credential
+
+    if not binding.startswith("native:"):
+        return browser_credential.is_current(binding)
     with store._records_lock:
         login = int(binding.removeprefix("native:"))
         return any(login in records.values() for records in store._records.values())

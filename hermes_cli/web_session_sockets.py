@@ -32,6 +32,7 @@ from fastapi import HTTPException
 from starlette.websockets import WebSocketDisconnect
 
 from hermes_cli import browser_credential
+from hermes_cli.dashboard_auth.native_logins import is_current as _admission_current
 from hermes_cli.web_server_boundary import (
     _PLUGIN_WS_PROTOCOL,
     _PLUGIN_WS_TICKET_PROTOCOL_PREFIX,
@@ -141,12 +142,6 @@ def admitted_with(info: dict[str, Any]) -> Optional[str]:
     """The browser credential generation a redeemed ticket was minted under, which its socket is
     tracked under; None when it was minted with another credential."""
     return info.get("session_token") or info.get("sign_in")
-
-
-def _admission_current(binding: str) -> bool:
-    from hermes_cli.dashboard_auth.native_logins import current
-
-    return current(binding) if binding.startswith("native:") else browser_credential.is_current(binding)
 
 
 def track(ws, admitted_with: str) -> None:

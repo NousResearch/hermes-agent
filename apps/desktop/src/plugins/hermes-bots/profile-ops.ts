@@ -36,6 +36,7 @@ import {
   saveBotMeta
 } from './data'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
+import { rpcMethodMissing } from './rpc-errors'
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
 
@@ -58,6 +59,9 @@ const avatarFaceOnly = new Set<string>()
 // the first roster tick of a session re-reads the asset once and replaces a
 // stale data URL. Without this the roster reloads the pre-edit image forever.
 const avatarValidated = new Set<string>()
+// Rows whose backend has no asset RPC (an older remote gateway): asking again
+// cannot succeed until the app restarts against an upgraded backend.
+const avatarRpcMissing = new Set<string>()
 
 /** Asset RPC for a row of the ACTIVE source's roster (#102978, #99336, #102913). These rows
  *  came back from the active gateway's own `profiles.list`, which reads every
@@ -179,14 +183,37 @@ interface ProfilesGetAssetResult {
 }
 
 /** Fetch server-side avatars for roster rows flagged has_avatar when the
- *  local cache doesn't already have an image for them. Fire-and-forget. */
-export function pullServerAvatars(roster: RosterRow[]) {
+ *  local cache doesn't already have an image for them. Fire-and-forget.
+ *
+ *  `roster` is the active source's rows: their assets are read through the
+ *  active gateway (see `requestAssetOnActiveSource`), and local art missing
+ *  there is pushed back. `remoteRoster` is the rows of OTHER connections: the
+ *  active gateway cannot read their directories, so each asks its own backend,
+ *  and nothing is ever pushed to it — a remote bot's look belongs to its own
+ *  machine. */
+export function pullServerAvatars(roster: RosterRow[], remoteRoster: RosterRow[] = []) {
   pushLocalAvatars(roster)
+  pullAvatarRows(roster, requestAssetOnActiveSource)
+  pullAvatarRows(remoteRoster, requestAssetOnOwnSource)
+}
 
+/** Asset read for a row of another connection, addressed to its own backend. An
+ *  unroutable row has no backend to ask: it answers "no asset". */
+function requestAssetOnOwnSource<T>(bot: RosterRow, method: string, params: Record<string, unknown>): Promise<T> {
+  const route = botConnectionRoute(bot)
+
+  return route
+    ? requestForBot<T>(bot, method, { ...params, name: route.profile })
+    : Promise.resolve({ found: false } as T)
+}
+
+type AssetRequest = (bot: RosterRow, method: string, params: Record<string, unknown>) => Promise<unknown>
+
+function pullAvatarRows(roster: RosterRow[], request: AssetRequest) {
   for (const bot of roster) {
     const key = botMetaKey(bot)
 
-    if (!bot.has_avatar || avatarFetchInflight.has(key) || avatarFaceOnly.has(key)) {
+    if (!bot.has_avatar || avatarFetchInflight.has(key) || avatarFaceOnly.has(key) || avatarRpcMissing.has(key)) {
       continue
     }
 
@@ -200,10 +227,10 @@ export function pullServerAvatars(roster: RosterRow[]) {
 
     const requestedAt = Date.now()
 
-    const assetRequest = requestAssetOnActiveSource<ProfilesGetAssetResult>(bot, 'profiles.get_asset', {
+    const assetRequest = request(bot, 'profiles.get_asset', {
       name: bot.name,
       asset: 'avatar'
-    })
+    }) as Promise<null | ProfilesGetAssetResult | undefined>
 
     assetRequest
       .then(res => {
@@ -246,7 +273,13 @@ export function pullServerAvatars(roster: RosterRow[]) {
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
         }
       })
-      .catch(() => undefined)
+      .catch(error => {
+        // A backend without the asset RPC (an older remote) will never have
+        // one this session: settle the row instead of asking every tick.
+        if (rpcMethodMissing(error)) {
+          avatarRpcMissing.add(key)
+        }
+      })
       .finally(() => {
         avatarFetchInflight.delete(key)
       })

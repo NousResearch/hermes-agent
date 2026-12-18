@@ -13,7 +13,7 @@ from gateway.session_producer_lifecycle import (
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
-from agent.stream_diag import claimed_turn_trace
+from agent.stream_diag import claimed_turn_trace, flush_turn_stages, hand_off_turn_stages
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import is_process_home
@@ -131,7 +131,8 @@ def _marker_adopters(authority):
     return adopters
 
 
-_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token')
+# The turn's stage tally (``logging.turn_stages``) rides with the marker to whoever sends the reply.
+_MARKER_FIELDS = ('_gateway_active_turn_session_key', '_gateway_active_turn_token', '_turn_stages')
 
 
 async def _hand_over_turn_marker(authority, admission_id, event):
@@ -269,6 +270,7 @@ async def fire_post_delivery(authority, admission_id):
 
 
 async def _release_turn_marker(authority, event):
+    flush_turn_stages(event)  # the reply's owner is done: a stage line no send logged goes out now
     if getattr(event, '_gateway_active_turn_token', None):
         await authority.runner._clear_durable_active_turn(event)
 
@@ -430,6 +432,7 @@ async def _execute_claimed(authority, ref, row):
                     # leaves an externally answered admission started -> unknown. A live waiter
                     # sends its own; the record only outlives a settlement fenced unknown.
                     delivery = (adapter, event, live.route, response, home)
+                    hand_off_turn_stages(event)  # its send runs after this claim scope ends
                     if native:
                         waiter_replies(authority)[row['admission_id']] = delivery
                     else:

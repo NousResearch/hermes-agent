@@ -1968,8 +1968,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "logging": {  # File logging to ~/.hermes/logs/: agent.log captures INFO+, errors.log WARNING+.
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING
-        "max_size_mb": 5,      # max size per log file before rotation
-        "backup_count": 3,     # rotated backups to keep
+        "max_size_mb": 5, "backup_count": 3,  # per-file size before rotation; rotated backups kept
+        "turn_stages": False,  # opt-in per-turn stage durations line in agent.log (never message text)
     },
     # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
     # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a

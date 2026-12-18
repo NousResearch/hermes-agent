@@ -159,12 +159,13 @@ _PARKED_MAX = 512
 class TurnTrace:
     """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
 
-    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
+    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "stages", "t0")
 
     def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
         self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
+        self.stages: Optional[TurnStages] = None  # the owning agent's stage tally (logging.turn_stages)
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
         self.marks.setdefault(hop, time.monotonic())
@@ -205,6 +206,8 @@ def claimed_turn_trace(admission_id: Any, session_id: str) -> Any:
         yield trace
     finally:
         TURN_TRACE.reset(token)
+        if trace.stages is not None:  # no channel send logged it (local/Desktop turn): delivery=unknown
+            trace.stages.log_once()
 
 
 @_best_effort()
@@ -283,6 +286,7 @@ def note_first_output(agent: Any, kind: str) -> None:
         return
     if timing and "first_delta" not in timing:
         timing["first_delta"], timing["first_kind"] = time.monotonic(), kind
+        _stage_first_output(agent, timing)
     trace = getattr(agent, "_api_turn_trace", None)
     if trace is None or trace.logged:
         return
@@ -294,6 +298,127 @@ def note_first_output(agent: Any, kind: str) -> None:
     trace.mark("first_delta", first_output=timing.get("first_kind", kind))
     trace.session_id = str(getattr(agent, "session_id", "") or trace.session_id)
     logger.info("Turn timing: %s", trace.line())
+
+
+# ── Turn stages: where one turn's wall time went (opt-in, ``logging.turn_stages``) ─────────────────
+# Durations only (never prompt or reply text), written to the local agent.log. A stage nothing
+# measured prints ``unknown``, never 0: a route that cannot report a model load has not loaded in 0 ms.
+TURN_STAGES = ("model_load", "first_token", "tools", "delivery")
+
+
+class TurnStages:
+    """Summed milliseconds per stage of one turn. ``first_token`` is each model call's wait for its
+    first visible output after any observed model load; ``tools`` sums tool run times."""
+
+    __slots__ = ("logged", "ms", "session_id")
+
+    def __init__(self, session_id: str = "") -> None:
+        self.ms: dict[str, int] = {}
+        self.session_id, self.logged = session_id, False
+
+    def add(self, stage: str, seconds: float) -> None:
+        self.ms[stage] = self.ms.get(stage, 0) + max(0, round(seconds * 1000))
+
+    def line(self) -> str:
+        parts = " ".join(f"{s}={self.ms[s]}ms" if s in self.ms else f"{s}=unknown" for s in TURN_STAGES)
+        longest = max(self.ms, key=self.ms.__getitem__) if self.ms else "unknown"
+        return f"session={self.session_id or '-'} {parts} longest={longest}"
+
+    def log_once(self) -> None:
+        if not self.logged:
+            self.logged = True
+            logger.info("Turn stages: %s", self.line())
+
+
+def turn_stages_enabled() -> bool:
+    try:
+        from hermes_cli.config import read_raw_config
+
+        return ((read_raw_config() or {}).get("logging") or {}).get("turn_stages") is True
+    except Exception:  # an unreadable config leaves the opt-in diagnostic off
+        logger.debug("logging.turn_stages unreadable; stage line off", exc_info=True)
+        return False
+
+
+@_best_effort()
+def begin_turn_stages(agent: Any) -> None:
+    """Turn start: a fresh tally on ``agent`` when the diagnostic is on (else None, nothing measured).
+    A gateway turn's trace adopts the first agent's tally, so delivery lands on it and logs it."""
+    stages = TurnStages(str(getattr(agent, "session_id", "") or "")) if turn_stages_enabled() else None
+    agent._turn_stages = stages
+    trace = TURN_TRACE.get()
+    if stages is not None and trace is not None and trace.stages is None:
+        trace.stages = stages
+
+
+@_best_effort()
+def note_turn_stage(agent: Any, stage: str, seconds: float) -> None:
+    if (stages := getattr(agent, "_turn_stages", None)) is not None:
+        stages.add(stage, seconds)
+
+
+@_best_effort()
+def note_model_loading(agent: Any) -> None:
+    """The managed local engine reports this attempt's model as still loading (latest sighting wins)."""
+    timing = _current_timing(agent)
+    if timing and "first_delta" not in timing:
+        timing["load_seen"] = time.monotonic()
+
+
+def _stage_first_output(agent: Any, timing: dict) -> None:
+    stages = getattr(agent, "_turn_stages", None)
+    if stages is None or "send" not in timing:
+        return
+    wait = timing["first_delta"] - timing["send"]
+    load = min(wait, timing["load_seen"] - timing["send"]) if "load_seen" in timing else None
+    if load is not None:
+        stages.add("model_load", load)
+    stages.add("first_token", wait - (load or 0.0))
+
+
+@_best_effort()
+def finish_turn_stages(agent: Any) -> None:
+    """Agent turn end: log the tally now unless a gateway turn's delivery will log it after the send."""
+    stages = getattr(agent, "_turn_stages", None)
+    trace = TURN_TRACE.get()
+    if stages is not None and not (trace is not None and trace.stages is stages):
+        stages.log_once()
+
+
+@_best_effort()
+def hand_off_turn_stages(event: Any) -> None:
+    """A claimed turn whose reply is sent after its claim scope (a native waiter's adapter task, or
+    ``deliver_settled``): the tally rides the reply's event with the turn marker, so the send's time
+    lands on it and the line logs once that send (or the marker release, when nothing is sent) ends."""
+    trace = TURN_TRACE.get()
+    if trace is not None and trace.stages is not None and not trace.stages.logged:
+        event._turn_stages, trace.stages = trace.stages, None
+
+
+def take_turn_stages(event: Any) -> Optional[TurnStages]:
+    """Remove and return the tally handed to ``event`` (None when it carries none)."""
+    stages = getattr(event, "_turn_stages", None)
+    if stages is not None:
+        del event._turn_stages
+    return stages
+
+
+@_best_effort()
+def flush_turn_stages(event: Any) -> None:
+    """The reply's owner is done (marker released): log a tally no send logged (delivery=unknown)."""
+    if (stages := take_turn_stages(event)) is not None:
+        stages.log_once()
+
+
+@_best_effort()
+def note_turn_delivery(seconds: float, stages: Optional[TurnStages] = None) -> None:
+    """Gateway final sent: fold its send time into the turn's tally (the one handed to the reply's
+    event, else the turn's own trace's) and log it."""
+    if stages is None and (trace := TURN_TRACE.get()) is not None:
+        stages = trace.stages
+    if stages is not None:
+        stages.add("delivery", seconds)
+        stages.log_once()
 
 
 def flatten_exception_chain(error: BaseException) -> str:

@@ -16,6 +16,7 @@ receipts land on the turn result as ``retry_receipts`` and as one status line ea
 from __future__ import annotations
 
 import threading
+import weakref
 from typing import Any, Optional
 
 REPAIRED, EXHAUSTED, STOPPED = "repaired", "exhausted", "stopped"
@@ -27,10 +28,22 @@ _CAUSE_LABELS = {
 _lock = threading.Lock()
 
 
+class _TurnReceipts:
+    __slots__ = ("open", "resolved")
+
+    def __init__(self) -> None:
+        self.open: dict[str, dict[str, Any]] = {}
+        self.resolved: list[dict[str, Any]] = []
+
+
+# Keyed on the agent, opened by ``reset`` at turn start: code paths reached outside a turn (or on
+# an agent that never ran one) find no entry and book nothing.
+_turns: weakref.WeakKeyDictionary[Any, _TurnReceipts] = weakref.WeakKeyDictionary()
+
+
 def reset(agent: Any) -> None:
     with _lock:
-        agent._turn_retry_receipts = []
-        agent._open_retry_receipts = {}
+        _turns[agent] = _TurnReceipts()
 
 
 def _visible_len(agent: Any, text: Any) -> int:
@@ -44,17 +57,17 @@ def note_attempt(agent: Any, cause: str, *, response_text: Any = None, discarded
     """Book one retry of ``cause``. ``response_text`` of a response the loop throws away
     (``discarded``) splits into what was already streamed to the user and what never showed."""
     with _lock:
-        open_ = getattr(agent, "_open_retry_receipts", None)
-        if open_ is None:
+        turn = _turns.get(agent)
+        if turn is None:
             return
-        receipt = open_.setdefault(cause, {
+        receipt = turn.open.setdefault(cause, {
             "cause": cause, "attempts": 0, "discarded_chars": 0, "delivered_chars": 0, "waited_s": 0.0,
         })
         receipt["attempts"] += 1
         receipt["waited_s"] = round(receipt["waited_s"] + max(0.0, waited_s), 1)
         if discarded:
             total = _visible_len(agent, response_text)
-            delivered = min(total, _visible_len(agent, getattr(agent, "_current_streamed_assistant_text", "")))
+            delivered = min(total, _visible_len(agent, agent._current_streamed_assistant_text))
             receipt["delivered_chars"] += delivered
             receipt["discarded_chars"] += total - delivered
 
@@ -62,11 +75,12 @@ def note_attempt(agent: Any, cause: str, *, response_text: Any = None, discarded
 def resolve(agent: Any, cause: str, resolution: str) -> Optional[dict[str, Any]]:
     """Close the open receipt for ``cause`` (no-op when none is open) and announce it."""
     with _lock:
-        receipt = (getattr(agent, "_open_retry_receipts", None) or {}).pop(cause, None)
+        turn = _turns.get(agent)
+        receipt = turn.open.pop(cause, None) if turn is not None else None
         if receipt is None:
             return None
         receipt["resolution"] = resolution
-        agent._turn_retry_receipts.append(receipt)
+        turn.resolved.append(receipt)
     agent._emit_diagnostic_status(describe(receipt))
     return receipt
 
@@ -88,8 +102,12 @@ def export(agent: Any, result: Any) -> None:
         return
     outcome = (STOPPED if result.get("interrupted") else
                REPAIRED if result.get("completed") and not result.get("failed") else EXHAUSTED)
-    for cause in list(getattr(agent, "_open_retry_receipts", None) or {}):
+    with _lock:
+        turn = _turns.get(agent)
+        open_causes = list(turn.open) if turn is not None else []
+    for cause in open_causes:
         resolve(agent, cause, outcome)
-    receipts = getattr(agent, "_turn_retry_receipts", None)
+    with _lock:
+        receipts = [dict(r) for r in turn.resolved] if turn is not None else []
     if receipts:
-        result["retry_receipts"] = [dict(r) for r in receipts]
+        result["retry_receipts"] = receipts

@@ -1426,6 +1426,13 @@ gateway:
 - **Final result.** A live, verified worker can also finish handing over the original result if
   it already recorded its finish but the previous gateway had not yet settled the turn.
   A stored finish receipt alone is not a substitute for reattaching the worker.
+- **Held.** When the next gateway cannot tell whether the worker is still alive (its process
+  cannot be inspected), it neither reattaches it nor gives the turn up: the session is held, so the
+  turn and every message queued behind it wait and `/discard` is refused while the worker may still
+  run. The gateway re-checks it for 30 seconds and releases the hold as soon as it can tell: a live
+  worker is reattached, a gone one leaves the turn `unknown` as below. After that `gateway.log`
+  names the session and the worker's pid; end that process if it is not a running Hermes worker,
+  then restart the gateway.
 - **Still `unknown`.** The turn is recorded `unknown`, as without the setting, when no gateway
   reattaches the worker within 15 minutes (it then ends itself and its process group), when it
   crashed or was killed first, or when its identity check fails. A worker killed while it waits can

@@ -174,3 +174,28 @@ def test_a_grouped_execution_moves_to_the_new_owner_with_its_worker(store, tmp_p
         finally:
             child.stdin.close()
             child.wait(timeout=5)
+
+
+@pytest.mark.platforms('linux')
+def test_boot_recovery_leaves_a_held_turn_alone_and_gives_no_discard_advice(reserved, monkeypatch, caplog):
+    """Discard is refused while the held worker may still run, so boot recovery neither tries to
+    settle that turn nor tells the user to /discard it."""
+    import logging
+
+    from gateway.session_unattended_unknown import settle_recovered_unattended
+    store, old, claimed, child = reserved
+    _reserve(store, old, claimed, child)
+    real_process = psutil.Process
+
+    def denied_process(pid=None):
+        if pid == child.pid:
+            raise psutil.AccessDenied(pid)
+        return real_process(pid)
+
+    new = store.runtime.begin_epoch(instance_id='new')
+    monkeypatch.setattr(psutil, 'Process', denied_process)
+    store.admissions.recover(epoch=new)
+    with caplog.at_level(logging.WARNING, logger='gateway.session_unattended_unknown'):
+        assert settle_recovered_unattended(store, new) == 0
+    assert '/discard' not in caplog.text and claimed.admission_id not in caplog.text
+    assert store.admissions.get(admission_id=claimed.admission_id).status == 'unknown'

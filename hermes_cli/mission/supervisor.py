@@ -181,7 +181,7 @@ class Supervisor:
         # constructor before the lock/pidfile exist.
         try:
             self.state = store.load_state()
-        except ValueError:
+        except (ValueError, OSError):
             self.state = store.default_state()
         self.runner = runner or CliHermesRunner()
         self.poll_interval = poll_interval
@@ -354,18 +354,23 @@ class Supervisor:
                         str(report_path), child.pid
                     )
 
-    def _unsettled_turn(self) -> bool:
+    def _unsettled_turn(self, rc: int) -> bool:
         """True when settlement is NOT positively established for a failed
         turn. The child's PID-bound turn report is the only evidence that
-        counts: a report carrying failure_reason=gateway_connection says the
-        gateway itself calls the outcome unknown; a MISSING or unreadable
-        report (its writes are best-effort) proves nothing either way — an
-        ambiguous nonzero exit without positive settlement evidence is
-        unsettled. A report without an unsettled failure_reason is the
+        counts, and it must describe THIS exit: a report whose exit_code
+        disagrees with the observed rc is an EARLIER turn's survivor (one
+        child can write several reports; a failed later write leaves the
+        previous one) and proves nothing about the final turn. A report
+        carrying failure_reason=gateway_connection says the gateway itself
+        calls the outcome unknown; a MISSING or unreadable report (its
+        writes are best-effort) proves nothing either way. Only a valid
+        matching report without an unsettled failure_reason is the
         settled-failure evidence that keeps the ordinary CRASH path."""
         report = getattr(self, "_last_turn_report", None) or {}
         if not report:
             return True  # no report: unknown, never assume settled
+        if report.get("exit_code") != rc:
+            return True  # an earlier turn's report: not evidence for this exit
         return report.get("failure_reason") == "gateway_connection"
 
     # --- executor cycle --------------------------------------------------------
@@ -487,7 +492,7 @@ class Supervisor:
                 self.interrupted_stop
                 or rc < 0
                 or rc in (130, 143)
-                or (rc != 0 and self._unsettled_turn())
+                or (rc != 0 and self._unsettled_turn(rc))
             ):
                 self._log(
                     "uncertain-stop", f"evaluator rc={rc}; settlement unconfirmed"
@@ -633,6 +638,12 @@ class Supervisor:
         return False
 
     def escalate(self, reason: str) -> None:
+        import uuid
+
+        # The pause carries a fresh identity, set under the state lock: a
+        # concurrent resume can only release the pause it OBSERVED (token
+        # match) — never this newer one.
+        self.store.set_flag_locked("PAUSE", uuid.uuid4().hex)
         escalation = self.store.run / "ESCALATION.md"
         if not escalation.exists():
             stamp = time.strftime("%Y-%m-%d %H:%M")
@@ -728,22 +739,24 @@ class Supervisor:
                     )
                 try:
                     return self._run_loop()
-                except ValueError as exc:
+                except (ValueError, OSError) as exc:
                     # unreadable/malformed state.json: never run on defaults —
                     # pause for manual repair instead of a restart crash-loop
                     self._log("state-error", str(exc))
-                    self.escalate(f"mission state unreadable — {exc}")
+                    with contextlib.suppress(Exception):
+                        self.escalate(f"mission state unreadable — {exc}")
                     return 1
             finally:
                 lock.release()
         except Terminated:
             self._log("terminated", "sigterm during child run")
             return 0
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             # the initial admission load is equally strict: malformed or
             # unreadable state never runs on defaults
             self._log("state-error", str(exc))
-            self.escalate(f"mission state unreadable — {exc}")
+            with contextlib.suppress(Exception):
+                self.escalate(f"mission state unreadable — {exc}")
             return 1
         finally:
             if self.child is not None:
@@ -820,7 +833,7 @@ class Supervisor:
             or rc < 0
             or rc in (130, 143)
             or not self._cleanup_confirmed
-            or (rc != 0 and self._unsettled_turn())
+            or (rc != 0 and self._unsettled_turn(rc))
         )
         # ONE atomic save: cycle completion, its pending evaluation, the stop
         # disposition and the crash count move together — a crash after this

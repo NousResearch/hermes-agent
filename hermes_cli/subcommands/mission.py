@@ -212,6 +212,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
     # Bind the acknowledgement to the SPECIFIC unresolved execution on
     # disk (its unique token): a later interruption carries a new token and
     # is never acknowledged by this resume.
+    observed_pause = store.flag_token("PAUSE")
     updates: dict = {"last_stop": "acknowledged", "pending_eval": "INBOX"}
     try:
         state = store.load_state()
@@ -224,7 +225,14 @@ def cmd_resume(args: argparse.Namespace) -> int:
         store.set_operator_transition(updates)
     except ValueError as exc:
         raise SystemExit(f"cannot resume: {exc}") from exc
-    store.clear_flag("PAUSE")
+    # Release only the pause we OBSERVED: if a newer escalation replaced it
+    # (a fresh token) while this command ran, that pause stands — the
+    # operator must answer the new escalation and resume again.
+    if not store.clear_flag_if("PAUSE", observed_pause):
+        print(
+            "note: a newer escalation arrived while resuming — its pause "
+            "stands; answer it in INBOX and resume again"
+        )
     print("resumed — the supervisor processes INBOX on its next loop")
     return 0
 

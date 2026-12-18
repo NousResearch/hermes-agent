@@ -187,14 +187,20 @@ class MissionStore:
         state = self.default_state()
         if self.state_file.exists():
             try:
-                state.update(
-                    json.loads(self.state_file.read_text(encoding="utf-8-sig"))
-                )
+                disk = json.loads(self.state_file.read_text(encoding="utf-8-sig"))
+            except OSError as exc:
+                raise ValueError(f"cannot read {self.state_file} ({exc})") from exc
             except ValueError as exc:
                 raise ValueError(
                     f"cannot parse {self.state_file} ({exc}) — fix or delete the JSON and "
                     "restart the mission; supervisor-owned keys fall back to defaults"
                 ) from exc
+            if not isinstance(disk, dict):
+                raise ValueError(
+                    f"{self.state_file} must be a JSON object, not "
+                    f"{type(disk).__name__} — fix or delete it and restart"
+                )
+            state.update(disk)
         return state
 
     def refresh_tunables(self, state: dict) -> None:
@@ -202,6 +208,8 @@ class MissionStore:
         try:
             disk = json.loads(self.state_file.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
+            return
+        if not isinstance(disk, dict):
             return
         for key in TUNABLE_KEYS:
             if key in disk:
@@ -286,10 +294,11 @@ class MissionStore:
                                 "mission state"
                             ) from exc
                     else:
-                        with contextlib.suppress(OSError, ValueError):
-                            disk = json.loads(
-                                self.state_file.read_text(encoding="utf-8-sig")
-                            )
+                        # strict: corrupt state is never silently replaced
+                        # by a routine save (that would erase the pending
+                        # evaluation); a missing file is a fresh mission
+                        if self.state_file.exists():
+                            disk = self._read_state_locked()
                 if state is None:
                     new = dict(disk)
                     if updates:
@@ -351,10 +360,33 @@ class MissionStore:
     def has_flag(self, name: str) -> bool:
         return (self.run / name).exists()
 
-    def set_flag(self, name: str) -> Path:
+    def set_flag(self, name: str, token: str | None = None) -> Path:
         path = self.run / name
-        path.touch()
+        path.write_text(token or "", encoding="utf-8")
         return path
+
+    def flag_token(self, name: str) -> str | None:
+        """The identity carried by a flag file (empty means anonymous)."""
+        with contextlib.suppress(OSError):
+            return (self.run / name).read_text(encoding="utf-8-sig").strip()
+        return None
+
+    def set_flag_locked(self, name: str, token: str | None = None) -> Path:
+        """Set a flag under the state lock (serialized against
+        clear_flag_if, so a resume can never race an escalation's set)."""
+        with self._state_lock():
+            return self.set_flag(name, token)
+
+    def clear_flag_if(self, name: str, token: str | None) -> bool:
+        """Release a flag ONLY if it still carries `token` — a newer pause
+        (a fresh token from a later escalation) is never released by a
+        resume that observed the old one."""
+        with self._state_lock():
+            current = self.flag_token(name)
+            if current != token:
+                return False
+            (self.run / name).unlink(missing_ok=True)
+            return True
 
     def clear_flag(self, name: str) -> None:
         (self.run / name).unlink(missing_ok=True)

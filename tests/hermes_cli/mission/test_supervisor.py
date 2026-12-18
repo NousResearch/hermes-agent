@@ -148,7 +148,10 @@ class FakeRunner:
             if step.get("rc", 0) != 0 or step.get("failure_reason"):
                 import json as json_mod
 
-                record = {"pid": proc.pid, "exit_code": step.get("rc", 0)}
+                record = {
+                    "pid": proc.pid,
+                    "exit_code": step.get("report_exit_code", step.get("rc", 0)),
+                }
                 if step.get("failure_reason"):
                     record["failure_reason"] = step["failure_reason"]
                 Path(report_path).write_text(json_mod.dumps(record), encoding="utf-8")
@@ -304,6 +307,7 @@ def test_three_consecutive_crashes_escalate_and_inbox_resumes(tmp_path):
     # crash accounting is durable across a supervisor restart
     assert store.load_state()["consecutive_crashes"] == 3
     assert wait_until(lambda: "paused |" in _sup_log(store))
+    # INBOX evaluation resumes the mission after the escalation
     store.clear_flag("PAUSE")
     thread.join(timeout=10)
     assert not thread.is_alive()
@@ -379,7 +383,7 @@ def test_evaluator_failure_retries_then_escalates(tmp_path):
     assert sup_log.count("evaluator-failed") >= 2
     # the pending evaluation is durable: a restart will not skip it
     assert store.load_state()["pending_eval"] == "BOOTSTRAP"
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
     assert not thread.is_alive()
 
@@ -813,7 +817,7 @@ def test_signal_ignoring_child_still_pauses_cleanly(tmp_path):
     assert "uncertain-stop" in log
     assert "escalated" in log
     assert "executor-start | cycle 2" not in log
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -845,7 +849,7 @@ def test_interrupted_evaluator_does_not_retry(tmp_path, monkeypatch):
     assert "evaluator stopped mid-run" in (store.run / "ESCALATION.md").read_text(
         encoding="utf-8-sig"
     )
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -866,7 +870,7 @@ def test_in_flight_marker_pauses_recovery(tmp_path):
     assert "unresolved in-flight execution" in log
     # nothing was spawned on top of the unresolved execution
     assert runner.spawned == []
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -983,7 +987,7 @@ def test_external_signal_death_pauses_instead_of_evaluating(tmp_path):
     assert "uncertain-stop" in _sup_log(store2)
     store2.clear_flag("PAUSE")
     thread2.join(timeout=10)
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -1007,7 +1011,7 @@ def test_evaluator_signal_death_does_not_retry(tmp_path):
     log = _sup_log(store)
     assert log.count("evaluator-start") == 2  # bootstrap + one attempt only
     assert "evaluator rc=-9" in log
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -1147,7 +1151,7 @@ def test_stale_staging_cannot_authorize_a_later_invocation(tmp_path):
     # the interrupted evaluation's staging still exists on disk...
     leftovers = list((store.run / "staging").glob("d0001-*"))
     assert leftovers
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
     log = _sup_log(store)
     # ...but nothing was promoted from it and the mission did not continue
@@ -1227,7 +1231,7 @@ def test_gateway_disconnect_is_uncertain_for_both_roles(tmp_path):
     log = _sup_log(store)
     assert "uncertain-stop" in log
     assert store.load_state()["last_stop"] == "interrupted"
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
     # evaluator: gateway disconnect does not retry
@@ -1301,7 +1305,7 @@ def test_unvalidated_goal_met_never_sleeps(tmp_path):
     thread, _ = run_in_thread(sup)
     assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
     assert not store.has_flag("SLEEP")  # never slept on an unvalidated verdict
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -1463,14 +1467,16 @@ def test_stop_daemon_never_kills_a_recycled_pid(tmp_path, monkeypatch):
 
         monkeypatch.setattr(spines, "daemon_pid", fake_daemon_pid)
 
-        # never deliver a real signal; record what the ladder attempted
+        # never deliver a real signal — but ONLY during the ladder: the
+        # finally-block cleanup below must deliver its kill for real
         def record_kill(_pid, sig):
             signals.append(sig)
             states["ours"] = False  # the TERM ends OUR process
 
-        monkeypatch.setattr(os, "kill", record_kill)
-        monkeypatch.setattr(spines.time, "sleep", lambda _s: None)
-        assert spines.stop_daemon(store) is True
+        with monkeypatch.context() as ladder_ctx:
+            ladder_ctx.setattr(os, "kill", record_kill)
+            ladder_ctx.setattr(spines.time, "sleep", lambda _s: None)
+            assert spines.stop_daemon(store) is True
         assert signals == [signal.SIGTERM]  # TERM only — never SIGKILL
         assert replacement.poll() is None  # the replacement was never touched
         assert not (store.run / "pid").exists()  # ours confirmed gone
@@ -1541,7 +1547,7 @@ def test_resume_during_executor_cycle_evaluates_inbox_not_cycle_end(tmp_path):
 
     def spawn_with_resume(argv, env=None, stdout=None):
         proc = original_spawn(argv, env=env, stdout=stdout)
-        if runner.executor_steps:  # during the executor cycle's spawn
+        if "go_prompt_cycle1" in str(argv[0]):  # the executor cycle itself
             mission_cli.cmd_resume(args)
         return proc
 
@@ -1556,6 +1562,7 @@ def test_resume_during_executor_cycle_evaluates_inbox_not_cycle_end(tmp_path):
     assert log.count("trigger=INBOX") == 1  # the operator's request, once
     assert "executor-start | cycle 2" not in log
     assert store.has_flag("SLEEP")
+    assert store.load_state()["cycle"] == 1  # the cycle ran and committed
 
 
 @pytest.mark.platforms("posix")
@@ -1577,7 +1584,7 @@ def test_stale_resume_does_not_acknowledge_a_new_interruption(tmp_path):
     log = _sup_log(store)
     assert "unresolved in-flight execution" in log  # NOT acknowledged
     assert runner.spawned == []  # no evaluator launched on top of it
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -1598,7 +1605,7 @@ def test_missing_turn_report_fails_closed(tmp_path):
     assert "uncertain-stop" in log
     assert store.load_state()["last_stop"] == "interrupted"
     assert "trigger=CRASH" not in log
-    store.clear_flag("PAUSE")
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
     thread.join(timeout=10)
 
 
@@ -1635,3 +1642,102 @@ def test_malformed_state_never_admits_the_executor(tmp_path):
     with pytest.raises(SystemExit, match="cannot resume"):
         mission_cli.cmd_resume(args)
     assert store.state_file.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.platforms("posix")
+def test_delayed_resume_never_releases_a_newer_pause(tmp_path, monkeypatch):
+    """A resume may only release the pause it OBSERVED: a newer escalation
+    that arrived while the resume command ran keeps its pause (round-8
+    review P0-1)."""
+    from hermes_cli.subcommands import mission as mission_cli
+
+    store = _mission(tmp_path, "s44")
+    store.set_flag_locked("PAUSE", "pause-A")  # the pause the operator saw
+
+    class _Args:
+        pass
+
+    args = _Args()
+    args.mission_dir = str(store.root)
+
+    # a NEWER escalation lands between the resume's observation and its
+    # release (hooked into the transition the resume performs; patched on
+    # the CLASS because cmd_resume builds its own store instance)
+    from hermes_cli.mission.store import MissionStore
+
+    real_transition = MissionStore.set_operator_transition
+
+    def transition_with_new_escalation(self, updates):
+        real_transition(self, updates)
+        self.set_flag_locked("PAUSE", "pause-B")  # the newer escalation
+
+    monkeypatch.setattr(
+        MissionStore, "set_operator_transition", transition_with_new_escalation
+    )
+    mission_cli.cmd_resume(args)
+    # the newer pause stands; the operator must answer IT and resume again
+    assert store.has_flag("PAUSE")
+    assert store.flag_token("PAUSE") == "pause-B"
+    # the unit under the interleaving: conditional release refuses the old token
+    assert store.clear_flag_if("PAUSE", "pause-A") is False
+    assert store.clear_flag_if("PAUSE", "pause-B") is True
+    assert not store.has_flag("PAUSE")
+
+
+@pytest.mark.platforms("posix")
+def test_earlier_turn_report_is_not_settlement_evidence(tmp_path):
+    """One child can write several turn reports; if the final write fails,
+    an EARLIER turn's surviving report must not authorize continuation —
+    the report's exit code must agree with the observed exit (round-8
+    review P0-2)."""
+    store = _mission(tmp_path, "s45")
+    runner = FakeRunner(
+        store,
+        executor_steps=[
+            {
+                "rc": 1,  # the final turn failed with rc=1...
+                "session": "local-e",
+                "report_exit_code": 0,  # ...but the surviving report is the
+                # EARLIER successful turn's (exit 0)
+            }
+        ],
+        evaluator_steps=[{"directive": "CONTINUE"}],  # bootstrap only
+    )
+    sup = make_supervisor(store, runner)
+    thread, _ = run_in_thread(sup)
+    assert wait_until(lambda: store.has_flag("PAUSE")), _sup_log(store)
+    log = _sup_log(store)
+    assert "uncertain-stop" in log  # mismatched report = no evidence
+    assert "trigger=CRASH" not in log
+    store.set_flag("SLEEP")  # teardown: never admit an unconfigured evaluator
+    thread.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_shape_invalid_state_never_admits_and_routine_saves_refuse(tmp_path):
+    """`[]`/`null` state documents and corruption arriving DURING a routine
+    supervisor save both fail closed (round-8 review P0-3)."""
+    store = _mission(tmp_path, "s46")
+    (store.directives / "0000-seed.md").write_text(
+        "# Directive — seed\nverdict: CONTINUE\n", encoding="utf-8"
+    )
+    for bad in ("[]", "null"):
+        store.state_file.write_text(bad, encoding="utf-8")
+        runner = FakeRunner(store, [], [])
+        sup = make_supervisor(store, runner)
+        assert sup.run() == 1
+        assert "state-error" in _sup_log(store)
+        assert runner.spawned == []
+        assert store.state_file.read_text(encoding="utf-8") == bad  # untouched
+        store.clear_flag("PAUSE")
+    # corruption during a routine save: the save REFUSES instead of
+    # replacing the file (which would erase the pending evaluation)
+    store.state_file.write_text(
+        '{"cycle": 2, "pending_gen": 1, "pending_eval": "CYCLE_END"}', encoding="utf-8"
+    )
+    state = store.load_state()
+    state["in_flight"] = {"role": "executor", "cycle": 3, "token": "t"}
+    store.state_file.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot parse"):
+        store.save_state(state)
+    assert store.state_file.read_text(encoding="utf-8") == "{corrupt"

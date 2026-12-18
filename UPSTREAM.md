@@ -2,9 +2,19 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `f24de8394e340a5c1a429199108c1d2ce134f584`
+Pinned commit: `69e629ed64a84417fdbf24fd8cd3c4611c9e16e1`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `69e629ed64a8`
+
+`mad-hermes` is **0 commits behind `upstream/main`**. The table below accounts for all **5 non-merge commits** (**5 total** including **0 merge commits**) in `f24de8394e340a5c1a429199108c1d2ce134f584..69e629ed64a84417fdbf24fd8cd3c4611c9e16e1`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..69e629ed64a84417fdbf24fd8cd3c4611c9e16e1` to **1221 non-merge commits** (**1360 total** including **139 merge commits**).
+
+`git diff f24de8394e34..69e629ed64a8 -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Exact upstream files | Rust accounting |
+|---|---|---|---|
+| `e29d5c826a6a`<br>`fb40335d236f`<br>`f8c729479105`<br>`c874032496d8`<br>`69e629ed64a8` | N/A — Desktop & Python bot-relay only | `apps/desktop/electron/connection-config.ts`<br>`apps/desktop/electron/main.ts`<br>`apps/desktop/electron/preload.ts`<br>`apps/desktop/src/global.d.ts`<br>`apps/desktop/src/plugins/hermes-bots/relay.test.ts`<br>`apps/desktop/src/plugins/hermes-bots/relay.ts`<br>`apps/desktop/src/plugins/hermes-bots/screen-connection.ts`<br>`apps/desktop/src/plugins/hermes-bots/sha256-hex.ts`<br>`apps/desktop/src/sdk/index.ts`<br>`apps/docs/content/en/user-guide/bot-mode.md`<br>`apps/docs/content/zh-Hans/user-guide/bot-mode.md`<br>`apps/shared/src/gateway-contract.generated.ts`<br>`apps/shared/src/gateway-contract.openrpc.json`<br>`bots/dm_delivery.py`<br>`bots/relay.py`<br>`gateway/session_bot.py`<br>`tests/gateway/fixtures/bot_authority_peer.py`<br>`tests/tools/test_bot_relay.py`<br>`tests/tui_gateway/test_bot_relay_methods.py`<br>`tui_gateway/contracts/groups_bot_relay.py`<br>`tui_gateway/methods_bot_relay.py` | These five commits update Electron Desktop relay identity and per-machine roster behavior, shared gateway contracts and bot-mode documentation, and Python bot-relay delivery/routing, restart-stable courier selection, reply attribution, and tests. Neither `apps/desktop/`, `apps/shared/`, the `bots/` bot-relay roster/courier implementation, nor `tui_gateway/*_bot_relay.py` exists in this pure-Rust workspace, so there is no corresponding implementation or test surface to port. The separate `web/` Vite dashboard is not one of these upstream surfaces. Zero Rust behavior was changed. |
 
 ## Synchronization through `f24de8394e34`
 

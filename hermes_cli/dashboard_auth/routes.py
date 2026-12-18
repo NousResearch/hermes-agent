@@ -735,13 +735,14 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
 
 class _NativeLogoutBody(BaseModel):
     token: str
+    access_token: str = ""
 
 
 @router.post("/auth/native/logout", name="auth_native_logout")
 async def auth_native_logout(request: Request, body: _NativeLogoutBody):
     from hermes_cli.dashboard_auth.native_logins import revoke
 
-    return {"revoked": revoke(request, body.token)}
+    return {"revoked": revoke(request, body.token, body.access_token)}
 
 
 class _NativeRefreshBody(BaseModel):

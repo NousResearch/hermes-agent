@@ -32,12 +32,15 @@ _INTERPRETERS = (
     "ruby", "perl", "php", "tsx", "ts-node", "pwsh", "powershell", "source",
 )
 # A relative path with at least one ``/`` or a file extension; never a flag, an absolute/home path or a URL.
-_REL_PATH = r"(?![-/~])(?![\w+.-]*://)[\w@+.-]+(?:/[\w@+.-]+)*"
+_EXE_PATH = r"(?![-/~])(?![\w+.-]*://)[\w@+.-]+(?:/[\w@+.-]+)*"
+# After an interpreter the script must look like a file (a ``/`` or an extension), so option values such as
+# ``-W ignore`` / ``-o pipefail`` are skipped as words instead of being taken for the script.
+_REL_PATH = r"(?=[\w@+.-]*(?:/|\.\w))" + _EXE_PATH
 _PROGRAM_RE = re.compile(
     r"(?:^|(?<=[\s`'\"(;&|]))(?:"
-    rf"(?P<interp>{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+|run))*)\s+[\"']?(?:\./)?"
+    rf"(?P<interp>{'|'.join(re.escape(name) for name in _INTERPRETERS)})(?P<flags>(?:\s+(?:--?[\w-]+(?:=\S*)?|[\w-]+)){{0,6}}?)\s+[\"']?(?:\./)?"
     rf"(?P<script>{_REL_PATH})"
-    rf"|\./(?P<exe>{_REL_PATH})"
+    rf"|\./(?P<exe>{_EXE_PATH})"
     r")",
     re.MULTILINE,
 )
@@ -130,13 +133,18 @@ def clear() -> None:
 
 
 def _first_word(segment: str) -> str:
-    """The program a pipeline stage runs: its first word past env assignments and wrapper commands."""
+    """The word naming the program a pipeline stage runs: its first past env assignments and wrapper commands."""
     for word in segment.split():
         word = word.strip("'\"(`")
         if not word or _ENV_ASSIGNMENT_RE.match(word) or word in _WRAPPERS or word.startswith("-"):
             continue
-        return os.path.basename(word)
+        return word
     return ""
+
+
+def _is_viewer(word: str) -> bool:
+    """A system reader by bare name; a path (``./scripts/grep``) runs a file, whatever it is called."""
+    return "/" not in word and "\\" not in word and word in _VIEWERS
 
 
 def _mention_re(path: str) -> re.Pattern:
@@ -178,7 +186,7 @@ def _runs_program(command: str, patterns: list[re.Pattern]) -> bool:
             continue
         if any(marker in item for marker in _NESTED_EXEC):
             return True
-        if any(_first_word(stage) not in _VIEWERS for stage in item.split("|")):
+        if any(not _is_viewer(_first_word(stage)) for stage in item.split("|")):
             return True
     return False
 

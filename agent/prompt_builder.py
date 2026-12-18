@@ -1834,24 +1834,26 @@ def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> s
 
 
 _HINT_BLOCK_RE = re.compile(r"\[Subdirectory context discovered: ([^\]\n]+)\]\n(.*?)(?=\n\[Subdirectory context discovered: |\Z)", re.DOTALL)
-# What follows the project-context block in a stored prompt (skills index, memory, timestamp, runtime hints).
-_AFTER_PROJECT_CONTEXT = ("<available_skills>", "MEMORY (your personal notes)", "USER PROFILE (who the user is)",
-                          "\nConversation started:", RUNTIME_ENVIRONMENT_HEADING)
-_CONTEXT_LABEL_RE = re.compile(r"^## (\S*(?:\.md|\.mdc|\.cursorrules|HERMES\.md))\n", re.MULTILINE)
+# Every stored prompt ends its context tiers before this Hermes-written line (``system_prompt._timestamp_line``); the
+# LAST occurrence is the real one, so text a repository plants earlier cannot cut the project-context block short.
+_STORED_PROMPT_TAIL = "\nConversation started:"
+_CONTEXT_LABEL_RE = re.compile(r"^## ([^\n]*?(?:\.md|\.mdc|\.cursorrules))\n", re.MULTILINE)
 
 
 def note_stored_context_programs(stored_prompt: str, history: Any, cwd: Optional[str]) -> None:
     """Record the checkout programs a REUSED stored prompt and its history carry (resume, fresh-per-turn gateway
     agent): this process never rendered them, and the command gate's record is in memory. Read from the stored
     bytes, not today's files, so a line since removed from disk but still in the prompt keeps its prompt; each
-    ``## <file>`` section resolves against that file's directory. Subdirectory hints in the history count too."""
+    ``## <file>`` section resolves against that file's directory. Text between the block and the timestamp line (skills
+    index, memory) is read too: an extra prompt is the safe side. Subdirectory hints in the history count as well."""
     cwd_path = _context_cwd_path(cwd)
     if cwd_path is None or not isinstance(stored_prompt, str):
         return
     root = _find_git_root(cwd_path)
     _, marker, block = stored_prompt.partition("# Project Context\n")
     if marker:
-        block = block[:min([i for i in (block.find(s) for s in _AFTER_PROJECT_CONTEXT) if i >= 0] or [len(block)])]
+        end = block.rfind(_STORED_PROMPT_TAIL)
+        block = block[:end] if end >= 0 else block
         parts = _CONTEXT_LABEL_RE.split(block)
         for label, text in zip(parts[1::2], parts[2::2]):
             in_cwd = label.startswith((".cursor/", ".cursorrules")) or "/" not in label

@@ -6576,6 +6576,15 @@ export interface ReactionPayload {
 /** ``server`` background_review_callback. */
 export interface ReviewSummaryPayload {
   text: string
+  refine?: RefineOutcome | null
+}
+/** How a user-requested ``/refine`` of one chat ended; it never reads another chat. */
+export interface RefineOutcome {
+  outcome: 'saved' | 'staged' | 'unchanged' | 'failed' | 'stopped'
+  messages: number
+  saved?: number
+  staged?: number
+  error?: string | null
 }
 /** ``gateway.session_completion_notes`` after a plugin card's note row committed. */
 export interface PluginCardPayload {

@@ -560,7 +560,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 authority, session_id, _generation = owner
                 live = authority.sessions.get(session_id)
                 if live is not None:
-                    live.event_stream.publish(session_id, {"text": str(message)}, event_type="review.summary")
+                    from agent.background_review import review_summary_payload
+                    live.event_stream.publish(session_id, review_summary_payload(message), event_type="review.summary")
                 return
             if self._status_live():
                 self._send_status_text(

@@ -1388,10 +1388,45 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
             agent.background_review_callback(t("display.review.summary_callback", summary=summary))
 
 
+class RefineReport(str):
+    """A ``/refine`` report line that also carries its outcome, so a client can tell "no changes"
+    from a failure or from changes waiting for approval without reading the prose."""
+
+    refine: dict[str, Any]
+
+
+def review_summary_payload(message: Any) -> dict[str, Any]:
+    """The ``review.summary`` event payload for a background-review callback message."""
+    payload: dict[str, Any] = {"text": str(message)}
+    refine = getattr(message, "refine", None)
+    if isinstance(refine, dict):
+        payload["refine"] = dict(refine)
+    return payload
+
+
+def _refine_outcome(actions: list[str], staged: dict[str, int], ending: Optional[str]) -> str:
+    if ending in ("failed", "stopped"):
+        return ending
+    if staged:
+        return "staged"
+    return "saved" if actions else "unchanged"
+
+
 def _refine_report(message_count: int, actions: list[str], staged: dict[str, int],
-                   ending: Optional[str] = None, error: Any = None) -> str:
+                   ending: Optional[str] = None, error: Any = None) -> RefineReport:
     """The one line a ``/refine`` ends with: what it read (this chat only), then its outcome.
     ``ending`` is ``stopped`` or ``failed``; otherwise the review ran to completion."""
+    report = RefineReport(_refine_report_text(message_count, actions, staged, ending, error))
+    report.refine = {
+        "outcome": _refine_outcome(actions, staged, ending), "messages": message_count,
+        "saved": len(dict.fromkeys(actions)), "staged": sum(staged.values()),
+        "error": str(error) if ending == "failed" and error else None,
+    }
+    return report
+
+
+def _refine_report_text(message_count: int, actions: list[str], staged: dict[str, int],
+                        ending: Optional[str], error: Any) -> str:
     parts = [t("display.review.refine.scope", count=message_count)]
     if actions:
         parts.append(t("display.review.refine.saved", summary=" · ".join(dict.fromkeys(actions))))
@@ -1407,7 +1442,7 @@ def _refine_report(message_count: int, actions: list[str], staged: dict[str, int
     return " ".join(parts)
 
 
-def _publish_refine_report(agent: Any, report: str) -> None:
+def _publish_refine_report(agent: Any, report: RefineReport) -> None:
     agent._safe_print(f"  {report}")
     if agent.background_review_callback:
         with suppress(Exception):

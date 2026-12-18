@@ -37468,6 +37468,57 @@
         "title": "RecordRepoItem",
         "type": "object"
       },
+      "RefineOutcome": {
+        "additionalProperties": false,
+        "description": "How a user-requested ``/refine`` of one chat ended; it never reads another chat.",
+        "properties": {
+          "outcome": {
+            "enum": [
+              "saved",
+              "staged",
+              "unchanged",
+              "failed",
+              "stopped"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "messages": {
+            "description": "Messages of this chat the review read.",
+            "title": "Messages",
+            "type": "integer"
+          },
+          "saved": {
+            "default": 0,
+            "title": "Saved",
+            "type": "integer"
+          },
+          "staged": {
+            "default": 0,
+            "description": "Changes waiting for approval (/memory pending, /skills pending).",
+            "title": "Staged",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "outcome",
+          "messages"
+        ],
+        "title": "RefineOutcome",
+        "type": "object"
+      },
       "RelayAgentRow": {
         "additionalProperties": true,
         "description": "A roster row the Desktop pushes (``bots/relay.py::_normalize_roster_row``); invalid\nrows are dropped server-side, so the shape stays open.",
@@ -38068,6 +38119,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "refine": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefineOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

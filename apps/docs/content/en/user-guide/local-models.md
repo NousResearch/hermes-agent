@@ -149,6 +149,19 @@ builds, headless CLI machines), see
 [Run Hermes Locally with Ollama](../guides/local-ollama-setup.md) and
 [Run Local LLMs on Mac](../guides/local-llm-on-mac.md).
 
+### Comparing two local servers
+
+Wondering whether another server (an MLX server on a Mac, say) beats the
+managed llama-server on your machine? The repository ships an opt-in
+comparison harness in
+[`evals/local_inference_compare`](https://github.com/NousResearch/hermes-agent/tree/main/evals/local_inference_compare).
+It sends the same vision, tool-call and text cases to each local server with
+matched model, quantization and sampling settings, and records first-token
+time for cold and warm runs, the server's peak memory, and every failed case.
+It refuses mismatched setups and non-local addresses, sends nothing until you
+pass `--run`, and never changes your Hermes settings. No Apple hardware
+results have been published from it yet.
+
 ## Configuration
 
 The managed runtime is controlled by the `local_runtime` section of

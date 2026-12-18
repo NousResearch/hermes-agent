@@ -79,6 +79,11 @@ Missing credentials refuse execution; a changed specification or secret refuses
 reattachment rather than silently changing the session. Start a new session when
 changing the server configuration. Commands and paths run on the gateway host.
 
+ACP has no diagnostics method. To see the editor's own inspections of an unsaved
+buffer next to Hermes' disk diagnostics, configure the editor's MCP server in
+`mcp_servers` and use `hermes lsp inspect <file> --editor-mcp <name>` (see
+[Editor inspections](./lsp.md#editor-inspections)).
+
 ## Installation
 
 Install Hermes normally, then add the ACP extra from the install checkout:

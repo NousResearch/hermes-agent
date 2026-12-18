@@ -70,7 +70,21 @@ def _resolve_cli_reasoning(cli) -> None:
     cli._reasoning_user_set = False
 
 
-def stored_session_route(session_meta, *, current_model, current_provider):
+def _attached_model_pick(cli) -> tuple[str, str] | None:
+    """The target's current selection, if its gateway reported a concrete model and provider."""
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+
+    store = getattr(cli, "_session_db", None)
+    if not isinstance(store, GatewaySessionStore) or cli.session_id not in store.snapshots:
+        return None
+    info = store.connection.state(cli.session_id).info
+    model, provider = info.get("model"), info.get("provider")
+    if not model or not provider or provider in ("auto", "custom"):
+        return None  # Keep the row's recovery rules for missing or bare providers.
+    return model, provider
+
+
+def stored_session_route(session_meta, *, current_model, current_provider, attached_pick=None):
     """The route a resumed session should run on, or ``None`` when the stored one is absent or
     already current. Returns ``(model, provider, base_url, api_mode, provider_changed)``; the
     canonical row reader is ``gateway_runtime`` (``model_config.gateway_runtime``,
@@ -82,11 +96,16 @@ def stored_session_route(session_meta, *, current_model, current_provider):
                                          model=session_meta.get("model"),
                                          billing_provider=str(session_meta.get("billing_provider") or ""),
                                          billing_base_url=str(session_meta.get("billing_base_url") or ""))
-    if not stored_model:
-        return None
     base_url = runtime.base_url or None
     api_mode = runtime.api_mode or None
     stored_provider = runtime.provider or None
+    if attached_pick and attached_pick != (stored_model, stored_provider):
+        # A pick committed since the last turn can precede the next gateway_runtime sync.
+        # Keep the owner's pair together and derive its wire below, never reuse the old one.
+        stored_model, stored_provider = attached_pick
+        base_url = api_mode = None
+    if not stored_model:
+        return None
     provider = _heal_bare_custom_provider(stored_provider, base_url=base_url, model=stored_model)
     if provider != stored_provider:
         # A healed entry resolves its own current endpoint. A route that didn't heal is gone with its
@@ -113,6 +132,21 @@ def stored_session_route(session_meta, *, current_model, current_provider):
         api_mode = derived
         base_url = normalize_opencode_base_url(provider, api_mode, base_url) or None
     return stored_model, provider, base_url, api_mode, provider_changed
+
+
+def _restore_agent_model(cli) -> None:
+    """Update an existing viewer without committing a new model selection on the gateway."""
+    agent = getattr(cli, "agent", None)
+    if agent is None:  # Startup --resume builds it later from the restored CLI fields.
+        return
+    from hermes_cli.gateway_agent import GatewayAgent
+
+    if isinstance(agent, GatewayAgent):
+        # A normal switch would send session.mutate even for a fallback read of an old row.
+        agent.switch_model(new_model=cli.model, new_provider=cli.provider, restore=True)
+    else:
+        agent.switch_model(new_model=cli.model, new_provider=cli.provider, api_key=cli.api_key or "",
+                           base_url=cli.base_url or "", api_mode=cli.api_mode or "")
 
 
 def _main_slot_serves(model) -> bool:
@@ -612,17 +646,21 @@ class CLIModelSwitchMixin:
             logger.debug("Failed to persist model switch to session DB", exc_info=True)
 
     def _restore_session_model(self, session_meta: dict, *, quiet: bool = False) -> None:
-        """Restore model/provider from the session DB row on every resume path.
+        """Restore the attached gateway's selection, or the saved route without a live selection.
 
-        Skips when no model is recorded or the CLI got an explicit ``-m`` (user intent wins).
+        Skips an explicit ``-m`` or a session with neither a live pick nor a recorded model.
         A different stored provider gets its credentials re-resolved — the ambient ``api_key``
         must not be sent to the session's endpoint; on failure the ambient credentials are kept
         so the session still opens (the first turn surfaces the auth error).
         """
         from cli import logger
-        if not (session_meta or {}).get("model") or getattr(self, "_explicit_model_override", False):
+        if getattr(self, "_explicit_model_override", False):
             return
-        route = stored_session_route(session_meta, current_model=self.model, current_provider=self.provider)
+        attached_pick = _attached_model_pick(self)
+        if not attached_pick and not (session_meta or {}).get("model"):
+            return
+        route = stored_session_route(session_meta or {}, current_model=self.model, current_provider=self.provider,
+                                     attached_pick=attached_pick)
         if route is None:
             return
         stored_model, stored_provider, stored_base_url, stored_api_mode, provider_changed = route
@@ -681,15 +719,10 @@ class CLIModelSwitchMixin:
                     "%s failed; keeping ambient credentials",
                     stored_provider, exc_info=True)
         _resolve_cli_reasoning(self)
-        # Mid-chat /resume swaps the live agent; on startup --resume _init_agent picks up
-        # self.model / self.provider / self.reasoning_config.
-        if self.agent is not None:
-            try:
-                self.agent.switch_model(
-                    new_model=self.model, new_provider=self.provider, api_key=self.api_key or "",
-                    base_url=self.base_url or "", api_mode=self.api_mode or "")
-            except Exception:
-                logger.debug("In-place agent model swap on resume failed", exc_info=True)
+        try:
+            _restore_agent_model(self)
+        except Exception:
+            logger.debug("In-place agent model swap on resume failed", exc_info=True)
         msg = t("cli.model.restored_from_session", model=stored_model)
         if stored_provider:
             msg += f" ({stored_provider})"

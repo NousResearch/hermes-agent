@@ -188,6 +188,71 @@ def test_dispatch_refuses_foreign_routes_and_existing_ids(backend, scope_a):
     assert (view.origin_session, view.origin_session_id) == ("key-1", str(SESSION))
 
 
+def split_record(*siblings, first=DELEGATION, **overrides):
+    task = {"goal": "inert", "goals": ["inert", "other", "last"], "task_indexes": [0]}
+    return dispatch_record(first, task=task, siblings=list(siblings), **overrides)
+
+
+def test_split_dispatch_shares_one_receipt_and_owner(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    sibling = {"delegation_id": "second", "task": {"goal": "other", "task_indexes": [1, 2]}}
+    split = split_record(sibling)
+    with refused("worker_not_live"):
+        worker.dispatch(split, probe="worker_not_live")
+    assert worker.row() is None and worker.row("second") is None
+    worker.dispatch(split, sequence=1)
+    worker.dispatch(split, sequence=1, probe="worker_not_live")
+    with refused("admission_conflict"):
+        worker.dispatch(dispatch_record(), sequence=1)
+    assert worker.owner() == worker.owner("second") == (PID, BIRTH)
+    assert worker.read("second", sequence=2).state == "running"
+    assert {row.delegation_id: row.task["goal"] for row in worker.store.coordination.list_inflight_delegations()} == {
+        DELEGATION: "inert", "second": "other"}
+
+
+def test_split_dispatch_refuses_every_unit_if_last_is_invalid_or_taken(backend, scope_a):
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch()
+    second = {"delegation_id": "second", "task": {"goal": "other", "task_indexes": [1]}}
+    taken = {"delegation_id": DELEGATION, "task": {"task_indexes": [2]}}
+    for last, reason in [(second, "admission_conflict"), (taken, "admission_conflict"),
+                         (taken | {"session_key": "foreign"}, "invalid_params"), (taken | {"task": {"unknown": 1}}, "invalid_params")]:
+        with refused(reason):
+            worker.dispatch(split_record(second, last, first="first"), sequence=2)
+        assert worker.row("first") is None and worker.row("second") is None
+    worker.dispatch(split_record(second, first="first"), sequence=2)
+    assert worker.read().state == "running"
+
+
+def test_split_rejects_unbounded_or_overlapping_work(backend, scope_a):
+    from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
+
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    for indexes in (None, [], [0], [1, 1], [True], [-1], [3]):
+        with refused("invalid_params"):
+            worker.dispatch(split_record({"delegation_id": "second", "task": {"task_indexes": indexes}}), sequence=1)
+    siblings = [{"delegation_id": str(i), "task": {"task_indexes": [i]}} for i in (1, 2)]
+    large = {"context": "x" * (RECEIPT_PAYLOAD_MAX_BYTES // 2), "goals": ["a", "b", "c"], "task_indexes": [0]}
+    with refused("invalid_params"):
+        worker.dispatch(dispatch_record(task=large, siblings=siblings), sequence=1)
+    assert not worker.store.coordination.list_inflight_delegations()
+    worker.dispatch(split_record(*siblings), sequence=1)
+
+
+def test_a_split_names_at_most_the_durable_pending_budget(backend, scope_a):
+    from persistence.authority.coordination import DELEGATION_MAX_DURABLE_PENDING as most
+
+    def split(units):
+        siblings = [{"delegation_id": f"unit-{i}", "task": {"task_indexes": [i]}} for i in range(1, units)]
+        return dispatch_record(task={"goals": [""] * units, "task_indexes": [0]}, siblings=siblings)
+
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    with refused("invalid_params"):
+        worker.dispatch(split(most + 1), sequence=1)
+    worker.dispatch(split(most), sequence=1)
+    assert len(worker.store.coordination.list_inflight_delegations()) == most
+
+
 def test_dispatch_stores_the_callers_process_identity(backend, scope_a):
     worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
     worker.dispatch(dispatch_record("deleg-a"), pid=PID, started=BIRTH)

@@ -18,7 +18,6 @@ from persistence.authority.coordination import (
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
     DELEGATION_ORIGIN_SOURCES,
     DELEGATION_ROUTE_KEYS,
-    DELEGATION_TASK_KEYS,
 )
 from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
 from persistence.core.identity import JsonValue, SessionId
@@ -30,6 +29,7 @@ from persistence.workers.delegations import (
     WorkerDelegationPayload,
     WorkerDelegationView,
     delegation_payload,
+    dispatch_units,
 )
 from persistence.workers.executions import WorkerExecutionId
 
@@ -88,11 +88,8 @@ def _owned(table: Mapping[str, dict[str, Any]], session_id: str, execution_id: s
 
 def _dispatch(*, worker_pid: int, owner_started_at: Optional[int], probe_refused: Optional[str]) -> Handler:
     def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-        _shape(payload, {"delegation_id", "task", "dispatched_at", *DELEGATION_ROUTE_KEYS})
-        _text(payload["delegation_id"])
+        units = dispatch_units(payload)
         _number(payload["dispatched_at"])
-        if not isinstance(payload["task"], dict) or set(payload["task"]) - DELEGATION_TASK_KEYS:
-            refuse("invalid_params")
         sid, eid = step.session_id, step.worker["execution_id"]
         session = step.sessions.get(sid)
         if session is None or session["source"] not in DELEGATION_ORIGIN_SOURCES:
@@ -101,17 +98,19 @@ def _dispatch(*, worker_pid: int, owner_started_at: Optional[int], probe_refused
                 or payload["origin_ui_session_id"] not in ("", sid) or payload["origin_session_id"] not in ("", sid)):
             raise denied("delegation", payload["delegation_id"])
         table = _ledger(step)
-        if payload["delegation_id"] in table:
-            _owned(table, sid, eid, payload["delegation_id"])
-            refuse("admission_conflict")
+        for did in units:
+            if did in table:
+                _owned(table, sid, eid, did)
+                refuse("admission_conflict")
         if probe_refused == "permission_denied":
             raise denied("worker_execution", eid)
         if probe_refused is not None:
             refuse(probe_refused)
-        row = _dispatch_row(payload["delegation_id"], payload["session_key"], payload["origin_session_id"], payload["dispatched_at"])
-        row.update(origin_ui_session_id=payload["origin_ui_session_id"], parent_session_id=sid, owner_execution_id=eid,
-                   owner_pid=worker_pid, owner_birth=owner_started_at, task=payload["task"])
-        table[payload["delegation_id"]] = row
+        for did, task in units.items():
+            row = _dispatch_row(did, payload["session_key"], payload["origin_session_id"], payload["dispatched_at"])
+            row.update(origin_ui_session_id=payload["origin_ui_session_id"], parent_session_id=sid, owner_execution_id=eid,
+                       owner_pid=worker_pid, owner_birth=owner_started_at, task=task)
+            table[did] = row
         return {"value": None}
     return handle
 

@@ -146,10 +146,17 @@ def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
     _enable()
     parent = _parent()
     sid, _ = _silent_stop(tmp_path, parent)
+    registrations = []
+
+    @contextlib.contextmanager
+    def full(units, **_kwargs):
+        registrations.append(units)
+        yield lambda _delegation_id, _runner: {"status": "rejected", "error": "full"}
+
     with patch("run_agent.AIAgent", side_effect=_ScriptedModel()), \
-            patch("agent.subagents.batch._dispatch_unit", return_value={"error": "full"}) as dispatch:
+            patch("agent.subagents.background.registered_dispatches", full):
         assert tick(_scheduler(parent, []), capacity=1) == []
-    dispatch.assert_called_once()
+    assert len(registrations) == 1
     state, _, record = _db_rows(parent)[sid]
     assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
 

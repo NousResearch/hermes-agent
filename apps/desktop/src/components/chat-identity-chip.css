@@ -13,6 +13,15 @@
   pointer-events: none;
 }
 
+/* In-flow notices at the top of the same surface (catching up on missed updates)
+   start below the floating chip's lane, so the chip never covers their first
+   words; a z-index cannot help, the chip is a control and must stay on top. */
+:root[data-shell='portal']
+  .chat-agent-chip-anchor[data-placement='floating']
+  ~ [data-slot='session-catch-up'] {
+  margin-block-start: calc(var(--portal-space-compact) + 2rem + var(--portal-space-tight));
+}
+
 /* Simple mode mounts the chip in the 44px top band beside the panel toggle, so
    it shares that row instead of floating over the first message. The band is a
    flex-start row, so the chip's host already leads it; the host shrinks (the

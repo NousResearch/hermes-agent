@@ -14,7 +14,7 @@ import { isSubmitEnter } from '@/lib/ime'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
-import { $reviewDiff, reviewCommentReader } from '@/store/review'
+import { $reviewDiff, $reviewShipInfo, reviewCommentReader } from '@/store/review'
 import {
   $reviewCommentDraft,
   $reviewCommentDraftText,
@@ -29,6 +29,9 @@ import {
   startReviewComment,
   toggleReviewCommentHeld
 } from '@/store/review-comments'
+import { prStudioTarget } from '@/store/review-pr-studio'
+
+import { handOffReviewNotesToPrStudio } from './pr-studio-handoff'
 
 const ICON = '0.85rem'
 
@@ -109,6 +112,7 @@ export function ReviewComments() {
   const comments = useStore($reviewComments)
   const draft = useStore($reviewCommentDraft)
   const body = useStore($reviewCommentDraftText)
+  const shipInfo = useStore($reviewShipInfo)
   const setBody = (text: string) => $reviewCommentDraftText.set(text)
 
   if (!draft && comments.length === 0) {
@@ -313,6 +317,22 @@ export function ReviewComments() {
               </Button>
             </Tip>
           </div>
+          {prStudioTarget(shipInfo.pr) && (
+            <div className="flex items-center justify-center">
+              <Tip label={c.prStudioHandoffTip}>
+                <Button
+                  className="min-w-0 justify-center text-[0.7rem] text-muted-foreground/85 hover:text-foreground"
+                  disabled={batchSize === 0}
+                  onClick={() => void handOffReviewNotesToPrStudio(c)}
+                  size="sm"
+                  variant="ghost"
+                >
+                  <Codicon name="git-pull-request" size={ICON} />
+                  <span className="truncate">{c.prStudioHandoff}</span>
+                </Button>
+              </Tip>
+            </div>
+          )}
         </>
       )}
     </div>

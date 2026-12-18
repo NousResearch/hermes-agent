@@ -598,10 +598,15 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
-        if self._tokens_path().exists():
+        path = self._tokens_path()
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            pass
+        else:
             with self._binding_lock():
                 self.record_configured_client_evidence()
-                self._tokens_path().unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
         for p in (self._client_info_path(), self._cimd_rejected_path(),
                   *(() if keep_metadata else (self._meta_path(),))):
             p.unlink(missing_ok=True)

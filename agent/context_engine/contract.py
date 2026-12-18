@@ -136,11 +136,20 @@ class CompactionEnded:
 
 
 @dataclass(frozen=True, slots=True)
+class StockCounts:
+    prompt: int
+    completion: int
+    total: int
+    compressions: int
+
+
+@dataclass(frozen=True, slots=True)
 class StockOperations:
-    open: Callable[[], tuple[int, int, float, int]]
+    open: Callable[[], tuple[int, int, float, int, StockCounts]]
     should_compress: Callable[[int, int | None], bool]
-    update: Callable[[int, dict[str, object]], None]
-    compress: Callable[[int, list[dict[str, object]], int | None, str | None, bool, str], list[dict[str, object]]]
+    update: Callable[[int, dict[str, object]], StockCounts]
+    compress: Callable[[int, list[dict[str, object]], int | None, str | None, bool, str],
+                       tuple[list[dict[str, object]], StockCounts]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,18 +402,27 @@ class ContextEngine(ABC):
 class _HostedStock(ContextEngine):
     def __init__(self, ops: StockOperations) -> None:
         self._ops = ops
-        self._generation, self.context_length, self.threshold_percent, self.threshold_tokens = ops.open()
+        self._generation, self.context_length, self.threshold_percent, self.threshold_tokens, counts = ops.open()
+        self._sync(counts)
+
+    def _sync(self, counts: StockCounts) -> None:
+        self.last_prompt_tokens = counts.prompt
+        self.last_completion_tokens = counts.completion
+        self.last_total_tokens = counts.total
+        self.compression_count = counts.compressions
 
     @property
     def name(self) -> str:
         return "compressor"
 
     def update_from_response(self, usage: dict[str, object]) -> None:
-        self._ops.update(self._generation, usage)
+        self._sync(self._ops.update(self._generation, usage))
 
     def should_compress(self, prompt_tokens: int | None = None) -> bool:
         return self._ops.should_compress(self._generation, prompt_tokens)
 
     def compress(self, messages: list[dict[str, object]], current_tokens: int | None = None,
                  focus_topic: str | None = None, force: bool = False, memory_context: str = "") -> list[dict[str, object]]:
-        return self._ops.compress(self._generation, messages, current_tokens, focus_topic, force, memory_context)
+        rows, counts = self._ops.compress(self._generation, messages, current_tokens, focus_topic, force, memory_context)
+        self._sync(counts)
+        return rows

@@ -13,6 +13,7 @@ from .contract import (
     ContextOwner,
     EngineHost,
     OwnerRole,
+    StockCounts,
     StockOperations,
     TurnSnapshot,
     message_snapshot,
@@ -93,23 +94,33 @@ def _stock_operations(build: Callable[[], ContextEngine]) -> StockOperations:
     stock: ContextEngine | None = None
     generation = 0
 
-    def open_stock() -> tuple[int, int, float, int]:
+    def counts(engine: ContextEngine) -> StockCounts:
+        return StockCounts(engine.last_prompt_tokens, engine.last_completion_tokens, engine.last_total_tokens,
+                           engine.compression_count)
+
+    def open_stock() -> tuple[int, int, float, int, StockCounts]:
         nonlocal stock, generation
         stock = build()
         generation += 1
-        return generation, stock.context_length, stock.threshold_percent, stock.threshold_tokens
+        return generation, stock.context_length, stock.threshold_percent, stock.threshold_tokens, counts(stock)
 
     def active(key: int) -> ContextEngine:
         if stock is None or generation != key:
             raise ReferenceError("This compressor has been replaced")
         return stock
 
-    def compress(key: int, messages: list[dict[str, object]], tokens: int | None, topic: str | None,
-                 force: bool, memory: str) -> list[dict[str, object]]:
-        return active(key).compress(messages, current_tokens=tokens, focus_topic=topic, force=force, memory_context=memory)
+    def update(key: int, usage: dict[str, object]) -> StockCounts:
+        engine = active(key)
+        engine.update_from_response(usage)
+        return counts(engine)
 
-    return StockOperations(open_stock, lambda key, tokens: active(key).should_compress(tokens),
-                           lambda key, usage: active(key).update_from_response(usage), compress)
+    def compress(key: int, messages: list[dict[str, object]], tokens: int | None, topic: str | None,
+                 force: bool, memory: str) -> tuple[list[dict[str, object]], StockCounts]:
+        engine = active(key)
+        rows = engine.compress(messages, current_tokens=tokens, focus_topic=topic, force=force, memory_context=memory)
+        return rows, counts(engine)
+
+    return StockOperations(open_stock, lambda key, tokens: active(key).should_compress(tokens), update, compress)
 
 
 def bind_engine_host(agent: _Agent, build_stock: Callable[[_Agent], ContextEngine]) -> None:

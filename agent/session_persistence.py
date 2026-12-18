@@ -110,7 +110,10 @@ def _persist_lock(agent):
     return nullcontext() if lock is None else lock
 
 
-def adopt_unanswered_turn(history: list[dict[str, Any]], query: Any, agent: Any) -> bool:
+def adopt_unanswered_turn(
+    history: list[dict[str, Any]], query: Any, agent: Any, *,
+    expected_uids: Optional[tuple[Optional[str], ...]] = None,
+) -> bool:
     """Re-stage the transcript's unanswered tail row as THIS turn's user message; True when adopted.
 
     A dispatcher's re-run of a failed delivery turn resumes the DM its first attempt already persisted
@@ -140,6 +143,12 @@ def adopt_unanswered_turn(history: list[dict[str, Any]], query: Any, agent: Any)
                for row in history[idx + 1:]):
         return False
     tail = history[idx]
+    # The lease may reload the DM and its scaffolding. Never restart newer work,
+    # even if a different delivery has exactly the same text.
+    if expected_uids is None:
+        agent._adopted_turn = history[idx:]
+    elif None in expected_uids or tuple(message_uid_or_none(row) for row in history[idx:]) != expected_uids:
+        return False
     del history[idx:]
     tail[_DB_PERSISTED_MARKER] = True
     agent._pending_cli_user_message = tail

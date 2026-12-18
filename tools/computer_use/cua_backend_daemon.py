@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from tools.computer_use import cua_backend_driver as _driver
 from tools.computer_use.permissions import CUA_DRIVER_BUNDLE_ID
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from hermes_platform.host import facts
 from pm.filesystem import lock_fd
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -106,7 +107,7 @@ def ensure_standard_daemon_from_pinned_app(driver_cmd: Optional[str]) -> bool:
     daemon already running, an unverifiable signature, a start that times out) leaves the driver's own behaviour
     unchanged, so this never makes a working setup fail.
     """
-    if sys.platform != "darwin" or not driver_cmd:
+    if facts.os_family() != "darwin" or not driver_cmd:
         return False
     # ONE budget for every probe, the launch and the readiness poll: callers (the 30 s session startup) still
     # need time for manifest discovery and the MCP handshake after this returns.

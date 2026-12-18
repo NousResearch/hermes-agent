@@ -19,7 +19,10 @@ import re
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+if TYPE_CHECKING:
+    from agent.model_metadata_auth import ProbeAuth
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +243,7 @@ def _runtime_serves(provider: str) -> bool:
     return not requested or requested == _canonical_provider(_runtime_main("provider"))
 
 
-def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str:
+def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> str | ProbeAuth:
     """Best-effort API key, resolved like :func:`_resolve_inference_base_url` so it
     matches the base URL actually probed; otherwise the local server-type probe hits
     a keyed remote endpoint without Authorization and sprays 401s on every image turn.
@@ -250,7 +253,7 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     key either. For the configured ``model.base_url`` the key is the one the
     runtime resolver picks for it (:func:`main_endpoint_key_for`: a pool or ``providers:`` entry
     owning the route before ``model.key_env``, "" where the runtime sends none). For a URL taken from a
-    providers entry the key is that entry's own. Otherwise ``model.api_key``, then the providers blocks. See #89863.
+    providers entry its key and headers are final. Otherwise ``model.api_key``, then the providers blocks. See #89863.
     """
     if _runtime_serves(provider):
         runtime_key = _resolve_inference_value(None, provider, "api_key", runtime_ok=lambda _: True)
@@ -265,11 +268,14 @@ def _resolve_inference_api_key(cfg: Optional[dict[str, Any]], provider: str) -> 
     # A key declared on one entry is only for that entry's endpoint, never another entry's URL.
     owner = next((e for e in _inference_entries(cfg, provider) if _clean_str(e.get("base_url"))), None)
     if owner is not None and _clean_str(owner.get("base_url")) == base_url:
-        return _clean_str(owner.get("api_key"))
+        from agent.model_metadata_auth import ProbeAuth
+        from hermes_cli.config_providers import normalize_extra_headers
+
+        return ProbeAuth(_clean_str(owner.get("api_key")), normalize_extra_headers(owner.get("extra_headers")))
     return _config_inference_value(cfg, provider, "api_key")
 
 
-def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str = "") -> bool:
+def _should_probe_ollama_vision(provider: str, base_url: str, api_key: str | ProbeAuth = "") -> bool:
     """True when the active provider likely fronts a local Ollama server. Fingerprint
     probing is only valid for LOCAL endpoints: remote OpenAI-compatible APIs (sglang,
     vLLM) expose Ollama-compat routes that can misidentify, and probing them without

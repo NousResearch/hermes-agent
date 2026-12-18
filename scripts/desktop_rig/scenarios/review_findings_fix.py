@@ -107,9 +107,18 @@ def fix_requests(leg) -> int:
 
 def run(leg):
     leg.switch_machine(None)
-    leg.dismiss_first_run()
     leg.goto("/")
+    for attempt in range(3):  # the welcome cards can land late on a cold leg
+        try:
+            leg.dismiss_first_run()
+            break
+        except RuntimeError:
+            if attempt == 2:
+                raise
+            time.sleep(5)
     repo = make_repo(leg)
+    # A re-shoot reuses the leg's state.db: count only this attempt's fix requests.
+    baseline = fix_requests(leg)
     rec = Recorder(leg)
     rec.start()
 
@@ -133,7 +142,7 @@ def run(leg):
     if has_findings:
         leg.wait_for("!!document.querySelector('[data-review-findings]')", 20, "findings list")
     rec.hold(1.0)
-    leg.record("fix_requests_on_open", fix_requests(leg))
+    leg.record("fix_requests_on_open", fix_requests(leg) - baseline)
     leg.record("findings_located", leg.eval("document.querySelectorAll('[data-review-finding-item=\"located\"]').length"))
     leg.record("findings_unlocated",
                leg.eval("document.querySelectorAll('[data-review-finding-item=\"unlocated\"]').length"))
@@ -153,21 +162,24 @@ def run(leg):
         "[...document.querySelectorAll('[data-review-finding=\"open\"]')].map(e => e.dataset.reviewLine)")))
     leg.record("flagged_rows", ",".join(leg.eval(
         "[...document.querySelectorAll('[data-review-finding]')].map(e => e.dataset.reviewLine)")))
-    leg.record("fix_requests_after_opening", fix_requests(leg))
+    leg.record("fix_requests_after_opening", fix_requests(leg) - baseline)
     leg.shot("second-finding-open")
 
     # The one explicit action: fix the selected finding.
+    before = leg.eval("document.querySelectorAll('[data-role=\"assistant\"]').length")
     press_selector(leg, "[data-review-finding-fix]")
     leg.wait_for(f"""[...document.querySelectorAll('[data-role="user"]')]
         .some(e => e.innerText.toLowerCase().includes({json.dumps(FIX_MARK)}))""", 30, "fix request in the chat")
-    leg.wait_for("""(() => { const rows = document.querySelectorAll('[data-role="assistant"]');
-        const text = rows[rows.length - 1]?.innerText.trim() ?? ''; return text === 'done' })()""", 90, "model reply")
+    # The pending row ("Waiting for ...") counts as an assistant row; wait for the answer itself.
+    leg.wait_for(f"""(() => {{ const rows = document.querySelectorAll('[data-role="assistant"]');
+        const text = rows[rows.length - 1]?.innerText.trim() ?? '';
+        return rows.length > {before} && !!text && !text.startsWith('Waiting for') }})()""", 90, "model reply")
     rec.hold(2.0)
     prompt = next((p for p in reversed(stored_user_prompts(leg)) if FIX_MARK in p.lower()), "")
     leg.record("received_prompt", prompt)
     leg.record("received_second_only", str(
         "Price can be undefined" in prompt and "src/cart.ts:3" in prompt and "item.price" in prompt
         and "Name the accumulator" not in prompt and "No test covers" not in prompt).lower())
-    leg.record("fix_requests_total", fix_requests(leg))
+    leg.record("fix_requests_total", fix_requests(leg) - baseline)
     leg.shot("fix-requested")
     leg.record("video", rec.stop(Path(leg.out_dir) / f"{leg.name}-review-findings.mp4"))

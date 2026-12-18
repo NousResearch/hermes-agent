@@ -135,6 +135,10 @@ def _target(scope, gateway_id: str, *, drop_query: frozenset[str] = frozenset())
     rest = raw[index + len(lead):] or "/"
     if not rest.startswith("/") or rest.startswith("//") or rest.startswith(_PREFIX):
         return None
+    # The client resolves dot segments before it sends, so "/x/../api/relay/..." would name another
+    # relay after this check and "/../y" a path above the connection's base URL. No route has one.
+    if any(segment.lower() in _DOT | _DOT_DOT for segment in rest.split("/")):
+        return None
     query = (scope.get("query_string") or b"").decode("latin-1")
     if drop_query and query:
         pairs = [part for part in query.split("&")

@@ -1,0 +1,59 @@
+name: agent-app
+title: Agent App
+repo: https://github.com/CraftOS-dev/Agent-App
+sha: b610b69d12328eb576ea1586eee8c0632a3ec9c1
+subdir: harness-plugins/hermes
+version: "0.1.1"
+description: >-
+  Build, evolve, operate, install and import Agent Apps (full-stack apps an agent drives through the A2App protocol)
+  from Hermes. Adds the /agent-app command, `hermes agent-app`, six framework skills, 22 build, operate and package
+  tools, and an Agent Apps dashboard tab with a marketplace and an import panel. Disclosure: every tool and the tab run
+  the `agent-app` and `a2app` CLIs (the agent-app-framework npm package, installed separately) as subprocesses, never
+  through a shell, with a scrubbed environment that excludes provider keys. Apps you build, install or launch keep
+  serving on a loopback port until you pause or delete them. Apps are stored in $A2APP_HOME/apps (default
+  ~/.a2app/apps), and on load the plugin adds a `hermes` entry to $A2APP_HOME/harnesses.json when none exists. The
+  Marketplace reads its catalogue from GitHub (CraftOS-dev/agent-app-collection), Import downloads the zip, git or
+  GitHub URL you give it, and Connect calls the app address you enter and stores that credential in
+  $A2APP_HOME/credentials.json. Risky calls (installing from outside the default marketplace, writing outside the app
+  directory) go through the Hermes approval prompt. A build from the tab or a message in an app session panel starts a
+  `hermes --cli chat -Q` child process with your model configuration. No telemetry and no self-updater.
+maintainer: CraftOS-dev
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/CraftOS-dev/Agent-App/blob/b610b69d12328eb576ea1586eee8c0632a3ec9c1/harness-plugins/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - agent_app_describe
+    - agent_app_find
+    - agent_app_list
+    - agent_app_get
+    - agent_app_create
+    - agent_app_update
+    - agent_app_delete
+    - agent_app_run_operation
+    - agent_app_poll_tasks
+    - agent_app_next_task
+    - agent_app_task_progress
+    - agent_app_complete_task
+    - agent_app_build
+    - agent_app_validate
+    - agent_app_serve
+    - agent_app_stop
+    - agent_app_open
+    - agent_app_list_apps
+    - agent_app_catalogue
+    - agent_app_inspect
+    - agent_app_install
+    - agent_app_export
+  provides_hooks:
+    - pre_gateway_dispatch
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Needs the CLIs installed first, `npm i -g agent-app-framework` (Node 20 or newer).
+  - After installing run `hermes plugins enable agent-app`, then restart `hermes dashboard` to see the Agent Apps tab.
+  - Hermes Desktop does not load dashboard plugins, so the tab appears in `hermes dashboard` and hermes-webui only; tools, skills and the command work everywhere.

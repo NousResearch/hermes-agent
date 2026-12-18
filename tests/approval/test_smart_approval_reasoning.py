@@ -25,7 +25,7 @@ def _verdict_wire(task_config):
     with patch("agent.auxiliary_task_config._get_auxiliary_task_config", return_value=task_config), \
             patch.object(auxiliary_client, "_get_auxiliary_task_config", return_value=task_config), \
             patch("agent.auxiliary_client.call_llm", return_value=_reply("APPROVE")) as call_llm:
-        assert _smart_approve("python -c \"print('hi')\"", "script execution via -c flag") == "approve"
+        assert _smart_approve("python -c \"print('hi')\"", "script execution via -c flag")[0] == "approve"
         sent = call_llm.call_args.kwargs
         return auxiliary_client._build_call_kwargs(
             provider="custom", model="qwen", messages=sent["messages"], temperature=sent["temperature"],

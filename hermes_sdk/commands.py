@@ -1,8 +1,9 @@
 """Session commands, local CLI actions and packaged skills."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Literal
 
 from .events import CommandContext
@@ -52,9 +53,10 @@ CliValue = CliScalar | tuple[CliScalar, ...] | None
 class CliArgument:
     """One declared positional or long option.
 
-    A flag is `False` unless supplied. `kind` converts each value. `choices` and
-    `default` use converted values. `optional` applies only to a positional.
-    `repeat` collects every option occurrence into a list.
+    A flag is `False` unless supplied. A `negatable` flag also accepts
+    `--no-<name>` and is `None` unless supplied. `kind` converts each value.
+    `choices` and `default` use converted values. `optional` applies only to a
+    positional. `repeat` collects every option occurrence into a list.
     """
 
     name: str
@@ -65,6 +67,7 @@ class CliArgument:
     default: CliValue = None
     optional: bool = False
     repeat: bool = False
+    negatable: bool = False
 
     def __post_init__(self) -> None:
         key = self.name.removeprefix("--").replace("-", "_")
@@ -76,6 +79,8 @@ class CliArgument:
             raise ValueError(f"Invalid CLI argument: {self.name}")
         if self.flag and not self.name.startswith("--"):
             raise ValueError("Boolean flags must start with --")
+        if self.negatable and not self.flag:
+            raise ValueError("Only a flag can be negatable")
         if self.kind not in (str, int, float):
             raise TypeError("CLI kind must be str, int or float")
         if self.flag and (
@@ -105,12 +110,39 @@ class CliResult:
             raise ValueError("CLI status must be between 0 and 255")
 
 
+def _print_line(text: str) -> None:
+    print(text, flush=True)
+
+
+def _never_interrupted(seconds: float | None) -> bool:
+    return Event().wait(seconds)
+
+
 @dataclass(frozen=True, slots=True)
 class CliContext:
-    """A CLI invocation has a profile but no active chat."""
+    """A CLI invocation has a profile but no active chat.
+
+    Call `echo` and `wait` from the handler's own thread. The first Ctrl-C
+    makes `wait` return `True`. A second Ctrl-C ends the command with status
+    130 while the handler is still running.
+    """
 
     plugin_id: str
     services: Services
+    _echo: Callable[[str], object] = field(default=_print_line, repr=False)
+    _wait: Callable[[float | None], object] = field(
+        default=_never_interrupted, repr=False
+    )
+
+    def echo(self, text: str) -> None:
+        """Show one line in the user's terminal now, before the handler returns."""
+        if not isinstance(text, str):
+            raise TypeError("CLI output must be text")
+        self._echo(text)
+
+    def wait(self, seconds: float | None = None) -> bool:
+        """Sleep up to `seconds`, or until Ctrl-C with `None`. Returns whether the user interrupted."""
+        return self._wait(seconds) is True
 
 
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]

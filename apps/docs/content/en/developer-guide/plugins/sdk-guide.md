@@ -97,6 +97,25 @@ Import provider base classes from `hermes_sdk.providers`. Pass an instance to `p
 
 `plugin.platform(Platform(...))` registers a text transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. No native client crosses into the isolated host. Existing restrictions on in-process-only integrations, including browser vault fills, still apply. A dashboard backend or Desktop component keeps its own entry point.
 
+## Add a CLI subcommand
+
+A space in the command name starts a subcommand. `hermes notes watch --seconds 2` runs this handler. A group with no handler requires a subcommand. A group with its own handler can also declare options, which go before the subcommand.
+
+```python
+from hermes_sdk import CliArgument, CliContext, Plugin
+
+plugin = Plugin()
+
+@plugin.cli_command("notes watch", arguments=(CliArgument("--seconds", kind=int, default=5),))
+def watch(ctx: CliContext, args):
+    ctx.echo("Watching notes. Press Ctrl-C to stop.")
+    while not ctx.wait(args["seconds"]):
+        ctx.echo("Still watching")
+    return "Stopped"
+```
+
+Call `echo` and `wait` on the handler thread. The first Ctrl-C wakes `wait` for cleanup. A second exits with status 130. A hosted handler cannot read the terminal's stdin.
+
 ## Check host policy
 
 `ctx.services.policy` asks the host that owns this profile. `version()` returns the base release. `is_managed("tts.provider")` checks whether writing that key would affect an operator pin, even if the effective value equals the default.

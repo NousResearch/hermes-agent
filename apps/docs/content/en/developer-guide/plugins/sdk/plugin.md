@@ -139,6 +139,10 @@ Plugin.command(name: str, description: str = '', *, args_hint: str = '', argumen
 
 Declare a local CLI action. Hermes parses only the declared arguments before dispatch.
 
+A name with spaces declares a subcommand: `"fish speak"` runs as
+`hermes fish speak`. The handler receives the options declared on each
+parent command as well. A command with subcommands takes only options.
+
 ```python
 Plugin.cli_command(name: str, description: str = '', *, arguments: tuple[CliArgument, ...] = ()) -> Callable[[CliHandler], CliHandler]
 ```

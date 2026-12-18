@@ -2014,6 +2014,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         metadata: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Placement eligibility independent of connection/stream availability."""
+        # Cards show tool names, paths and search patterns to everyone in the thread; ``dm`` keeps
+        # them to 1:1 DMs (other values: everywhere). Progress metadata has no channel_type, so the
+        # id prefix decides and a group DM (G/C id) counts as shared.
+        scope = str(self.config.extra.get("native_task_cards_scope") or "all").strip().lower()
+        if scope == "dm" and not str(chat_id or "").startswith("D"):
+            return False
         return self._native_task_card_key(chat_id, reply_to, metadata) is not None
 
     async def send_native_task_card_progress(

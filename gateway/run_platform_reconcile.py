@@ -853,14 +853,6 @@ class GatewayPlatformReconcileMixin:
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
 
-    def _deferred_install_serial(self) -> asyncio.Lock:
-        """Boot's deferred installs (every profile's) run one at a time, as boot ran them: a lazy install
-        refuses after 10 s on the shared dependency lock, and a refusal would park a platform whose
-        install just had to wait."""
-        if getattr(self, "_deferred_install_lock", None) is None:
-            self._deferred_install_lock = asyncio.Lock()
-        return self._deferred_install_lock
-
     async def _start_after_deferred_install(self, platform, slot: dict, build_print: BuildPrint,
                                             takeover: bool) -> None:
         """Boot's deferred platform: install its dependencies off the loop while boot goes on, then, once
@@ -869,7 +861,11 @@ class GatewayPlatformReconcileMixin:
         authority (*takeover*), for that connect only; the install's verdict is reused, never re-run."""
         from gateway.platform_registry import platform_registry
         try:
-            async with self._deferred_install_serial():
+            if getattr(self, "_deferred_install_lock", None) is None:
+                self._deferred_install_lock = asyncio.Lock()
+            # One install at a time, as boot ran them: a lazy install refuses after 10 s on the shared
+            # dependency lock, and a refusal would park a platform whose install just had to wait.
+            async with self._deferred_install_lock:
                 # Retired (disabled) or shutting down while it waited its turn: no rebuild for nothing.
                 if (self._failed_platforms.get(platform) is not slot  # ty: ignore[missing-attribute]
                         or self._startup_should_abort()):  # ty: ignore[missing-attribute]

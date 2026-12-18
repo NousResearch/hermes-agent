@@ -153,40 +153,6 @@ async def test_platform_paused_during_its_boot_install_stays_paused(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_secondary_profile_install_does_not_hold_the_boot_batch(tmp_path, monkeypatch):
-    """#147606 for a multiplexed profile: boot's secondary batch no longer waits for one platform's
-    dependency install; the platform installs in the background and then starts through the secondary
-    reconnect, which claim-checks it, in that profile's scope."""
-    runner, release, installed, installs, slow, _healthy = _boot_with_slow_install(tmp_path, monkeypatch)
-    runner.config.multiplex_profiles = True
-    home = tmp_path / "profile-b"
-    home.mkdir()
-    runner._served_profile_signatures, runner._served_profile_homes = {}, {"profile-b": home}
-    profile_cfg = GatewayConfig(multiplex_profiles=True, platforms={slow: PlatformConfig(enabled=True, token="t")})
-    monkeypatch.setattr(runner, "_load_secondary_profile_config", AsyncMock(return_value=profile_cfg))
-    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: profile_cfg)
-    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: home)
-    monkeypatch.setattr("hermes_cli.env_loader.hydrate_profile_secret_sources", lambda home: None)
-    try:
-        await asyncio.wait_for(runner._start_secondary_profiles_parallel(
-            "default", [("default", tmp_path), ("profile-b", home)], {}, set(), lambda h: ("sig",),
-            RuntimeError), timeout=3)
-        assert not installed.is_set(), "the secondary batch waited for the dependency install"
-        assert runner._secondary_platform_states("profile-b").get("slowdeps") != "connected"
-        runner._running = True
-    finally:
-        release.set()
-    for _ in range(100):
-        if slow in runner._profile_adapters.get("profile-b", {}):
-            break
-        await asyncio.sleep(0.1)
-    assert slow in runner._profile_adapters["profile-b"]
-    assert installs == [True], "the install ran again"
-    runner._running = False
-    await runner._profile_adapters["profile-b"][slow].disconnect()
-
-
-@pytest.mark.asyncio
 async def test_resumed_boot_install_platform_refuses_a_bot_another_profile_serves(tmp_path, monkeypatch):
     """Paused during its boot install, then resumed: the watcher starts it as the install would have,
     with the mid-run start's claim check, so a bot a secondary profile took meanwhile gets no second

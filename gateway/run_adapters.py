@@ -1030,7 +1030,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         transient_failed: set[str], profile_serve_signature, config_error_cls,
     ) -> int:
         """Prepare all secondary profiles sequentially, then connect staged adapters in conflict-free waves."""
-        batch = _SecondaryConnectBatch(defer_installs=True)  # boot's: the reconcile's builds stay inline
+        batch = _SecondaryConnectBatch()
         try:
             for profile_name, profile_home in profile_homes:
                 if profile_name == active:
@@ -1352,12 +1352,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     async def _prepare_one_profile_platform(
         self, profile_name: str, profile_home: Path, platform: Platform, platform_config: Any,
-        multiplex: bool, profile_map: dict, *, defer_install: bool = False,
+        multiplex: bool, profile_map: dict,
     ) -> Optional[BasePlatformAdapter]:
-        """Validate and instantiate one eligible secondary platform adapter without connecting.
-        *defer_install* (boot): one whose dependencies must be installed first installs in the
-        background (:meth:`_defer_secondary_install`), as the launch profile's do (#147606)."""
-        from gateway.platform_registry import platform_registry
+        """Validate and instantiate one eligible secondary platform adapter without connecting."""
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         from gateway.run_sessions_only import runner_sessions_only
         if not platform_config.enabled or runner_sessions_only(self):
@@ -1388,10 +1385,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
-            if defer_install and await self._run_in_executor_with_context(platform_registry.needs_install,
-                                                                          platform.value):
-                self._defer_secondary_install(profile_name, profile_home, platform)
-                return None
             try:
                 adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
             except Exception:
@@ -1408,45 +1401,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             return None
         self._note_secondary_build(profile_name, platform, build_print)
         return adapter
-
-    def _defer_secondary_install(self, profile_name: str, profile_home: Path, platform: Platform) -> None:
-        """Boot: install a secondary platform's dependencies in the background, then start it through the
-        secondary reconnect (claim check against the owners live then, profile scope, publish). Its task
-        holds the platform's reconnect slot meanwhile, so a rescan neither builds it a second time nor
-        runs a second install, and it reads "retrying"."""
-        pv = platform.value
-        logger.info("[MULTIPLEX] Profile '%s': %s dependencies missing — installing them in the background; "
-                    "the other platforms start now", profile_name, pv)
-        self._mark_adapter_unavailable(f"{profile_name}:{pv}", platform, retrying=True, needs_attention=False)
-        pending = self._profile_failed_platforms
-        if not isinstance(pending, dict):
-            pending = self._profile_failed_platforms = {}
-        pending.setdefault(profile_name, {})[platform] = self._retain_background_task(asyncio.create_task(
-            self._install_then_start_secondary(profile_name, profile_home, platform),
-            name=f"secondary-deferred-install:{profile_name}:{pv}"))
-        self._startup_secondary_retry_queued = True  # startup must stay up for it, as for a queued retry
-
-    async def _install_then_start_secondary(self, profile_name: str, profile_home: Path, platform: Platform) -> None:
-        from gateway.platform_registry import platform_registry
-        from gateway.run import _profile_runtime_scope
-        current = asyncio.current_task()
-        try:
-            # One install at a time with the launch profile's deferred installs (a lazy install refuses
-            # after 10 s on the shared dependency lock).
-            async with self._deferred_install_serial():  # ty: ignore[missing-attribute]
-                with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-                    deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
-        finally:
-            ours = ((self._profile_failed_platforms or {}).get(profile_name) or {}).get(platform) is current
-            self._release_secondary_reconnect_slot(profile_name, platform, current)
-        if not ours:
-            return  # retired or unserved meanwhile
-        if not deps_ok:
-            self._note_unbuilt_secondary_platform(profile_name, platform, False)  # as boot's inline failure
-        elif self._running:
-            self._schedule_secondary_profile_reconnect(profile_name, platform, None)
-        else:
-            self._schedule_secondary_profile_startup_reconnect(profile_name, platform, None)
 
     async def _prepare_one_profile_adapters(
         self, profile_name: str, profile_home: Path, claimed: dict[tuple, str], batch: _SecondaryConnectBatch,
@@ -1469,7 +1423,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self._renew_systemd_boot_during_prep(batch, platform)
                 adapter = await self._prepare_one_profile_platform(
                     profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                    defer_install=batch.defer_installs,
                 )
                 if adapter is not None:
                     self._stage_or_defer_adapter(

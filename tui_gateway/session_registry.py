@@ -601,7 +601,9 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
         resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
+        prefix = getattr(resume, "ancestor_prefix", None)
+        if prefix is None:  # a backend whose resume read does not carry the prefix
+            prefix = persistence.lineage.ancestor_display_prefix(stored_id)
         return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
                 [m.as_openai_message() for m in prefix])
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]

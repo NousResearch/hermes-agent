@@ -119,7 +119,7 @@ def _private_target(module: str, name: str, core: frozenset, local: set[str]) ->
     return target if _is_hermes_import(module, name, core, local) and not is_public_import(module, name) else ""
 
 
-def _parsed_files(plugin_dir: Path) -> list[tuple[Path, ast.AST]]:
+def _parsed_files(plugin_dir: Path) -> list[tuple[Path, ast.Module]]:
     """``(rel, tree)`` for every plugin module that can load inside Hermes. Hidden dirs (``.github/``
     CI helpers) never do; tests and vendored envs are skipped by ``_python_files``."""
     parsed = []
@@ -359,7 +359,7 @@ def _core_private_methods() -> frozenset:
     return _private_method_names(root, _CORE_HANDLE_SOURCES) | frozenset(_REMOVED_STORE_PRIVATE_METHODS)
 
 
-def _own_names(files: list[tuple[Path, ast.AST]]) -> set[str]:
+def _own_names(files: list[tuple[Path, ast.Module]]) -> set[str]:
     """Every name the plugin defines or assigns, so its own ``obj._helper()`` never reads as core."""
     own: set[str] = set()
     for _rel, tree in files:
@@ -376,7 +376,11 @@ def _own_names(files: list[tuple[Path, ast.AST]]) -> set[str]:
 def private_attribute_findings(plugin_dir: Path) -> list[str]:
     """``["<rel>:<line> <expr>", ...]`` for every access to a private method of a core handle class
     that the plugin does not define itself (``self``/``cls`` receivers excluded)."""
-    files = _parsed_files(Path(plugin_dir))
+    return private_attributes(_parsed_files(Path(plugin_dir)))
+
+
+def private_attributes(files: list[tuple[Path, ast.Module]]) -> list[str]:
+    """Check the handles used in the supplied Python modules."""
     private = _core_private_methods() - _own_names(files)
     found = {(rel.as_posix(), node.lineno, ast.unparse(node)[:80]) for rel, tree in files for node in ast.walk(tree)
              if isinstance(node, ast.Attribute) and node.attr in private

@@ -28,7 +28,8 @@ for word, and a test fails the build if the two drift apart.
   [plugin developer guide](./index.md) covers the layout.
 - **Use public APIs.** For a new Python entry, use the [Python SDK](./sdk-guide.md),
   run `hermes plugins manifest PATH` locally and commit the result. Check with
-  `hermes plugins validate PATH --require-sdk`. Existing native entries retain
+  `hermes plugins validate PATH --require-sdk`. Import Hermes code only through
+  `hermes_sdk` and its public submodules. Existing native entries retain
   their compatibility path. Desktop components use the
   [Desktop plugin SDK](../desktop-plugin-sdk.md). Never patch Hermes
   code or Desktop markup at runtime. If the hook you need is missing, see

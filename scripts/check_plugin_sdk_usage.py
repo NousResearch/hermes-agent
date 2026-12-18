@@ -1,7 +1,6 @@
 """Check SDK compatibility against a base revision or inspect an external plugin without importing it."""
 
 import argparse
-import ast
 import json
 import sys
 from pathlib import Path
@@ -9,7 +8,12 @@ from pathlib import Path
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hermes_cli.plugin_validate_sdk import sdk_applicable, sdk_issues
+from hermes_cli.plugin_validate_sdk import (
+    declares_sdk,
+    sdk_applicable,
+    sdk_exports,
+    sdk_issues,
+)
 from scripts.ci.check_public_surface import public_methods
 from scripts.code_health import gitio
 
@@ -38,21 +42,7 @@ def _published(module: str, tree: str | None) -> set[str]:
     source = gitio.read_file(ROOT, tree, path)
     if source is None:
         raise ValueError(f"Public SDK module missing: {path}")
-    body = ast.parse(source, filename=path).body
-    for node in body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
-        ):
-            return set(ast.literal_eval(node.value))
-    names = set()
-    for node in body:
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            names.add(node.name)
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names.add(node.target.id)
-        elif isinstance(node, ast.Assign):
-            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
-    return {name for name in names if not name.startswith("_")}
+    return sdk_exports(source, path)
 
 
 def _packages(names: str) -> set[Path]:
@@ -90,8 +80,12 @@ def check(base: str) -> list[str]:
         gitio.git(ROOT, "ls-tree", "-r", "--name-only", "-z", base, "--", "plugins")
     )
     packages = _packages(gitio.git(ROOT, "ls-files", "-z", "--", "plugins"))
-    for package in sorted(packages - previous):
-        errors.extend(f"{package.as_posix()}: {issue}" for issue in sdk_issues(ROOT / package))
+    for package in sorted(packages):
+        if package in previous and not declares_sdk(ROOT / package):
+            continue
+        errors.extend(
+            f"{package.as_posix()}: {issue}" for issue in sdk_issues(ROOT / package)
+        )
     return errors
 
 
@@ -99,11 +93,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--base", help="Merge base or parent revision")
-    target.add_argument("--plugin-dir", type=Path, help="Check one native Python plugin")
+    target.add_argument(
+        "--plugin-dir", type=Path, help="Check one native Python plugin"
+    )
     args = parser.parse_args()
     if args.plugin_dir is not None:
         if not sdk_applicable(args.plugin_dir):
-            parser.error("Expected a plugin directory with __init__.py and plugin.yaml or plugin.yml")
+            parser.error(
+                "Expected a plugin directory with __init__.py and plugin.yaml or plugin.yml"
+            )
         errors = sdk_issues(args.plugin_dir)
     else:
         errors = check(gitio.resolve_rev(ROOT, args.base))

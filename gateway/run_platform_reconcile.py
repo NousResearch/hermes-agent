@@ -29,6 +29,7 @@ plugin's tools reach the next session, as with ``/skills install``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -860,6 +861,18 @@ class GatewayPlatformReconcileMixin:
         if getattr(self, "_deferred_install_lock", None) is None:
             self._deferred_install_lock = asyncio.Lock()
         return self._deferred_install_lock
+
+    @contextlib.asynccontextmanager
+    async def _install_turn(self, platform):
+        """Hold :meth:`_deferred_install_serial` around an inline build only when that build would run the
+        platform's installer: a platform with nothing to install never waits behind a background install
+        (boot awaits every secondary's preparation before it opens the inbound gate)."""
+        from gateway.platform_registry import platform_registry
+        if await self._run_in_executor_with_context(platform_registry.needs_install, platform.value):  # ty: ignore[missing-attribute]
+            async with self._deferred_install_serial():
+                yield
+        else:
+            yield
 
     async def _start_after_deferred_install(self, platform, slot: dict, build_print: BuildPrint,
                                             takeover: bool) -> None:

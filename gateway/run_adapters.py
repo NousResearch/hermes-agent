@@ -1385,8 +1385,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
             build_print = await self._run_in_executor_with_context(
                 self._secondary_build_print, profile_home, platform, platform_config)
-            try:  # behind a boot install still running in the background: they share one dependency lock
-                async with self._deferred_install_serial():  # ty: ignore[missing-attribute]
+            try:  # an install waits behind a boot install still running in the background (one dependency lock)
+                async with self._install_turn(platform):  # ty: ignore[missing-attribute]
                     adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
             except Exception:
                 logger.error("[MULTIPLEX] Profile '%s': _create_adapter('%s') raised", profile_name,

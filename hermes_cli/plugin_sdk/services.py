@@ -339,5 +339,6 @@ def bind_services(
     return Services(
         _Settings(ctx, check), _Secrets(ctx, check), _Llm(ctx, check),
         _Redaction(ctx, check), _Policy(ctx, check), _OAuth(ctx, check),
-        _State(ctx, check), data_dir, media_dir, has_provider,
+        _State(ctx, check), data_dir, lambda: Path(ctx.state.profile_home),
+        media_dir, has_provider,
     )

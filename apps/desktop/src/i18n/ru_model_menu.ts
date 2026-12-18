@@ -41,7 +41,8 @@ export const ruModelMenu = {
   poolUnknown: 'Данные об использовании недоступны',
   sessionExpired: 'Сеанс истёк',
   sessionExpiredDetail: 'Срок действия сеанса истёк. Подключитесь заново, чтобы продолжить.',
-  signInExpired: (provider: string) => (provider ? `Срок действия входа в ${provider} истёк` : 'Срок действия входа истёк'),
+  signInExpired: (provider: string) =>
+    provider ? `Срок действия входа в ${provider} истёк` : 'Срок действия входа истёк',
   poolUnavailable: 'Войдите снова',
   usageTip: (provider: string) => `${provider} почти исчерпал лимит использования.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

@@ -55,7 +55,7 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
   // Shift+Enter twice steers a live turn in multiline-first: the first press arms
   // the chord (and breaks the line, if the user kept the break on), the second
   // inside its own window sends the steer. One stray Shift+Enter stays a newline.
-  if (!prefs.enterSends && shiftKey && canSteer) {
+  if (!prefs.enterSends && prefs.steerOnDoubleEnter && shiftKey && canSteer) {
     return isComposerDoubleTap(now, input.lastEnterAt, STEER_DOUBLE_MS) ? 'steer' : 'armSteer'
   }
 

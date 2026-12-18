@@ -331,6 +331,23 @@ export function ComposerSendSettings() {
             title: k.idleMsTitle,
             unit: k.idleMsUnit
           })}
+
+          <ListRow
+            action={
+              <Switch
+                aria-label={k.gestureSteer}
+                checked={prefs.steerOnDoubleEnter}
+                disabled={gesturesLocked}
+                onCheckedChange={checked => {
+                  triggerHaptic('selection')
+                  save({ steerOnDoubleEnter: checked }, k.gestureSteer)
+                  announce(k.gestureSteer)
+                }}
+              />
+            }
+            description={k.gestureSteerDesc}
+            title={k.gestureSteer}
+          />
         </>
       )}
 

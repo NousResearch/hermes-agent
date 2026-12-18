@@ -113,6 +113,8 @@ export interface ComposerSendPrefs {
   sendOnDoubleTap: boolean
   /** Commits on a single Enter, once typing has stopped for `typingIdleMs`. */
   sendOnPause: boolean
+  /** Multiline-first: Shift+Enter twice steers a live turn (off = plain newline). */
+  steerOnDoubleEnter: boolean
   /** Commits when the key is held for `holdMs`. */
   sendOnHold: boolean
   /** Commits on its own, with no press at all, once typing has stopped for
@@ -274,6 +276,7 @@ export function normalizeComposerSendPrefs(value: unknown): ComposerSendPrefs {
     sendOnDoubleTap: record.sendOnDoubleTap !== false,
     sendOnHold: record.sendOnHold !== false,
     sendOnPause: record.sendOnPause === true,
+    steerOnDoubleEnter: record.steerOnDoubleEnter !== false,
     // Off unless asked for: this is the one gesture that acts with no press at
     // all, so it must never arrive switched on.
     sendOnIdle: record.sendOnIdle === true,
@@ -305,6 +308,7 @@ export function composerPrefsFromConfig(composer: unknown): ComposerSendPrefs {
     sendOnDoubleTap: record.send_on_double_tap !== false,
     sendOnHold: record.send_on_hold !== false,
     sendOnPause: record.send_on_pause === true,
+    steerOnDoubleEnter: record.steer_double_enter !== false,
     sendOnIdle: record.send_on_idle === true,
     idleSendMs: record.idle_send_ms,
     doubleEnterMs: record.double_enter_ms,
@@ -330,6 +334,7 @@ export function composerConfigFromPrefs(prefs: ComposerSendPrefs): Record<string
     enter_newline: prefs.enterNewline,
     send_on_double_tap: prefs.sendOnDoubleTap,
     send_on_hold: prefs.sendOnHold,
+    steer_double_enter: prefs.steerOnDoubleEnter,
     send_on_pause: prefs.sendOnPause,
     send_on_idle: prefs.sendOnIdle,
     double_enter_ms: prefs.doubleEnterMs,

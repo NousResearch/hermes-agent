@@ -752,6 +752,8 @@ export const en: Translations = {
           gesturePauseDesc: 'Ungates the bare Enter: a single press sends once you have stopped typing for a moment.',
           gestureHoldDesc: 'Keep the key down and the press sends.',
           gestureIdleDesc: 'Sends on its own if you stop typing. Always waits for the grace window first, so Esc can take it back.',
+          gestureSteer: 'Shift+Enter twice steers',
+          gestureSteerDesc: 'A double-pressed Shift+Enter steers a live turn instead of breaking the line. Off keeps Shift+Enter a plain newline.',
           doubleTapTitle: 'Double-tap window',
           doubleTapDescription: 'How fast the two Enter presses have to land to count as a send.',
           doubleTapUnit: 'ms',

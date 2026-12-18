@@ -671,6 +671,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         gesturePauseDesc: string
         gestureHoldDesc: string
         gestureIdleDesc: string
+        gestureSteer: string
+        gestureSteerDesc: string
         doubleTapTitle: string
         doubleTapDescription: string
         doubleTapUnit: string

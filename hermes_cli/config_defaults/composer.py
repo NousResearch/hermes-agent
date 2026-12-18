@@ -22,6 +22,7 @@ COMPOSER_DEFAULTS = {
         "send_on_double_tap": True,
         "send_on_hold": True,
         "send_on_pause": False,
+    "steer_double_enter": True,
         "send_on_idle": False,
         "double_enter_ms": 400,
         "hold_ms": 350,

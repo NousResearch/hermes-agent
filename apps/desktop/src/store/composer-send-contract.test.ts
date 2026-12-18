@@ -48,6 +48,7 @@ const DEFAULTS = {
   sendOnHold: true,
   sendOnIdle: false,
   sendOnPause: false,
+  steerOnDoubleEnter: true,
   sendGraceFor: SEND_GRACE_DEFAULT_REASONS,
   sendGraceMs: SEND_GRACE_DEFAULT_MS,
   typingIdleMs: TYPING_IDLE_DEFAULT_MS

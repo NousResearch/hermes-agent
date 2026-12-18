@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
+from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
@@ -1500,17 +1501,6 @@ def build_turn_context(
     )
 
 
-def _sanitize_model_for(agent: Any) -> Any:
-    """Model name for strict-API tool-call sanitization. In MoA mode ``agent.model`` is
-    the virtual preset name; use the facade's aggregator slot from the previous create()
-    so Gemini keeps thought_signature (extra_content)."""
-    if agent.provider == "moa":
-        _agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
-        if _agg_slot and _agg_slot.get("model"):
-            return _agg_slot["model"]
-    return agent.model
-
-
 def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: str) -> bool:
     """Persist ``composed`` onto an already-committed user row before sending it.
 
@@ -1650,13 +1640,7 @@ def build_api_messages(
             api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
-        if agent._should_sanitize_tool_calls():
-            agent._sanitize_tool_calls_for_strict_api(
-                api_msg, model=_sanitize_model_for(agent),
-                base_url=agent.base_url, provider=agent.provider,
-            )
-        # 'reasoning_details' is shaped by the replay policy above on chat_completions and
-        # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
+        project_tool_calls(agent, api_msg)
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained

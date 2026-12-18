@@ -11,7 +11,7 @@ import pytest
 from agent.chat_completion_helpers import _build_api_kwargs_for_mode, _iteration_summary_api_messages
 from run_agent import AIAgent
 
-_HISTORY = [
+_HISTORY: list[dict] = [
     {"role": "user", "content": "q"},
     {"role": "assistant", "content": "", "tool_calls": [{"id": "t1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
      "reasoning_details": [{"type": "thinking", "thinking": "x", "signature": "SIG"}]},
@@ -45,6 +45,28 @@ def test_strict_chat_route_summary_wire_drops_reasoning_details(make_agent):
     api_messages = _iteration_summary_api_messages(agent, [dict(m) for m in _HISTORY])
     kwargs = _build_api_kwargs_for_mode(agent, api_messages)
     assert all("reasoning_details" not in m for m in kwargs["messages"])
+
+
+@pytest.mark.parametrize("provider, base_url, keep", [
+    ("gemini", "https://proxy.example/v1", True),
+    ("custom", "https://generativelanguage.googleapis.com/v1beta/openai", True),
+    ("custom", "https://api.groq.com/openai/v1", False),
+])
+def test_summary_replays_signatures_by_route_for_model_aliases(make_agent, provider, base_url, keep):
+    agent = make_agent(base_url, provider)
+    history = copy.deepcopy(_HISTORY)
+    signature = {"google": {"thought_signature": "sig"}}
+    history[1]["tool_calls"][0]["extra_content"] = signature
+    before = copy.deepcopy(history)
+
+    messages = _iteration_summary_api_messages(agent, history)
+    wire = _build_api_kwargs_for_mode(agent, messages)["messages"]
+    call = next(m for m in wire if m.get("tool_calls"))["tool_calls"][0]
+    if keep:
+        assert call["extra_content"] == signature
+    else:
+        assert "extra_content" not in call
+    assert history == before
 
 
 class TestSummaryPrefixParity:

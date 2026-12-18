@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import base64
 import os
+from typing import Any
 import statistics
 import sys
 import tempfile
@@ -106,7 +107,8 @@ def main() -> int:
     server._start_agent_build = lambda sid, session: None
 
     # Keep the run readable: session.info frames go to the transport, not stdout.
-    server._emit = lambda *a, **k: None
+    server_mod: Any = server
+    server_mod._emit = lambda *a, **k: False
 
     home = Path(os.environ["HERMES_HOME"])
     home.mkdir(parents=True, exist_ok=True)

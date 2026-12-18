@@ -11,9 +11,10 @@ from __future__ import annotations
 import atexit
 import logging
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from agent.lsp.manager import LSPService
+if TYPE_CHECKING:
+    from agent.lsp.manager import LSPService
 
 logger = logging.getLogger("agent.lsp")
 
@@ -41,12 +42,14 @@ def get_service() -> Optional[LSPService]:
     """Return the lazily created LSP service for the active profile (process-wide singleton when no
     profile override is bound), or None when disabled.
 
-    Also registers an :mod:`atexit` hook so a clean exit tears down spawned servers:
-    without it every ``hermes chat`` exit leaks pyright processes for a few seconds
-    while their stdout buffers drain.  (SIGKILL/os._exit skip atexit — fine, the
-    kernel reaps the stateless servers with their parent.)
+    Also registers an :mod:`atexit` hook so a clean exit tears down spawned servers through
+    the LSP ``shutdown``/``exit`` handshake: without it every ``hermes chat`` exit leaks
+    pyright processes for a few seconds while their stdout buffers drain.  SIGKILL/os._exit
+    skip atexit; the owner-death supervisor (``LSPClient._spawn`` hands it each server's
+    process group) kills whatever is left then.
     """
     global _service
+    from agent.lsp.manager import LSPService
     from hermes_constants import get_hermes_home_override, hermes_home_key
     if get_hermes_home_override() is not None:
         home_key = hermes_home_key()
@@ -98,6 +101,14 @@ def _atexit_shutdown() -> None:
         shutdown_service()
     except Exception as e:
         logger.debug("atexit LSP shutdown failed: %s", e)
+
+
+def __getattr__(name: str):
+    if name == "LSPService":
+        from agent.lsp.manager import LSPService
+
+        return LSPService
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = ["LSPService", "get_service", "release_workspace", "shutdown_service"]

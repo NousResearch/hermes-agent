@@ -71,8 +71,9 @@ def assets_dir() -> Path:
 def staged_in(models_dir: Path, *, require_complete: bool = True) -> list[Path]:
     """Servable GGUFs in a directory: single files, plus split GGUFs once by their first part.
     With ``require_complete`` a split counts only when EVERY part is on disk — a mid-download split
-    is not servable and must not surface anywhere as a model."""
-    files = sorted(models_dir.glob("*.gguf"))
+    is not servable and must not surface anywhere as a model. Dangling symlinks and directories
+    are not model files; valid symlinks to files remain supported."""
+    files = sorted(p for p in models_dir.glob("*.gguf") if p.is_file())
     names = {p.name for p in files}
     out = []
     for p in files:
@@ -288,12 +289,12 @@ _HOLDS_MEMORY = frozenset({"loaded", "loading", "sleeping", "ready"})
 
 
 def refit_idle_presets(sup) -> bool:
-    """Re-plan launch windows against free GPU memory while no model is loaded.
+    """Re-plan launch windows and prompt caches while no model is loaded.
 
     Boot plans every window once, but models load later (on demand, after an idle unload), and by
     then other programs may hold more or less of the card. Returns True when the router was given
     new presets. A request that starts a load between the last status check and the reload is
-    unloaded by the router and fails once; that gap is a few milliseconds, and only when a window
+    unloaded by the router and fails once; that gap is a few milliseconds, and only when a preset
     changes.
     """
     from hermes_cli.local_runtime.hardware import probe_budget
@@ -306,9 +307,13 @@ def refit_idle_presets(sup) -> bool:
     live = _launch_budget(capacity)
     if live is None:
         return False
-    last = sup._refit_usable
-    if last is not None and abs(live.usable_vram_bytes - last) < _REFIT_STEP_BYTES:
-        return False
+    # Windows commit room sizes cache-ram even when usable memory is capped at capacity.
+    # Unlike a context window, the cache can shrink by less than a ladder step.
+    last = sup._refit_budget
+    if last is not None:
+        usable, room = last
+        if live.commit_room_bytes == room and abs(live.usable_vram_bytes - usable) < _REFIT_STEP_BYTES:
+            return False
     text = render_presets(plan_presets(models_dir(), capacity, live=live, residents=sup.models_max,
                                        engine_tag=_SERVING_ENGINE.tag if _SERVING_ENGINE is not None else None))
     # Held across the write and the reload so a restart can't spawn between them; everything
@@ -316,14 +321,14 @@ def refit_idle_presets(sup) -> bool:
     with sup._lifecycle_lock:
         if sup.proc is None or sup.proc.poll() is not None or _any_holds_memory(sup):
             return False
-        sup._refit_usable = live.usable_vram_bytes
+        sup._refit_budget = (live.usable_vram_bytes, live.commit_room_bytes)
         if text == path.read_text(encoding="utf-8-sig"):
             return False
         from utils import atomic_write_text
 
         atomic_write_text(path, text, tmp_prefix=f".{path.name}_", mode=0o600)
         sup.reload_presets()
-    logger.info("launch windows re-planned for %.1f GiB of free GPU memory",
+    logger.info("launch presets re-planned for %.1f GiB of free GPU memory",
                 live.usable_vram_bytes / (1 << 30))
     return True
 

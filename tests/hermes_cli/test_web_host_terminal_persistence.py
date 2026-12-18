@@ -11,7 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 from hermes_cli import web_host_terminal, web_server, web_server_chat
 from hermes_cli.web_routers.webapp import router
 from hermes_cli.web_session_sockets import HOST_TERMINAL_SOCKET
-from tests.waiting import async_wait_until
+from tests.waiting import async_wait_until, wait_until
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ def test_shell_scopes_passthrough_after_eager_activation(
 ):
     from agent import secret_scope
     from hermes_constants import get_hermes_home_override
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
     from tui_gateway import launch_profile_policy
 
     root = tmp_path / ".hermes"
@@ -165,12 +165,18 @@ def test_real_shell_survives_disconnect_and_explicit_close(host_app, tmp_path):
             assert closed.value.code == 1000
             assert not bridge.is_alive()
             import psutil
-            try:
-                child_process = psutil.Process(foreground_pid)
-            except psutil.NoSuchProcess:
-                pass
-            else:
-                assert child_process.status() == psutil.STATUS_ZOMBIE
+
+            def foreground_exited():
+                # The foreground job runs in its own process group, so the close's group signals
+                # miss it: it dies from the terminal hangup, which the kernel delivers and the job
+                # acts on asynchronously. Gone, or a zombie/dead entry awaiting its reaper, is exited.
+                try:
+                    return psutil.Process(foreground_pid).status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+                except psutil.NoSuchProcess:
+                    return True
+
+            # It sleeps 120 s, so one the close really missed still fails here.
+            wait_until(foreground_exited, timeout=10, what="the foreground program exited after close")
         with client.websocket_connect(url("&attach=" + token)) as ws:
             with pytest.raises(WebSocketDisconnect) as expired:
                 ws.receive_bytes()
@@ -382,6 +388,37 @@ def test_real_profile_a_b_a_and_process_exit_never_respawns(host_app, tmp_path):
             assert error.value.code == 4410
         rejection(client, url("&profile=alpha&attach=" + token), 4410)
         assert set(host_app.state.host_terminals._sessions) <= set(tokens.values())
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("reaped", [False, True], ids=["before-reap", "after-reap"])
+def test_a_shell_that_exits_while_detached_closes_the_redial_as_an_exit(host_app, tmp_path, monkeypatch, reaped):
+    """A tab that redials after its shell exited (``exit`` while the tab was away) is told the
+    shell exited, as an attached tab is, so it closes instead of offering a new shell. That holds
+    before the reaper takes the dead shell and after."""
+    from hermes_cli import web_host_terminal_sessions
+    if not reaped:
+        async def no_reaper(_registry, *, interval):
+            await asyncio.Event().wait()
+        monkeypatch.setattr(web_host_terminal_sessions, "run_reaper", no_reaper)
+    go = tmp_path / "go"
+    with TestClient(host_app) as client:
+        registry = host_app.state.host_terminals
+        with client.websocket_connect(url()) as ws:
+            token = metadata(ws)["terminalId"]
+            ws.send_bytes(f"printf 'WAIT%s\\n' ING; while [ ! -e '{go}' ]; do sleep 0.05; done; exit\n".encode())
+            output_until(ws, b"WAITING")
+        session = registry._sessions[token]
+        wait_until(lambda: not session.attached, what="the tab detached")
+        go.touch()
+        if reaped:
+            wait_until(lambda: token not in registry._sessions, what="the reaper took the shell")
+        else:
+            wait_until(lambda: not session.alive, what="the shell exited")
+        with pytest.raises(WebSocketDisconnect) as error:
+            with client.websocket_connect(url("&attach=" + token)) as ws:
+                ws.receive_text()
+        assert (error.value.code, error.value.reason) == (4410, "Process exited")
 
 
 @pytest.mark.platforms("linux")

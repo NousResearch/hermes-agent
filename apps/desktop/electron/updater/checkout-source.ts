@@ -7,19 +7,23 @@ import { buildDesktopBackendEnv } from '../backend-env'
 import { resolveInstallationLauncher } from '../updater-process'
 import { hiddenWindowsChildOptions } from '../windows-child-options'
 
+import { updateProxyEnv } from './system-proxy-env'
+
 import type { UpdaterStatusWire } from './index'
 
 export interface SourceUpdate extends UpdaterStatusWire {}
 
+export type SourceChannelName = 'stable' | 'canary' | 'main'
+
 export interface SourceUpdateProbe {
   python: string | null
-  git: string
+  git: string | null
   updateRoot: string
   hermesHome: string
   branch?: string
-  channel?: 'main' | 'stable' | 'canary'
+  channel?: SourceChannelName
   /** Persist this install's channel first (the About selector); the check then reports it. */
-  setChannel?: 'main' | 'stable'
+  setChannel?: SourceChannelName
   force?: boolean
   cachePath?: string
   branchConfigPath?: string
@@ -27,10 +31,10 @@ export interface SourceUpdateProbe {
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 
-/** The two channels a source checkout can select from Settings. */
-export function sourceChannelName(name: unknown): 'main' | 'stable' {
-  if (name !== 'stable' && name !== 'main') {
-    throw new Error('The update channel must be stable or main.')
+/** The channels a source checkout can select from Settings. */
+export function sourceChannelName(name: unknown): SourceChannelName {
+  if (name !== 'stable' && name !== 'canary' && name !== 'main') {
+    throw new Error('The update channel must be stable, canary, or main.')
   }
 
   return name
@@ -52,9 +56,20 @@ function probeFlags(probe: SourceUpdateProbe): string[] {
   ]
 }
 
-export function sourceUpdateEnvironment(updateRoot: string, hermesHome: string): NodeJS.ProcessEnv {
+/**
+ * Every update child's env: this process's env plus the system proxy when none
+ * is set (#123387). The proxy env overrides process.env, so its extended
+ * NO_PROXY is the one the children read (buildDesktopBackendEnv, spread after
+ * it, sets only PYTHON* and PATH); it is empty whenever the user set a proxy.
+ */
+export async function sourceUpdateEnvironment(
+  updateRoot: string,
+  hermesHome: string,
+  note?: (message: string) => void
+): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(await updateProxyEnv(process.env, note, updateRoot, hermesHome)),
     ...buildDesktopBackendEnv(),
     HERMES_HOME: hermesHome,
     HERMES_INSTALL_ROOT: updateRoot
@@ -97,7 +112,7 @@ export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<Source
     '--home',
     probe.hermesHome,
     '--git',
-    probe.git,
+    probe.git ?? '',
     ...probeFlags(probe)
   ]
 
@@ -117,7 +132,7 @@ export async function readSourceUpdate(probe: SourceUpdateProbe): Promise<Source
       : args,
     hiddenWindowsChildOptions({
       cwd: probe.updateRoot,
-      env: sourceUpdateEnvironment(probe.updateRoot, probe.hermesHome),
+      env: await sourceUpdateEnvironment(probe.updateRoot, probe.hermesHome),
       encoding: 'utf8',
       timeout: 360000,
       maxBuffer: 1024 * 1024,

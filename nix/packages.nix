@@ -40,7 +40,6 @@
         # `prev.extraDependencyGroups` worked before the shipped groups moved to
         # defaultDependencyGroups, and an argument default never lands in `prev`.
         extraDependencyGroups = [ ];
-        npm-lockfile-fix = inputs'.npm-lockfile-fix.packages.default;
         inherit pmPackages;
         inherit
           rev
@@ -59,7 +58,6 @@
           "azure-identity"
           "bedrock"
           "daytona"
-          "dingtalk"
           "edge-tts"
           "exa"
           "fal"
@@ -73,14 +71,13 @@
           "voice"
         ]
         # matrix is Linux-only (oqs/liboqs lacks aarch64-darwin wheels).
-        ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ "matrix" ];
+        ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ "matrix" "matrix-e2ee" ];
       };
     in
     {
       packages = {
         node-gyp =
           (pkgs.callPackage ./lib.nix {
-            inherit (pkgs) npm-lockfile-fix;
             inherit pmPackages;
           }).node-gyp;
         default = full;
@@ -98,9 +95,13 @@
 
         tui = full.hermesTui;
         web = full.hermesWeb;
+        webapp = full.hermesWebapp;
         desktop = full.hermesDesktop;
 
-        update-npm-lockfile = full.hermesNpmLib.updateNpmLockfile;
+        # The fixed-output pnpm store every frontend installs from; its hash
+        # lives in nix/pnpm-deps-hash (`nix run .#update-pnpm-lockfile`).
+        pnpm-deps = full.hermesNpmLib.pnpmDeps;
+        update-pnpm-lockfile = full.hermesNpmLib.updatePnpmLockfile;
       }
       # Every pm lockfile tool as its own installable derivation:
       # `nix build .#pm-ripgrep`, `nix build .#pm-gh`, ...

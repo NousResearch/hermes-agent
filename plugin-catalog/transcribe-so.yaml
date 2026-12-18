@@ -1,0 +1,18 @@
+name: transcribe-so
+title: transcribe.so
+repo: https://github.com/transcribe-so/transcribe-hermes-plugin
+sha: 5d8c3e967f625633551dd15a45c74483d73e3a41
+version: "1.0.0"
+description: "transcribe.so's hosted MCP server (Streamable HTTP at https://transcribe.so/mcp, OAuth sign-in with your transcribe.so account, no keys in config): find who said what and exactly when in a YouTube video, podcast or recording, with transcripts with speaker labels and timestamps, chapters, quotes with who said it and when, subtitles, translations, short clips, and questions answered with citations to the moment. Package is configuration only (plugin.json + mcp.json), no local code. Disclosure — hosted-only connector: every tool call goes to transcribe.so, and media links you pass are fetched by transcribe.so's servers. Paid tools (transcribe, requestTranslation, renderClip) draw on the connected account's plan hours or balance; the package marks the server untrusted so Hermes asks before write-capable tools run. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: transcribe.so
+tier: community
+category: tools
+docs_url: https://transcribe.so/developers/docs
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

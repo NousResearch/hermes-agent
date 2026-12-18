@@ -15,10 +15,12 @@ keeps ``side_question``).
 from __future__ import annotations
 
 import contextvars
+import copy
 import logging
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -58,9 +60,26 @@ def runtime_key(agent: Any) -> tuple:
     return tuple(getattr(agent, name, None) for name in ("model", "provider", "base_url", "api_mode", "reasoning_config"))
 
 
+def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> SideQuestionCapture:
+    """Freeze the finished turn's request inputs. Turn thread only: the captured context binds
+    that turn's profile and secret scope wherever the side request later runs."""
+    return SideQuestionCapture(
+        parent_ref=weakref.ref(agent),
+        messages=copy.deepcopy(messages),
+        system_prompt=agent._cached_system_prompt,
+        system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
+        tools=copy.deepcopy(agent.tools or []),
+        session_id=agent.session_id,
+        turn_id=turn_id,
+        runtime=runtime_key(agent),
+        context=contextvars.copy_context(),
+    )
+
+
 @dataclass
 class _Audit:
     plugin_id: str
+    task: str = PLUGIN_SIDE_QUESTION_TASK
     started: float = field(default_factory=time.monotonic)
     outcome: str = "error"
     usage: dict[str, Any] = field(default_factory=dict)
@@ -92,7 +111,8 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
     with a non-client ``type`` (transports rewrite client tools, e.g. Codex/xAI swap a client
     ``web_search`` for ``{"type": "web_search"}``), OpenAI ``web_search_options``, or an
     OpenRouter plugin other than a routing-only one."""
-    extra_body = api_kwargs.get("extra_body") if isinstance(api_kwargs.get("extra_body"), dict) else {}
+    raw_extra = api_kwargs.get("extra_body")
+    extra_body: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     # ``request_overrides`` land in extra_body, whose ``tools`` the SDK merge sends over the top level.
     for tool in [*(api_kwargs.get("tools") or ()), *(extra_body.get("tools") or ())]:
         tool_type = tool.get("type") if isinstance(tool, dict) else None
@@ -122,7 +142,48 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     return fork
 
 
-def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -> Any:
+# Responses models on api.openai.com that take a ``configuration_update`` input item: an effort
+# change after the replayed prefix that leaves it, and the request-level ``reasoning``, untouched.
+# Changing ``reasoning.effort`` itself rewrites hidden instructions and misses the cache.
+_CONFIGURATION_UPDATE_FAMILIES = frozenset({"gpt-6"})
+_AT_MOST_LOW = frozenset({"none", "minimal", "low"})
+
+
+def _append_effort_update(fork: Any, api_kwargs: dict[str, Any], effort: str) -> bool:
+    """Ask for ``effort`` on this request without touching its cached prefix: a trailing
+    ``configuration_update`` item, where the model takes one and the turn reasoned harder. False
+    everywhere else; the request then keeps the turn's effort (the cache matters more)."""
+    from agent.codex_responses_adapter import openai_reasoning_family
+    from agent.transports.codex import _is_openai_api_origin
+
+    items, reasoning = api_kwargs.get("input"), api_kwargs.get("reasoning")
+    if (fork.api_mode != "codex_responses" or not _is_openai_api_origin(fork.base_url)
+            or openai_reasoning_family(api_kwargs.get("model")) not in _CONFIGURATION_UPDATE_FAMILIES
+            or not isinstance(items, list) or not isinstance(reasoning, dict)
+            or str(reasoning.get("effort") or "").lower() in _AT_MOST_LOW):
+        return False
+    items.append({"type": "configuration_update", "reasoning": {"effort": effort}})
+    return True
+
+
+def _strip_trailing_cache_control(api_kwargs: dict[str, Any]) -> bool:
+    """Drop ``cache_control`` from the final (throwaway) user message so the provider reads the
+    cached prefix without paying a cache-write surcharge on a prompt no future turn will send."""
+    messages = api_kwargs.get("messages")
+    if not isinstance(messages, list) or not messages or not isinstance(messages[-1], dict):
+        return False
+    tail = messages[-1]
+    removed = tail.pop("cache_control", None) is not None
+    content = tail.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if isinstance(part, dict) and part.pop("cache_control", None) is not None:
+                removed = True
+    return removed
+
+
+def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
+          reasoning_effort: Optional[str] = None, skip_cache_write: bool = False) -> Any:
     """Assemble, build and perform ONE request on the fork; the normalized reply, or None on
     refusal / a cancelled call."""
     from agent import relay_llm
@@ -151,8 +212,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
     messages = trim_snapshot_for_fork(capture.messages) + [{"role": "user", "content": prompt}]
     assembled = assemble_api_request(
         fork, messages=messages, current_turn_user_idx=len(messages) - 1, _ext_prefetch_cache=None,
-        _plugin_user_context=None, moa_config=None, active_system_prompt=fork._cached_system_prompt,
-        original_user_message=prompt, pending_moa_prepared_request=None, request_logger=logger,
+        _plugin_user_context=None, active_system_prompt=fork._cached_system_prompt,
+        pending_moa_prepared_request=None, request_logger=logger,
     )
     built = build_request_payload(
         fork, api_messages=assembled.api_messages, _moa_prepared_request=None,
@@ -162,8 +223,12 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
     if has_server_side_tools(built.api_kwargs):
         audit.outcome = "refused:server_side_tools"
         return None
+    if skip_cache_write:
+        _strip_trailing_cache_control(built.api_kwargs)
+    if reasoning_effort:
+        _append_effort_update(fork, built.api_kwargs, reasoning_effort)
     hooks = start_aux_call_hooks(
-        aux_task=PLUGIN_SIDE_QUESTION_TASK, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
+        aux_task=audit.task, metadata={"api_request_id": api_request_id, "plugin_id": audit.plugin_id},
         client=fork.client,
         kwargs=built.api_kwargs, provider=str(fork.provider or ""), model=str(fork.model or ""),
         api_mode=str(fork.api_mode or ""), streaming=False,
@@ -204,7 +269,7 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
 
 def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:
     """Visible text of the reply; its ``tool_calls`` are dropped, never dispatched."""
-    from agent.message_content import flatten_message_text
+    from session_rules.turns import flatten_message_text
 
     content = assistant_message.content
     text = content if isinstance(content, str) else flatten_message_text(content)
@@ -214,8 +279,8 @@ def _answer_text(fork: Any, assistant_message: Any) -> Optional[str]:
 def _log_audit(audit: _Audit) -> None:
     usage = audit.usage
     logger.info(
-        "side_question plugin=%s outcome=%s calls=%d in=%d cache_read=%d cache_write=%d out=%d latency=%.1fs",
-        audit.plugin_id or "?", audit.outcome,
+        "%s plugin=%s outcome=%s calls=%d in=%d cache_read=%d cache_write=%d out=%d latency=%.1fs",
+        audit.task, audit.plugin_id or "?", audit.outcome,
         *(int(usage.get(key) or 0) for key in (
             "api_calls", "input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")),
         time.monotonic() - audit.started,
@@ -224,16 +289,23 @@ def _log_audit(audit: _Audit) -> None:
 
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
+    task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
+    skip_cache_write: bool = False,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
+    ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
+    (``<task>:<plugin_id>`` for a plugin).
 
     None on refusal (MoA, agent-as-provider, server-side tools in the final request), timeout,
     provider error or an empty / tool-call-only reply. The request parameters (tools, reasoning,
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
-    key, and an inherited thinking budget 400s against a smaller max_tokens."""
+    key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
+    asks for a lower effort only where that leaves the cached prefix intact
+    (:func:`_append_effort_update`); elsewhere the request keeps the turn's."""
     from agent.background_review import release_cache_parity_fork
+    from agent.turn_facade import bind_detached_fork_origin
 
-    audit = _Audit(plugin_id)
+    audit = _Audit(plugin_id, task)
     parent = capture.parent_ref()
     refusal = "parent_gone" if parent is None else _agent_provider_refusal(parent)
     if refusal is not None:
@@ -266,7 +338,9 @@ def ask_text_only(
         if runtime_key(parent) != capture.runtime:
             audit.outcome = "refused:runtime_changed"
             return None
-        assistant_message = _send(fork, capture, prompt, audit)
+        # Plugin side questions skip run_conversation(), but still fire auxiliary hooks.
+        with bind_detached_fork_origin(SIDE_QUESTION_ORIGIN):
+            assistant_message = _send(fork, capture, prompt, audit, reasoning_effort, skip_cache_write)
         if assistant_message is None:
             return None
         answer = _answer_text(fork, assistant_message)
@@ -283,6 +357,6 @@ def ask_text_only(
             # Billed to the session the token was issued for: the parent's id may have rotated
             # (``/compress``, a session reset) since the turn ended.
             audit.usage = release_cache_parity_fork(
-                parent, fork, task=f"{PLUGIN_SIDE_QUESTION_TASK}:{plugin_id or '?'}",
+                parent, fork, task=f"{task}:{plugin_id}" if plugin_id else task,
                 session_id=capture.session_id)
         _log_audit(audit)

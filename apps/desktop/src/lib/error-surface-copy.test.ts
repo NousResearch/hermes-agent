@@ -2,11 +2,12 @@ import { expect, it } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
 
-import { parseErrorSurface } from './error-surface'
+import { errorCardActions, parseErrorSurface } from './error-surface'
 import { errorCardText } from './error-surface-copy'
 
 const codes = [
   'provider_policy_blocked',
+  'data_policy_denied',
   'content_policy_blocked',
   'format_error',
   'invalid_response',
@@ -65,6 +66,41 @@ it('does not blame a slow reply when the provider could not be reached', () => {
 
   const copy = errorCardText(TRANSLATIONS.en.assistant.thread, surface)
 
-  expect(copy.title).toBe('Could not reach the AI service')
-  expect(copy.body).toContain('OpenCode Go could not be reached')
+  expect(copy.title).toBe("Can't reach OpenCode Go")
+  expect(copy.body).toContain("couldn't reach OpenCode Go")
+  expect(copy.body).not.toMatch(/in time|slow/i)
+})
+
+it('sends a data-policy refusal to another model, or to an upgrade when every free model is refused', () => {
+  const refused = { layer: 'provider', code: 'data_policy_denied', retryable: false, provider: 'nous' }
+  const paid = parseErrorSurface({ ...refused, model: 'moonshotai/kimi-k3' })
+  const free = parseErrorSurface({ ...refused, model: 'stepfun/step-3.7-flash:free', free_model: true })
+  const thread = TRANSLATIONS.en.assistant.thread
+
+  expect(errorCardActions(paid)).toEqual({ primary: 'choose_model', secondary: 'start_new_session' })
+  expect(errorCardActions(free)).toEqual({ primary: 'upgrade_plan', secondary: 'start_new_session' })
+  expect(errorCardText(thread, paid).body).toContain('kimi-k3 on nous may train on your data')
+  expect(errorCardText(thread, free).title).toBe("Free models can't read this chat")
+})
+
+it('words a rate limit that names its reset as a usage quota, and one that names none as a busy moment', () => {
+  const thread = TRANSLATIONS.en.assistant.thread
+  const now = Math.floor(Date.now() / 1000)
+  const base = {
+    layer: 'provider',
+    code: 'rate_limit',
+    retryable: true,
+    provider_label: 'ChatGPT or Codex Subscription'
+  }
+
+  const busy = errorCardText(thread, parseErrorSurface(base))
+  expect(busy.title).toBe('ChatGPT or Codex Subscription is busy right now')
+
+  const quota = errorCardText(thread, parseErrorSurface({ ...base, resets_at: now + 3600 }))
+  expect(quota.title).toBe('ChatGPT or Codex Subscription usage limit reached')
+  expect(quota.body).toMatch(/resets at \d\d:\d\d/)
+
+  const reset = errorCardText(thread, parseErrorSurface({ ...base, resets_at: now - 60 }))
+  expect(reset.title).toBe('ChatGPT or Codex Subscription usage limit reached')
+  expect(reset.body).toBe('Your ChatGPT or Codex Subscription usage limit has reset. Retry to send it again.')
 })

@@ -2,7 +2,7 @@
 import asyncio
 import logging
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger("gateway.relay.adapter")
 
@@ -10,16 +10,14 @@ logger = logging.getLogger("gateway.relay.adapter")
 async def admit_relay_delivery(adapter, runner, event):
     """Admit *event*; the transport ACKs the frame once this returns, or once the returned task does.
 
-    Without producer hooks admission waits only for the SQLite receipt, on the socket reader. With
-    one, ``pre_gateway_dispatch`` or ``post_gateway_admission`` plugin code runs before the commit and
-    may await ``adapter.send()``, whose ``outbound_result`` only that reader delivers, or wait for
-    another inbound message: the admission then runs in a task off the reader, after any earlier
-    admission of the same chat, so one chat's deliveries still commit in arrival order."""
-    from gateway.run_inbound_consumer import POST_ADMISSION_HOOK
-    from hermes_cli.lifecycle import has_hook
-    if not (has_hook('pre_gateway_dispatch') or has_hook(POST_ADMISSION_HOOK)):
-        await _admit(adapter, runner, event)
-        return None
+    Admission runs in a task off the socket reader, after any earlier admission of the same chat, so
+    one chat's deliveries still commit in arrival order. It may await ``adapter.send()``, whose
+    ``outbound_result`` only that reader delivers: plugin code (``pre_gateway_dispatch``,
+    ``post_gateway_admission``) and answering the chat's running turn (``session_ingress_live_turn``:
+    a busy ack, a resolved prompt's card), which can become possible while admission waits."""
+    if not hasattr(event, '_relay_arrival'):  # transports without the WS reader callback
+        from gateway.session_authority import route_order
+        event._relay_arrival = next(route_order)
     lanes = adapter._admission_lanes
     lane = (event.source.platform.value, event.source.chat_id)
     task = asyncio.create_task(_admit_after(lanes.get(lane), adapter, runner, event))
@@ -50,7 +48,12 @@ async def _admit(adapter, runner, event):
     except ParkedProfileRefusal as exc:
         refuse_parked_route(adapter, event.source, exc.profile, reply_to=event.message_id)
         return
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
+        if exc.reason == 'stale_generation' and exc.field == 'route':
+            # A lost ACK must not give this delivery a fresh place after the stop.
+            from gateway.session_ingress_live_turn import remember_stopped
+            remember_stopped(event)
+            return
         if exc.reason not in _PERMANENT_REFUSALS:
             raise
         logger.warning("relay inbound refused (%s) for %s chat=%s; acknowledged, not replayed",

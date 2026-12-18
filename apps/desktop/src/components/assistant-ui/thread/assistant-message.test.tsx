@@ -7,14 +7,18 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
+import { $settingsScopeOverride, $settingsScopeProfile } from '@/store/settings-scope'
 
 import { stubThreadEnvironment } from '../test-utils'
 
@@ -25,9 +29,19 @@ import { Thread } from '.'
 const requestFreshSession = vi.hoisted(() => vi.fn())
 const startManualProviderOAuth = vi.hoisted(() => vi.fn())
 const requestModelMenuToggle = vi.hoisted(() => vi.fn<() => boolean>(() => true))
+const requestComposerSubmit = vi.hoisted(() => vi.fn<(text: string, options?: unknown) => boolean>(() => true))
+const requestComposerInsert = vi.hoisted(() => vi.fn())
+const openExternalLink = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/external-link', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  openExternalLink: (href: string) => openExternalLink(href)
+}))
 
 vi.mock('@/app/chat/composer/focus', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  requestComposerInsert: (text: string, options?: unknown) => requestComposerInsert(text, options),
+  requestComposerSubmit: (text: string, options?: unknown) => requestComposerSubmit(text, options),
   requestModelMenuToggle: () => requestModelMenuToggle()
 }))
 
@@ -45,7 +59,9 @@ vi.mock('@/store/onboarding', async importOriginal => ({
 $displayTimestamps.set(true)
 
 // Resolve error-card copy from the catalog so wording edits don't break the behavior assertions.
-const copy = (value: ErrorCardCopy['title'], provider = '') => (typeof value === 'function' ? value(provider) : value)
+const copy = (value: ErrorCardCopy['title'], provider = '') =>
+  typeof value === 'function' ? value(provider, '') : value
+
 const codes = en.assistant.thread.errorCodes
 
 const createdAt = new Date('2026-05-01T00:00:00.000Z')
@@ -172,6 +188,13 @@ function failedMessage(errorSurface: Record<string, unknown>, error = 'HTTP 400:
   } as unknown as ThreadMessage
 }
 
+function diskFullMessage(): ThreadMessage {
+  return failedMessage(
+    { code: 'disk_full', layer: 'disk', retryable: false },
+    'sqlite3.OperationalError: database or disk is full'
+  )
+}
+
 /** Renders the router's current URL so a test can assert where a deep link went. */
 function LocationProbe() {
   const location = useLocation()
@@ -181,16 +204,21 @@ function LocationProbe() {
 
 function Harness({
   assistant = assistantMessage(),
+  connectionId,
   onBranchInNewChat,
   onCancel,
+  onDismissError,
   onRestoreToMessage,
   onReload,
   isRunning = false,
   isDisabled = false
 }: {
   assistant?: ThreadMessage
+  /** Owner connection of this chat; absent = the window's primary backend. */
+  connectionId?: string
   onBranchInNewChat?: (messageId: string) => void
   onCancel?: () => void
+  onDismissError?: (messageId: string) => void
   onRestoreToMessage?: (messageId: string) => void
   onReload?: () => Promise<void>
   isRunning?: boolean
@@ -204,10 +232,22 @@ function Harness({
     ...(onReload ? { onReload } : {})
   })
 
-  return (
+  const thread = (
     <AssistantRuntimeProvider runtime={runtime}>
-      <Thread onBranchInNewChat={onBranchInNewChat} onCancel={onCancel} onRestoreToMessage={onRestoreToMessage} />
+      <Thread
+        onBranchInNewChat={onBranchInNewChat}
+        onCancel={onCancel}
+        onDismissError={onDismissError}
+        onRestoreToMessage={onRestoreToMessage}
+      />
     </AssistantRuntimeProvider>
+  )
+
+  // Only assert an owner when the spec names one; callers may wrap their own scope.
+  return connectionId ? (
+    <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId }}>{thread}</ComposerScopeProvider>
+  ) : (
+    thread
   )
 }
 
@@ -353,9 +393,11 @@ describe('ownership refusal recovery (#106217)', () => {
     render(<Harness assistant={ownershipRefusalMessage()} />)
 
     // The raw refusal ("live owner", "pid", "lease") is kept only inside the
-    // collapsed Details disclosure, never as the headline.
+    // collapsed details block, never as the headline.
     const raw = await screen.findByText(/already has a live owner/)
-    expect(raw.closest('details')).not.toBeNull()
+    const details = raw.closest<HTMLElement>('[data-slot="aui_error-details"]')
+    expect(details).not.toBeNull()
+    expect(details!.hidden).toBe(true)
   })
 })
 
@@ -372,13 +414,13 @@ describe('code-keyed error card copy and actions', () => {
       />
     )
 
-    expect(await screen.findByText(copy(codes.content_policy_blocked.title))).toBeTruthy()
+    expect(await screen.findByText(copy(codes.content_policy_blocked.title, 'openai'))).toBeTruthy()
 
     // The user bubble itself is also labelled "Edit message"; assert on the
     // card's own action button.
     const editActions = screen
       .getAllByRole('button', { name: 'Edit message' })
-      .filter(button => button.classList.contains('aui-error-action'))
+      .filter(button => button.classList.contains('aui-error-btn'))
 
     expect(editActions).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
@@ -395,7 +437,7 @@ describe('code-keyed error card copy and actions', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     // The raw HTTP body is not the lead sentence.
     expect(screen.getByText(copy(codes.model_not_found.title))).toBeTruthy()
-    expect(screen.getByText(/HTTP 400/).closest('details')).not.toBeNull()
+    expect(screen.getByText(/HTTP 400/).closest('[data-slot="aui_error-details"]')).not.toBeNull()
   })
 
   it('offers Compress conversation and Start new session for a context overflow', async () => {
@@ -403,7 +445,7 @@ describe('code-keyed error card copy and actions', () => {
 
     expect(await screen.findByText(copy(codes.context_overflow.title))).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Compress conversation' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Start new session' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorStartNewChatLink })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
@@ -417,7 +459,7 @@ describe('code-keyed error card copy and actions', () => {
       />
     )
 
-    expect(await screen.findByText(copy(codes.rate_limit.title))).toBeTruthy()
+    expect(await screen.findByText(copy(codes.rate_limit.title, 'openai'))).toBeTruthy()
     expect(screen.getByText(copy(codes.rate_limit.body, 'openai'))).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
   })
@@ -432,6 +474,195 @@ describe('code-keyed error card copy and actions', () => {
 
     expect(await screen.findByText(en.assistant.thread.errorLayers.generic)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
+  })
+})
+
+describe('disk-full error card folder action', () => {
+  const logsRoot = vi.fn(async () => '/home/me/.hermes/logs')
+  const openDir = vi.fn(async () => ({ ok: true }))
+
+  beforeEach(() => {
+    logsRoot.mockClear()
+    openDir.mockClear()
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { logsRoot, openDir },
+      writable: true
+    })
+    $connectionsRegistry.set(null)
+  })
+
+  afterEach(() => {
+    $connectionsRegistry.set(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('hides Open Hermes folder when the chat is owned by another machine', async () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'homelab', kind: 'ssh', label: 'Homelab' }]
+    } as unknown as DesktopConnectionsRegistry)
+
+    render(<Harness assistant={diskFullMessage()} connectionId="homelab" />)
+
+    expect(await screen.findByText(copy(codes.disk_full.title))).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorOpenHermesFolder })).toBeNull()
+    // Freeing space on the gateway is the only action left once Retry is promoted.
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorRetry })).toBeTruthy()
+    expect(logsRoot).not.toHaveBeenCalled()
+    expect(openDir).not.toHaveBeenCalled()
+  })
+
+  it('still opens the local Hermes home for a chat on this machine', async () => {
+    render(<Harness assistant={diskFullMessage()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenHermesFolder }))
+
+    await waitFor(() => expect(logsRoot).toHaveBeenCalledTimes(1))
+    expect(openDir).toHaveBeenCalledWith('/home/me/.hermes')
+    expect(openDir).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('error card layout (Error System Overhaul)', () => {
+  const rateLimited = () =>
+    failedMessage({ code: 'rate_limit', layer: 'provider', provider: 'openai', retryable: true }, 'HTTP 429: slow down')
+
+  it('reveals the raw error from the details toggle and hides it again', async () => {
+    render(<Harness assistant={rateLimited()} />)
+
+    const toggle = await screen.findByRole('button', { name: en.assistant.thread.errorDetails })
+    const details = screen.getByText('HTTP 429: slow down').closest<HTMLElement>('[data-slot="aui_error-details"]')!
+
+    expect(details.hidden).toBe(true)
+    expect(toggle.getAttribute('aria-controls')).toBe(details.id)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(toggle)
+    expect(details.hidden).toBe(false)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(toggle.textContent).toBe(en.assistant.thread.errorHideDetails)
+
+    fireEvent.click(toggle)
+    expect(details.hidden).toBe(true)
+  })
+
+  it('lets the user close a degraded card but not a blocking one', async () => {
+    const onDismissError = vi.fn()
+    const view = render(<Harness assistant={rateLimited()} onDismissError={onDismissError} />)
+
+    const card = await screen.findByRole('alert')
+    expect(card.dataset.severity).toBe('degraded')
+    fireEvent.click(screen.getByRole('button', { name: en.assistant.thread.dismissError }))
+    expect(onDismissError).toHaveBeenCalledWith('assistant-error-3')
+    view.unmount()
+
+    render(
+      <Harness
+        assistant={failedMessage({ code: 'model_not_found', layer: 'provider', provider: 'openai', retryable: false })}
+        onDismissError={onDismissError}
+      />
+    )
+
+    expect((await screen.findByRole('alert')).dataset.severity).toBe('blocking')
+    expect(screen.queryByRole('button', { name: en.assistant.thread.dismissError })).toBeNull()
+  })
+
+  it('Continue sends "continue" through this chat\'s composer, or leaves it in the input', async () => {
+    const truncated = () => failedMessage({ code: 'truncated', layer: 'provider', provider: 'openai', retryable: true })
+    const view = render(<Harness assistant={truncated()} />)
+
+    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorContinue }))
+    expect(requestComposerSubmit).toHaveBeenCalledWith('continue', { target: 'main' })
+    expect(requestComposerInsert).not.toHaveBeenCalled()
+    view.unmount()
+
+    requestComposerSubmit.mockReturnValueOnce(false)
+    render(<Harness assistant={truncated()} />)
+    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorContinue }))
+    expect(requestComposerInsert).toHaveBeenCalledWith('continue', { target: 'main' })
+  })
+
+  it('names an out-of-credits turn on its card too: the banner may be off screen', async () => {
+    render(
+      <MemoryRouter>
+        <Harness assistant={failedMessage({ code: 'billing', layer: 'billing', provider: 'nous', retryable: false })} />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings })).toBeTruthy()
+  })
+
+  it("opens the failing provider's own billing page from this chat's billing wall", async () => {
+    const { $activeSessionId } = await import('@/store/session')
+    const { clearBillingBlock, setBillingBlock } = await import('@/store/billing-block')
+    $activeSessionId.set('wall-session')
+    setBillingBlock('wall-session', {
+      billing_url: 'https://platform.openai.com/settings/organization/billing',
+      is_nous: false,
+      message: 'out of credits',
+      provider: 'openai',
+      provider_label: 'OpenAI'
+    } as never)
+
+    try {
+      render(
+        <MemoryRouter>
+          <Harness
+            assistant={failedMessage({ code: 'billing', layer: 'billing', provider: 'openai', retryable: false })}
+          />
+        </MemoryRouter>
+      )
+
+      fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
+      expect(openExternalLink).toHaveBeenCalledWith('https://platform.openai.com/settings/organization/billing')
+    } finally {
+      clearBillingBlock()
+      $activeSessionId.set(null)
+    }
+  })
+
+  it('never retargets an older card at a later wall from another provider in the same chat', async () => {
+    openExternalLink.mockClear()
+    const { $activeSessionId } = await import('@/store/session')
+    const { clearBillingBlock, setBillingBlock } = await import('@/store/billing-block')
+    $activeSessionId.set('wall-session')
+    setBillingBlock('wall-session', {
+      billing_url: 'https://platform.openai.com/settings/organization/billing',
+      is_nous: false,
+      message: 'out of credits',
+      model: 'gpt-5',
+      provider: 'openai',
+      provider_label: 'OpenAI'
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <Harness
+            assistant={failedMessage({ code: 'billing', layer: 'billing', provider: 'nous', retryable: false })}
+          />
+        </MemoryRouter>
+      )
+
+      fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorOpenBillingSettings }))
+      expect(openExternalLink).not.toHaveBeenCalled()
+    } finally {
+      clearBillingBlock()
+      $activeSessionId.set(null)
+    }
+  })
+
+  it("never sends a third-party provider's credit failure to Nous billing without its billing link", async () => {
+    render(
+      <MemoryRouter>
+        <Harness
+          assistant={failedMessage({ code: 'billing', layer: 'billing', provider: 'openai', retryable: false })}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByRole('button', { name: en.assistant.thread.errorSwitchProvider })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.assistant.thread.errorOpenBillingSettings })).toBeNull()
   })
 })
 
@@ -452,13 +683,13 @@ describe('scheduled retry at the usage-limit reset (#98852)', () => {
 
     render(<Harness assistant={rateLimited(resetsAt)} onReload={onReload} />)
 
-    const arm = await screen.findByRole('button', { name: /^Retry when the limit resets \(\d\d:\d\d\)$/ })
+    const arm = await screen.findByRole('button', { name: /^Retry at \d\d:\d\d$/ })
 
     vi.useFakeTimers()
     fireEvent.click(arm)
 
     expect(screen.getByTestId('error-retry-scheduled').textContent).toMatch(/Retrying at \d\d:\d\d — in \d+m \d\ds/)
-    expect(screen.queryByRole('button', { name: /^Retry when the limit resets/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Retry at / })).toBeNull()
 
     await act(async () => vi.advanceTimersByTime(resetsAt * 1000 - Date.now() - 1_000))
     expect(onReload).not.toHaveBeenCalled()
@@ -475,7 +706,7 @@ describe('scheduled retry at the usage-limit reset (#98852)', () => {
     const resetsAt = Math.floor(Date.now() / 1000) + 600
 
     const view = render(<Harness assistant={rateLimited(resetsAt)} onReload={onReload} />)
-    const armName = /^Retry when the limit resets/
+    const armName = /^Retry at /
 
     fireEvent.click(await screen.findByRole('button', { name: armName }))
     vi.useFakeTimers()
@@ -620,9 +851,34 @@ describe('rejected API key recovery', () => {
   })
 })
 
+describe('used-up free allowance', () => {
+  afterEach(() => $settingsScopeOverride.set(null))
+
+  it("opens Settings → Providers scoped to this chat's profile, not the last one Settings edited", async () => {
+    $settingsScopeOverride.set('elsewhere')
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'work' }}>
+          <Harness assistant={failedMessage({ code: 'free_tier_rate_limited', layer: 'provider', retryable: true })} />
+        </ComposerScopeProvider>
+      </MemoryRouter>
+    )
+
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    ;(await screen.findByRole('button', { name: en.assistant.thread.errorConnectProvider })).click()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=providers$/))
+    expect($settingsScopeProfile.get()).toBe('work')
+  })
+})
+
 describe('switch provider on a live session (#95066)', () => {
   const billingFailure = () =>
-    failedMessage({ code: 'billing', layer: 'billing', provider: 'openai-codex', retryable: false }, 'HTTP 429: quota')
+    // Out of credits is banner-only now, so a firewall block stands in for a card whose fix is another provider.
+    failedMessage(
+      { code: 'upstream_blocked', layer: 'provider', provider: 'openai-codex', retryable: false },
+      'HTTP 403: blocked'
+    )
 
   it('opens the live session model menu instead of leaving the chat for Settings', async () => {
     render(
@@ -662,12 +918,45 @@ describe('expired OAuth grant recovery', () => {
   it('explains the expiry and re-runs that provider sign-in in one click', async () => {
     render(<Harness assistant={oauthExpiredMessage()} />)
 
-    expect(await screen.findByText(/Nous Portal sign-in has expired/)).toBeTruthy()
+    expect(await screen.findByText(/Nous Portal sign-in expired/)).toBeTruthy()
     // Signing in changes the outcome, so Retry stays as the follow-up click.
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
 
     screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
     expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+  })
+
+  it('offers Nous sign-in instead of API keys when an older backend sends a bare auth surface for a signed-out Nous turn', async () => {
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <Harness
+          assistant={failedMessage(
+            { code: 'auth_permanent', layer: 'auth', retryable: false },
+            '⚠️ Hermes is not logged into Nous Portal.'
+          )}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/Nous Portal sign-in expired/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Update API key' })).toBeNull()
+
+    const before = screen.getByTestId('location').textContent
+    screen.getByRole('button', { name: 'Sign in to Nous Portal again' }).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', undefined)
+    expect(screen.getByTestId('location').textContent).toBe(before)
+  })
+
+  it('targets the Bot tile owning connection and profile instead of the active gateway', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'gw-b', profile: 'bot-b' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'gw-b', profile: 'bot-b' })
   })
 })
 

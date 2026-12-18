@@ -195,9 +195,9 @@ class TestNativeTurnDedupe:
 
         monkeypatch.setattr("agent.process_bootstrap.OpenAI",
                             lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=_Completions())))
-        monkeypatch.setattr("model_tools.get_tool_definitions",
+        monkeypatch.setattr("tools.schemas.get_tool_definitions",
                             lambda *a, **kw: [{"function": {"name": "vision_analyze"}}])
-        monkeypatch.setattr("model_tools.handle_function_call", _dispatch)
+        monkeypatch.setattr("tools.calls.handle_function_call", _dispatch)
         monkeypatch.setattr(vision_tools, "_should_use_native_vision_fast_path", lambda: True)
 
         agent = AIAgent(model="test-model", api_key="test-key", base_url="http://localhost:8080/v1",

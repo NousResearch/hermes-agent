@@ -873,6 +873,9 @@ class _Ctx:
     num_messages: int
     base_url: str = ""  # the route the call went to; "" when the caller did not say
     anonymous: bool = False
+    session_id: str = ""
+    retry_count: int = 0
+    max_retries: int = 0
 
     def __post_init__(self) -> None:
         self.error_type = type(self.error).__name__
@@ -890,15 +893,14 @@ class _Ctx:
 
 
 def _plugin_verdict(c: _Ctx) -> Optional[Verdict]:
-    """First valid plugin classification (runs before the built-in pipeline so a
-    provider plugin can add or correct verdicts). invoke_hook isolates callback
-    failures; this guard only covers import/dispatch failure."""
+    """Consult plugins first. Dispatch isolates callbacks, this guard handles import/dispatch errors."""
     try:
         from hermes_cli.plugins import get_plugin_error_classification
         verdict = get_plugin_error_classification(
             provider=c.provider, model=c.model, status_code=c.status_code, error_type=c.error_type,
             error_code=c.error_code, error_message=c.msg, error_body=c.body, error=c.error,
             approx_tokens=c.approx_tokens, context_length=c.context_length, num_messages=c.num_messages,
+            session_id=c.session_id, retry_count=c.retry_count, max_retries=c.max_retries,
         )
     except Exception as exc:
         logger.debug("Plugin error classification unavailable: %s", exc)
@@ -1202,15 +1204,12 @@ _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
 def classify_api_error(
     error: Exception, *, provider: str = "", model: str = "",
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
-    base_url: str = "",
-    api_key: Any = None,
+    base_url: str = "", api_key: Any = None,
+    session_id: str = "", retry_count: int = 0, max_retries: int = 0,
 ) -> ClassifiedError:
-    """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
-
-    ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
-    dark-tier 403 on it because that refusal carries no distinguishing message.
-    ``api_key`` identifies an anonymous request; a host or fairshare reason alone does not.
-    The credential is never included in the returned context."""
+    """Classify an API error for recovery (see ``_STAGES``). ``base_url`` identifies the
+    Nous welcome tier's otherwise indistinguishable 403. ``api_key`` identifies anonymous
+    requests and is never included in the returned context."""
     from hermes_cli.anon_auth import is_anonymous_request
     status_code = _extract_status_code(error)
     # Some SDK RateLimitError / AuthenticationError classes set no .status_code; the class names it.
@@ -1222,6 +1221,7 @@ def classify_api_error(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
         anonymous=is_anonymous_request(provider, api_key),
+        session_id=session_id, retry_count=retry_count, max_retries=max_retries,
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))

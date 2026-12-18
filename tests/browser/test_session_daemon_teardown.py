@@ -48,23 +48,51 @@ class TestPrivateSessionDaemonTeardown:
         stop_browser.assert_called_once_with("bu-named-priv")
 
 
-def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, monkeypatch):
-    """The teardown untracks the daemon, then stops it outside ``_cleanup_lock``; a call that publishes the
-    session again and registers the daemon in that gap keeps it running."""
-    daemon = ("/rt", "1", "/tmp-x", "1", "topic")
+def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, monkeypatch, tmp_path):
+    """browser_exec registers the daemon it drives; teardown untracks it, then stops it outside
+    ``_cleanup_lock``. A browser_exec call on that session in that gap keeps it running."""
+    import json
+    import stat
+
+    from browser import supervisor as browser_supervisor
+
+    class _NoSupervisor:
+        def get_or_start(self, *a, **kw):
+            return None
+
+        def get(self, task_id):
+            return None
+
+    monkeypatch.setattr(bs, "get_session_info", lambda key: {
+        "cdp_url": "ws://127.0.0.1:47000/devtools/browser/x", "features": {"local": True}})
+    monkeypatch.setattr(browser_supervisor, "SUPERVISOR_REGISTRY", _NoSupervisor())
+    monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+    monkeypatch.setattr("browser.session_cdp.resolve_cdp_override", lambda url: url)
+    cli = tmp_path / "browser-harness"
+    cli.write_text("#!/bin/sh\ncat > /dev/null\necho ok\n", encoding="utf-8")
+    cli.chmod(cli.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [str(cli)])
+    monkeypatch.setattr(bu_cli, "_driven_daemons", {})
     reloaded: list = []
-    monkeypatch.setattr(bu_cli, "_driven_daemons", {daemon: "home1"})
     monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
+
+    def call() -> None:
+        assert json.loads(bu_cli.browser_exec("print(1)", session="topic", task_id="t-gap"))["success"] is True
+
+    call()
+    [daemon] = bu_cli._driven_daemons  # registered by the call's dispatch
     stop = bu_cli.stop_released_daemons
+    gap: list = []
 
     def new_call_in_the_gap(ds):
-        bu_cli.register_driven_daemon(daemon)
+        gap.append(list(ds))
+        call()
         stop(ds)
 
     monkeypatch.setattr(bu_cli, "stop_released_daemons", new_call_in_the_gap)
-    info = {"session_name": "c", "features": {}, "home_key": "home1"}
+    info = {"session_name": "c", "features": {}, "home_key": bu_cli.hermes_home_key()}
 
-    lifecycle.release_session_backend("bu-named-topic", info)
+    lifecycle.release_session_backend(bu_cli._backend_cache_key("t-gap", "topic"), info)
 
-    assert reloaded == []
+    assert gap == [[daemon]] and reloaded == []
     assert daemon in bu_cli._driven_daemons

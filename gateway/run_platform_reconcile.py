@@ -625,7 +625,7 @@ class GatewayPlatformReconcileMixin:
         return platform_build_print(platform, platform_config, home, dotenv=self._primary_dotenv)
 
     async def _prepare_primary_adapter(self, platform, platform_config, build_print: BuildPrint, *,
-                                       defer_install: bool = False):
+                                       defer_install: bool = False, deps_verdicts: Optional[dict] = None):
         """Create + wire one primary adapter (no connect): boot's per-platform step, shared with a
         mid-run start. Records the build print; a platform with no adapter is flagged unavailable and,
         when it can heal on its own, queued for the reconnect watcher. Returns the adapter or None.
@@ -659,7 +659,10 @@ class GatewayPlatformReconcileMixin:
             tasks.add(task)
             task.add_done_callback(tasks.discard)
             return None
-        adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+        if deps_verdicts and platform in deps_verdicts:  # a deferred install's verdict, for this build only
+            adapter = await self._create_adapter_off_loop_deps(platform, platform_config, deps_verdicts)
+        else:
+            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
         if adapter:
             prints[platform] = build_print.built()
             # Under multiplexing the default profile needs the same whole-handler runtime scope as a
@@ -822,10 +825,11 @@ class GatewayPlatformReconcileMixin:
         await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
         return plan, installed, own_write
 
-    async def _hot_start_primary_platforms(self, items: list) -> None:
+    async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None) -> None:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
         the whole create/connect runs in the default profile's scope: its adapters read their secrets
-        there, and ``os.environ`` still holds the boot-time values."""
+        there, and ``os.environ`` still holds the boot-time values. *deps_verdicts* reach these adapter
+        builds only (see :meth:`_create_adapter_off_loop_deps`)."""
         from contextlib import nullcontext
         from gateway.run import _async_profile_runtime_scope, _dispose_unused_adapter
         scope = (_async_profile_runtime_scope(self._primary_platform_home()) if self._multiplex_on()
@@ -834,7 +838,8 @@ class GatewayPlatformReconcileMixin:
             pending = []
             for platform, platform_config, build_print in items:
                 self.config.platforms[platform] = platform_config
-                adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
+                adapter = await self._prepare_primary_adapter(platform, platform_config, build_print,
+                                                              deps_verdicts=deps_verdicts)
                 if adapter is None:
                     continue
                 if self._primary_claim_refused(platform, adapter):
@@ -882,17 +887,13 @@ class GatewayPlatformReconcileMixin:
                     takeovers = self._deferred_takeover_platforms = set()
                 if takeover:
                     takeovers.add(platform)
-                verdicts = getattr(self, "_deferred_deps_verdicts", None)
-                if verdicts is None:
-                    verdicts = self._deferred_deps_verdicts = {}
-                # For this platform's adapter build only (consumed there), never a context the connect,
-                # its tasks or a watcher started here would inherit for every other platform's check.
-                verdicts[platform] = deps_ok
                 try:
-                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)])
+                    # Handed to this platform's adapter build only: never a context the connect, its tasks
+                    # or a watcher started here inherit, nor runner state another profile's build reads.
+                    await self._hot_start_primary_platforms([(platform, slot["config"], build_print)],
+                                                            deps_verdicts={platform: deps_ok})
                 finally:
                     takeovers.discard(platform)
-                    verdicts.pop(platform, None)
         except Exception:
             logger.error("Platform '%s': start after its dependency install failed", platform.value, exc_info=True)
         finally:

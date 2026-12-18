@@ -1905,16 +1905,17 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             adapter.gateway_runner = self
         return adapter
 
-    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
+    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any,
+                                            deps_verdicts: Optional[dict] = None) -> Optional[BasePlatformAdapter]:
         """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
         install runs in the executor first, and the create that follows never re-runs the installer
         on the loop (#125607). Inline, a minutes-long pm install froze the event loop until the
-        liveness watchdog killed the gateway (exit 75)."""
+        liveness watchdog killed the gateway (exit 75). *deps_verdicts*: verdicts the caller already
+        has for this build (a deferred boot install's), used instead of running ``ensure_deps`` again."""
         from gateway.platform_registry import platform_registry
         # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
-        verdicts = getattr(self, "_deferred_deps_verdicts", None) or {}
-        if platform in verdicts:  # a deferred install's verdict, for this one build (never re-run)
-            deps_ok = verdicts.pop(platform)
+        if deps_verdicts is not None and platform in deps_verdicts:
+            deps_ok = deps_verdicts[platform]
         else:
             deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
         with platform_registry.deps_resolved_off_loop(deps_ok):

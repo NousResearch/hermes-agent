@@ -124,6 +124,67 @@ method("projects.set_primary", params=ProjectFolderParams, result=ProjectResult,
        doc="Make one attached folder the project's primary path.")
 
 
+class ProjectInstructionSource(Result):
+    """One context file a new chat in the folder considers, in load priority order
+    (``agent/context_file_sources.py::list_context_file_sources``)."""
+
+    label: str
+    path: str
+    status: Literal["loaded", "truncated", "flagged", "shadowed", "blocked", "empty", "unreadable", "skipped",
+                    "suppressed"]
+    loaded: bool
+    est_tokens: int
+
+
+class ProjectInstructionFile(Result):
+    """The folder's own ``.hermes.md`` (or an existing ``HERMES.md``); ``revision`` is ``''`` when absent."""
+
+    path: str
+    exists: bool
+    symlink: bool
+    content: str
+    revision: str
+
+
+class ProjectInstructionFolder(Result):
+    """``editable`` is null for a missing folder and under a managed (hosted) scope."""
+
+    path: str
+    primary: bool
+    exists: bool
+    sources: list[ProjectInstructionSource]
+    editable: ProjectInstructionFile | None = None
+
+
+class ProjectInstructionsResult(Result):
+    """``conflict``: two folders load different rules. ``read_only_reason`` ``'hosted'``: a managed scope
+    where this host's project files never reach a prompt (nothing is read or written)."""
+
+    folders: list[ProjectInstructionFolder]
+    conflict: bool
+    read_only_reason: Literal["hosted"] | None = None
+
+
+method("projects.instructions", params=ProjectIdParams, result=ProjectInstructionsResult,
+       doc="What a new chat in each of the project's folders loads, and each folder's editable .hermes.md.")
+
+
+class ProjectsSaveInstructionsParams(ProjectFolderParams):
+    """``revision`` is the one ``projects.instructions`` answered (``''`` = no file yet)."""
+
+    content: str
+    revision: str
+
+
+class ProjectInstructionFileResult(Result):
+    editable: ProjectInstructionFile
+
+
+method("projects.save_instructions", params=ProjectsSaveInstructionsParams, result=ProjectInstructionFileResult,
+       doc="Write a project folder's .hermes.md when the revision still matches the file on disk "
+           "(5067 when it changed; 5068 when managed, linked or not a project folder). New chats only.")
+
+
 class ProjectsArchiveParams(ProjectIdParams):
     restore: bool = False
 

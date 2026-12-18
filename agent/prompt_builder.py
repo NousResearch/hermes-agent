@@ -14,7 +14,7 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
@@ -63,14 +63,25 @@ def _read_text_with_timeout(
     the caller exactly as a direct ``read_text`` would, so existing
     ``try/except`` handling at each site is unchanged.
     """
+    value = _read_with_timeout(path, lambda: path.read_text(encoding=encoding), timeout)
+    return value if isinstance(value, str) else None
+
+
+def read_bytes_with_timeout(path: Path, timeout: Optional[float] = None) -> Optional[bytes]:
+    """``path.read_bytes()`` under the context-file read deadline (``None`` on timeout; errors propagate)."""
+    value = _read_with_timeout(path, path.read_bytes, timeout)
+    return value if isinstance(value, bytes) else None
+
+
+def _read_with_timeout(path: Path, read: Callable[[], object], timeout: Optional[float]) -> object:
     if timeout is None:
         timeout = _get_context_file_read_timeout()
     result: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
 
     def _reader() -> None:
         try:
-            result.put((True, path.read_text(encoding=encoding)))
-        except Exception as exc:  # re-raised on the caller thread
+            result.put((True, read()))
+        except Exception as exc:  # health: allow BLE001 -- handed to and re-raised on the caller thread
             result.put((False, exc))
 
     threading.Thread(target=_reader, daemon=True, name=f"context-read:{path.name}").start()
@@ -79,11 +90,9 @@ def _read_text_with_timeout(
     except queue.Empty:
         logger.warning("Context file %s read timed out after %.1fs; skipping", path, timeout)
         return None
-    if ok:
-        return value if isinstance(value, str) else None
-    if isinstance(value, BaseException):
+    if not ok and isinstance(value, BaseException):
         raise value
-    return None
+    return value if ok else None
 
 
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
@@ -1532,6 +1541,21 @@ def _build_skills_system_prompt_inner(
     return result
 
 
+# The truncation marker's pointer to the full file; the only place a rendered section names a file's location.
+TRUNCATION_READ_HINT = "If you need the full instructions, read the complete file with the read_file tool: "
+
+
+_comparison_root: contextvars.ContextVar[Optional[Path]] = contextvars.ContextVar("comparison_root", default=None)
+
+
+def _instruction_pointer(path: str) -> str:
+    """Only generated pointers are relative for comparisons. Never search authored prose for markers."""
+    root = _comparison_root.get()
+    if root is not None and Path(path).is_relative_to(root):
+        return str(Path("<folder>") / Path(path).relative_to(root))
+    return path
+
+
 def _truncate_content(
     content: str, filename: str, max_chars: Optional[int] = None, context_length: Optional[int] = None,
     read_path: Optional[str] = None, queue_warning: bool = True,
@@ -1560,8 +1584,7 @@ def _truncate_content(
     sections = f" Omitted sections: {'; '.join(omitted)}." if omitted else ""
     marker = (
         f"\n\n[...truncated {filename}: kept {head_chars}+{tail_chars} of {len(content)} chars. The middle is "
-        f"omitted.{sections} If you need the full instructions, read the complete file with the read_file "
-        f"tool: {read_path or filename}]\n\n"
+        f"omitted.{sections} {TRUNCATION_READ_HINT}{_instruction_pointer(read_path or filename)}]\n\n"
     )
     return content[:head_chars] + marker + content[-tail_chars:]
 
@@ -1777,15 +1800,17 @@ def _project_context_suppressed(cwd: Optional[str], cwd_path: Path, allow_instal
     return cwd is None and not allow_install_tree_fallback and _is_install_tree(cwd_path)
 
 
-def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
-    """.hermes.md / HERMES.md — nearest match walking up to the git root."""
-    for label, path, content in _hermes_md_candidates(cwd_path):
+def _load_hermes_md(cwd_path: Path, context_length: Optional[int] = None,
+                    candidates: Optional[list[_ContextCandidate]] = None) -> str:
+    """.hermes.md / HERMES.md — nearest match walking up to the git root (*candidates*: already discovered)."""
+    for label, path, content in _hermes_md_candidates(cwd_path) if candidates is None else candidates:
         if content:
             return _context_section(_strip_yaml_frontmatter(content), label, ".hermes.md", path, context_length)
     return ""
 
 
-def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None,
+                    candidates: Optional[list[_ContextCandidate]] = None) -> str:
     """AGENTS.md — merged directory chain from git root down to cwd.
 
     Each directory on the chain (see ``_agents_md_candidates``) contributes its ``AGENTS.override.md`` /
@@ -1798,7 +1823,7 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
     """
     sections: list[str] = []
     seen_content: set = set()
-    for label, candidate, content in _agents_md_candidates(cwd_path):
+    for label, candidate, content in _agents_md_candidates(cwd_path) if candidates is None else candidates:
         if content and content not in seen_content:  # else: empty, or an identical copy along the chain
             seen_content.add(content)
             sections.append(_context_section(content, label, label, candidate, context_length))
@@ -1809,24 +1834,50 @@ def _load_agents_md(cwd_path: Path, context_length: Optional[int] = None) -> str
                              read_path=str(cwd_path.resolve() / "AGENTS.md"))
 
 
-def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_claude_md(cwd_path: Path, context_length: Optional[int] = None,
+                    candidates: Optional[list[_ContextCandidate]] = None) -> str:
     """CLAUDE.md / claude.md — cwd only."""
-    for name, path, content in _claude_md_candidates(cwd_path):
+    for name, path, content in _claude_md_candidates(cwd_path) if candidates is None else candidates:
         if content:
             return _context_section(content, name, "CLAUDE.md", path, context_length)
     return ""
 
 
-def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None) -> str:
+def _load_cursorrules(cwd_path: Path, context_length: Optional[int] = None,
+                      candidates: Optional[list[_ContextCandidate]] = None) -> str:
     """.cursorrules + .cursor/rules/*.mdc — cwd only, concatenated."""
     cursorrules_content = "".join(
         f"## {label}\n\n{_scan_context_content(content, label)}\n\n"
-        for label, _path, content in _cursorrules_candidates(cwd_path) if content
+        for label, _path, content in (_cursorrules_candidates(cwd_path) if candidates is None else candidates)
+        if content
     )
     if not cursorrules_content:
         return ""
     return _truncate_content(cursorrules_content, ".cursorrules", context_length=context_length,
                              read_path=str(cwd_path / ".cursorrules"))
+
+
+def render_project_context(cwd_path: Path, context_length: Optional[int] = None,
+                           discovered: Optional[list[tuple[str, str, Path, Optional[str]]]] = None) -> str:
+    """The project-context section a prompt built in *cwd_path* carries (one type, first found wins).
+    *discovered* (``discover_context_files``) renders from that snapshot instead of reading the files again."""
+    def pick(kind: str) -> Optional[list[_ContextCandidate]]:
+        return None if discovered is None else [(label, path, content) for k, label, path, content in discovered
+                                                if k == kind]
+    return (_load_hermes_md(cwd_path, context_length, pick("hermes_md"))
+            or _load_agents_md(cwd_path, context_length, pick("agents_md"))
+            or _load_claude_md(cwd_path, context_length, pick("claude_md"))
+            or _load_cursorrules(cwd_path, context_length, pick("cursorrules")))
+
+
+def comparable_project_context(path: Path, context_length: Optional[int], discovered: list) -> str:
+    """Render the discovery snapshot without publishing warnings or counting the folder prefix as a rule."""
+    def render() -> str:
+        _truncation_warnings.set(None)
+        _comparison_root.set(path)
+        return render_project_context(path, context_length, discovered)
+
+    return contextvars.copy_context().run(render)
 
 
 def build_context_files_prompt(
@@ -1854,8 +1905,7 @@ def build_context_files_prompt(
         )
         sections = []
     else:
-        sections = [_load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)
-                    or _load_claude_md(cwd_path, context_length) or _load_cursorrules(cwd_path, context_length)]
+        sections = [render_project_context(cwd_path, context_length)]
     if not skip_soul:
         sections.append(load_soul_md(context_length, home_override=home_override))
     sections = [s for s in sections if s]

@@ -1,5 +1,6 @@
 // サイドバーのプロジェクトセクションのコピー。ja.ts が参照します。
 import type { TranslationOverrides } from './define-locale'
+import { jaProjectInstructions } from './ja_project_instructions'
 export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'すべてのセッションを表示',
   sectionLabel: 'プロジェクト',
@@ -29,6 +30,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: '色なし',
   defaultIcon: 'デフォルトのアイコン',
   menuAddFolder: 'フォルダを追加',
+  instructions: jaProjectInstructions,
   menuSetActive: 'アクティブに設定',
   menuClearActive: 'アクティブを解除',
   menuDelete: '削除',

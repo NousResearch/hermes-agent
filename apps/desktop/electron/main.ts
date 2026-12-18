@@ -522,6 +522,7 @@ import {
   tagRemoteSessionRows,
   uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
+import { instructionsRouteFor } from './project-instructions-route'
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
@@ -723,6 +724,7 @@ import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
+import { broadcastConnectionsChanged, broadcastProfileRouteChanged } from './window-route-broadcasts'
 import {
   bindGeometryPersistence,
   computeWindowOptions,
@@ -8167,10 +8169,7 @@ function migrateActiveProfileIfMissing() {
   })
 }
 
-// Sanitize a connection config into the renderer-facing shape. With no
-// `profile` this describes the global/default connection (the existing
-// behavior); with a `profile` it describes that profile's per-profile remote
-// override (or an empty "local/inherit" view when the profile has none).
+// Without a profile, describe the global connection. A profile without its own entry reports local/inherit.
 async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null) {
   const key = connectionScopeKey(profile)
   const scoped = key ? config.profiles?.[key] || null : null
@@ -8245,7 +8244,8 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     // The env override only forces the global/primary connection; a per-profile
     // scope is never overridden by HERMES_DESKTOP_REMOTE_URL.
     envOverride,
-    launcher: profileLauncher(config, key)
+    launcher: profileLauncher(config, key),
+    ...instructionsRouteFor(key, profileRouteOptions, profileHasRemoteOverride, globalRemoteActive)
   }
 }
 
@@ -9568,21 +9568,6 @@ function sendConnectionApplied() {
   }
 
   webContents.send('hermes:connection:applied')
-}
-
-// Registry lifecycle push: a connection was removed or materially edited, so
-// every window must tear down (and, for edits, re-dial) its secondary sockets
-// scoped to that connection. Without this, a removed remote/cloud source keeps
-// its renderer WebSocket open and streaming as a ghost, and an edited one
-// keeps talking to the OLD endpoint indefinitely.
-function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    const { webContents } = win
-
-    if (webContents && !webContents.isDestroyed()) {
-      webContents.send('hermes:connections:changed', payload)
-    }
-  }
 }
 
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
@@ -14548,6 +14533,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
     apply: () =>
       applyConnectionChange({
         cancelAndWait: value => sshBootstrapCoordinator.cancelAndWait(value),
+        invalidateRoute: primary => broadcastProfileRouteChanged({ primary, profile: key || null }),
         isPrimary: !key || key === primaryProfileKey(),
         rehomePrimary: () =>
           rehomePrimaryConnection({

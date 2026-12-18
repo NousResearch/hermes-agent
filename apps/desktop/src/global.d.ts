@@ -843,6 +843,10 @@ declare global {
       // reload. Wipe session lists (skeletons) and re-dial.
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
       onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
+      // A Settings apply or a plugin's setProfileBackend moved `detail.profile`'s untagged route
+      // (none: the app-wide mode; `primary`: the window primary's route too), sent before the old
+      // route is torn down or redialed.
+      onConnectionRouteChanged?: (callback: (detail?: { primary?: boolean; profile?: string }) => void) => () => void
       onPowerResume?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
@@ -1371,6 +1375,19 @@ export interface DesktopConnectionConfig {
   sshRemoteProfile: string
   // Per-profile scope only: the plugin that runs this profile's backend, or null.
   launcher?: null | { plugin: string }
+  // Per-profile scope only: where this profile's project instructions requests land, as Electron's
+  // own route decisions resolve them (electron/project-instructions-route.ts).
+  instructionsRoute?: DesktopInstructionsRoute
+}
+
+/** `local`: this machine; `override`: the profile's own override; `primary`: the window's primary. */
+export type DesktopInstructionsRouteTarget = 'local' | 'override' | 'primary'
+
+export interface DesktopInstructionsRoute {
+  local: DesktopInstructionsRouteTarget
+  localFollows?: 'mode' | 'primary'
+  missing: DesktopInstructionsRouteTarget
+  unprofiledLocal: DesktopInstructionsRouteTarget
 }
 
 export interface DesktopProfileBackendTarget {

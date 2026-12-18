@@ -1,5 +1,6 @@
 // Тексты секции проектов в боковой панели; подключается из ru.ts.
 import type { TranslationOverrides } from './define-locale'
+import { ruProjectInstructions } from './ru_project_instructions'
 export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: 'Показать все сессии',
   sectionLabel: 'Проекты',
@@ -27,6 +28,7 @@ export const ruProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: 'Без цвета',
   defaultIcon: 'Значок по умолчанию',
   menuAddFolder: 'Добавить папку',
+  instructions: ruProjectInstructions,
   menuSetActive: 'Сделать активным',
   menuClearActive: 'Сделать неактивным',
   menuDelete: 'Удалить',

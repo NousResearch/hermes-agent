@@ -497,9 +497,6 @@ export function ProfileRail() {
     const names = profileNamesKey ? profileNamesKey.split('\u0000') : []
 
     void refreshProfileRemoteOverrides(names)
-
-    // A plugin (or Settings) can move a profile's backend without changing the list.
-    return window.hermesDesktop?.onConnectionApplied?.(() => void refreshProfileRemoteOverrides(names))
   }, [profileNamesKey])
 
   // Open the create dialog when the `profile.create` hotkey fires (the dialog
@@ -1682,9 +1679,7 @@ function ProfileSquare({
               </ContextMenuTrigger>
             </PopoverAnchor>
             <TooltipContent>
-              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText]
-                .filter(Boolean)
-                .join(' · ')}
+              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText].filter(Boolean).join(' · ')}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

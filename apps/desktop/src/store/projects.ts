@@ -304,7 +304,7 @@ function writableProjectProfile(): string {
   return profile
 }
 
-function projectParams(
+export function projectParams(
   params: Record<string, unknown> = {},
   profile: null | string = projectProfile()
 ): Record<string, unknown> {
@@ -361,7 +361,7 @@ function stillOnWritableProjectOwner(context: Omit<ActiveProjectsContext, 'stamp
   )
 }
 
-async function activeProjectsContext(profile = projectProfile()): Promise<ActiveProjectsContext> {
+export async function activeProjectsContext(profile = projectProfile()): Promise<ActiveProjectsContext> {
   const { connectionId, stampLocal } = projectRowOwner()
 
   if (!profile || profile === ALL_PROFILES) {

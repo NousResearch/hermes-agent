@@ -77,8 +77,17 @@ function connectionFor(
   }
 }
 
+// Where this tab sends a profile's project instructions requests, in Electron's route vocabulary
+// (electron/project-instructions-route.ts). An explicit `'local'` is the serving gateway and nothing
+// carries it elsewhere (requireBrowserConnection; no mode or override here), so it is pinned: no
+// `localFollows`. A missing id rides whichever gateway is in front (the active connection), the
+// primary route. Drafts live in this tab's memory, so `'local'` names its serving host alone, and a
+// relayed saved machine keeps its own registry id.
+const SERVED_INSTRUCTIONS_ROUTE = { local: 'local', missing: 'primary', unprofiledLocal: 'local' } as const
+
 function browserConnectionConfig(bootstrap: BrowserBootstrap, profile?: null | string) {
   return {
+    ...(profile ? { instructionsRoute: { ...SERVED_INSTRUCTIONS_ROUTE } } : {}),
     cloudOrg: '',
     envOverride: false,
     mode: 'remote' as const,

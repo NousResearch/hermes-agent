@@ -18,6 +18,7 @@ import {
   setProfileBackendConfirm
 } from './profile-backend-confirm'
 import { createProfileBackendGrants } from './profile-backend-grants'
+import { broadcastProfileRouteChanged } from './window-route-broadcasts'
 
 // Main's half of the plugin SDK's host.setProfileBackend / clearProfileBackend.
 // A desktop plugin runs one profile's backend on this computer (its launcher on
@@ -166,9 +167,14 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
   // the machine's saved-gateways list (shared with the Webapp) is neither
   // rewritten nor restored, so a switch leaves its revision alone and a failed
   // one cannot drop a gateway saved meanwhile.
+  const routeChanged = (profile: string) =>
+    broadcastProfileRouteChanged({ primary: profile === deps.primaryProfile(), profile })
+
   const applyEntry = async (profile: string, entry: ConnectionConfig | null) => {
     const previous = entryOf(profile)
 
+    // Before the write retires the old route's dials: nothing kept for that endpoint outlives it.
+    routeChanged(profile)
     writeEntry(profile, entry)
     const written = entryOf(profile)
 
@@ -189,6 +195,7 @@ export function registerProfileBackendIpc(ipcMain: IpcMain, deps: ProfileBackend
       // newer route for this one, that landed during the teardown stays.
       try {
         if (isDeepStrictEqual(entryOf(profile), written)) {
+          routeChanged(profile)
           writeEntry(profile, previous)
         }
       } catch {

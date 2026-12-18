@@ -7,9 +7,9 @@ shadowed by a higher-priority context type, blocked by the injection scan (or, f
 flagged but loaded), empty/unreadable, skipped by the containment check, or suppressed by the install-tree guard. Nothing here builds a prompt or touches the truncation-warning ContextVar, so it
 is free of cache impact.
 
-Approximations (the manifest re-derives, it does not re-render): the truncation check sizes the raw
-``## label`` section, so a .hermes.md whose YAML frontmatter the builder strips can read a few chars larger
-here, and the AGENTS.md directory-chain cap (applied to the merged chain after per-file caps) is not modelled.
+Approximation (the manifest re-derives, it does not re-render): the truncation check sizes each file's
+``## label`` section as the builder renders it (BOM dropped, a .hermes.md's YAML frontmatter stripped), but the
+AGENTS.md directory-chain cap (applied to the merged chain after per-file caps) is not modelled.
 """
 
 from __future__ import annotations
@@ -61,19 +61,23 @@ def _loaded_status(content: str, rendered_len: int, max_chars: int, user_authore
 def list_context_file_sources(
     cwd: Optional[str] = None, context_length: Optional[int] = None, allow_install_tree_fallback: bool = False,
     home_override: Path | None = None, skip_soul: bool = False,
+    discovered: Optional[list[tuple[str, str, Path, Optional[str]]]] = None,
 ) -> list[dict[str, Any]]:
     """One dict per context file Hermes considered, in the builder's priority order.
 
     Same signature semantics as ``build_context_files_prompt`` (``cwd=None`` → launch dir, install-tree guard
     unless *allow_install_tree_fallback*). Keys: ``label``, ``path``, ``chars``, ``est_tokens``, ``loaded``
     and ``status`` ∈ loaded / truncated / flagged / shadowed / blocked / empty / unreadable / skipped / suppressed.
+    *discovered* (``discover_context_files`` of the same cwd) lists that snapshot instead of reading the files again.
     """
     cwd_path = _pb._context_cwd_path(cwd)
     max_chars = _pb._get_context_file_max_chars(context_length)
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
-    for kind, label, path, content in _pb.discover_context_files(cwd_path) if cwd_path is not None else ():
+    if discovered is None:
+        discovered = _pb.discover_context_files(cwd_path) if cwd_path is not None else []
+    for kind, label, path, content in discovered:
         if content is None:  # refused by containment; stat would follow the link to the refused target
             content, status = "", "skipped"
         elif not content:
@@ -82,8 +86,9 @@ def list_context_file_sources(
             status = "suppressed"
         elif winner in (None, kind):
             winner = kind
-            # The builder caps the rendered ``## label`` section, not the raw file.
-            status = _loaded_status(content, len(f"## {label}\n\n{content}"), max_chars)
+            # The builder scans and caps the rendered ``## label`` section: a .hermes.md without its frontmatter.
+            body = _pb._strip_yaml_frontmatter(content) if kind == "hermes_md" else content.removeprefix("\ufeff")
+            status = _loaded_status(body, len(f"## {label}\n\n{body}"), max_chars)
         else:
             status = "shadowed"
         sources.append(_entry(label, path, content, status))

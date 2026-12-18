@@ -24,6 +24,7 @@ import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { $panesFlipped, dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
+import { activeProjectInstructionsOwner, openProjectInstructions } from '@/store/project-instructions'
 import {
   copyPath,
   deleteProject,
@@ -101,6 +102,14 @@ function useProjectActions({
           key: 'add-folder',
           label: p.menuAddFolder,
           onSelect: () => openProjectAddFolder(target)
+        },
+        {
+          icon: 'book',
+          key: 'instructions',
+          label: p.instructions.menu,
+          // Explicit projects here live on the window's active gateway profile (another gateway's rows
+          // are auto ones, without this item); pin it so a switch cannot redirect the open dialog.
+          onSelect: () => openProjectInstructions(target, activeProjectInstructionsOwner())
         },
         isActive
           ? {

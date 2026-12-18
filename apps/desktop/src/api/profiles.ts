@@ -1,4 +1,10 @@
 import { transferOwner, updateTransferOwner } from '@/store/agent-transfer'
+import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
+import {
+  concreteInstructionsConnection,
+  primaryInstructionsConnection,
+  resolveUnprofiledLocalTokenConnection
+} from '@/store/project-instruction-owner'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
   ProfileCreatePayload,
@@ -34,17 +40,27 @@ export function getConnectionServedProfiles(connectionId: string): Promise<{ gat
 // seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
 export const PROFILE_CREATE_TIMEOUT_MS = 300_000
 
-export function createProfile(
+export async function createProfile(
   body: ProfileCreatePayload,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
-  return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
+  const owner = deviceAgent(body.name, scope)
+  const drafts = draftOwner(owner, scope)
+  const created = await hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     method: 'POST',
     body,
     timeoutMs: PROFILE_CREATE_TIMEOUT_MS
   })
+
+  if (created.ok) {
+    // A fresh agent under a name that may have existed before (deleted elsewhere, or by an older
+    // window): nothing the old one left unsaved belongs to it.
+    forgetInstructionDrafts(drafts, created.name || owner.profile)
+  }
+
+  return created
 }
 
 // Explicit (connection, profile) pin for a profile that lives on a gateway
@@ -54,6 +70,15 @@ export function createProfile(
 // so this is a plain alias kept for the call sites' self-documenting name.
 function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; profile?: string } {
   return capabilityScoped(scope)
+}
+
+/** The machine whose unsaved project instructions a profile change on *owner* invalidates: the
+ *  same concrete owner the instructions dialog pinned. An unpinned request travels the legacy route
+ *  of the profile it names (else the active one), which may be a remote override, never assumed local. */
+function draftOwner(owner: { connectionId: null | string | undefined }, scope?: ProfileScope): null | string {
+  const routed = profileOwnerScoped(scope).profile ?? $apiRequestScope.get().profile
+
+  return concreteInstructionsConnection(owner.connectionId, routed)
 }
 
 /** The agent *name* on the machine *scope* reaches, as "Execution on this computer" keys it. */
@@ -70,6 +95,9 @@ export async function renameProfile(
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string }> {
   const owner = deviceAgent(name, scope)
+  // Electron sends an untagged rename to the primary (profile-rename-routing: no route profile),
+  // so it renames the primary's agent ('local' or the remote primary's), never the override's.
+  const drafts = owner.connectionId ? draftOwner(owner, scope) : primaryInstructionsConnection()
   const transfer = transferOwner(owner)
   const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
@@ -79,6 +107,10 @@ export async function renameProfile(
   })
 
   if (renamed.ok) {
+    // Changing the default agent's display name does not change its canonical profile.
+    if ((renamed.name || newName) !== owner.profile) {
+      forgetInstructionDrafts(drafts, owner.profile)
+    }
     updateTransferOwner(transfer, renamed.name || newName)
     await forgetUserDeviceAgent(owner, renamed.name || newName)
   }
@@ -99,14 +131,27 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   }
 
   const owner = deviceAgent(normalized, scope)
-  const transfer = transferOwner(owner)
-  const deleted = await hermesApi<{ ok: boolean; path: string }>({
+  // Electron tears down the named backend first and sends untagged deletes to the primary, so they
+  // forget the primary's drafts ('local' or the remote primary's), never the target's override.
+  // Registry-pinned requests go to dispatchRegistryApiRequest with no route profile either, so an
+  // explicit 'local' lands where that unprofiled token does, not on the target profile's own route.
+  // Its identity is settled before the DELETE leaves, asking Electron when no read has named it yet
+  // (the profile rail is hidden): the agent it deletes is the one that request reaches.
+  const request = {
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
-    method: 'DELETE'
-  })
+    method: 'DELETE' as const
+  }
+  const transfer = transferOwner(owner)
+  const drafts = !owner.connectionId
+    ? primaryInstructionsConnection()
+    : owner.connectionId === 'local'
+      ? await resolveUnprofiledLocalTokenConnection()
+      : draftOwner(owner, scope)
+  const deleted = await hermesApi<{ ok: boolean; path: string }>(request)
 
   if (deleted.ok) {
+    forgetInstructionDrafts(drafts, owner.profile)
     updateTransferOwner(transfer)
     await forgetUserDeviceAgent(owner)
   }

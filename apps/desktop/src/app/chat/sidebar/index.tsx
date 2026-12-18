@@ -155,6 +155,7 @@ import { filterSessionsByProfileScope } from './profile-scope'
 import { ProfileRail } from './profile-switcher'
 import { ProjectDialog } from './project-dialog'
 import { filterToSessionBearingProjects, resolveLiveProjectFilter } from './project-filter'
+import { ProjectInstructionsDialog } from './project-instructions-dialog'
 import {
   enteredProjectLiveRows,
   excludeProjectSessions,
@@ -1968,10 +1969,19 @@ export function ChatSidebar({
           </div>
         )}
       </SidebarContent>
+      <SidebarDialogs />
+    </Sidebar>
+  )
+}
+
+function SidebarDialogs() {
+  return (
+    <>
       <ProjectDialog />
+      <ProjectInstructionsDialog />
       {/* One mount for the whole app. The header of WorktreeDialog tells why. */}
       <WorktreeDialog />
-    </Sidebar>
+    </>
   )
 }
 

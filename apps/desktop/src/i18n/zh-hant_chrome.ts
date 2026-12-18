@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantProjectInstructions } from './zh-hant_project_instructions'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -150,6 +151,7 @@ export const zhHantChrome = {
       noColor: '無顏色',
       defaultIcon: '預設圖示',
       menuAddFolder: '新增資料夾',
+      instructions: zhHantProjectInstructions,
       menuSetActive: '設為使用中',
       menuClearActive: '取消使用中',
       menuDelete: '刪除',

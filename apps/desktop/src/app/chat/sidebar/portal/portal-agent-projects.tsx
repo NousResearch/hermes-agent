@@ -54,6 +54,7 @@ import {
   renamePortalProjectSynced,
   setPortalProjectAppearanceSynced
 } from '@/store/portal-projects-sync'
+import { openProjectInstructions, projectInstructionsOwner } from '@/store/project-instructions'
 import {
   $activeProjectId,
   copyPath,
@@ -186,6 +187,15 @@ function PortalProjectMenuItems({
         <Codicon aria-hidden name="new-folder" size="0.875rem" />
         {project.path ? copy.addFolder : copy.attachFolder}
       </kit.Item>
+      {/* Backend projects only: the effective layer is read where the folders live (that agent's machine). */}
+      {project.backend && project.path ? (
+        <kit.Item
+          onSelect={() => openProjectInstructions(project, projectInstructionsOwner(owner.connectionId, owner.profile))}
+        >
+          <Codicon aria-hidden name="book" size="0.875rem" />
+          {p.instructions.menu}
+        </kit.Item>
+      ) : null}
       <kit.Sub>
         <kit.SubTrigger>
           <Codicon aria-hidden name="symbol-color" size="0.875rem" />

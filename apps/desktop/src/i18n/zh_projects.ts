@@ -1,5 +1,6 @@
 // 侧边栏项目分区的文案，由 zh.ts 组合。
 import type { TranslationOverrides } from './define-locale'
+import { zhProjectInstructions } from './zh_project_instructions'
 export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'] = {
   showAllSessions: '显示所有会话',
   sectionLabel: '项目',
@@ -28,6 +29,7 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: '无颜色',
   defaultIcon: '默认图标',
   menuAddFolder: '添加文件夹',
+  instructions: zhProjectInstructions,
   menuSetActive: '设为活动',
   menuClearActive: '取消活动',
   menuDelete: '删除',

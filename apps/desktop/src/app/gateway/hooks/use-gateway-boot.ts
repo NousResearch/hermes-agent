@@ -94,6 +94,8 @@ import {
   normalizeProfileKey,
   refreshActiveProfile
 } from '@/store/profile'
+import { refreshMovedProfileRoutes } from '@/store/profile-remote-override'
+import { forgetInstructionDrafts, forgetRouteInstructionDrafts } from '@/store/project-instruction-drafts'
 import { requestBackendRestart } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -1391,7 +1393,10 @@ export function useGatewayBoot({
     }
 
     const offPowerResume = desktop.onPowerResume?.(() => void forceReconnectNow('power-resume'))
-    const offConnectionApplied = desktop.onConnectionApplied?.(detail => void softSwitch(detail))
+    const offConnectionApplied = desktop.onConnectionApplied?.(detail => {
+      refreshMovedProfileRoutes()
+      void softSwitch(detail)
+    })
 
     const startRequestReconnect = () => {
       clearReconnectTimer()
@@ -1513,28 +1518,27 @@ export function useGatewayBoot({
       )
     })
 
-    // Registry lifecycle: a removed connection's secondaries must close NOW
-    // (remote/cloud have no local process whose death would drop the socket —
-    // they'd keep streaming ghost events); a materially edited one is
-    // disposed AND re-dialed so its sockets target the new endpoint.
+    const offConnectionRouteChanged = desktop.onConnectionRouteChanged?.(detail => {
+      refreshMovedProfileRoutes()
+      forgetRouteInstructionDrafts(detail)
+    })
+    // Close removed sources immediately (remote sockets outlive the process); redial edited endpoints.
     const offConnectionsChanged = desktop.connections?.onChanged?.(payload => {
       if (!payload || typeof payload.connectionId !== 'string') {
         return
       }
 
-      // 'saved' is a pure registry-refresh push (new connection or label
-      // rename — #95393): no endpoint moved, so there is nothing to dispose,
-      // redial, or forget. useConnectionsRegistry re-pulls the snapshot.
+      // A new connection or label change moves no endpoint. The registry hook refreshes the list.
       if (payload.reason === 'saved') {
         return
       }
 
       disposeSecondariesForConnection(payload.connectionId, { redial: payload.reason === 'updated' })
+      // Drafts belong to the previous endpoint.
+      forgetInstructionDrafts(payload.connectionId)
 
       if (payload.reason !== 'updated') {
-        // Nothing can dial the removed source again: drop the persisted exact
-        // owner hints naming it so its sessions are not pinned (fail-closed)
-        // to a route that no longer exists.
+        // Do not pin sessions to a removed source.
         forgetSessionOwnerHintsForConnection(payload.connectionId)
         forgetItemIndexOwner(payload.connectionId)
       }
@@ -1955,6 +1959,7 @@ export function useGatewayBoot({
       offPowerResume?.()
       offConnectionApplied?.()
       offConnectionsChanged?.()
+      offConnectionRouteChanged?.()
       offPrimaryRecovery()
       offGatewayReconnect()
       offActiveGatewayReauth()

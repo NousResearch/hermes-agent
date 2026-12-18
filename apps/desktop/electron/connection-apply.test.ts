@@ -29,6 +29,8 @@ describe('applyConnectionChange', () => {
         await gate.promise
         events.push('drained')
       },
+      // Windows hear the route moved before anything of the old one (SSH included) is torn down.
+      invalidateRoute: () => events.push('route'),
       isPrimary: true,
       scope: '',
       sendApplied: () => events.push('applied'),
@@ -42,10 +44,10 @@ describe('applyConnectionChange', () => {
     })
 
     await Promise.resolve()
-    expect(events).toEqual(['cancel'])
+    expect(events).toEqual(['route', 'cancel'])
     gate.resolve()
     await run
-    expect(events).toEqual(['cancel', 'drained', 'ssh', 'primary', 'applied'])
+    expect(events).toEqual(['route', 'cancel', 'drained', 'ssh', 'primary', 'applied'])
   })
 
   it('tears down only a non-primary scope without applying the primary connection', async () => {

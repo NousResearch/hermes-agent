@@ -22,6 +22,7 @@ import {
   setSidebarHideMessaging
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
+import { closeProjectInstructions, openProjectInstructions } from '@/store/project-instructions'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
 import {
@@ -694,5 +695,25 @@ describe('ChatSidebar Hide messaging chats across pinned, archived, messaging se
     act(() => setSidebarHideMessaging(false))
     expect(screen.getByText('Telegram pinned chat')).toBeTruthy()
     expect(screen.getByText('Telegram regular chat')).toBeTruthy()
+  })
+})
+
+// The classic project menu only sets the dialog atom; the classic sidebar must mount the dialog itself,
+// since the redesign sidebar (its only other mount) is never rendered alongside it.
+describe('ChatSidebar Project instructions', () => {
+  afterEach(() => {
+    act(() => closeProjectInstructions())
+    cleanup()
+  })
+
+  it('opens the Project instructions dialog the classic project menu asks for', async () => {
+    renderSidebar('/', 'chat')
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    act(() => openProjectInstructions({ id: 'p_alpha', name: 'Alpha' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.getAttribute('data-slot')).toBe('project-instructions')
+    expect(within(dialog).getByText(`${en.sidebar.projects.instructions.title} · Alpha`)).toBeTruthy()
   })
 })

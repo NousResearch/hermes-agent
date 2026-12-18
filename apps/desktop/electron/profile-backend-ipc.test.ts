@@ -181,10 +181,10 @@ describe('profile backend switch and the saved-gateways list', () => {
     await expect(ipc.switchOff()).resolves.toEqual({ applied: true })
     expect(ipc.config().profiles).toEqual({})
 
-    expect(win.sent()).toEqual([
-      ['hermes:connection:applied', { profile: 'work' }],
-      ['hermes:connection:applied', { profile: 'work' }]
-    ])
+    // Each switch first ends what windows kept for the old endpoint (unsaved instructions), then reports the move.
+    const routeChanged = ['hermes:connection:route-changed', { profile: 'work' }]
+    const applied = ['hermes:connection:applied', { profile: 'work' }]
+    expect(win.sent()).toEqual([routeChanged, applied, routeChanged, applied])
     expect(fs.readFileSync(stores.file, 'utf8')).toBe(before)
   })
 
@@ -207,7 +207,9 @@ describe('profile backend switch and the saved-gateways list', () => {
     await expect(ipc.switchOn()).rejects.toThrow('teardown failed')
 
     expect(ipc.config().profiles).toEqual({})
-    expect(win.sent()).toEqual([])
+    // Never reported as applied; the route moved and moved back, so windows end what they kept across both.
+    const routeChanged = ['hermes:connection:route-changed', { profile: 'work' }]
+    expect(win.sent()).toEqual([routeChanged, routeChanged])
     expect(labels(stores.webapp.read())).toContain('Lab')
     expect(labels(JSON.parse(fs.readFileSync(stores.file, 'utf8')))).toEqual(['This device', 'Office', 'Lab'])
   })
@@ -332,11 +334,21 @@ describe('profile backend switch and the windows', () => {
     await ipc.switchOn()
     await ipc.switchOff()
 
+    const routeChanged = ['hermes:connection:route-changed', { profile: 'work' }]
     const moved = ['hermes:connection:applied', { profile: 'work' }]
 
-    expect(main.sent()).toEqual([moved, moved])
-    expect(peer.sent()).toEqual([moved, moved])
+    expect(main.sent()).toEqual([routeChanged, moved, routeChanged, moved])
+    expect(peer.sent()).toEqual([routeChanged, moved, routeChanged, moved])
     expect(closing.sent()).toEqual([])
+  })
+
+  it("a switch of the primary profile tells windows the primary's route moved too", async () => {
+    const win = chatWindow()
+    const ipc = profileBackendIpc({ primaryProfile: () => 'work' })
+
+    await ipc.switchOn()
+
+    expect(win.sent()[0]).toEqual(['hermes:connection:route-changed', { primary: true, profile: 'work' }])
   })
 })
 

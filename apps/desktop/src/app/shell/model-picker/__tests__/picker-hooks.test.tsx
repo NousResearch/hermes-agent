@@ -11,7 +11,10 @@ import {
 } from '../telemetry'
 import { useModelPickerFilterState, usePickerProviders } from '../use-model-picker-filters'
 
-vi.mock('@/lib/platform', () => ({ isBrowserHostedDesktop: () => true }))
+vi.mock(import('@/lib/platform'), async importOriginal => ({
+  ...(await importOriginal()),
+  isBrowserHostedDesktop: () => true
+}))
 
 let events: WebTelemetryEvent[]
 

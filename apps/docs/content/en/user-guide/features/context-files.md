@@ -163,6 +163,28 @@ The following project context files have been loaded and should be followed:
 
 Notice that SOUL content is inserted directly, without extra wrapper text.
 
+### In the Desktop app (Project instructions)
+
+A Desktop project's menu has **Project instructions…**. For each of the project's folders it lists the context
+files a new chat started there considers, in the order above, marking which one loads and which are shadowed by a
+higher-priority file. The folder new chats start in (the project's primary folder) is labelled, and a warning
+appears when two folders load different rules, since a new chat follows the folder it starts in.
+
+Each folder's own `.hermes.md` (or an existing `HERMES.md`) can be edited there. Because `.hermes.md` comes first,
+it overrides that folder's `AGENTS.md`, `CLAUDE.md` and `.cursorrules` for new chats:
+
+- **New chats only.** Context files are read when a chat's system prompt is built, so a chat that is already open
+  keeps its instructions; the next new chat in that folder loads the saved file.
+- **Edits made elsewhere are never overwritten.** The save only goes through while the file on disk is still the
+  version the dialog read. If it changed (another editor, `git pull`), the save is refused and **Reload** shows the
+  current file.
+- **Only the project's folders**, never another path, and never through a symlinked file.
+- **Managed agents:** where this host's project files are not loaded into prompts (a hosted agent), the dialog
+  shows nothing and cannot write.
+
+The same data is available to other clients as the `projects.instructions` and `projects.save_instructions`
+gateway methods.
+
 ## Security: Prompt Injection Protection
 
 All context files are scanned for potential prompt injection before being included. The scanner checks for:

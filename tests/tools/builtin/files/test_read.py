@@ -32,14 +32,14 @@ def test_compaction_restarts_only_the_target_tasks_repeat_guard(tmp_path, monkey
     def retrieve(task):
         if search:
             return _j(file_tools.search_tool("flag", path=str(path), task_id=task))
-        return _j(read_file_tool(str(path), task_id=task))
+        return _j(read_file_tool(str(path), limit=1, task_id=task))
 
     for size in range(1, 4):
-        path.write_text("flag" * size, encoding="utf-8")
+        path.write_text("flag" * size if search else "flag-new\n" + "x" * size, encoding="utf-8")
         for task in ("compact", "control"):
-            assert "flag" * size in json.dumps(retrieve(task))
+            assert ("flag" * size if search else "flag-new") in json.dumps(retrieve(task))
     file_tools_read_tracking.reset_file_dedup("compact")
-    path.write_text("flag-new", encoding="utf-8")
+    path.write_text("flag-new" if search else "flag-new\nxxxx", encoding="utf-8")
     fresh = retrieve("compact")
     assert "flag-new" in json.dumps(fresh) and "_warning" not in fresh
     assert "BLOCKED" in retrieve("control")["error"]

@@ -16,7 +16,8 @@ from typing import Callable
 # extra name -> module that proves it is installed
 ANCHORS: dict[str, str | tuple[str, ...]] = {
     "anthropic": "anthropic",
-    "bedrock": "boto3",
+    # awscrt too: a venv synced before [bedrock] gained boto3[crt] must re-sync for `aws login` profiles.
+    "bedrock": ("boto3", "awscrt"),
     "vertex": "google.auth",
     "azure-identity": "azure.identity",
     "exa": "exa_py",

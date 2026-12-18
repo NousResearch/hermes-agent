@@ -19,6 +19,8 @@ Gating invariants (from cross-vendor review):
 """
 from types import SimpleNamespace
 
+import pytest
+
 from agent import chat_completion_helpers as h
 
 
@@ -42,6 +44,7 @@ def _make_call(api_kwargs, *, deltas_sent=False, api_mode="chat_completions"):
     call.deltas_were_sent = {"yes": deltas_sent}
     call.provider_tool_in_flight = {"yes": False}
     call._request_cancelled = {"value": False}
+    call._writer_token = None
     return call
 
 
@@ -102,3 +105,13 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert not handled  # loop stops, error propagates
     assert call.result["error"] is real  # the REAL validation error replaces the opaque 500
     assert call.result["response"] is None
+
+
+def test_stream_5xx_probe_not_sent_once_request_cancelled(monkeypatch):
+    """A request-local /stop known before the fallback buys no extra request."""
+    call = _make_call({"model": "m", "messages": []})
+    call._request_cancelled["value"] = True
+    monkeypatch.setattr(h, "interruptible_api_call", lambda *a: pytest.fail("probe sent after cancellation"))
+
+    assert call._unmask_server_error_with_nonstreaming(_StreamErr(500), 1) is False
+    assert call.deltas == [] and call.agent._stream_5xx_probe_ts is None

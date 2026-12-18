@@ -195,3 +195,47 @@ def test_patch_mirrors_as_a_replace_of_the_whole_entry(tmp_path, monkeypatch, ba
         ('replace', 'Server runs on port 9090 behind nginx', 'Server runs on port 8080 behind nginx'),
         ('replace', 'Server runs on port 9090 behind caddy', 'Server runs on port 9090 behind nginx'),
     ]
+
+
+def test_identical_writes_reach_the_provider_once_with_the_committed_version(tmp_path, monkeypatch):
+    from tools.memory_tool import MemoryStore, memory_tool
+
+    monkeypatch.setattr('tools.memory_tool.get_memory_dir', lambda: tmp_path)
+    store = MemoryStore()
+    store.load_from_disk()
+    manager, provider = _manager_with_provider()
+
+    def write(args):
+        result = memory_tool(store=store, **args)
+        manager.notify_memory_tool_write(result, args, scope_version=store.committed_version('memory'))
+
+    for _ in range(10):
+        write({'target': 'memory', 'action': 'add', 'content': 'User prefers tabs'})
+    for _ in range(10):
+        write({'target': 'memory', 'operations': [{'action': 'add', 'content': 'User prefers tabs'}]})
+    write({'target': 'memory', 'operations': [{'action': 'add', 'content': 'User prefers tabs'},
+                                              {'action': 'add', 'content': 'Deploys on Fridays'}]})
+
+    assert [(c['action'], c['content']) for c in provider.calls] == [
+        ('add', 'User prefers tabs'), ('add', 'Deploys on Fridays')]
+    first, second = (c['metadata']['scope_version'] for c in provider.calls)
+    assert first != second and second == store.committed_version('memory')
+    reloaded = MemoryStore()
+    reloaded.load_from_disk()
+    assert reloaded.committed_version('memory') == second
+
+
+def test_an_edit_during_review_stays_pending_after_the_examined_version_clears():
+    from agent.memory_provider import CommittedScopeVersions
+
+    versions = CommittedScopeVersions()
+    for _ in range(10):
+        versions.note('memory', 'v1')
+    examined = versions.pending()
+    assert examined == {'memory': 'v1'}
+    versions.note('memory', 'v2')  # a new committed edit lands while the review runs
+    versions.note('user', 'u1')
+    versions.mark_examined(examined)
+    assert versions.pending() == {'memory': 'v2', 'user': 'u1'}
+    versions.mark_examined(versions.pending())
+    assert versions.pending() == {}

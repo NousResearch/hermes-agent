@@ -148,6 +148,8 @@ Two details worth knowing:
 
 BlueBubbles calls the webhook over plain HTTP unless you give it an HTTPS address. When the two machines are not on a private link (same host, VPN or Tailscale), put the listener behind a TLS reverse proxy or tunnel and set `BLUEBUBBLES_WEBHOOK_URL` (or `platforms.bluebubbles.extra.webhook_url`) to the public HTTPS callback, e.g. `https://hermes.example.com/bluebubbles-webhook`. Hermes registers that URL instead of the one built from host/port/path, and logs a warning on connect when the callback it registers is plain `http` to a non-loopback host.
 
+For a secondary profile on a shared listener, make sure the proxy forwards to `/p/<profile>/<webhook_path>`. For example, if your proxy preserves the path, use `https://hermes.example.com/p/work/bluebubbles-webhook` for the `work` profile.
+
 ## Environment Variables
 
 | Variable | Required | Default | Description |

@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
-from agent.context_engine.host import EngineOwner, bind_engine_host
+from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
     walk_init_fallback_chain)
@@ -1757,26 +1757,6 @@ def _compressor_max_tokens(agent):
     return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
-def _current_context_length(agent: EngineOwner, fallback: int | None) -> int | None:
-    live = getattr(agent.context_compressor, "context_length", None)
-    return live if isinstance(live, int) and live > 0 else fallback
-
-
-def _stock_compressor(agent: EngineOwner, cs: CompressionSettings, custom_providers: list[dict[str, object]] | None,
-                      context_length: int | None) -> ContextCompressor:
-    return ContextCompressor(
-        model=agent.model, threshold_percent=cs.threshold, protect_first_n=cs.protect_first,
-        protect_last_n=cs.protect_last, summary_target_ratio=cs.target_ratio, summary_model_override=None,
-        quiet_mode=agent.quiet_mode, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
-        config_context_length=context_length, provider=agent.provider, api_mode=agent.api_mode,
-        abort_on_summary_failure=cs.abort_on_summary_failure, max_tokens=_compressor_max_tokens(agent),
-        model_thresholds=cs.model_thresholds, threshold_tokens_cap=cs.threshold_tokens,
-        proactive_prune_tokens=cs.proactive_prune_tokens, proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
-        proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim, min_tail_user_messages=cs.min_tail_users,
-        tail_mode=cs.tail_mode, custom_providers=custom_providers,
-    )
-
-
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=None):
     _selected_engine = _select_context_engine(_agent_cfg)
@@ -1801,11 +1781,14 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         if not agent.quiet_mode:
             _ra().logger.info("Using context engine: %s", _selected_engine.name)
     else:
-        agent.context_compressor = _stock_compressor(agent, cs, _custom_providers, _effective_context_length)
+        agent.context_compressor = build_stock_compressor(
+            agent, cs, _custom_providers, _effective_context_length, max_tokens=_compressor_max_tokens,
+        )
     bind_engine_host(
         agent,
-        lambda owner: _stock_compressor(
-            owner, cs, _custom_providers, _current_context_length(owner, _effective_context_length)
+        lambda owner: build_stock_compressor(
+            owner, cs, _custom_providers, current_context_length(owner, _effective_context_length),
+            max_tokens=_compressor_max_tokens,
         ),
     )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)

@@ -100,7 +100,11 @@ export function readStoppedRun(hermesHome: string, correlationId: string | null)
 export function readGatewayMigrationBlocker(hermesHome: string, correlationId: string | null): string | null {
   const receipt = readFinishedRun(hermesHome, correlationId)
 
-  if (!receipt || (receipt.outcome !== 'success' && receipt.outcome !== 'partial') || !Array.isArray(receipt.followups)) {
+  if (
+    !receipt ||
+    (receipt.outcome !== 'success' && receipt.outcome !== 'partial') ||
+    !Array.isArray(receipt.followups)
+  ) {
     return null
   }
 

@@ -233,10 +233,7 @@ describe('@-mention completions', () => {
   ])('round-trips a profile tag also claimed by a machine on $connectionId', async machine => {
     const { provide, handler } = await contributions({
       focused: 'writer',
-      profiles: [
-        machine,
-        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
-      ]
+      profiles: [machine, { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }]
     })
     const item = provide('').find(row => row.insert.startsWith('@spark'))!
     expect((await handler({ text: item.insert })).text).toContain('agent profile "spark"')

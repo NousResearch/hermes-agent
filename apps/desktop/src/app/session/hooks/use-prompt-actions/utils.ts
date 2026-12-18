@@ -783,8 +783,7 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  *  system message. The notice IS the failure marker, never a success reply. */
 function closesFailedTurn(next: ChatMessage | undefined): boolean {
   return (
-    (next?.role === 'assistant' && Boolean(next.error)) ||
-    (next?.role === 'system' && Boolean(next.failedTurnRetry))
+    (next?.role === 'assistant' && Boolean(next.error)) || (next?.role === 'system' && Boolean(next.failedTurnRetry))
   )
 }
 
@@ -950,7 +949,12 @@ export function reportUncertainDelivery(error: unknown, options?: SubmitTextOpti
 
     return
   }
-  if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && error.code >= 4000 && error.code < 5000) {
+  if (
+    error instanceof JsonRpcGatewayError &&
+    typeof error.code === 'number' &&
+    error.code >= 4000 &&
+    error.code < 5000
+  ) {
     return
   }
   if (!isSessionBusyError(error) && !isSessionNotFoundError(error)) {

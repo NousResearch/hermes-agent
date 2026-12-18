@@ -23,7 +23,9 @@ const WORK = String.raw`(?:check|look|find|search|pull|grab|fetch|dig|take a loo
 const PROMISE_RE = new RegExp(
   [
     // "I'll check", "let me look that up", "I'm going to pull it up", "Sure, I'll compare Lisbon and Rome"
-    String.raw`\b(?:i'?ll|i will|let me|let's|i'?m going to|i'?m gonna)\s+(?:just\s+|quickly\s+|go\s+(?:and\s+)?)?` + WORK + String.raw`\b`,
+    String.raw`\b(?:i'?ll|i will|let me|let's|i'?m going to|i'?m gonna)\s+(?:just\s+|quickly\s+|go\s+(?:and\s+)?)?` +
+      WORK +
+      String.raw`\b`,
     // "Checking that now", "Okay, checking Rome", "Sure, looking it up", "On it."
     LEAD +
       String.raw`(?:(?:checking|comparing)(?=\s+(?!is\b|means\b|was\b|in\b)\w|\W*$)|on it(?!')|(?:looking|pulling) (?:it|that|this|them|those) up|looking (?:into|for)|searching|grabbing|fetching)\b`,

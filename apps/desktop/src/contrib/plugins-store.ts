@@ -164,7 +164,8 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
   const decisions = $pluginDecisions.get()
 
   for (const record of Object.values($pluginRecords.get())) {
-    if (!matches(record) || record.status !== 'disabled') {
+    // An error row is retried: its toggle loads the file as it is now.
+    if (!matches(record) || record.status === 'loaded') {
       continue
     }
 

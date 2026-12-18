@@ -284,6 +284,89 @@ describe('disk plugins that are off', () => {
     expect($pluginRecords.get().flaky.status).toBe('loaded')
   })
 
+  it('a plugin reinstalled while its old module is still evaluating keeps the new install', async () => {
+    const gate = globalThis as unknown as { __release2?: () => void; __gate2?: Promise<void> }
+    gate.__gate2 = new Promise<void>(resolve => (gate.__release2 = resolve))
+    const folders: Folders = { again: { 'plugin.js': `${countingPlugin('again')}\nawait globalThis.__gate2` } }
+    stubDisk(folders)
+    await setPluginEnabled('again', false)
+    await discoverRuntimePlugins()
+
+    const enabling = setPluginEnabled('again', true)
+    await vi.waitFor(() => expect(evaluated('again')).toBe(1), { timeout: 10_000 })
+    await uninstallDiskPlugin('again', async () => ({ ok: true }))
+    folders.again = { 'plugin.js': countingPlugin('again', 1) }
+    await discoverRuntimePlugins()
+    gate.__release2!()
+    await enabling
+
+    expect($pluginRecords.get().again).toMatchObject({ kind: 'disk', status: 'loaded' })
+  })
+
+  it('a read that fails after the plugin was switched back off leaves the row off', async () => {
+    stubDisk({ fickle: { 'plugin.js': countingPlugin('fickle') } })
+    await setPluginEnabled('fickle', false)
+    await discoverRuntimePlugins()
+
+    let fail!: () => void
+    let reading!: () => void
+    const failed = new Promise<void>(resolve => (fail = resolve))
+    const reached = new Promise<void>(resolve => (reading = resolve))
+    readFileText.mockImplementationOnce(async () => {
+      reading()
+      await failed
+      throw new Error('EBUSY')
+    })
+    const enabling = setPluginEnabled('fickle', true)
+    await reached
+    await setPluginEnabled('fickle', false)
+    fail()
+    await enabling
+
+    expect($pluginRecords.get().fickle).toMatchObject({ status: 'disabled' })
+    expect($pluginRecords.get().fickle.error).toBeUndefined()
+  })
+
+  it('a read that fails after another toggle loaded the plugin leaves it loaded', async () => {
+    stubDisk({ overtaken: { 'plugin.js': countingPlugin('overtaken') } })
+    await setPluginEnabled('overtaken', false)
+    await discoverRuntimePlugins()
+
+    let fail!: () => void
+    let reading!: () => void
+    const failed = new Promise<void>(resolve => (fail = resolve))
+    const reached = new Promise<void>(resolve => (reading = resolve))
+    readFileText.mockImplementationOnce(async () => {
+      reading()
+      await failed
+      throw new Error('EBUSY')
+    })
+    const first = setPluginEnabled('overtaken', true)
+    await reached
+    await setPluginEnabled('overtaken', true)
+    expect($pluginRecords.get().overtaken.status).toBe('loaded')
+    fail()
+    await first
+
+    expect($pluginRecords.get().overtaken).toMatchObject({ status: 'loaded' })
+    expect($pluginRecords.get().overtaken.error).toBeUndefined()
+  })
+
+  it('turning a package on again retries a desktop half whose file could not be read', async () => {
+    stubDisk({ retried: { '.hermes-package.json': packageMarker('retried'), 'plugin.js': countingPlugin('retried') } })
+    await discoverRuntimePlugins()
+
+    readFileText.mockImplementationOnce(async () => {
+      throw new Error('EBUSY')
+    })
+    await enablePackageDesktopHalf('retried')
+    expect($pluginRecords.get().retried.status).toBe('error')
+
+    await enablePackageDesktopHalf('retried')
+
+    expect($pluginRecords.get().retried.status).toBe('loaded')
+  })
+
   it('turning on a plugin whose folder is gone retires its row', async () => {
     const folders: Folders = { vanished: { 'plugin.js': countingPlugin('vanished') } }
     stubDisk(folders)

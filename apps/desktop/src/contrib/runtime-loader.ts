@@ -781,7 +781,15 @@ const diskReloadHandle = (entry: DiskPlugin) => ({
     // An unreadable file shows on the row (the toggle retries it) and reconciles like a watcher
     // reload, which retires a vanished folder.
     if (!(await loadDiskPlugin(entry))) {
-      patchPlugin(entry.origin, { status: 'error', error: 'plugin.js could not be read' })
+      // Only while this attempt is still wanted: a switch-off or another load may have overtaken it.
+      if (
+        disk.get(entry.file) === entry &&
+        $pluginRecords.get()[entry.origin]?.status === 'disabled' &&
+        pluginActive(entry.origin, entry.defaultEnabled ?? true)
+      ) {
+        patchPlugin(entry.origin, { status: 'error', error: 'plugin.js could not be read' })
+      }
+
       void scanDiskPlugins()
     }
   },
@@ -864,12 +872,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
       packageVersion: entry.packageVersion
     })
 
-    // Retired while its module was evaluating: drop what that load registered and published.
+    // Retired while its module was evaluating: drop what that load registered and published, and
+    // load a reinstall of the same folder that it may have replaced.
     if (disk.get(entry.file) !== entry) {
       unloadRuntimePlugin(entry.origin)
       dropPlugin(entry.origin)
+      const current = disk.get(entry.file)
 
-      return true
+      return current ? loadDiskPlugin(current) : true
     }
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation

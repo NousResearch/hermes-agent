@@ -46,15 +46,21 @@ function previewText(node: PreviewNode): string {
   return (node.children ?? []).map(previewText).join(separator)
 }
 
+/** Agent-written Markdown as one line of plain text for an OS notification,
+ *  which renders no Markdown. Parse before truncating: regex delimiter removal
+ *  damages literal stars and code, and slicing first can leave a link or
+ *  emphasis marker unclosed. */
+export function markdownPreviewText(content: string | null | undefined): string {
+  return previewText(notificationMarkdown.parse(content ?? ''))
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function turnDoneNotificationBody(
   content: string | null | undefined,
   fallback: string = TURN_DONE_BODY_FALLBACK
 ): string {
-  // Parse before truncating: regex delimiter removal damages literal stars and
-  // code, and slicing first can leave a link or emphasis marker unclosed.
-  const reply = previewText(notificationMarkdown.parse(content ?? ''))
-    .replace(/\s+/g, ' ')
-    .trim()
+  const reply = markdownPreviewText(content)
 
   const source = reply || fallback.trim() || TURN_DONE_BODY_FALLBACK
 

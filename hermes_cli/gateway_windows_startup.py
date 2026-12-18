@@ -197,13 +197,14 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
 
     target = str(script_path.with_suffix(".vbs"))
     generation = quote(str(script_path.with_suffix(".relaunch-generation")))
-    ask = subprocess.list2cmdline(["wscript.exe", str(decision_launcher_path(script_path))])
     lines = [
         f"' {description}",
         "Option Explicit",
-        "Dim fso, sh, target, gen, phase, decision, code, waited",
-        # Migration and ownership discovery read the chained launcher from this exact line.
+        "Dim fso, sh, target, decider, gen, phase, decision, code, waited",
+        # Migration and ownership discovery read the chained launcher from this exact line (and every
+        # quoted launcher path in the entry, so the decision launcher's is derived, not spelled).
         f"target = {quote(target)}",
+        'decider = Left(target, Len(target) - 4) & ".decide.vbs"',  # decision_launcher_path
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         "If Not fso.FileExists(target) Then WScript.Quit 0",
         'Set sh = CreateObject("WScript.Shell")',
@@ -214,7 +215,14 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         "code = 0",
         "waited = 0",
         "Do",
-        f'  decision = sh.Run({quote(ask)} & " """ & target & """ """ & gen & """ " & phase, 0, True)',
+        # No decision launcher (written by an older install, or not at all): chain once, as before.
+        "  If Not fso.FileExists(decider) Then",
+        f'    If phase = "logon" Then decision = {LAUNCH} Else decision = {STOP}',
+        "  Else",
+        # Batch mode: a script error must never raise a dialog that holds the logon.
+        '    decision = sh.Run("wscript.exe //B //Nologo """ & decider & """ """ & target & """ """ & gen & """ " & '
+        "phase, 0, True)",
+        "  End If",
         f"  If decision = {WAIT} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
         f"    waited = waited + {UPDATE_POLL_MS}",

@@ -1525,7 +1525,11 @@ export function useSessionActions({
                   // path must not take the "I saw it all" shortcut.
                   adoptedRunningTurn: running ? state.adoptedRunningTurn || running : false,
                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
-                  turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                  // Same rule as the tile resume path: an activation that
+                  // cannot vouch for the turn's start must not carry the
+                  // PREVIOUS turn's stamp forward, or the sidebar clock counts
+                  // on from a turn that ended long ago (Josh, 2026-12-18).
+                  turnStartedAt: running ? (activatedTurnStartedAt ?? Date.now()) : null,
                   ...(running ? {} : { streamId: null }),
                   ...(earlyClarifyProjection
                     ? {

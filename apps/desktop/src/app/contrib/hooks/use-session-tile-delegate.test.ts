@@ -988,6 +988,109 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
   })
 
+  // A resume that reports a live turn but cannot vouch for when it started
+  // must NOT carry the PREVIOUS turn's stamp forward: that stamp belongs to a
+  // turn that already ended, and the sidebar clock kept counting from it —
+  // Josh saw "4:00:42" on a live session whose real turn was minutes old
+  // (2026-12-18).
+  it('starts the turn clock at now when a live resume cannot vouch for the turn start', async () => {
+    setSessions([row({ id: 'stored-stale-clock', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-stale-clock', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      turnLive: true,
+      // The dead turn's start, from hours ago.
+      turnStartedAt: 10_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-stale-clock', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-stale-clock'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: true },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-stale-clock',
+      // Live turn, but no turn_started_at to vouch for it.
+      running: true,
+      session_id: 'rt-stale-clock',
+      session_key: 'stored-stale-clock'
+    } as never)
+
+    const before = Date.now()
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-stale-clock')
+
+    expect(latestState.busy).toBe(true)
+    expect(latestState.turnStartedAt).not.toBe(10_000)
+    expect(latestState.turnStartedAt).toBeGreaterThanOrEqual(before)
+  })
+
+  // The gateway's stamp wins when it has one: a live turn keeps counting from
+  // its real start across the resume.
+  it('keeps the turn start the gateway reports for a live resume', async () => {
+    setSessions([row({ id: 'stored-real-clock', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-real-clock', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-real-clock', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-real-clock'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: true },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-real-clock',
+      running: true,
+      session_id: 'rt-real-clock',
+      session_key: 'stored-real-clock',
+      // Seconds, like the gateway sends them.
+      turn_started_at: 1_700_000_000
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-real-clock')
+
+    expect(latestState.turnStartedAt).toBe(1_700_000_000_000)
+  })
+
   // A long disconnected turn can push every loaded row off the newest
   // 120-row page; the cold tile resume must page back to an overlapping row
   // instead of replacing the loaded history with that page.

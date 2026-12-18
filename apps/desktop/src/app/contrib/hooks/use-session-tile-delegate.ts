@@ -725,6 +725,16 @@ export function useSessionTileDelegate({
                 ? resumed.turn_started_at * 1000
                 : null
 
+            // The resume tells us when the CURRENT turn started. When it cannot
+            // (an older gateway, or a turn the owner cannot vouch for), the
+            // previous stamp belongs to a turn that has already ENDED: keeping
+            // it made the sidebar clock count on from a dead turn — Josh saw
+            // "4:00:42" on a live session whose real turn was minutes old
+            // (2026-12-18). The sibling resume path (recoveredTurnFields)
+            // already treats an unknown start as unknown; do the same here and
+            // start the clock at now instead of resurrecting the old one.
+            const turnStartedAt = running ? (resumedTurnStartedAt ?? Date.now()) : null
+
             return {
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
@@ -732,7 +742,7 @@ export function useSessionTileDelegate({
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               turnLive: running,
-              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+              turnStartedAt,
               ...(running ? {} : { streamId: null }),
               messages: running ? rearmRunningToolTail(messages) : messages
             }

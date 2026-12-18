@@ -1143,3 +1143,32 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert self.local_keys == ["t::local", "t::local"]
+
+
+class TestCommittedVenvHarnessDiscovery:
+    """An interpreter that cannot import browser-harness (the ``hermes`` wrapper runs Hermes
+    from a store Python, not the install's dependency environment) still resolves the install's
+    committed environment: ``browser_exec`` must not report its engine missing there."""
+
+    def test_committed_venv_site_dir_is_used_when_current_interpreter_lacks_harness(self, tmp_path, monkeypatch):
+        lib = tmp_path / "venv" / "lib" / "python3.14" / "site-packages" / "browser_harness"
+        lib.mkdir(parents=True)
+        (lib / "__init__.py").write_text("", encoding="utf-8")
+        monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: None)
+        monkeypatch.setattr(bu_cli, "_find_cli", bu_cli._find_cli_unpatched)
+        monkeypatch.setattr("pm.environments.project_python", lambda _root: tmp_path / "venv" / "bin" / "python")
+        assert bu_cli._committed_venv_harness_site_dir() == str(lib.parent)
+        assert bu_cli._find_cli() == [sys.executable, "-m", "browser_harness.run"]
+
+    def test_named_install_state_dir_selects_nothing(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "state"))
+        monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: None)
+        monkeypatch.setattr("pm.environments.project_python", lambda _root: tmp_path / "venv" / "bin" / "python")
+        assert bu_cli._committed_venv_harness_site_dir() is None
+        assert bu_cli._find_cli() is None
+
+    def test_base_env_pythonpath_falls_back_to_committed_site_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: None)
+        monkeypatch.setattr(bu_cli, "_committed_venv_harness_site_dir", lambda: str(tmp_path))
+        env = bu_cli._base_subprocess_env()
+        assert str(tmp_path) in env.get("PYTHONPATH", "").split(os.pathsep)

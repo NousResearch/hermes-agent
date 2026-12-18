@@ -187,12 +187,9 @@ function ownedByPinScope(row: SessionInfo, portalOwner?: string): boolean {
 }
 
 function loadedSessionRows(): SessionInfo[] {
-  return [
-    ...$sessions.get(),
-    ...$cronSessions.get(),
-    ...$messagingSessions.get(),
-    ...portalSessionRows()
-  ].filter(row => ownedByPinScope(row))
+  return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get(), ...portalSessionRows()].filter(row =>
+    ownedByPinScope(row)
+  )
 }
 
 /**
@@ -304,7 +301,8 @@ function applyRowPinned(
 
 /** PATCH the flag, guarding reads against pages that predate the write. */
 function writePin(id: string, pinned: boolean, profile?: null | string, connectionId?: null | string): Promise<void> {
-  const ownerConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || null
+  const ownerConnectionId =
+    connectionId?.trim() || $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || null
   const resolvedProfile = normalizeProfileKey(profile || $activeGatewayProfile.get())
   $sessionPinWriteIntent.set({
     id,
@@ -316,9 +314,7 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
   applyRowPinned(id, pinned, profile, false, connectionId)
 
   const scopeConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ''
-  const scope = scopeConnectionId
-    ? { connectionId: scopeConnectionId, profile: resolvedProfile }
-    : profile
+  const scope = scopeConnectionId ? { connectionId: scopeConnectionId, profile: resolvedProfile } : profile
 
   return setSessionPinnedRemote(id, pinned, scope).then(
     () => {

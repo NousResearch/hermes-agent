@@ -147,8 +147,11 @@ it('right-clicking a rail destination opens no menu, not even the app-wide one',
 })
 
 const railLabels = () =>
-  [...screen.getByRole('navigation').querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')]
-    .map(button => button.getAttribute('aria-label'))
+  [
+    ...screen
+      .getByRole('navigation')
+      .querySelectorAll('[data-slot="rail-core"] button, [data-slot="rail-plugins"] button, .portal-rail-foot button')
+  ].map(button => button.getAttribute('aria-label'))
 
 it('applies nav preferences to the rail’s core destinations as classic does to its nav rows', () => {
   const dispose = registry.registerMany([
@@ -242,8 +245,18 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
   cleanup()
 
   const dispose = registry.registerMany([
-    { area: SIDEBAR_NAV_AREA, id: 'p:board', source: 'plugin:p', data: { codicon: 'project', label: 'Board', path: '/board' } },
-    { area: SIDEBAR_NAV_AREA, id: 'p:notes', source: 'plugin:p', data: { codicon: 'note', label: 'Notes', path: '/notes' } }
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:board',
+      source: 'plugin:p',
+      data: { codicon: 'project', label: 'Board', path: '/board' }
+    },
+    {
+      area: SIDEBAR_NAV_AREA,
+      id: 'p:notes',
+      source: 'plugin:p',
+      data: { codicon: 'note', label: 'Notes', path: '/notes' }
+    }
   ])
 
   try {
@@ -257,7 +270,11 @@ it('separates plugin destinations behind a horizontal divider and scrollable plu
     expect(plugins?.className).toContain('portal-rail-plugins')
     expect(plugins?.className).toContain('scroll-fade-y')
     expect(within(core!).queryByRole('button', { name: 'Board' })).toBeNull()
-    expect(within(plugins!).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Board', 'Notes'])
+    expect(
+      within(plugins!)
+        .getAllByRole('button')
+        .map(b => b.getAttribute('aria-label'))
+    ).toEqual(['Board', 'Notes'])
     expect(core!.compareDocumentPosition(divider) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(divider.compareDocumentPosition(plugins!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   } finally {

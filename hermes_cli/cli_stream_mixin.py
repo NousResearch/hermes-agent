@@ -661,7 +661,7 @@ class CLIStreamMixin:
             "Include any text, code, data, objects, people, layout, colors, "
             "and any other notable visual information.")
         enriched_parts = []
-        if announce and images and (local_option := image_local_option()):
+        if images and (local_option := image_local_option()):
             _cprint(f"  {_DIM}{local_option}{_RST}")
         for img_path in images:
             if not img_path.exists():

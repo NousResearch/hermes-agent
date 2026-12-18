@@ -61,6 +61,7 @@ import {
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
 import { orderTilesByTree } from '@/store/session-tile-order'
+import { $shellChoice } from '@/store/shell-variant'
 
 const tile = (storedSessionId: string): SessionTile => ({ storedSessionId })
 const tilePane = (id: string) => `session-tile:${id}`
@@ -1942,5 +1943,48 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
     rekeySessionTile('tip-old', 'tip-old')
 
     expect($sessionTiles.get()).toEqual([{ storedSessionId: 'tip-old' }])
+  })
+})
+
+describe('Portal Bot Chat main + tile dedupe (HADESK-1017)', () => {
+  const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::default' }
+  const mountMain = (portal = true) => {
+    $shellChoice.set(portal)
+    $selectedStoredSessionId.set('bot-chat')
+    $layoutTree.set(group(['workspace'], { id: 'workspace-group' }))
+  }
+
+  afterEach(() => {
+    $shellChoice.set(null)
+    $selectedStoredSessionId.set(null)
+    $layoutTree.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('transfers the selected Portal Bot Chat on a workspace tab drop', () => {
+    mountMain()
+    setSessionTileWorkspaceScope('bot-chat', scope)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined)
+    expect($sessionTiles.get()).toMatchObject([{ ...scope, dir: 'right', storedSessionId: 'bot-chat' }])
+  })
+
+  it('openSessionTile fronts the workspace copy instead of minting a duplicate Bot tile', () => {
+    mountMain()
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([])
+    expect(findGroupOfPane($layoutTree.get()!, 'workspace')?.active).toBe('workspace')
+  })
+
+  it('focusOpenSession reports the workspace copy for a Bot Chat MAIN already shows', () => {
+    mountMain()
+    expect(focusOpenSession('bot-chat', scope)).toBe('main')
+    expect($sessionTiles.get()).toEqual([])
+  })
+
+  it('Classic still mints a Bot tab beside the same chat loaded in MAIN', () => {
+    mountMain(false)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })])
+    expect(focusOpenSession('bot-chat', scope)).toBeNull()
   })
 })

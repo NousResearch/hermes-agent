@@ -126,6 +126,9 @@ def destination_bound(provider: str, base_url: str | None, token: str) -> bool:
         return False
 
 
+PROVABLE_USAGE_PROVIDERS = frozenset({"anthropic", "nous", "openrouter", "openai-codex"})
+
+
 @dataclass(frozen=True, repr=False)
 class SessionUsageRoute:
     """Server-only snapshot; an unprovable live route is distinct from an ambient picker."""
@@ -141,8 +144,12 @@ class SessionUsageRoute:
         key = credential.strip() if isinstance(credential, str) and not default_query else ""
         return cls(str(provider or "").strip().lower(), url, key)
 
+    def provable(self) -> bool:
+        """Only built-in usage readers can bind a session's credential to its destination."""
+        return self.provider in PROVABLE_USAGE_PROVIDERS
+
     def proven(self) -> bool:
-        if not self.credential or not self.base_url:
+        if not self.provable() or not self.credential or not self.base_url:
             return False
         try:
             parsed = urlsplit(self.base_url)
@@ -157,8 +164,7 @@ class SessionUsageRoute:
         if self.provider == "nous":
             return self.matches_portal()
         # Plugin hooks may ignore explicit arguments and read a different ambient account.
-        return self.provider in ("openrouter", "openai-codex") and destination_bound(
-            self.provider, self.base_url, self.credential)
+        return destination_bound(self.provider, self.base_url, self.credential)
 
     def matches_portal(self) -> bool:
         """Portal usage is never fetched with an arbitrary agent key. Require the same stored grant."""

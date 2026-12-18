@@ -15,6 +15,7 @@ import {
 import { Kbd } from '@/components/ui/kbd'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { snippetInsertText } from '@/lib/code-explainer'
 import { Clipboard, FileText, FolderOpen, type IconComponent, ImageIcon, Link, MessageSquareText } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
@@ -22,7 +23,7 @@ import { useComposerAttachmentProviders } from './contrib'
 import { GHOST_ICON_BTN } from './controls'
 import type { ChatBarState } from './types'
 
-const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis']
+const SNIPPET_KEYS = ['codeReview', 'implementationPlan', 'explainThis', 'explainTraceInline', 'explainTracePanel']
 
 export function ContextMenu({
   sessionKey,
@@ -126,7 +127,7 @@ export function ContextMenu({
   )
 }
 
-function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippetsDialogProps) {
+export function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippetsDialogProps) {
   const { t } = useI18n()
   const c = t.composer
 
@@ -146,7 +147,7 @@ function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippe
                 <button
                   className="group/snippet flex w-full cursor-pointer items-start gap-2.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:border-(--ui-stroke-tertiary) hover:bg-(--ui-control-hover-background) focus-visible:border-(--ui-stroke-tertiary) focus-visible:bg-(--ui-control-hover-background) focus-visible:outline-hidden"
                   onClick={() => {
-                    onInsertText(snippet.text)
+                    onInsertText(snippetInsertText(key, snippet.text))
                     onOpenChange(false)
                   }}
                   type="button"

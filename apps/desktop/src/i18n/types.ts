@@ -2971,9 +2971,21 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   artifactCard: {
-    kind: Record<'code' | 'html' | 'svg', string>
+    kind: Record<'code' | 'explainer' | 'html' | 'svg', string>
     generating: (lines: number) => string
     versionBadge: (count: number) => string
+    /** Interactive code explainer (```explainer fence / explainer artifact). */
+    explainer: {
+      sampleInput: string
+      sources: string
+      onFailure: string
+      step: (n: number, total: number) => string
+      previous: string
+      next: string
+      restart: string
+      failurePath: string
+      unsupported: (renderer: string) => string
+    }
     open: string
   }
 

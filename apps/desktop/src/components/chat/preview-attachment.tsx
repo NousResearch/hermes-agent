@@ -1,28 +1,67 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { sessionFileOwnerScope } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
-import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { localPreviewTarget, normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
-import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
+import { $previewTabs, closePreviewForSource, openPreview, previewSourceOpenFor } from '@/store/preview'
 
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
  * Download, and a bridge-less dev server can't classify. */
 type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: 'missing' } | null
 
+type ChatRoute =
+  /** The chat's files are on this computer: the Electron host may stat them. */
+  | { kind: 'local'; owner: ReturnType<typeof sessionFileOwnerScope> }
+  /** Another backend owns the chat: its paths mean nothing on this disk. */
+  | { kind: 'remote'; owner: ReturnType<typeof sessionFileOwnerScope> }
+  /** The chat is known but its backend is not: act nowhere rather than on the primary's. */
+  | { kind: 'unknown' }
+
+/** Where the chat that wrote this link keeps its files, read from THAT chat's owner — never the
+ *  focused chat's, and never the window's primary when the owner is unknown. A chat with no id
+ *  yet is the window's own draft. */
+function chatRoute(sessionId: string): ChatRoute {
+  const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+
+  if (sessionId && !owner) {
+    return { kind: 'unknown' }
+  }
+
+  const connectionId = owner?.connectionId
+
+  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+    ? { kind: 'local', owner }
+    : { kind: 'remote', owner }
+}
+
+/** A path that only means something against a folder (`src/app.ts`), not a URL, an absolute
+ *  POSIX/Windows/UNC path or a home-relative one. */
+function isRelativeTarget(target: string): boolean {
+  return !/^(?:[a-z][a-z0-9+.-]*:|[\\/]|~)/i.test(target.trim())
+}
+
 async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
   // Only the Electron host's filesystem is knowable here; a remote backend's
   // paths are not on this machine, so they keep the gateway-backed actions.
+  // A relative path with no chat folder would resolve against the app's own
+  // working directory: report it missing instead.
   if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
     return null
+  }
+
+  if (isRelativeTarget(rawTarget) && !cwd) {
+    return { type: 'missing' }
   }
 
   try {
@@ -55,19 +94,27 @@ export function PreviewAttachment({ target }: { target: string }) {
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
-  const openSources = useStore($previewTabSources)
+  // Subscribed so the toggle repaints.
+  const tabs = useStore($previewTabs)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
   const cwdRef = useRef(cwd)
+  const ownerRef = useRef(storedId)
   const mountedRef = useRef(false)
   const requestTokenRef = useRef(0)
   const targetRef = useRef(target)
   const name = previewName(target)
-  const isActive = openSources.includes(target)
+  const route = chatRoute(sessionId)
+  const routeKind = route.kind
+  // THIS chat's tab for the link (its own or an ownerless pin), never the focused chat's or
+  // another chat's pin of the same file.
+  const owner = { runtimeId: runtimeId ?? null, sessionId: storedId ?? null }
+  const isActive = previewSourceOpenFor(target, owner, tabs)
 
   cwdRef.current = cwd
+  ownerRef.current = storedId
   targetRef.current = target
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -92,16 +139,21 @@ export function PreviewAttachment({ target }: { target: string }) {
     let current = true
     setLocalTarget(null)
 
-    void classifyLocalTarget(target, cwd).then(state => {
-      if (current) {
-        setLocalTarget(state)
-      }
-    })
+    if (routeKind === 'local') {
+      void classifyLocalTarget(target, cwd).then(state => {
+        if (current) {
+          setLocalTarget(state)
+        }
+      })
+    } else if (routeKind === 'remote' && isRelativeTarget(target) && !cwd) {
+      // The owning backend's folder is unknown: the path names no file anywhere.
+      setLocalTarget({ type: 'missing' })
+    }
 
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [cwd, routeKind, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {
@@ -141,7 +193,13 @@ export function PreviewAttachment({ target }: { target: string }) {
     }
 
     if (isActive) {
-      closePreviewForSource(target)
+      closePreviewForSource(target, owner)
+
+      return
+    }
+
+    if (route.kind === 'unknown' || (isRelativeTarget(target) && !cwd)) {
+      notifyError(new Error(`${target} — ${t.preview.missingTarget}`), t.preview.unavailable)
 
       return
     }
@@ -157,18 +215,30 @@ export function PreviewAttachment({ target }: { target: string }) {
     const requestToken = ++requestTokenRef.current
     const requestTarget = target
     const requestCwd = cwd
+    // The chat this link lives in owns the tab, decided NOW: the resolve is async, and by the time
+    // it lands focus may sit on another chat (the default owner would then take it).
+    const requestOwner = storedId
+    const requestRuntime = runtimeId
+    const stale = () =>
+      !mountedRef.current ||
+      requestTokenRef.current !== requestToken ||
+      targetRef.current !== requestTarget ||
+      cwdRef.current !== requestCwd ||
+      ownerRef.current !== requestOwner
 
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+      // A chat another registry connection owns (from a local window): never stat its path on
+      // this disk, where a same-named file would win. The window's own backend keeps the
+      // shared resolver, which already ignores this disk's verdict in remote mode.
+      const onOtherConnection = route.kind === 'remote' && Boolean(route.owner?.connectionId)
 
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
+      const preview = onOtherConnection
+        ? localPreviewTarget(requestTarget, requestCwd)
+        : await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+
+      if (stale()) {
         return
       }
 
@@ -176,14 +246,10 @@ export function PreviewAttachment({ target }: { target: string }) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
       }
 
-      openPreview(preview)
+      // `null` stays null: `undefined` would hand the tab to the focused runtime.
+      openPreview(preview, requestOwner, requestRuntime)
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
+      if (stale()) {
         return
       }
 
@@ -206,7 +272,15 @@ export function PreviewAttachment({ target }: { target: string }) {
       // Works in both modes: the Electron main process fetches the bytes
       // through the session's backend connection (local gateway or remote)
       // and prompts for a save location.
-      const result = await downloadGatewayMediaFile(target, sessionId ? { sessionId } : undefined)
+      // The owning chat's backend, never the window's primary when that owner is unknown.
+      if (route.kind === 'unknown') {
+        throw new Error(`${target} — ${t.preview.missingTarget}`)
+      }
+
+      const result = await downloadGatewayMediaFile(
+        target,
+        sessionId ? { sessionId, ...(route.owner ? { owner: route.owner } : {}) } : undefined
+      )
 
       if (mountedRef.current && result.saved) {
         setDownloaded(true)

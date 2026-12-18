@@ -242,6 +242,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   dashboard: 'grid-2x2-2',
   database: 'database',
   debug: 'debug',
+  'debug-alt': 'debug',
   'debug-breakpoint-data-unverified': 'circle',
   'debug-continue': 'play',
   'debug-disconnect': 'unlink',
@@ -417,6 +418,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   trash: 'trash',
   'triangle-right': 'play',
   twitter: KEEP_CLASSIC, // brand mark
+  'type-hierarchy-sub': 'algorithm',
   unlock: 'unlock',
   verified: 'checkbox-on',
   'verified-filled': 'checkbox-on',

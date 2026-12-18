@@ -254,6 +254,16 @@ export const zhHantChat = {
         label: '解釋這段',
         description: '說明所選程式碼的運作方式，並連結到關鍵檔案。',
         text: '請解釋這是如何運作的，並告訴我關鍵檔案在哪裡。'
+      },
+      explainTraceInline: {
+        label: '互動式請求追蹤',
+        description: '在對話中逐步檢視請求流程，包含失敗路徑與原始檔連結。',
+        text: '請以互動式追蹤的形式，在對話中說明這個請求如何流經程式碼。'
+      },
+      explainTracePanel: {
+        label: '在側邊面板中檢視請求追蹤',
+        description: '同樣的互動式追蹤，在側邊面板中開啟。',
+        text: '請以互動式追蹤的形式，在側邊面板中說明這個請求如何流經程式碼。'
       }
     }
   },

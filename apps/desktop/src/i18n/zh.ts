@@ -3344,9 +3344,20 @@ export const zhOverrides = {
   },
 
   artifactCard: {
-    kind: { code: '代码', html: '交互页面', svg: '图形' },
+    kind: { code: '代码', explainer: '代码讲解', html: '交互页面', svg: '图形' },
     generating: lines => `生成中… ${lines} 行`,
     versionBadge: count => `${count} 个版本`,
+    explainer: {
+      sampleInput: '示例输入',
+      sources: '源文件',
+      onFailure: '失败时',
+      step: (n, total) => `第 ${n} 步，共 ${total} 步`,
+      previous: '上一步',
+      next: '下一步',
+      restart: '重新开始',
+      failurePath: '失败路径',
+      unsupported: renderer => `此处不支持“${renderer}”渲染器，因此显示为纯文本大纲。未安装任何内容。`
+    },
     open: '打开'
   },
 
@@ -3798,6 +3809,16 @@ export const zhOverrides = {
         label: '解释这段',
         description: '讲解所选代码的工作方式，并链接到关键文件。',
         text: '请解释这是如何工作的，并指给我关键文件。'
+      },
+      explainTraceInline: {
+        label: '交互式请求追踪',
+        description: '在聊天中逐步查看请求流程，包含失败路径和源文件链接。',
+        text: '请以交互式追踪的形式，在聊天中说明这个请求如何流经代码。'
+      },
+      explainTracePanel: {
+        label: '在侧边栏中查看请求追踪',
+        description: '同样的交互式追踪，在侧边栏中打开。',
+        text: '请以交互式追踪的形式，在侧边栏中说明这个请求如何流经代码。'
       }
     }
   },

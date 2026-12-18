@@ -241,6 +241,12 @@ export function redactBrowserLogText(input: string): string {
   return input ? redactShapes(input, true) : ''
 }
 
+/** Mask credential shapes only (no email or `/api/` query scrubbing): for model-authored
+ *  display text that must not show a password, cookie or token. Fails closed. */
+export function redactCredentialText(input: string): string {
+  return input ? redactShapes(input, false) : ''
+}
+
 /** Whether `text` holds a credential shape (a vendor key, a bearer token, `password=…`, URL
  *  userinfo…). Emails and `/api/` query strings alone are not credentials. Fails closed. */
 export function hasCredentialShape(text: string): boolean {

@@ -38,9 +38,20 @@ export const zhHantArtifacts = {
   },
 
   artifactCard: {
-    kind: { code: '程式碼', html: '互動頁面', svg: '圖形' },
+    kind: { code: '程式碼', explainer: '程式碼講解', html: '互動頁面', svg: '圖形' },
     generating: lines => `產生中… ${lines} 行`,
     versionBadge: count => `${count} 個版本`,
+    explainer: {
+      sampleInput: '範例輸入',
+      sources: '原始檔',
+      onFailure: '失敗時',
+      step: (n, total) => `第 ${n} 步，共 ${total} 步`,
+      previous: '上一步',
+      next: '下一步',
+      restart: '重新開始',
+      failurePath: '失敗路徑',
+      unsupported: renderer => `此處不支援「${renderer}」轉譯器，因此顯示為純文字大綱。未安裝任何內容。`
+    },
     open: '開啟'
   },
 

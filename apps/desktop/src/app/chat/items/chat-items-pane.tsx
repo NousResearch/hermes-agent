@@ -37,6 +37,7 @@ const SECTION_ROWS = 3
 
 const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
   code: 'code',
+  explainer: 'git-branch',
   html: 'app-windows',
   svg: 'image'
 }
@@ -290,7 +291,11 @@ function ChatItemsPaneBody({ sessionId }: { sessionId: null | string }) {
           {copy.allItems}
         </button>
         <div className="chat-items-preview">
-          <ArtifactPreview onClose={() => setOpened(null)} target={artifactPreviewTarget(opened)} />
+          <ArtifactPreview
+            onClose={() => setOpened(null)}
+            sessionId={sessionId}
+            target={artifactPreviewTarget(opened)}
+          />
         </div>
       </aside>
     )

@@ -36,9 +36,10 @@ export function tabStripScrollLeft({
   const max = Math.max(0, scrollWidth - clientWidth)
 
   // The last tab scrolls to the very end rather than to its own edge: the "+"
-  // lives after it in the same scroll content and has to come along.
+  // lives after it in the same scroll content and has to come along. When the
+  // strip is too narrow for both, the tab's own start wins over the "+".
   if (last) {
-    return max
+    return Math.min(tabStart, max)
   }
 
   if (tabStart < scrollLeft) {
@@ -52,8 +53,38 @@ export function tabStripScrollLeft({
   return Math.min(scrollLeft, max)
 }
 
+/** Write the scroll offset that brings `activeId`'s tab into `scroller`'s view. */
+function revealActiveTab(scroller: HTMLDivElement, activeId: string, last: boolean): void {
+  const tab = scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
+
+  if (!tab) {
+    return
+  }
+
+  // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
+  // scroller itself isn't positioned), so offsets would be measured against
+  // the wrong origin.
+  const view = scroller.getBoundingClientRect()
+  const rect = tab.getBoundingClientRect()
+  const tabStart = rect.left - view.left + scroller.scrollLeft
+
+  const next = tabStripScrollLeft({
+    clientWidth: scroller.clientWidth,
+    last,
+    scrollLeft: scroller.scrollLeft,
+    scrollWidth: scroller.scrollWidth,
+    tabEnd: tabStart + rect.width,
+    tabStart
+  })
+
+  if (next !== scroller.scrollLeft) {
+    scroller.scrollLeft = next
+  }
+}
+
 /** Scroll `activeId`'s tab into view whenever the activation or the tab set
- *  changes. `last` drives the "+"-follows-the-final-tab case. */
+ *  changes, and again whenever the scroller's own box changes width.
+ *  `last` drives the "+"-follows-the-final-tab case. */
 export function useActiveTabVisible(
   scrollerRef: RefObject<HTMLDivElement | null>,
   activeId: string,
@@ -68,30 +99,28 @@ export function useActiveTabVisible(
       return
     }
 
-    const tab = scroller.querySelector<HTMLElement>(`[data-tree-tab="${CSS.escape(activeId)}"]`)
+    revealActiveTab(scroller, activeId, last)
 
-    if (!tab) {
-      return
-    }
+    // The first reveal measures the scroller BEFORE the strip's overflow
+    // chevrons mount. Scrolling makes them appear, they take their width out of
+    // the scroller, and the selected tab ends up clipped behind the right one
+    // (a narrow side-panel strip showed "Login trace" as "Login tr"). A
+    // sash drag or window resize narrows it the same way. Re-reveal against
+    // every new width so the active tab stays whole.
+    let width = scroller.clientWidth
 
-    // Rects, not offsetLeft: the tab's offsetParent is the header strip (the
-    // scroller itself isn't positioned), so offsets would be measured against
-    // the wrong origin.
-    const view = scroller.getBoundingClientRect()
-    const rect = tab.getBoundingClientRect()
-    const tabStart = rect.left - view.left + scroller.scrollLeft
+    const resize =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => {
+            if (scroller.clientWidth !== width) {
+              width = scroller.clientWidth
+              revealActiveTab(scroller, activeId, last)
+            }
+          })
 
-    const next = tabStripScrollLeft({
-      clientWidth: scroller.clientWidth,
-      last,
-      scrollLeft: scroller.scrollLeft,
-      scrollWidth: scroller.scrollWidth,
-      tabEnd: tabStart + rect.width,
-      tabStart
-    })
+    resize?.observe(scroller)
 
-    if (next !== scroller.scrollLeft) {
-      scroller.scrollLeft = next
-    }
+    return () => resize?.disconnect()
   }, [activeId, enabled, last, scrollerRef, tabCount])
 }

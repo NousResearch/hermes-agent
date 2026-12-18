@@ -3,11 +3,14 @@ import { useStore } from '@nanostores/react'
 import DOMPurify from 'dompurify'
 import { useEffect, useMemo, useState } from 'react'
 
+import { StoredSessionViewProvider } from '@/app/chat/session-view'
+import { CodeExplainer } from '@/components/assistant-ui/embeds/explainer-embed'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
+import { maskExplainerSource, parseExplainer } from '@/lib/code-explainer'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
@@ -16,11 +19,17 @@ import type { PreviewTarget } from '@/store/preview'
 
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
-const MIME_BY_KIND = { code: 'text/plain', html: 'text/html', svg: 'image/svg+xml' } as const
+const MIME_BY_KIND = {
+  code: 'text/plain',
+  explainer: 'application/json',
+  html: 'text/html',
+  svg: 'image/svg+xml'
+} as const
 
 // Shiki has no `svg` grammar; code artifacts keep their detected fence language.
 const SOURCE_LANGUAGE_BY_KIND: Record<ArtifactKind, string | undefined> = {
   code: undefined,
+  explainer: 'json',
   html: 'html',
   svg: 'xml'
 }
@@ -86,6 +95,20 @@ function ArtifactLiveView({ content, kind, title }: { content: string; kind: Art
     () => (kind === 'svg' ? DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } }) : ''),
     [content, kind]
   )
+
+  if (kind === 'explainer') {
+    // Native React renderer: stepping and the failure toggle are local state,
+    // nothing is framed, fetched or installed.
+    const spec = parseExplainer(content)
+
+    return spec ? (
+      <div className="h-full overflow-auto bg-background p-4">
+        <CodeExplainer className="max-w-none" spec={spec} />
+      </div>
+    ) : (
+      <SourceView language="json" text={content} />
+    )
+  }
 
   if (kind === 'svg') {
     return (
@@ -174,7 +197,17 @@ function VersionStepper({
  * The target only carries the artifact id — content is read live from the
  * registry, so an open tab picks up new versions as the model iterates.
  */
-export function ArtifactPreview({ onClose, target }: { onClose?: () => void; target: PreviewTarget }) {
+export function ArtifactPreview({
+  onClose,
+  sessionId,
+  target
+}: {
+  onClose?: () => void
+  /** The chat that owns this view: an explainer's relative sources open, reveal and download in
+   *  ITS workspace. Omitted = the surrounding session view. */
+  sessionId?: null | string
+  target: PreviewTarget
+}) {
   const { t } = useI18n()
   const copy = t.artifactPreview
   const artifactId = target.url
@@ -199,11 +232,14 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
     )
   }
 
-  const renderable = record.kind === 'html' || record.kind === 'svg'
+  const renderable = record.kind === 'html' || record.kind === 'svg' || record.kind === 'explainer'
   const modes: PreviewViewMode[] = renderable ? ['rendered', 'source'] : ['source']
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
   const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
+  // Explainers mask credentials in every view; the source, copy and download
+  // read the same masked text the rendered trace does.
+  const content = record.kind === 'explainer' ? maskExplainerSource(version.content) : version.content
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">
@@ -224,7 +260,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
               iconClassName="size-3"
               label={copy.copyContent}
               showLabel={false}
-              text={version.content}
+              text={content}
             />
             <Tip label={copy.download}>
               <button
@@ -233,7 +269,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                 onClick={() =>
                   downloadTextFile(
                     artifactDownloadName(record.kind, record.language, record.title),
-                    version.content,
+                    content,
                     MIME_BY_KIND[record.kind]
                   )
                 }
@@ -248,7 +284,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                   aria-label={copy.openInBrowser}
                   className={HEADER_BUTTON_CLASS}
                   onClick={() =>
-                    void openHtmlInBrowser(version.content).catch(error => notifyError(error, copy.openInBrowserFailed))
+                    void openHtmlInBrowser(content).catch(error => notifyError(error, copy.openInBrowserFailed))
                   }
                   type="button"
                 >
@@ -261,9 +297,11 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
       />
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
-          <ArtifactLiveView content={version.content} kind={record.kind} title={record.title} />
+          <StoredSessionViewProvider storedSessionId={sessionId}>
+            <ArtifactLiveView content={content} kind={record.kind} title={record.title} />
+          </StoredSessionViewProvider>
         ) : (
-          <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={version.content} />
+          <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={content} />
         )}
       </div>
     </div>

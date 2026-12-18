@@ -1,7 +1,12 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
+import type { ClientSessionState } from '@/app/types'
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
+import { $currentCwd } from '@/store/session'
+import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
 import { ArtifactPreview } from './preview-artifact'
 
@@ -112,6 +117,39 @@ describe('ArtifactPreview', () => {
     })
 
     expect((screen.getByTitle('Dashboard') as HTMLIFrameElement).srcdoc).toContain('v2')
+  })
+
+  it('resolves an explainer source in the owning chat’s folder, never the primary’s, and survives a missing owner', async () => {
+    const normalizePreviewTarget = vi.fn(async (_target: string, _cwd?: string) => null)
+    window.hermesDesktop = { normalizePreviewTarget } as never
+    $currentCwd.set('/repo/primary')
+    $sessionStates.set({ 'rt-b': { cwd: '/repo/b', storedSessionId: 'chat-b' } as ClientSessionState })
+    // chat-b is a local chat with a known owner; chat-gone has none.
+    setSessionOwnerResolver(id => (id === 'chat-b' ? { connectionId: LOCAL_CONNECTION_ID, profile: 'default' } : null))
+    const spec = JSON.stringify({ steps: [{ label: 'Handle' }], sources: [{ path: 'src/app.ts' }] })
+    const result = upsertArtifact('chat-b', { kind: 'explainer', language: 'json', title: 'Trace' }, spec)!
+    const target = artifactPreviewTarget($artifactRegistry.get()['chat-b']!.find(r => r.id === result.artifactId)!)
+
+    try {
+      await act(async () => {
+        render(<ArtifactPreview sessionId="chat-b" target={target} />)
+      })
+      await waitFor(() => expect(normalizePreviewTarget).toHaveBeenCalledWith('src/app.ts', '/repo/b'))
+      cleanup()
+      normalizePreviewTarget.mockClear()
+
+      // An owner the renderer knows nothing about: the card still renders, but nothing is
+      // resolved anywhere — not against no folder, and never against the primary's.
+      await act(async () => {
+        render(<ArtifactPreview sessionId="chat-gone" target={target} />)
+      })
+      expect(screen.getAllByText('app.ts').length).toBeGreaterThan(0)
+      expect(normalizePreviewTarget).not.toHaveBeenCalled()
+    } finally {
+      setSessionOwnerResolver(knownOwnerForSession)
+      $sessionStates.set({})
+      $currentCwd.set('')
+    }
   })
 
   it('falls back to an empty state when the registry no longer has the artifact', async () => {

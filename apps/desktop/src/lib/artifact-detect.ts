@@ -1,3 +1,4 @@
+import { parseExplainer } from '@/lib/code-explainer'
 import { isLikelyProseCodeBlock, sanitizeLanguageTag } from '@/lib/markdown-code'
 
 /**
@@ -9,7 +10,7 @@ import { isLikelyProseCodeBlock, sanitizeLanguageTag } from '@/lib/markdown-code
  * everything here is a bounded regex scan or a line count. No store access.
  */
 
-export type ArtifactKind = 'code' | 'html' | 'svg'
+export type ArtifactKind = 'code' | 'explainer' | 'html' | 'svg'
 
 export interface ArtifactDetection {
   kind: ArtifactKind
@@ -107,6 +108,23 @@ function codeTitle(language: string, content: string): string {
   return language
 }
 
+function detectHtmlArtifact(clean: string, trimmed: string): ArtifactDetection | null {
+  const isDocument = HTML_DOC_RE.test(trimmed)
+
+  if (
+    (isDocument && trimmed.length >= HTML_DOC_MIN_CHARS) ||
+    (!isDocument && trimmed.length >= HTML_FRAGMENT_MIN_CHARS && HTML_TAG_RE.test(trimmed))
+  ) {
+    return {
+      kind: 'html',
+      language: clean,
+      title: titleFromTag(trimmed, 'title') || titleFromTag(trimmed, 'h1') || 'HTML'
+    }
+  }
+
+  return null
+}
+
 export function detectArtifact(language: string | undefined, code: string | undefined): ArtifactDetection | null {
   const trimmed = (code ?? '').trim()
 
@@ -117,20 +135,7 @@ export function detectArtifact(language: string | undefined, code: string | unde
   const clean = sanitizeLanguageTag(language || '')
 
   if (HTML_LANGUAGES.has(clean)) {
-    const isDocument = HTML_DOC_RE.test(trimmed)
-
-    if (
-      (isDocument && trimmed.length >= HTML_DOC_MIN_CHARS) ||
-      (!isDocument && trimmed.length >= HTML_FRAGMENT_MIN_CHARS && HTML_TAG_RE.test(trimmed))
-    ) {
-      return {
-        kind: 'html',
-        language: clean,
-        title: titleFromTag(trimmed, 'title') || titleFromTag(trimmed, 'h1') || 'HTML'
-      }
-    }
-
-    return null
+    return detectHtmlArtifact(clean, trimmed)
   }
 
   if (clean === 'svg') {
@@ -141,6 +146,18 @@ export function detectArtifact(language: string | undefined, code: string | unde
     }
 
     return null
+  }
+
+  if (clean === 'explainer') {
+    // An interactive code explainer the user asked to open in the side panel
+    // becomes a rail artifact; `inline` (the default) stays a transcript embed
+    // through the rich-fence registry. Unparseable/partial JSON stays inline,
+    // where the embed shows a placeholder instead of exposing raw data.
+    const spec = parseExplainer(trimmed)
+
+    return spec?.placement === 'panel'
+      ? { kind: 'explainer', language: clean, title: spec.title || 'Explainer' }
+      : null
   }
 
   if (NON_ARTIFACT_LANGUAGES.has(clean)) {
@@ -230,7 +247,14 @@ export function artifactDownloadName(kind: ArtifactKind, language: string, title
     return base
   }
 
-  const ext = kind === 'html' ? '.html' : kind === 'svg' ? '.svg' : DOWNLOAD_EXTENSION_BY_LANGUAGE[language] || '.txt'
+  const ext =
+    kind === 'html'
+      ? '.html'
+      : kind === 'svg'
+        ? '.svg'
+        : kind === 'explainer'
+          ? '.json'
+          : DOWNLOAD_EXTENSION_BY_LANGUAGE[language] || '.txt'
 
   return `${base}${ext}`
 }

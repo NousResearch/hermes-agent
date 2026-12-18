@@ -3373,9 +3373,20 @@ export const en: Translations = {
   },
 
   artifactCard: {
-    kind: { code: 'Code', html: 'Interactive page', svg: 'Graphic' },
+    kind: { code: 'Code', explainer: 'Code explainer', html: 'Interactive page', svg: 'Graphic' },
     generating: lines => `Generating… ${lines} lines`,
     versionBadge: count => `${count} versions`,
+    explainer: {
+      sampleInput: 'Sample input',
+      sources: 'Sources',
+      onFailure: 'On failure',
+      step: (n, total) => `Step ${n} of ${total}`,
+      previous: 'Previous step',
+      next: 'Next step',
+      restart: 'Restart',
+      failurePath: 'Failure path',
+      unsupported: renderer => `The “${renderer}” renderer isn’t available here, so this is a plain outline. Nothing was installed.`
+    },
     open: 'Open'
   },
 
@@ -3878,6 +3889,16 @@ export const en: Translations = {
         label: 'Explain this',
         description: 'Walk through how the selected code works and link to the key files.',
         text: 'Please explain how this works and point me to the key files.'
+      },
+      explainTraceInline: {
+        label: 'Interactive request trace',
+        description: 'Step through a request in the chat, with a failure path and links to source files.',
+        text: 'Please explain how this request flows through the code as an interactive trace, shown inline in the chat.'
+      },
+      explainTracePanel: {
+        label: 'Request trace in side panel',
+        description: 'The same interactive trace, opened in the side panel.',
+        text: 'Please explain how this request flows through the code as an interactive trace, opened in the side panel.'
       }
     }
   },

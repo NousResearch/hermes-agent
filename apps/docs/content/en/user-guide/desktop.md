@@ -379,6 +379,30 @@ If Desktop closes before an image message is acknowledged, reopen its original c
 
 The **Artifacts** view collects what your sessions generate — **images, files, and links** — into one searchable, browsable gallery. Open it from the sidebar, the command palette (**Artifacts — Browse generated outputs**), or a `nav.artifacts` shortcut you bind yourself. It indexes recent session outputs automatically; every artifact shows which session produced it with a jump back to that chat, and images and files open in a preview with download / open-in-browser / copy actions.
 
+#### Interactive code explainers
+
+To get a step-through explanation of how a request moves through your code, open the composer's **+** menu → **Prompt snippets** and pick **Interactive request trace** (shown in the chat) or **Request trace in side panel** (opened as an artifact in the right rail). The snippet asks the agent for an `explainer` block; Desktop draws it with its own built-in renderer:
+
+- **Step** forward and back through the trace, or **Restart**.
+- **Failure path** switches to the failing branch: the trace stops at the step that fails, shows what happens there, and marks later steps as skipped. Everything happens locally; toggling it makes no network call.
+- Sample inputs are labelled **Sample input**, and every referenced source file opens in the preview rail.
+- If the agent names a renderer this Desktop does not include, you get a readable outline instead. Nothing is installed automatically.
+
+The format the agent writes, for reference:
+
+````markdown
+```explainer
+{"title": "POST /login", "renderer": "trace", "placement": "inline",
+ "samples": [{"label": "request body", "value": "{\"user\": \"ada\"}"}],
+ "sources": [{"path": "src/auth/login.ts", "line": 42, "label": "login handler"}],
+ "steps": [{"from": "Browser", "to": "API", "label": "POST /login", "source": 0},
+           {"from": "API", "to": "DB", "label": "look up user",
+            "failure": {"label": "401 Unauthorized", "detail": "password mismatch"}}]}
+```
+````
+
+`renderer` is `trace` (interactive) or `outline` (plain list); `placement` is `inline` or `panel`.
+
 ### Windows, tabs & panes
 
 The app is built for working on several things at once:

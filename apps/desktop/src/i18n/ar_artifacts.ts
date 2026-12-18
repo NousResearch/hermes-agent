@@ -37,9 +37,20 @@ export const arArtifacts = {
     copyPath: 'نسخ المسار'
   },
   artifactCard: {
-    kind: { code: 'كود', html: 'صفحة تفاعلية', svg: 'رسم' },
+    kind: { code: 'كود', explainer: 'شرح الكود', html: 'صفحة تفاعلية', svg: 'رسم' },
     generating: lines => `جارٍ الإنشاء… ${lines} سطرًا`,
     versionBadge: count => `${count} إصدارات`,
+    explainer: {
+      sampleInput: 'مدخل نموذجي',
+      sources: 'المصادر',
+      onFailure: 'عند الفشل',
+      step: (n, total) => `الخطوة ${n} من ${total}`,
+      previous: 'الخطوة السابقة',
+      next: 'الخطوة التالية',
+      restart: 'البدء من جديد',
+      failurePath: 'مسار الفشل',
+      unsupported: renderer => `العارض «${renderer}» غير متاح هنا، لذا يُعرض مخطط نصي بسيط. لم يُثبَّت أي شيء.`
+    },
     open: 'فتح'
   },
   artifactPreview: {

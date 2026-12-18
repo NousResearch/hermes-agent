@@ -22,8 +22,9 @@ from persistence.conversation.messages import (
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
 SITE_FAILURE_CODES = frozenset({
-    "context_overflow", "truncated", "invalid_response", "empty_response", "loop_error",
-    "interpreter_shutdown", "session_busy", "gateway_connection", "host_error",
+    "context_overflow", "request_floor_exceeds_window", "truncated", "invalid_response",
+    "empty_response", "loop_error", "interpreter_shutdown", "session_busy",
+    "gateway_connection", "host_error",
 })
 
 
@@ -342,6 +343,9 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
     ),
     "context_overflow": "{possessive} request grew too large for the model",
     "payload_too_large": "{possessive} request grew too large for the model",
+    "request_floor_exceeds_window": (
+        "{possessive} fixed prompt overhead or output reservation exceeds the model's context window"
+    ),
 }
 
 
@@ -403,14 +407,32 @@ _ONE_OFF_COPY: dict[str, str] = {
         "capacity, or the server runs {model} with a smaller window than Hermes assumes. Wait a "
         "moment and send /retry; if it keeps happening, check the server's context setting."
     ),
-    # The transcript is a sliver of the window yet the assembled request still meets it: the system
-    # prompt + tool schemas are the overflow, so there is nothing to compress.
-    # Rides failure_reason="format_error", so the gateway keeps the turn instead of auto-resetting.
+    # Fixed request floor exceeds the model's window: compression cannot make it fit.
+    # All three variants ride failure_reason="request_floor_exceeds_window" (in SITE_FAILURE_CODES),
+    # which is neither a context-pressure code nor a generic format_error, so the gateway keeps the
+    # turn and persists transcript/session_meta regardless of wording (#134261, #140823).
+    "output_reserve_exceeds_window": (
+        "The configured output reservation (max_tokens={output_reserve:,}) alone fills {model}'s "
+        "{window:,}-token context window, leaving no room for the prompt or conversation — so "
+        "compressing history cannot make this request fit. Lower max_tokens (or check the "
+        "endpoint's default output token limit), raise model.context_length (or the server's "
+        "context size), or switch to a model with a bigger window. Your conversation is kept."
+    ),
     "prompt_overhead_exceeds_window": (
-        "This request is about {overhead:,} tokens before Hermes adds any conversation: the system "
-        "prompt and enabled tool schemas alone exceed {model}'s {window:,}-token window, so there is "
-        "nothing to compress. Reduce the enabled tools/toolsets, raise model.context_length (or the "
-        "server's context size), or switch to a model with a bigger window. Your conversation is kept."
+        "This request needs about {prompt_floor:,} tokens before Hermes adds any conversation "
+        "({basis}{output_note}): the system prompt and enabled tool schemas alone exceed "
+        "{model}'s {window:,}-token window, so compressing history cannot make it fit. Reduce "
+        "the enabled tools/toolsets, raise model.context_length (or the server's context size), "
+        "or switch to a model with a bigger window. Your conversation is kept."
+    ),
+    "request_floor_with_output_exceeds_window": (
+        "This request needs about {total_floor:,} tokens before Hermes adds any conversation "
+        "(~{prompt_floor:,} for the system prompt and enabled tool schemas plus {output_reserve:,} "
+        "reserved for max_tokens; {basis}), which already meets or exceeds {model}'s "
+        "{window:,}-token window — so compressing history cannot make it fit. Lower max_tokens "
+        "(or check the endpoint's default output token limit), reduce the enabled tools/toolsets, "
+        "raise model.context_length (or the server's context size), or switch to a model with a "
+        "bigger window. Your conversation is kept."
     ),
     # Rides failure_reason="truncated": args were cut mid-JSON but the model never reported
     # an output-length stop, so don't claim it hit one (#91717).

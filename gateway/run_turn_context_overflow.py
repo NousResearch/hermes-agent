@@ -36,7 +36,9 @@ def _overflow_verdict(reason: str, err: str, history_len: int) -> bool:
         return True
     if reason and reason not in _GENERIC_REASONS:
         # A content-policy block, a rejected reasoning setting, a quota wall, an overloaded local
-        # server: compressing fixes none of them, and the user's turn must not be dropped for it.
+        # server, or an incompressible request floor (request_floor_exceeds_window): compressing
+        # fixes none of them, and the user's turn must not be dropped even when the copy mentions
+        # context size or window.
         return False
     if any(p in err for p in _CONTEXT_OVERFLOW_ERROR_PHRASES):
         return True

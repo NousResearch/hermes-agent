@@ -1,7 +1,8 @@
-import type { HermesApiRequest } from '@/global'
+import type { DesktopRosterAgent, HermesApiRequest } from '@/global'
 import { browserLaunchProfileOrDefault } from '@/lib/platform'
 import { shellCopy } from '@/lib/shell-copy'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
+import type { ProfilesResponse } from '@/types/hermes'
 
 // The multiplexer applies a park, unpark or standalone change on its 30 s profile rescan, and none
 // of those changes the installed list, so a known served set is re-read on that cadence.
@@ -12,6 +13,26 @@ const SERVED_SET_TTL_MS = 30_000
 export const SERVED_SET_READ_TIMEOUT_MS = 5_000
 
 const profileKey = (profile?: null | string) => profile?.trim() || 'default'
+
+// Keep labels on the same gateway read as the routing IDs: every machine can have a `default`.
+export function rosterProfiles(result: ProfilesResponse) {
+  const metadata = new Map<string, DesktopRosterAgent['profileMetadata']>()
+
+  for (const row of result?.profiles || []) {
+    const name = String(row?.name || '').trim()
+
+    if (!name) {
+      continue
+    }
+
+    metadata.set(name, {
+      ...(typeof row.display_name === 'string' ? { display_name: row.display_name } : {}),
+      ...(typeof row.bot_title === 'string' ? { title: row.bot_title } : {})
+    })
+  }
+
+  return { names: [...metadata.keys()], metadata }
+}
 
 /**
  * The tab refused to open a socket for a profile its gateway does not serve. No redial can change

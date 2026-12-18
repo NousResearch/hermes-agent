@@ -1,10 +1,15 @@
-"""Check the candidate SDK against the base release without importing either tree's plugins."""
+"""Check SDK compatibility against a base revision or inspect an external plugin without importing it."""
 
 import argparse
 import ast
 import json
+import sys
 from pathlib import Path
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from hermes_cli.plugin_validate_sdk import sdk_applicable, sdk_issues
 from scripts.ci.check_public_surface import public_methods
 from scripts.code_health import gitio
 
@@ -86,17 +91,22 @@ def check(base: str) -> list[str]:
     )
     packages = _packages(gitio.git(ROOT, "ls-files", "-z", "--", "plugins"))
     for package in sorted(packages - previous):
-        from hermes_cli.plugin_validate_sdk import sdk_issues
-
         errors.extend(f"{package.as_posix()}: {issue}" for issue in sdk_issues(ROOT / package))
     return errors
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", required=True, help="Merge base or parent revision")
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--base", help="Merge base or parent revision")
+    target.add_argument("--plugin-dir", type=Path, help="Check one native Python plugin")
     args = parser.parse_args()
-    errors = check(gitio.resolve_rev(ROOT, args.base))
+    if args.plugin_dir is not None:
+        if not sdk_applicable(args.plugin_dir):
+            parser.error("Expected a plugin directory with __init__.py and plugin.yaml or plugin.yml")
+        errors = sdk_issues(args.plugin_dir)
+    else:
+        errors = check(gitio.resolve_rev(ROOT, args.base))
     for message in errors:
         print(message)
     return int(bool(errors))

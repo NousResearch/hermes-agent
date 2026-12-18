@@ -81,7 +81,7 @@ def test_session_rules_audio_and_document_persistence_and_non_blank():
     doc_msg = [{"type": "document", "mime_type": "application/pdf", "data": _TINY_PDF_B64, "filename": "spec.pdf"}]
     assert is_content_blank(audio_msg) is False
     assert is_content_blank(doc_msg) is False
-    assert _durable_content(audio_msg) == "[audio]"
+    assert _durable_content(audio_msg) == "[audio omitted: not kept in saved history]"
     assert _durable_content(doc_msg) == "[document: spec.pdf]"
 
 
@@ -209,13 +209,13 @@ def test_cross_provider_stripping_anthropic_codex_bedrock_and_user_vs_tool_gatin
     )
     assert pdf_blk["type"] == "document" and "\n" not in pdf_blk["source"]["data"]
 
-    # Codex Responses converts audio/document to explicit omission notes instead of silently dropping
+    # Codex Responses passes input_audio natively (#169673) and converts document to an explicit omission note
     codex_parts = _chat_content_to_responses_parts([
         {"type": "input_audio", "input_audio": {"data": _TINY_WAV_B64, "format": "wav"}},
         {"type": "document", "mime_type": "application/pdf", "data": _TINY_PDF_B64},
     ])
     assert codex_parts == [
-        {"type": "input_text", "text": "[audio omitted — unsupported by Codex Responses]"},
+        {"type": "input_audio", "audio_url": f"data:audio/wav;base64,{_TINY_WAV_B64}"},
         {"type": "input_text", "text": "[document omitted — unsupported by Codex Responses]"},
     ]
 

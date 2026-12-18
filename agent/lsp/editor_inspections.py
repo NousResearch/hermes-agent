@@ -11,7 +11,7 @@ read-only tools on their own MCP server.  Two host protocols are understood:
 
 Only those read tools are ever called, on a server the user named for this request (the consent).  The
 editor's results are labelled with their origin and document version and rendered in their own block;
-an editor item matching a disk LSP diagnostic (same range + message) is dropped and the LSP line marked
+an editor item matching a disk LSP diagnostic (same start + message) is dropped and the LSP line marked
 "also reported by the editor".  A host that cannot answer is reported as unavailable, never as clean.
 """
 from __future__ import annotations
@@ -103,10 +103,10 @@ def from_host_reply(server: str, tool: str, text: str) -> EditorInspection:
 
 
 def _key(d: dict[str, Any]) -> tuple:
-    rng = d.get("range") or {}
-    s, e = rng.get("start") or {}, rng.get("end") or rng.get("start") or {}
-    return (s.get("line"), s.get("character"), e.get("line"), e.get("character"),
-            " ".join(str(d.get("message") or "").split()).lower())
+    """Same finding = same start position + message.  The end is left out: hosts disagree on whether a
+    whole-line range ends before or after the line break."""
+    s = (d.get("range") or {}).get("start") or {}
+    return (s.get("line"), s.get("character"), " ".join(str(d.get("message") or "").split()).lower())
 
 
 def _line(d: dict[str, Any], suffix: str = "") -> str:
@@ -122,14 +122,19 @@ def _line(d: dict[str, Any], suffix: str = "") -> str:
     return f"{sev} [{where}] {msg}{f' [{code}]' if code else ''}{f' ({source})' if source else ''}{suffix}"
 
 
-def render(rel_path: str, lsp_diags: _Diags, editor: Optional[EditorInspection], *, lsp_label: str) -> str:
-    """Disk LSP block, then the editor block (or an honest unavailable line), deduplicated."""
+def render(rel_path: str, lsp_diags: Optional[_Diags], editor: Optional[EditorInspection], *, lsp_label: str) -> str:
+    """Disk LSP block, then the editor block (or an honest unavailable line), deduplicated.
+
+    ``lsp_diags`` None = no disk verdict (``lsp_label`` says why), never rendered as a clean file."""
     safe = html.escape(rel_path, quote=True)
     editor_keys = {_key(d) for d in editor.diagnostics} if editor and not editor.unavailable else set()
-    lsp_keys = {_key(d) for d in lsp_diags}
-    lsp_lines = [_line(d, " — also reported by the editor" if _key(d) in editor_keys else "") for d in lsp_diags]
-    out = [f'<diagnostics file="{safe}" source="lsp:{html.escape(lsp_label, quote=True)}" text="saved file on disk">',
-           *(lsp_lines or ["(none)"]), "</diagnostics>"]
+    lsp_keys = {_key(d) for d in lsp_diags or []}
+    if lsp_diags is None:
+        out = [f"disk diagnostics unavailable: {_sanitize_field(lsp_label, limit=200)}"]
+    else:
+        lsp_lines = [_line(d, " — also reported by the editor" if _key(d) in editor_keys else "") for d in lsp_diags]
+        out = [f'<diagnostics file="{safe}" source="lsp:{html.escape(lsp_label, quote=True)}" text="saved file on disk">',
+               *(lsp_lines or ["(none)"]), "</diagnostics>"]
     if editor is None:
         out.append("editor inspections not requested (pass --editor-mcp NAME)")
     elif editor.unavailable:

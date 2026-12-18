@@ -489,7 +489,7 @@ Add `--publish ADAPTER:DEST` to send the reply somewhere other people read. You 
 hermes sessions export --session-id 20250305_091523_a1b2c3d4 --reply 2 --format md --publish folder:/srv/team-share
 ```
 
-Before anything is written, Hermes prints a preview: the adapter, the exact file it will create, **who can read it** (worked out from the folder's permissions: every account on the machine, one group, or only you, plus anything that syncs or serves that folder), what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments), followed by the exact text. It then asks `Publish this reply to …? [y/N]`. Answering anything but `y` prints `Cancelled: nothing was published.` and writes nothing. A run with no terminal to answer writes nothing and exits 1 unless you pass `--yes`, which skips the question but still prints the preview.
+Before anything is written, Hermes prints a preview: the adapter, the exact file it will create, **who can read it** (read from the folder's own permissions: any account that can reach it, one group, or only you, plus anything that syncs or serves that folder), what is included (that one redacted answer) and what is left out (the other turns, prompts, tool calls, session details, attachments), followed by the exact text. It then asks `Publish this reply to …? [y/N]`. Answering anything but `y` prints `Cancelled: nothing was published.` and writes nothing. A run with no terminal to answer writes nothing and exits 1 unless you pass `--yes`, which skips the question but still prints the preview.
 
 | Adapter | Destination | Who can read it |
 |---|---|---|

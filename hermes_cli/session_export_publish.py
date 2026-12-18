@@ -24,7 +24,7 @@ class Destination:
     deliver: Callable[[str], str]
 
 
-def _posix_audience(folder: str, st: os.stat_result) -> str:
+def _posix_audience(st: os.stat_result) -> str:
     """Who can open a file in *folder* by its permission bits (search bit = can open a named file)."""
     import grp
     import pwd
@@ -35,11 +35,12 @@ def _posix_audience(folder: str, st: os.stat_result) -> str:
         except KeyError:
             return str(ident)
 
+    tail = "; also anything that syncs or serves this folder"
     if st.st_mode & stat.S_IXOTH:
-        return f"every account on this machine (and anything syncing or serving {folder})"
+        return f"any account that can reach the folder (its permissions let every account in){tail}"
     if st.st_mode & stat.S_IXGRP:
-        return f"members of group '{_name(grp.getgrgid, st.st_gid)}' (and anything syncing or serving {folder})"
-    return f"only account '{_name(pwd.getpwuid, st.st_uid)}' (and anything syncing or serving {folder})"
+        return f"members of group '{_name(grp.getgrgid, st.st_gid)}' (the folder lets its group in){tail}"
+    return f"only account '{_name(pwd.getpwuid, st.st_uid)}' (the folder lets no one else in){tail}"
 
 
 def _folder(dest: str, *, number: int, suffix: str) -> Destination:
@@ -54,7 +55,7 @@ def _folder(dest: str, *, number: int, suffix: str) -> Destination:
     if sys.platform == "win32":
         audience = f"anyone the folder's sharing settings allow (Windows ACLs are not inspected: check {folder})"
     else:
-        audience = _posix_audience(folder, os.stat(folder))
+        audience = _posix_audience(os.stat(folder))
 
     def deliver(text: str) -> str:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)

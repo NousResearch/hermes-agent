@@ -47,6 +47,7 @@ import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
 import {
   $pluginRecords,
+  diskEnabled,
   dropPlugin,
   type PackageOrigin,
   pluginActive,
@@ -55,6 +56,7 @@ import {
 } from './plugins-store'
 
 interface LoadOptions {
+  folder?: string
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
    *  row, off until the user toggles) even if the plugin says otherwise. The
    *  unified agent-plugin root sets this so `~/.hermes/plugins` keeps its
@@ -473,6 +475,7 @@ export async function loadRuntimePlugin(
 
     const record = {
       id: plugin.id,
+      folder: options.folder,
       name: plugin.name ?? plugin.id,
       description: plugin.description,
       capabilities,
@@ -537,7 +540,7 @@ export async function loadRuntimePlugin(
     // reactivates via the handle above) — it just never registers. A root-level
     // `defaultEnabled: false` caps the plugin's own default: the user's explicit
     // enable still wins, a plugin can't self-enable past its root's posture.
-    if (pluginActive(plugin.id, (plugin.defaultEnabled ?? true) && (options.defaultEnabled ?? true))) {
+    if (pluginActive(record.folder ?? plugin.id, plugin.defaultEnabled !== false && options.defaultEnabled !== false)) {
       activate()
     }
 
@@ -610,40 +613,46 @@ interface PackageMarker {
   version?: string
 }
 
-/** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
- *  listing of the folder. */
-async function readFolderJson(
-  desktop: Window['hermesDesktop'],
-  folder: string,
-  names: readonly string[]
-): Promise<(null | Record<string, unknown>)[]> {
-  let entries: Awaited<ReturnType<Window['hermesDesktop']['readDir']>>['entries']
-
-  try {
-    ;({ entries } = await desktop.readDir(folder))
-  } catch {
-    return names.map(() => null)
+/** Sample on both sides of the source read and again after reading metadata. A missing
+ *  listing must never look like an ordinary standalone folder. */
+async function folderSample(entry: DiskPlugin) {
+  const { entries, error, isSymbolicLink } = await window.hermesDesktop.readDir(entry.directory)
+  if (error || !entries.some(file => !file.isDirectory && file.path === entry.file)) {
+    throw new Error('plugin folder unavailable')
   }
 
-  return Promise.all(
-    names.map(async name => {
-      const file = entries.find(entry => entry.name === name && !entry.isDirectory)
+  const files = [PACKAGE_MARKER, INSTALL_ORIGIN].map(name => entries.find(file => file.name === name))
+  const stamp = JSON.stringify([Boolean(isSymbolicLink), ...files.map(file => file?.path)])
 
-      try {
-        const read = file ? await desktop.readFileText(file.path) : null
+  return { files, isSymbolicLink, stamp }
+}
 
-        if (!read || isReadFileErrorResult(read)) {
-          return null
-        }
-
-        const parsed: unknown = JSON.parse(read.text)
-
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-      } catch {
+async function readFolderJson(entry: DiskPlugin, before: string) {
+  const { files, isSymbolicLink, stamp } = await folderSample(entry)
+  const metadata = await Promise.all(
+    files.map(async file => {
+      if (!file) {
         return null
       }
+
+      const read = !file.isDirectory && (await window.hermesDesktop.readFileText(file.path))
+      if (!read || isReadFileErrorResult(read) || read.truncated) {
+        throw new Error(`cannot read ${file.name}`)
+      }
+
+      const parsed: unknown = JSON.parse(read.text)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`invalid ${file.name}`)
+      }
+
+      return parsed as Record<string, unknown>
     })
   )
+  if (stamp !== before || stamp !== (await folderSample(entry)).stamp) {
+    throw new Error('plugin folder changed')
+  }
+
+  return { metadata, isSymbolicLink }
 }
 
 const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -670,20 +679,18 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
     : null
 }
 
-/** What a plugin folder is, from the files its installer wrote: a package's desktop half (the marker), or a
- *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
- *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
-async function readFolderIdentity(
-  desktop: Window['hermesDesktop'],
-  folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
-  const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+async function readFolderIdentity(entry: DiskPlugin, before: string) {
+  const { metadata: [markerJson, originJson], isSymbolicLink } = await readFolderJson(entry, before)
   const marker = packageMarker(markerJson)
+  if (markerJson && !marker) {
+    throw new Error('invalid package marker')
+  }
+
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
 
   return {
     // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker ? false : undefined,
+    defaultEnabled: marker || isSymbolicLink ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
     packageVersion: marker?.version,
@@ -692,6 +699,8 @@ async function readFolderIdentity(
 }
 
 interface DiskPlugin {
+  directory: string
+  pending?: symbol
   /** Root posture, forwarded on every (re)load of this entry. */
   defaultEnabled?: boolean
   file: string
@@ -743,11 +752,7 @@ class PluginSourceOversizeError extends Error {}
 async function readPluginSourceText(file: string): Promise<string> {
   const desktop = window.hermesDesktop!
 
-  if (desktop.readPluginSource) {
-    return (await desktop.readPluginSource(file)).text
-  }
-
-  const result = await desktop.readFileText(file)
+  const result = desktop.readPluginSource ? await desktop.readPluginSource(file) : await desktop.readFileText(file)
 
   if (isReadFileErrorResult(result)) {
     throw new Error(result.message || `Plugin read failed: ${result.error}`)
@@ -762,22 +767,57 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
+function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true {
+  const { file, origin, id: previous } = entry
+  const id = previous ?? origin
+  const owner = $pluginRecords.get()[id]
+  if (owner && owner.file !== entry.file) {
+    return true
+  }
+
+  if (previous) {
+    unloadRuntimePlugin(previous)
+  }
+  const { packageName, packageOrigin, packageVersion } = identity ?? {}
+  publishPlugin(
+    { id, file, folder: origin, name: origin, kind: 'disk', status: 'disabled', packageName, packageOrigin, packageVersion },
+    {
+      activate: async () => {
+        await loadDiskPlugin(entry)
+      },
+      deactivate: () => {
+        entry.pending = undefined
+      }
+    }
+  )
+
+  return true
+}
+
 /** Returns false when the entry file could not be read (vanished mid-read) so
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
 async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
   const prevId = entry.id
+  const token = Symbol()
+  entry.pending = token
+  const current = () => disk.get(entry.file) === entry && entry.pending === token
 
   try {
+    const before = await folderSample(entry).catch(() => null)
     const text = await readPluginSourceText(entry.file)
+    const identity = before && (await readFolderIdentity(entry, before.stamp).catch(() => null))
+    if (!current()) {
+      return true
+    }
 
-    const id = await loadRuntimePlugin(text, entry.origin, {
-      defaultEnabled: entry.defaultEnabled,
-      file: entry.file,
-      packageName: entry.packageName,
-      packageOrigin: entry.packageOrigin,
-      packageVersion: entry.packageVersion
-    })
+    Object.assign(entry, identity)
+    // All disk imports converge here. No await between the fresh folder choice and import().
+    if (!identity || !diskEnabled(entry.origin, entry.defaultEnabled)) {
+      return deferDiskPlugin(entry, identity)
+    }
+
+    const id = await loadRuntimePlugin(text, entry.origin, { ...identity, folder: entry.origin, file: entry.file })
 
     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
     // is unloaded here when the file no longer yields it: a hot-edit that
@@ -800,6 +840,10 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
 
     return true
   } catch (error) {
+    if (!current()) {
+      return true
+    }
+
     // An oversize source is a REAL failure the user must see (the silent
     // shape was the bug: a truncated file evaluated as a syntax error, or
     // worse, as half a plugin). It is a completed read of an existing file,
@@ -832,7 +876,10 @@ async function resolveDiskPluginEntry(
   let currentDir = folderPath
 
   for (let index = 0; index < segments.length; index += 1) {
-    const { entries } = await desktop.readDir(currentDir)
+    const { entries, error } = await desktop.readDir(currentDir)
+    if (error) {
+      return null
+    }
     const entry = entries.find(candidate => candidate.name === segments[index])
 
     if (!entry) {
@@ -1003,11 +1050,6 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 
         if (known) {
           if (reloadKnown) {
-            // An install can change what a loaded folder is after it loaded (a catalog install adopting a
-            // copy an older build left, a Force reinstall that makes it a package's half or a standalone
-            // plugin): re-read it, or the card keeps offering Install until restart.
-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
-
             if (await loadDiskPlugin(known)) {
               await watchDiskPluginFile(desktop, known)
               await watchDiskPluginSource(desktop, known)
@@ -1021,7 +1063,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
           file,
           id: null,
           origin: dir.name,
-          ...(await readFolderIdentity(desktop, dir.path)),
+          directory: dir.path,
           sourceWatchId: null,
           watchId: null
         }

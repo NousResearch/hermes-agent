@@ -1,0 +1,343 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { HermesReadDirResult } from '@/global'
+
+import {
+  $pluginDecisions,
+  $pluginRecords,
+  enableCatalogDesktopPlugin,
+  enablePackageDesktopHalf,
+  publishPlugin,
+  setPluginEnabled
+} from './plugins-store'
+import { discoverRuntimePlugins, uninstallDiskPlugin, watchRuntimePlugins } from './runtime-loader'
+import { routeBlobImportsToDataUrls } from './runtime-loader.test-helpers'
+
+// A disk plugin that is off never has its module imported: importing runs the module's top-level
+// code, which has the whole renderer to itself whether or not register() is ever called.
+const root = '/local/.hermes/desktop-plugins'
+const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
+const readFileText = vi.fn<(path: string) => Promise<{ text: string }>>()
+
+type Folders = Record<string, Record<string, string>>
+
+function stubDisk(folders: Folders) {
+  readDir.mockImplementation(async dir => {
+    if (dir === root) {
+      return { entries: Object.keys(folders).map(name => ({ isDirectory: true, name, path: `${root}/${name}` })) }
+    }
+
+    const files = folders[dir.slice(root.length + 1)] ?? {}
+
+    return { entries: Object.keys(files).map(name => ({ isDirectory: false, name, path: `${dir}/${name}` })) }
+  })
+  readFileText.mockImplementation(async file => {
+    const [folder, name] = file.slice(root.length + 1).split('/')
+
+    return { text: folders[folder]?.[name] ?? '' }
+  })
+}
+
+/** A plugin whose module body counts its evaluations in `globalThis.__evaluated[id]`. `rev` changes the
+ *  source text, so each revision is a fresh module rather than a cached one. */
+const countingPlugin = (id: string, rev = 0) =>
+  `globalThis.__evaluated = globalThis.__evaluated ?? {}
+globalThis.__evaluated[${JSON.stringify(id)}] = (globalThis.__evaluated[${JSON.stringify(id)}] ?? 0) + 1
+export default { id: ${JSON.stringify(id)}, register() {} } // rev ${rev}`
+
+const evaluated = (id: string) => {
+  const counts = (globalThis as unknown as { __evaluated?: Record<string, number> }).__evaluated ?? {}
+
+  return Object.hasOwn(counts, id) ? counts[id] : 0
+}
+
+const packageMarker = (name: string) => JSON.stringify({ package: name, source: `/x/plugins/${name}/desktop` })
+
+let restore: () => void
+
+beforeEach(() => {
+  $pluginRecords.set({})
+  $pluginDecisions.set({})
+  readDir.mockReset()
+  readFileText.mockReset()
+  ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
+    desktopPluginsRoot: vi.fn(async () => root),
+    onPreviewFileChanged: vi.fn(),
+    readDir,
+    readFileText,
+    stopPreviewFileWatch: vi.fn(async () => true),
+    watchDirectory: vi.fn(async () => ({ id: 'd' })),
+    watchPreviewFile: vi.fn(async () => ({ id: 'w' }))
+  }
+  restore = routeBlobImportsToDataUrls()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  restore()
+  delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
+})
+
+describe('disk plugins that are off', () => {
+  it('a package half nobody turned on is listed but not imported until the user turns it on', async () => {
+    stubDisk({ halfpkg: { '.hermes-package.json': packageMarker('halfpkg'), 'plugin.js': countingPlugin('halfpkg') } })
+
+    await discoverRuntimePlugins()
+
+    expect(evaluated('halfpkg')).toBe(0)
+    expect($pluginRecords.get().halfpkg).toMatchObject({ kind: 'disk', packageName: 'halfpkg', status: 'disabled' })
+
+    await setPluginEnabled('halfpkg', true)
+
+    expect(evaluated('halfpkg')).toBe(1)
+    expect($pluginRecords.get().halfpkg.status).toBe('loaded')
+  })
+
+  it('a plugin the user switched off is not imported again by a later reload', async () => {
+    const files = { 'plugin.js': countingPlugin('solo') }
+    stubDisk({ solo: files })
+    await discoverRuntimePlugins()
+    expect(evaluated('solo')).toBe(1)
+
+    await setPluginEnabled('solo', false)
+    files['plugin.js'] = countingPlugin('solo', 1)
+    await discoverRuntimePlugins()
+
+    expect(evaluated('solo')).toBe(1)
+    expect($pluginRecords.get().solo.status).toBe('disabled')
+
+    // Turning it back on loads the file as it is now.
+    await setPluginEnabled('solo', true)
+
+    expect(evaluated('solo')).toBe(2)
+    expect($pluginRecords.get().solo.status).toBe('loaded')
+  })
+
+  it('loads a mismatched id and remembers its folder for the warning and switch', async () => {
+    const files = { 'plugin.js': countingPlugin('renamed') }
+    stubDisk({ 'renamed-folder': files })
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().renamed).toMatchObject({ folder: 'renamed-folder', status: 'loaded' })
+    expect($pluginRecords.get()['renamed-folder']).toBeUndefined()
+
+    await setPluginEnabled('renamed', false)
+    expect($pluginDecisions.get()['renamed-folder']).toBe(false)
+    expect($pluginDecisions.get().renamed).toBeUndefined()
+    files['plugin.js'] = countingPlugin('renamed', 1)
+    await discoverRuntimePlugins()
+    expect(evaluated('renamed')).toBe(1)
+    await setPluginEnabled('renamed', true)
+    expect(evaluated('renamed')).toBe(2)
+    expect($pluginRecords.get().renamed.status).toBe('loaded')
+  })
+
+  it('never imports an off mismatched package half, then replaces its folder row on enable', async () => {
+    stubDisk({ pkg: { '.hermes-package.json': packageMarker('pkg'), 'plugin.js': countingPlugin('different') } })
+    await discoverRuntimePlugins()
+    expect(evaluated('different')).toBe(0)
+    await enablePackageDesktopHalf('pkg')
+    expect($pluginRecords.get().different).toMatchObject({ status: 'loaded', folder: 'pkg' })
+    expect($pluginRecords.get().pkg).toBeUndefined()
+  })
+
+  it('the choice made on a folder holds whatever id its module exports', async () => {
+    stubDisk({ 'held-folder': { 'plugin.js': countingPlugin('held') } })
+    await setPluginEnabled('held-folder', false)
+
+    await discoverRuntimePlugins()
+
+    expect(evaluated('held')).toBe(0)
+    expect($pluginRecords.get()['held-folder'].status).toBe('disabled')
+  })
+
+  it('a plugin switched off while its file is being read is not imported', async () => {
+    const files = { 'plugin.js': countingPlugin('racer') }
+    stubDisk({ racer: files })
+    await discoverRuntimePlugins()
+    expect(evaluated('racer')).toBe(1)
+
+    let release!: () => void
+    let reading!: () => void
+    const held = new Promise<void>(resolve => (release = resolve))
+    const reached = new Promise<void>(resolve => (reading = resolve))
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.endsWith('/plugin.js')) {
+        reading()
+        await held
+      }
+
+      return read(file)
+    })
+    files['plugin.js'] = countingPlugin('racer', 1)
+    const reload = discoverRuntimePlugins()
+    await reached
+    await setPluginEnabled('racer', false)
+    release()
+    await reload
+
+    expect(evaluated('racer')).toBe(1)
+    expect($pluginRecords.get().racer.status).toBe('disabled')
+  })
+
+  it('keeps an opt-in package off when its listed marker cannot be read, even on enable', async () => {
+    stubDisk({ fig: { '.hermes-package.json': packageMarker('fig'), 'plugin.js': countingPlugin('fig') } })
+    await discoverRuntimePlugins()
+    const read = readFileText.getMockImplementation()!
+    readFileText.mockImplementation(async file => {
+      if (file.endsWith('.hermes-package.json')) {
+        throw new Error('temporarily unavailable')
+      }
+
+      return read(file)
+    })
+    await discoverRuntimePlugins()
+    expect.soft(evaluated('fig')).toBe(0)
+    await setPluginEnabled('fig', true)
+    expect(evaluated('fig')).toBe(0)
+    expect($pluginRecords.get().fig.status).toBe('disabled')
+    readFileText.mockImplementation(read)
+    await discoverRuntimePlugins()
+    expect($pluginRecords.get().fig.status).toBe('loaded')
+  })
+
+  it('does not trust a partial folder listing even if it includes plugin.js', async () => {
+    stubDisk({ guava: { 'plugin.js': countingPlugin('guava') } })
+    const list = readDir.getMockImplementation()!
+    let incomplete = true
+    readDir.mockImplementation(async dir => {
+      const listing = await list(dir)
+      if (dir === `${root}/guava` && incomplete) {
+        incomplete = false
+
+        return { ...listing, error: 'partial listing' }
+      }
+
+      return listing
+    })
+    await discoverRuntimePlugins()
+    expect(evaluated('guava')).toBe(0)
+    await discoverRuntimePlugins()
+    expect(evaluated('guava')).toBe(1)
+  })
+
+  it('never treats a malformed marker as a standalone install', async () => {
+    stubDisk({ papaya: { '.hermes-package.json': '{}', 'plugin.js': countingPlugin('papaya') } })
+    await discoverRuntimePlugins()
+    expect(evaluated('papaya')).toBe(0)
+  })
+
+  it('file watch refreshes the install kind before importing a replacement package half', async () => {
+    const files: Record<string, string> = { 'plugin.js': countingPlugin('changing') }
+    stubDisk({ changing: files })
+    const desktop = window.hermesDesktop!
+    watchRuntimePlugins()
+    await vi.waitFor(() => expect(desktop.watchPreviewFile).toHaveBeenCalledWith(`${root}/changing/plugin.js`))
+    const before = $pluginRecords.get().changing
+    files['.hermes-package.json'] = packageMarker('changing')
+    files['plugin.js'] = countingPlugin('changed-half')
+    const change = vi.mocked(desktop.onPreviewFileChanged).mock.calls[0][0]
+    change({ id: 'w', path: `${root}/changing/plugin.js`, url: '' })
+    await vi.waitFor(() => expect($pluginRecords.get().changing).not.toBe(before))
+    expect(evaluated('changed-half')).toBe(0)
+    expect($pluginRecords.get().changing).toMatchObject({ packageName: 'changing', status: 'disabled' })
+  })
+
+  it('does not evaluate a truncated dedicated source even when it still parses', async () => {
+    stubDisk({ cut: { 'plugin.js': countingPlugin('cut') } })
+    Object.assign(window.hermesDesktop!, {
+      readPluginSource: async () => ({ text: countingPlugin('cut'), truncated: true })
+    })
+    await discoverRuntimePlugins()
+    expect(evaluated('cut')).toBe(0)
+  })
+
+  it('does not infer standalone defaults from unreadable saved decisions', async () => {
+    const key = 'hermes.desktop.pluginDecisions.v2'
+    const previous = localStorage.getItem(key)
+    localStorage.setItem(key, '{')
+    vi.resetModules()
+    try {
+      stubDisk({ unknown: { 'plugin.js': countingPlugin('unknown') } })
+      const fresh = await import('./runtime-loader')
+      await fresh.discoverRuntimePlugins()
+      expect(evaluated('unknown')).toBe(0)
+    } finally {
+      if (previous === null) {
+        localStorage.removeItem(key)
+      } else {
+        localStorage.setItem(key, previous)
+      }
+      vi.resetModules()
+    }
+  })
+
+  it.each([null, 'true', 1])('does not import for an unknown decision %s', async decision => {
+    $pluginDecisions.set({ uncertain: decision as unknown as boolean })
+    stubDisk({ uncertain: { 'plugin.js': countingPlugin('uncertain') } })
+    await discoverRuntimePlugins()
+    expect(evaluated('uncertain')).toBe(0)
+  })
+
+  it('gates dedicated source reads, including a catalog enable overtaken by a switch-off', async () => {
+    const origin = JSON.stringify({ catalogName: 'berry', repo: 'fruit/berry' })
+    stubDisk({ berry: { '.hermes-origin.json': origin, 'plugin.js': countingPlugin('berry') } })
+    $pluginDecisions.set({ berry: false })
+    const read = vi.fn(async () => ({ text: countingPlugin('berry', 1) }))
+    Object.assign(window.hermesDesktop!, { readPluginSource: read })
+    await discoverRuntimePlugins()
+    expect(evaluated('berry')).toBe(0)
+    read.mockImplementationOnce(async () => {
+      await setPluginEnabled('berry', false)
+
+      return { text: countingPlugin('berry', 2) }
+    })
+    await enableCatalogDesktopPlugin('berry')
+    expect(evaluated('berry')).toBe(0)
+    await enableCatalogDesktopPlugin('berry')
+    expect(evaluated('berry')).toBe(1)
+  })
+
+  it('discards a superseded read even if the folder is back on', async () => {
+    stubDisk({ slow: { 'plugin.js': countingPlugin('slow') } })
+    $pluginDecisions.set({ slow: false })
+    await discoverRuntimePlugins()
+    expect(evaluated('slow')).toBe(0)
+    readFileText.mockImplementationOnce(async () => {
+      await setPluginEnabled('slow', false)
+      await setPluginEnabled('slow', true)
+
+      return { text: countingPlugin('stale') }
+    })
+    await setPluginEnabled('slow', true)
+    expect(evaluated('stale')).toBe(0)
+    expect(evaluated('slow')).toBe(1)
+  })
+
+  it('matches main for ON package, catalog, bundled shadow and standalone uninstall', async () => {
+    const origin = { catalogName: 'store', repo: 'fruit/store', sha: '123' }
+    $pluginDecisions.set({ half: true, shop: true, shipped: true })
+    publishPlugin({ kind: 'bundled', id: 'shipped', name: 'Shipped', status: 'loaded' })
+    stubDisk({
+      half: { '.hermes-package.json': packageMarker('pair'), 'plugin.js': countingPlugin('half') },
+      shop: { '.hermes-origin.json': JSON.stringify(origin), 'plugin.js': countingPlugin('shop') },
+      shipped: { 'plugin.js': countingPlugin('shipped') }
+    })
+    await discoverRuntimePlugins()
+    await enablePackageDesktopHalf('pair')
+    await enableCatalogDesktopPlugin('store')
+    expect($pluginRecords.get()).toMatchObject({
+      half: { packageName: 'pair', status: 'loaded' },
+      shop: { packageOrigin: origin, status: 'loaded' },
+      shipped: { kind: 'bundled', status: 'loaded' },
+      'shipped:disk-shadowed': { kind: 'disk', status: 'disabled' }
+    })
+    expect(['half', 'shop', 'shipped'].map(evaluated)).toEqual([1, 1, 1])
+    const remove = vi.fn(async () => ({ ok: true }))
+    expect(await uninstallDiskPlugin('shop', remove)).toEqual({ ok: true })
+    expect(remove).toHaveBeenCalledWith({ name: 'shop' })
+    expect($pluginRecords.get().shop).toBeUndefined()
+    expect($pluginDecisions.get()).toEqual({ half: true, shop: true, shipped: true })
+  })
+})

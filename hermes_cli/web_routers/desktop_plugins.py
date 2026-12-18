@@ -67,7 +67,7 @@ def _list(raw: str) -> dict:
         {"name": child.name, "path": str(target / child.name), "isDirectory": child.is_dir()}
         for child in sorted(target.iterdir(), key=lambda child: child.name)
     ]
-    return {"entries": entries}
+    return {"entries": entries, "isSymbolicLink": stat.S_ISLNK(target.lstat().st_mode)}
 
 
 def _read(raw: str) -> dict:

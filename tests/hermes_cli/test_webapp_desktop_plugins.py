@@ -120,6 +120,7 @@ def test_a_linked_plugin_folder_loads_like_native_desktop(webapp, hermes_root, t
 
     listed = webapp.get("/api/desktop-plugins/list", params={"path": str(link)})
     assert listed.status_code == 200
+    assert listed.json()["isSymbolicLink"] is True
     assert {e["name"] for e in listed.json()["entries"]} == {"plugin.js", "notes.txt"}
     read = webapp.get("/api/desktop-plugins/read", params={"path": str(link / "plugin.js")}).json()
     assert read["text"] == "export default { id: 'foo' }"

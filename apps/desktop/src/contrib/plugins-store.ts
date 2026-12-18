@@ -24,6 +24,8 @@ export interface PluginRecord {
   capabilities?: string[]
   /** Load/registration failure message (status 'error'). */
   error?: string
+  /** Disk choice key when the export uses a different id. */
+  folder?: string
   /** Absolute plugin.js path (disk plugins) — powers "Reveal in Finder". */
   file?: string
   /** Agent package this is the desktop half of (unified agent+desktop packages). */
@@ -49,12 +51,19 @@ export interface PackageOrigin {
 const DECISIONS_KEY = 'hermes.desktop.pluginDecisions.v2'
 const LEGACY_DISABLED_KEY = 'hermes.desktop.disabledPlugins.v1'
 
+let decisionsUnavailable = false
+
 function loadDecisions(): Record<string, boolean> {
   try {
     const raw = window.localStorage.getItem(DECISIONS_KEY)
 
     if (raw) {
-      return JSON.parse(raw) as Record<string, boolean>
+      const choices = JSON.parse(raw)
+      if (!choices || typeof choices !== 'object' || Array.isArray(choices)) {
+        throw new Error('invalid plugin choices')
+      }
+
+      return choices
     }
 
     // Migrate the v1 disabled-set: each disabled id becomes an explicit `false`.
@@ -64,13 +73,19 @@ function loadDecisions(): Record<string, boolean> {
       return Object.fromEntries((JSON.parse(legacy) as string[]).map(id => [id, false]))
     }
   } catch {
-    // Nonfatal — fall through to no choices.
+    decisionsUnavailable = true
   }
 
   return {}
 }
 
 export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
+
+export function diskEnabled(folder: string, defaultEnabled = true): boolean {
+  const choices = $pluginDecisions.get()
+
+  return Object.hasOwn(choices, folder) ? choices[folder] === true : !decisionsUnavailable && defaultEnabled
+}
 
 /** Whether a plugin should register: the user's explicit choice if any, else
  *  the plugin's own default (true for ordinary plugins, false for opt-in). */
@@ -176,7 +191,8 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+  const key = $pluginRecords.get()[id]?.folder ?? id
+  saveDecisions({ ...$pluginDecisions.get(), [key]: enabled })
 
   const handle = handles.get(id)
 

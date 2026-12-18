@@ -586,7 +586,7 @@ import {
   type SecretStoragePolicy,
   writeSecretStoragePolicy
 } from './secret-storage-policy'
-import { selectPathsDialogProperties } from './select-paths-dialog'
+import { registerSelectPathsIpc } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import {
@@ -15498,38 +15498,11 @@ ipcMain.handle('hermes:readPluginSource', async (_event: unknown, filePath: unkn
   }
 })
 
-ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
-  const properties = selectPathsDialogProperties(options || {})
-
-  let resolvedDefaultPath
-
-  if (options?.defaultPath) {
-    try {
-      // On a Windows host with a WSL backend the cwd may be a POSIX/WSL path;
-      // bridge it to a UNC/drive form the native dialog can actually open.
-      const bridged = IS_WINDOWS
-        ? resolvePickerDefaultPath(String(options.defaultPath), undefined, options?.profile)
-        : String(options.defaultPath)
-
-      resolvedDefaultPath = bridged ? path.resolve(bridged) : undefined
-    } catch {
-      resolvedDefaultPath = undefined
-    }
-  }
-
-  const openOpts = {
-    title: options?.title || 'Add context',
-    defaultPath: resolvedDefaultPath,
-    properties: properties as any,
-    filters: Array.isArray(options?.filters) ? options.filters : undefined
-  }
-  const result = await (mainWindow ? dialog.showOpenDialog(mainWindow, openOpts) : dialog.showOpenDialog(openOpts))
-
-  if (result.canceled) {
-    return []
-  }
-
-  return result.filePaths
+registerSelectPathsIpc({
+  bridgeDefaultPath: (p, profile) => (IS_WINDOWS ? resolvePickerDefaultPath(p, undefined, profile) : p),
+  dialog,
+  ipcMain,
+  window: () => mainWindow
 })
 
 // Clipboard text read/write for the renderer (clipboard-ipc.ts).

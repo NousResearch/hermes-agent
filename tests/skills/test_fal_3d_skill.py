@@ -82,27 +82,32 @@ DECLARED = {
                          "uv_unwrap_global_iterations"},
 }
 
-EVERY_KNOB = ["--no-texture", "--pbr", "--quad", "--faces", "999999999", "--seed", "7",
+EVERY_KNOB = ["--pbr", "--quad", "--faces", "999999999", "--seed", "7",
               "--negative-prompt", "blurry", "--texture-quality", "detailed", "--dry-run"]
 
 
 @pytest.mark.parametrize("model", sorted(fal_3d.MODELS))
 @pytest.mark.parametrize("modality", ["text", "image"])
-def test_dry_run_payload_only_uses_declared_keys(model, modality, capsys):
+@pytest.mark.parametrize("textured", [False, True])
+def test_dry_run_payload_only_uses_declared_keys(model, modality, textured, capsys):
     source = ["--prompt", "ceramic owl"] if modality == "text" else ["--image", "https://example.com/owl.png"]
+    knobs = EVERY_KNOB if textured else ["--no-texture", *EVERY_KNOB]
     endpoint = fal_3d.MODELS[model][modality]
     if endpoint is None:
         with pytest.raises(SystemExit):
-            fal_3d.main(["--model", model, *source, *EVERY_KNOB])
+            fal_3d.main(["--model", model, *source, *knobs])
         return
-    fal_3d.main(["--model", model, *source, *EVERY_KNOB])
+    fal_3d.main(["--model", model, *source, *knobs])
     out = json.loads(capsys.readouterr().out)
     assert out["endpoint"] == endpoint
     assert set(out["payload"]) <= DECLARED[endpoint], f"{model}/{modality} leaks undeclared keys"
     # --no-texture must land as the endpoint's own texture-off marker, and a clamped face count
     # must stay inside the declared range.
-    if model != "trellis-2":  # TRELLIS.2 always textures; the script says so on stderr instead
-        assert any(out["payload"].get(k) == v for k, v in fal_3d.TEXTURE_OFF_MARKERS), f"{model} ignores --no-texture"
+    texture_off = any(out["payload"].get(k) == v for k, v in fal_3d.TEXTURE_OFF_MARKERS)
+    if textured:  # a textured request never carries a texture-off marker
+        assert not texture_off, f"{model} drops textures on a textured request"
+    elif model != "trellis-2":  # TRELLIS.2 always textures; the script says so on stderr instead
+        assert texture_off, f"{model} ignores --no-texture"
     rng = fal_3d.MODELS[model]["faces"]
     for key in fal_3d.FACE_KEYS:
         if key in out["payload"]:
@@ -128,9 +133,15 @@ def test_default_output_takes_the_returned_format(tmp_path, monkeypatch):
     import io
     import types
 
-    result = {"model_urls": {"obj": {"url": "https://x/m.obj"}}, "model_obj": {"url": "https://x/m.obj"}}
+    mtl = {"url": "https://x/EHz_material.mtl", "file_name": "material.mtl"}
+    png = {"url": "https://x/T0q_material.png", "file_name": "material.png"}
+    result = {"model_urls": {"obj": {"url": "https://x/m.obj"}, "mtl": mtl, "texture": png},
+              "model_obj": {"url": "https://x/m.obj"}, "material_mtl": mtl, "texture": png}
     monkeypatch.setitem(sys.modules, "fal_client", types.SimpleNamespace(subscribe=lambda *a, **k: result))
     monkeypatch.setattr(fal_3d.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"mesh"))
     monkeypatch.chdir(tmp_path)
     out = fal_3d.generate("hunyuan-3.1-rapid", "e", {}, None)
     assert (out["format"], Path(out["output"]).name) == ("obj", "fal-3d-hunyuan-3.1-rapid.obj")
+    # The OBJ's material and texture land beside it under the names the OBJ/MTL reference.
+    assert sorted(Path(p).name for p in out["companions"]) == ["material.mtl", "material.png"]
+    assert (tmp_path / "material.png").read_bytes() == b"mesh"

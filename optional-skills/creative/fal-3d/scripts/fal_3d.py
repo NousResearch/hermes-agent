@@ -9,8 +9,8 @@ Usage:
     python fal_3d.py --model trellis-2 --image https://example.com/chair.jpg -o chair.glb
     python fal_3d.py --model tripo-p2 --prompt "ceramic owl" --no-texture --dry-run   # payload only, no call
 
-Requires ``FAL_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package
-(``pip install fal-client==0.13.1``). A local ``--image`` path is uploaded to fal's CDN
+Requires ``FAL_KEY`` (https://fal.ai/dashboard/keys) and the ``fal-client`` package; run it with
+``"$(hermes pm environment fal-3d --extra fal)"`` as the interpreter. A local ``--image`` path is uploaded to fal's CDN
 first; a URL is forwarded as-is. Each model's payload builder only emits keys its fal
 OpenAPI schema declares; unsupported knobs are dropped with a stderr note, never forwarded.
 """
@@ -313,8 +313,26 @@ def generate(model: str, endpoint: str, payload: dict[str, Any], output: Optiona
     return {
         "output": output, "url": url, "format": ext, "model": model, "endpoint": endpoint,
         "preview_url": preview, "seed": result.get("seed"),
+        "companions": download_obj_companions(result, urls, output) if ext == "obj" else [],
         "other_formats": {k: _file_url(v) for k, v in urls.items() if _file_url(v)},
     }
+
+
+def download_obj_companions(result: dict[str, Any], urls: dict[str, Any], output: str) -> list:
+    """An OBJ carries no appearance: save its MTL and texture beside it under the names the files
+    reference (the OBJ's `mtllib material.mtl`, the MTL's `map_Kd material.png`)."""
+    saved = []
+    for value in (result.get("material_mtl") or urls.get("mtl"), result.get("texture") or urls.get("texture")):
+        src = _file_url(value)
+        name = value.get("file_name") if isinstance(value, dict) else None
+        if not src:
+            continue
+        name = os.path.basename(name or posixpath.basename(urllib.parse.urlparse(src).path))
+        dest = os.path.join(os.path.dirname(os.path.abspath(output)), name)
+        with urllib.request.urlopen(src, timeout=300) as resp, open(dest, "wb") as fh:
+            fh.write(resp.read())
+        saved.append(dest)
+    return saved
 
 
 def main(argv: Optional[list] = None) -> int:

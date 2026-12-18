@@ -63,12 +63,12 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
    [ -f "$SKILL_DIR/SKILL.md" ] || { echo "fal-3d is not installed: hermes skills install official/creative/fal-3d"; false; }
    ```
    Stop here if that prints: `$SKILL_DIR` is `.` and every later command would fail.
-2. Confirm prerequisites once per machine, with the interpreter Hermes runs on
-   (a bare `python` on a PEP 668 host is the wrong one and `pip install` is refused):
+2. Get an interpreter with the fal SDK once per machine. `hermes pm environment` builds
+   (or reuses) an isolated venv from Hermes's own pinned `fal` extra and prints its
+   Python; it never touches the environment Hermes runs in:
    ```bash
-   PY=~/.hermes/hermes-agent/scripts/hermes-python
-   [ -x "$PY" ] || PY=~/.hermes/hermes-agent/.venv/bin/python; [ -x "$PY" ] || PY=python
-   "$PY" -c "import fal_client" 2>/dev/null || "$PY" -m pip install fal-client==0.13.1
+   PY="$(hermes pm environment fal-3d --extra fal)"
+   "$PY" -c "import fal_client" || echo "fal environment failed — rerun the line above and read its error"
    test -n "$FAL_KEY" || echo "FAL_KEY missing — https://fal.ai/dashboard/keys"
    ```
    Hermes sessions already export the `FAL_KEY` saved during setup (`hermes setup`
@@ -124,7 +124,8 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
 - **`tripo-h3.5` picks a dense mesh when `--faces` is unset**: a textured lantern came
   back as a 56 MB GLB. Pass `--faces 50000` (or lower) for a game-engine or web asset.
 - **Hunyuan rapid returns OBJ + MTL + a texture PNG**, not always a GLB; the script
-  saves whatever the primary mesh is and fixes the extension when `-o` has none.
+  saves the OBJ, then its MTL and texture beside it under the names the OBJ references
+  (listed in `companions`), and fixes the extension when `-o` has none. Deliver all three files together.
   Pass `-o thing.glb` only for models that return GLB, or check `format` in the JSON.
 - **`trellis-2` has no text-to-3D endpoint**; the script exits with a message to pass
   `--image`. Generate a reference with `image_generate` first.

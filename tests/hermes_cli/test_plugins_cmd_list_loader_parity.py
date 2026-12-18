@@ -374,3 +374,85 @@ def test_provider_status_across_views(plugin_home, monkeypatch, capsys, mixed):
         plugins_cmd.cmd_show(name)
         status = "not enabled" if name in {"memory-one", "model"} else listed
         assert f"Status: {status}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("field", ["name", "description"])
+def test_installed_scalar_renders_without_changing_json(plugin_home, capsys, field):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "good", "name: good\n")
+    _write_plugin(home / "plugins", "tools/one", f"{field}: 123\n")
+    enable("good")
+    assert _loaded_by_runtime()["good"]["enabled"]
+    plugins_cmd.cmd_list(_args())
+    table = capsys.readouterr().out
+    assert "good" in table and "123" in table
+    plugins_cmd.cmd_list(_args(json=True))
+    rows = json.loads(capsys.readouterr().out)
+    assert [row[field] for row in rows if row["name"] != "good"] == [123]
+
+
+def _mixed_inventory(plugin_home, manifest):
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "good", "name: good\n")
+    _write_plugin(home / "plugins", "tools/one", manifest)
+    enable("good", "tools/one")
+    loaded = _loaded_by_runtime()
+    assert loaded["good"]["enabled"] and loaded["tools/one"]["enabled"]
+
+
+@pytest.mark.parametrize("view", ["list", "show"])
+@pytest.mark.parametrize("field", ["name", "description", "version"])
+def test_installed_metadata_is_literal(plugin_home, capsys, view, field):
+    value = "Run [/help] to see commands" if field == "description" else "[/help]"
+    _mixed_inventory(plugin_home, f'{field}: "{value}"\n')
+    capsys.readouterr()
+    if view == "list":
+        plugins_cmd.cmd_list(_args())
+    else:
+        plugins_cmd.cmd_show("tools/one")
+    output = capsys.readouterr().out
+    assert "[/help]" in output
+    assert ("good" if view == "list" else "Status: enabled") in output
+
+
+def test_show_event_names_are_literal(plugin_home, capsys):
+    _mixed_inventory(plugin_home, 'emits: ["[/ready]"]\nlistens: ["[bold]go[/bold]"]\n')
+    plugins_cmd.cmd_show("tools/one")
+    output = capsys.readouterr().out
+    assert "Emits: [/ready]" in output and "Listens: [bold]go[/bold]" in output
+
+
+@pytest.mark.parametrize("verb", ["enable", "disable", "remove", "show"])
+def test_manifest_alias_is_literal_in_command_feedback(plugin_home, capsys, verb):
+    home, _, enable = plugin_home
+    alias = "[bold]demo[/bold]"
+    _write_plugin(home / "plugins", "repo-dir", f'name: "{alias}"\n')
+    if verb == "disable":
+        (home / "config.yaml").write_text(f'plugins:\n  disabled: ["{alias}"]\n')
+    else:
+        enable(json.dumps(alias))
+    if verb == "show":
+        for key in ("one/a", "two/b"):
+            _write_plugin(home / "plugins", key, 'name: "[red]shared[/red]"\n')
+        alias = "[red]shared[/red]"
+        with pytest.raises(SystemExit):
+            plugins_cmd.cmd_show(alias)
+    else:
+        getattr(plugins_cmd, f"cmd_{verb}")(alias)
+    assert alias in capsys.readouterr().out
+
+
+def test_status_color_and_literal_metadata(plugin_home, monkeypatch, capsys):
+    from rich.console import Console
+
+    home, _, enable = plugin_home
+    _write_plugin(home / "plugins", "good", 'name: good\nrequires_auth: ["[/help]"]\ndescription: ":rocket:"')
+    enable("good")
+    monkeypatch.setattr(plugins_cmd, "_console", lambda: Console(force_terminal=True, width=200,
+                                                               color_system="standard", no_color=False))
+    plugins_cmd.cmd_list(_args())
+    output = capsys.readouterr().out
+    assert "\x1b[32menabled" in output and ":rocket:" in output
+    plugins_cmd.cmd_show("good")
+    output = capsys.readouterr().out
+    assert "[/help]" in output and ":rocket:" in output

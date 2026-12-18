@@ -41,6 +41,13 @@ _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[
                   "invalid manifest": "[red]invalid manifest[/red]"}
 
 
+def _literal(value: object, style: str = ""):
+    """Manifest metadata is text, even when it contains Rich syntax or emoji codes."""
+    from rich.text import Text
+
+    return Text("" if value is None else str(value), style=style)
+
+
 def cmd_list(args: Any | None = None) -> None:
     """List all plugins (bundled + user) with enabled/disabled state."""
     console = _pc()._console()
@@ -107,10 +114,11 @@ def cmd_list(args: Any | None = None) -> None:
     for name, status_name, version, description, source, removed in rows:
         klass = prov_classes.get(name)
         status = _STATUS_MARKUP.get(status_name, "[yellow]not enabled[/yellow]")
+        label = _literal(name)
         if removed:
-            name = f"[red]{name} ✗[/red]"
-            removed_lines.append(f"[red]✗ {name}[/red] was removed from the plugin catalog: {removed}")
-        table.add_row(name, status, version, description, source)
+            label = _literal(f"{name} ✗", "red")
+            removed_lines.append(_literal(f"✗ {name}", "red") + f" was removed from the plugin catalog: {removed}")
+        table.add_row(label, status, _literal(version), _literal(description), _literal(source))
         # class line rides the Source column for user plugins
         if source in {"user", "git"}:
             if klass and klass != "git":
@@ -119,10 +127,10 @@ def cmd_list(args: Any | None = None) -> None:
                 )
     console.print()
     console.print(table)
-    for name, error in manifest_errors:
-        console.print(f"✗ {name} is enabled but does not load: {error}", markup=False)
     for line in removed_lines:
         console.print(line)
+    for name, error in manifest_errors:
+        console.print(_literal(f"✗ {name}", "red"), "is enabled but does not load:", _literal(error))
     console.print()
     console.print("[dim]Compact view:[/dim] hermes plugins list --plain --no-bundled")
     console.print("[dim]Interactive toggle:[/dim] hermes plugins")
@@ -146,14 +154,18 @@ def cmd_show(name: str) -> None:
     if status == "enabled" and manifest_error:
         status = "invalid manifest"
     console.print()
-    console.print(f"[bold]{pname}[/bold]" + (f" [dim]v{version}[/dim]" if version else ""))
-    if description:
-        console.print(description)
+    title = _literal(pname)
+    title.stylize("bold")
+    if version:
+        title.append(f" v{version}", style="dim")
+    console.print(title)
+    if description is not None and description != "":
+        console.print(_literal(description))
     console.print(f"[dim]Status:[/dim] {status}")
-    console.print(f"[dim]Source:[/dim] {source}")
-    console.print(f"[dim]Key:[/dim] {key}")
+    console.print("[dim]Source:[/dim]", _literal(source))
+    console.print("[dim]Key:[/dim]", _literal(key))
     if manifest_error:
-        console.print(f"Manifest error: {manifest_error}", markup=False)
+        console.print("[dim]Manifest error:[/dim]", _literal(manifest_error))
     if dir_path and source != "bundled":
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
         from hermes_cli.plugin_isolation_audit import audit_plugin_dir
@@ -161,13 +173,14 @@ def cmd_show(name: str) -> None:
         runs_in = ("plugin host" if isolation_mode() == ISOLATION_HOST and audit.host_ready
                    else "refused (plugins.isolation: host)" if isolation_mode() == ISOLATION_HOST
                    else "Hermes process")
-        console.print(f"[dim]Runs in:[/dim] {runs_in} [dim]— {audit.summary()}[/dim]")
+        console.print(f"[dim]Runs in:[/dim] {runs_in}", _literal(f"— {audit.summary()}", "dim"))
     from hermes_cli.plugin_provider_requests import requires_auth_notice
     if notice := requires_auth_notice(manifest):
-        console.print(f"[dim]Sign-in:[/dim] {notice}")
-    console.print("[dim]Emits:[/dim] " + (", ".join(emits) if emits else "[dim](none)[/dim]"))
-    console.print("[dim]Listens:[/dim] " + (", ".join(listens) if listens else "[dim](none)[/dim]"))
+        console.print("[dim]Sign-in:[/dim]", _literal(notice))
+    for label, events in (("Emits", emits), ("Listens", listens)):
+        values = ", ".join(map(str, events)) if isinstance(events, list) else events
+        console.print(f"[dim]{label}:[/dim]", _literal(values) if events else "[dim](none)[/dim]")
     from hermes_cli.plugins_settings.cli import collect_fields
     if dir_path and (fields := collect_fields(key, Path(dir_path), manifest)):
-        console.print(f"[dim]Settings:[/dim] {len(fields)} — edit with [bold]hermes plugins config {pname}[/bold]")
+        console.print(f"[dim]Settings:[/dim] {len(fields)} — edit with", _literal(f"hermes plugins config {pname}", "bold"))
     console.print()

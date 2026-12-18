@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import threading
 import time
-import weakref
 from typing import Any, Callable, Mapping, Optional
 
 from gateway.session_controls import _profile_label
@@ -99,14 +98,21 @@ def _key(authority, session_id) -> tuple[str, str]:
 
 
 # Which computers this process can reach right now, for jobs that need one (cron/device_requirement.py):
-# every connection that ever declared a device (weakly held) and, per device, when it last declared.
-_declarers: weakref.WeakSet = weakref.WeakSet()
+# the connections declaring a device now (pruned once closed or Off) and, per device, when it last declared.
+_declarers: dict[int, Any] = {}
 _last_declared: dict[str, dict[str, Any]] = {}
+
+
+def _prune_declarers() -> None:
+    for key, t in list(_declarers.items()):
+        if getattr(t, "closed", False) or not getattr(t, "user_device", None):
+            del _declarers[key]
 
 
 def _note_presence(transport, device: Optional[Mapping[str, Any]]) -> None:
     with _lock:
-        _declarers.add(transport)
+        _declarers[id(transport)] = transport
+        _prune_declarers()
         if device and device.get("device_id"):
             _last_declared[str(device["device_id"])] = {
                 "device_id": str(device["device_id"]), "hostname": str(device.get("hostname") or ""),
@@ -124,7 +130,8 @@ def device_presence(name: str, profile: str = "default") -> dict[str, Any]:
     never connected to this process)."""
     wanted = str(name or "").strip().casefold()
     with _lock:
-        transports = list(_declarers)
+        _prune_declarers()
+        transports = list(_declarers.values())
         seen = [e for e in _last_declared.values() if wanted in _names(e)]
     online = any(
         isinstance(d := getattr(t, "user_device", None), Mapping) and wanted in _names(d)

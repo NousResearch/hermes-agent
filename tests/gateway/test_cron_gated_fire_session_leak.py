@@ -139,7 +139,10 @@ def _admissions(db):
         return [dict(row) for row in conn.execute('SELECT * FROM session_admissions')]
 
 
-async def _fire(owner, authority, db, job, *, script=None, agent=False, suppressed=False):
+async def _fire(owner, authority, db, job, *, script=None, agent=False, suppressed=False, fallback=False):
+    # #140222 ruling: a suppressed fire is gated before admission and creates nothing; only an owner
+    # without that gate (``fallback``) still admits it and ends the row.
+    admitted = not job.get('no_agent') and (not suppressed or fallback)
     from cron import jobs, scheduler
     before = _counts(owner.home, db)
     prior = {r['admission_id'] for r in _admissions(db)}
@@ -153,7 +156,7 @@ async def _fire(owner, authority, db, job, *, script=None, agent=False, suppress
     await _settled(authority)
     after = _counts(owner.home, db)
     delta = {key: after[key] - before[key] for key in after}
-    assert delta == (_NOTHING if job.get('no_agent') else _ENDED), delta
+    assert delta == (_ENDED if admitted else _NOTHING), delta
     assert jobs.get_job(job['id'])['last_status'] == 'ok'
     for name in ('save_job_output', 'mark_job_run'):
         assert owner.effects[name].call_count == effects[name] + 1
@@ -166,7 +169,7 @@ async def _fire(owner, authority, db, job, *, script=None, agent=False, suppress
     if suppressed:
         assert owner.effects['_deliver_result'].call_count == deliveries
     new = [r for r in _admissions(db) if r['admission_id'] not in prior]
-    assert len(new) == (0 if job.get('no_agent') else 1)
+    assert len(new) == (1 if admitted else 0)
     if not new:
         return None
     row = new[0]
@@ -184,6 +187,8 @@ async def _fire(owner, authority, db, job, *, script=None, agent=False, suppress
 
 
 async def _retry(owner, authority, db, job, row):
+    if row is None:
+        return  # #140222: a suppressed fire is gated before admission and leaves nothing to retry
     from gateway import session_cron
     from cron.scheduler_authority import run_canonical_job, reconcile_pending
     params = dict(job_id=job['id'], request_id=row['request_id'].rsplit(':', 1)[-1], extra_prompt=None)
@@ -246,7 +251,9 @@ def test_gated_ticks_end_rows_retain_receipts_and_never_replay(owner):
 def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
     import threading
     import time
-    from cron import scheduler
+    from cron import scheduler, scheduler_pregate
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, '_pregate_applies', lambda *a: False)
     jobs = _jobs(owner.home)
     entered, release, finished = threading.Event(), threading.Event(), threading.Event()
     calls = []
@@ -277,7 +284,7 @@ def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
             release.set()
             assert await asyncio.to_thread(finished.wait, 2)
             assert _counts(owner.home, db)['open_sessions'] == 0
-            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
             assert len(calls) == 2
         finally:
             release.set()
@@ -287,15 +294,18 @@ def test_stalled_suppressed_end_releases_dispatch_guard(owner, monkeypatch):
     asyncio.run(probe())
 
 
-def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner):
+def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner, monkeypatch):
+    from cron import scheduler_pregate
     from gateway.session_results import admission_result
     from gateway.session_authority import admission_row
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, '_pregate_applies', lambda *a: False)
     jobs = _jobs(owner.home)
 
     async def probe():
         _, authority, db = await _serve(owner.home)
         try:
-            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True)
+            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
             row = admission_row(db.admissions.get(admission_id=row['admission_id']))
             sid = row['target_session_id']
             result = admission_result(db, row['admission_id'])
@@ -315,6 +325,68 @@ def test_settled_suppressed_fire_can_be_pruned_with_exact_retry_tombstone(owner)
             assert retained['usage'] == result['usage']
             assert (owner.home / 'scripts' / 'gate.count').read_text() == '1'
             assert owner.server.requests == []
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def _tick_counts(owner, authority, db, job, value):
+    """One scheduler tick of *job* with the monitor source answering *value*."""
+    from cron import scheduler
+
+    async def tick():
+        (owner.home / 'monitor-value').write_text(value)
+        _make_due(job['id'])
+        assert await asyncio.to_thread(scheduler.tick, verbose=False) == 1
+        await _settled(authority)
+        return _counts(owner.home, db)
+    return tick()
+
+
+def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(owner):
+    """#140222: the monitor gate runs before admission; a passing fire carries its context over."""
+    jobs = _jobs(owner.home)
+    monitor = jobs['monitor']
+    counter = owner.home / 'scripts' / 'monitor.count'
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            baseline = await _tick_counts(owner, authority, db, monitor, 'steady')  # first sight runs the agent
+            requests = len(owner.server.requests)
+            for _ in range(3):
+                assert await _tick_counts(owner, authority, db, monitor, 'steady') == baseline
+            assert len(owner.server.requests) == requests and counter.read_text() == '4'
+            changed = await _tick_counts(owner, authority, db, monitor, 'moved')
+            assert changed == dict(baseline, sessions=baseline['sessions'] + 1, receipts=baseline['receipts'] + 1,
+                                   admissions=baseline['admissions'] + 1, routing=baseline['routing'] + 1)
+            assert counter.read_text() == '5', 'the monitor source ran again owner-side'
+            bodies = [json.dumps(r) for r in owner.server.requests[requests:]]
+            assert any('MONITOR CHANGE DETECTED' in b and 'moved' in b for b in bodies), bodies[:1]
+            print('PREGATE_COUNTS', json.dumps({'baseline': baseline, 'changed': changed}, sort_keys=True))
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_an_admitted_identity_is_never_gated_again(owner):
+    """A retry of a fire the owner already admitted observes it; the wake script does not run again."""
+    from cron import scheduler
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            row = await _fire(owner, authority, db, jobs['wake'], script='wake', agent=True)
+            counts, ran = _counts(owner.home, db), (owner.home / 'scripts' / 'wake.count').read_text()
+            execution_id = row['request_id'].rsplit(':', 1)[-1]
+            result = await asyncio.to_thread(scheduler.run_job, jobs['wake'], execution_id=execution_id)
+            assert result[0] and result[2] == 'agent done'
+            assert (owner.home / 'scripts' / 'wake.count').read_text() == ran
+            # Only the retry's own journal is new (as for any direct exact retry): no session, receipt or admission.
+            assert dict(_counts(owner.home, db), journals=0) == dict(counts, journals=0)
         finally:
             _stop(authority, db)
 

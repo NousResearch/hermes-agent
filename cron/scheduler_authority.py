@@ -73,7 +73,9 @@ def _lift_pause(job_id, pause):
             pass
 
 
-def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
+def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None, prepared=None):
+    """Admit and observe one agent fire. ``prepared``: gate output the firer already computed
+    (cron/scheduler_pregate.py), kept on the admission journal record, outside its params."""
     from gateway.session_cron import owner_for_home, operation
     from hermes_cli.gateway_client import connect_gateway
     from hermes_constants import get_hermes_home
@@ -92,6 +94,8 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
         if record['params'] != params:
             raise CronExecutionUnknown('cron admission identity conflict')
+    elif prepared is not None:
+        record['prepared'] = prepared
     attempted = journal.exists()
     owner = owner_for_home(get_hermes_home())
 

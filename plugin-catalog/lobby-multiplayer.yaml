@@ -1,6 +1,6 @@
 name: lobby-multiplayer
 repo: https://github.com/hunterlaidlawwork/lobby-multiplayer
-sha: 2eff3fd05e1d105616c47e0ad2bf1a4eaddad589
+sha: ca83615c8a90c3d5af0d7ff781b2fcd8cc3f3a1f
 subdir: plugin
 title: Build Lobby
 description: >-
@@ -19,10 +19,10 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/hunterlaidlawwork/lobby-multiplayer#readme
-version: "1.0.5"
-image: https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/2eff3fd05e1d105616c47e0ad2bf1a4eaddad589/docs/banner.png
+version: "1.0.6"
+image: https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/ca83615c8a90c3d5af0d7ff781b2fcd8cc3f3a1f/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/2eff3fd05e1d105616c47e0ad2bf1a4eaddad589/docs/screenshot-lobby.png
+  - https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/ca83615c8a90c3d5af0d7ff781b2fcd8cc3f3a1f/docs/screenshot-lobby.png
 readme: true
 platforms: []
 known_issues:

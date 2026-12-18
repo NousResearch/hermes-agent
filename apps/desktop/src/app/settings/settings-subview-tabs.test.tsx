@@ -8,7 +8,7 @@ import { SettingsSubviewTabs } from './settings-subview-tabs'
 const TABS = [
   { id: 'accounts', label: 'Accounts' },
   { id: 'keys', label: 'API keys' },
-  { id: 'local', label: 'Local models' },
+  { id: 'local', label: 'Local models' }
 ] as const
 
 beforeEach(() => {

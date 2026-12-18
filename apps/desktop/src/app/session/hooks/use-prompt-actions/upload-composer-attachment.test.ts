@@ -160,7 +160,10 @@ describe('uploadComposerAttachment audio and video clips', () => {
       { remote: false, requestGateway, sessionId: RUNTIME_SESSION_ID }
     )
 
-    expect(requestGateway).toHaveBeenCalledWith('media.attach', { path: '/abs/beeps.wav', session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('media.attach', {
+      path: '/abs/beeps.wav',
+      session_id: RUNTIME_SESSION_ID
+    })
     expect(next).toMatchObject({ attachedSessionId: RUNTIME_SESSION_ID, kind: 'audio', path: '/abs/beeps.wav' })
     expect(next.refText).toBeUndefined()
   })

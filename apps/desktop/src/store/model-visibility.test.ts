@@ -87,19 +87,28 @@ describe('model visibility', () => {
   })
 
   it('folds a date-pinned snapshot into its rolling alias when present', () => {
-    const families = collapseModelFamilies({ models: ['claude-opus-4-5', 'claude-opus-4-5-20251101'], slug: 'anthropic' })
+    const families = collapseModelFamilies({
+      models: ['claude-opus-4-5', 'claude-opus-4-5-20251101'],
+      slug: 'anthropic'
+    })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5'])
   })
 
   it('keeps a date-pinned snapshot standing alone when it has no alias', () => {
-    const families = collapseModelFamilies({ models: ['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'], slug: 'anthropic' })
+    const families = collapseModelFamilies({
+      models: ['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'],
+      slug: 'anthropic'
+    })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
   })
 
   it('never merges MoA presets: their names are labels, not model ids', () => {
-    const families = collapseModelFamilies({ models: ['review', 'review-20261213', 'quick', 'quick-fast'], slug: 'moa' })
+    const families = collapseModelFamilies({
+      models: ['review', 'review-20261213', 'quick', 'quick-fast'],
+      slug: 'moa'
+    })
 
     expect(families.map(family => family.id)).toEqual(['review', 'review-20261213', 'quick', 'quick-fast'])
   })

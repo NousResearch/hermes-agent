@@ -25,11 +25,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { focusedReviewOrigin, openReview } from '@/store/review'
 
 import { $widthClass } from './breakpoints'
-import {
-  $developerToolShown,
-  prepareDeveloperToolPanel,
-  toggleDeveloperToolPanel
-} from './developer-tool-panel'
+import { $developerToolShown, prepareDeveloperToolPanel, toggleDeveloperToolPanel } from './developer-tool-panel'
 export interface OverflowTabEntry {
   active: boolean
   closeable: boolean

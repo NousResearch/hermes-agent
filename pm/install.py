@@ -100,6 +100,8 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
     for root in search_roots:
         store = Store(root)
         if root_facts is not None:
+            if root not in root_facts:
+                root_facts[root] = Facts(root / "facts.json")
             facts = root_facts[root]
         else:
             facts = _facts() if root == primary else Facts(root / "facts.json")
@@ -712,6 +714,14 @@ def ensure(
     return Runner(name, env_for(name, base_env=base_env))
 
 
+def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
+    """Share installed facts within a single lookup, never across commands."""
+    primary = paths.store_root()
+    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
+    # Only consult the writable fallback when a package misses the primary.
+    return roots, {primary: _facts()}
+
+
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
@@ -728,10 +738,12 @@ def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     # One deps-first walk over every name: walking each name alone repeats a shared
     # dependency after an earlier dependent (node after npm, again for pnpm), and the
     # repeat would put node's bundled npm ahead of the pinned one on PATH.
-    for package in walk(known):
-        if package.internal:
-            continue
-        location = _installed_location(package, lockfile, target)
+    packages = [package for package in walk(known) if not package.internal]
+    if not packages:
+        return compose_env(diffs, base=base_env)
+    roots, root_facts = _store_snapshot()
+    for package in packages:
+        location = _installed_location(package, lockfile, target, roots=roots, root_facts=root_facts)
         if location:
             facts, store = location
             diffs.append(facts.env_for(package.name, store.root))
@@ -1179,13 +1191,15 @@ def sync_venv(extras: Optional[list[str]] = None, *, explicit: bool = False,
         receipt.finalize(outcome, 0 if outcome == "ok" else 1, token=token)
 
 
-def drift(*, include_venv: bool = True) -> dict[str, str]:
+def drift(*, include_venv: bool = True, venv_current: bool | None = None) -> dict[str, str]:
     """Cheap stamp comparisons of the installed state
     against the lockfile. Maps package names to reasons; empty means healthy. Never
     installs, never touches the network. An install pm has never touched
     (no installed-state file) reports nothing — pm only vouches for what
     it installed. Lockfile packages this build doesn't know (version skew
-    during a partial update) are skipped, not fatal."""
+    during a partial update) are skipped, not fatal. *venv_current* is a
+    verdict the caller computed moments ago (the launch's), used instead of
+    recomputing the dependency stamp."""
     if not paths.facts_path().is_file() and not paths.runtime_facts_path().is_file():
         return {}
     if nix_package() is not None:
@@ -1214,16 +1228,17 @@ def drift(*, include_venv: bool = True) -> dict[str, str]:
         venv = None
     if include_venv and venv is not None and (paths.runtime_facts_path().is_file() or facts.get("venv") is not None):
         try:
-            if not venv_is_current():
+            if not (venv_is_current() if venv_current is None else venv_current):
                 problems["venv"] = "out of sync with uv.lock"
         except (OSError, RuntimeError, ValueError) as exc:
             problems["venv"] = str(exc)
     return problems
 
 
-def check(*, include_venv: bool = True) -> list[str]:
+def check(*, include_venv: bool = True, venv_current: bool | None = None) -> list[str]:
     """Human-readable startup diagnostics. Use drift() for package identities."""
-    return [f"{name}: {reason}" for name, reason in drift(include_venv=include_venv).items()]
+    return [f"{name}: {reason}"
+            for name, reason in drift(include_venv=include_venv, venv_current=venv_current).items()]
 
 
 def _dependents_first(names: list[str]) -> list[str]:
@@ -1260,9 +1275,7 @@ def _store_path_dirs() -> list[str]:
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).
-    primary = paths.store_root()
-    roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
-    root_facts = {root: _facts() if root == primary else Facts(root / "facts.json") for root in roots}
+    roots, root_facts = _store_snapshot()
     locations: dict[str, object] = {}
 
     def located(package):
@@ -1299,7 +1312,7 @@ def _store_path_dirs() -> list[str]:
     return dirs
 
 
-def activate(*, allow_incomplete: bool = False) -> list[str]:
+def activate(*, allow_incomplete: bool = False, venv_current: bool | None = None) -> list[str]:
     """Make the installed store usable: put its tool dirs at the FRONT of
     os.environ['PATH'] so reactive `shutil.which('git'|'node'|'ffmpeg'|...)`
     resolves the bundled binaries, never a user copy that sorts earlier.
@@ -1322,7 +1335,7 @@ def activate(*, allow_incomplete: bool = False) -> list[str]:
 
     # The venv verdict is discarded here, and computing it imports application
     # config readers (ruamel) that the bare update interpreter does not carry.
-    problems = check(include_venv=not allow_incomplete)
+    problems = check(include_venv=not allow_incomplete, venv_current=venv_current)
     path = os.environ.get("PATH", "")
     first = store_first_path(path)
     if first != path:

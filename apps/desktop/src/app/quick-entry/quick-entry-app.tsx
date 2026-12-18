@@ -167,6 +167,14 @@ function QuickComposer() {
 
   return (
     <div
+      onKeyDownCapture={event => {
+        // Holding Enter can outlive a list refresh or move focus from a pick to the draft.
+        // Intercept it before input handlers and the browser's native button activation.
+        if (event.repeat && isSubmitEnter(event)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
       style={{
         alignItems: 'center',
         background: 'transparent',

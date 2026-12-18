@@ -12,8 +12,10 @@ import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
 import { liftMediaHints } from '@/lib/media-attachments'
 import { isTodoToolName } from '@/lib/todos'
+import { parseReplyTo } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
+import { startsHiddenTurn } from './hidden-turn'
 import {
   assistantTextPart,
   chatMessageText,
@@ -25,6 +27,7 @@ import {
 } from './parts'
 import { parsePluginCard } from './plugin-card'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
@@ -109,7 +112,7 @@ function persistedMediaRefs(text: string) {
     .join('')
     .trim()
 
-  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
@@ -435,13 +438,21 @@ function timelineDisplayText(metadata: SessionMessage['display_metadata']): stri
   return typeof text === 'string' && text.trim() ? text : undefined
 }
 
-function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId'> {
-  const id = message.role === 'user' ? parseDisplayMetadata(message.display_metadata)?.submission_id : undefined
+function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId' | 'submissionIds'> {
+  const [first, ...rest] = message.role === 'user' ? storedSubmissionIds(message.display_metadata) : []
 
-  return typeof id === 'string' && id ? { submissionId: id } : {}
+  return first ? { submissionId: first, ...(rest.length > 0 ? { submissionIds: [first, ...rest] } : {}) } : {}
 }
 
 // `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+// `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
+// header renders after reload and compaction even though the original may be gone.
+function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
+  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+
+  return replyTo ? { replyTo } : {}
+}
+
 function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
   return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
     ? { voiceAside: true }
@@ -660,6 +671,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // prompt), it was not stopped for the reader: the mark comes off. A visible user or system
   // row (the user writing next, the "resumed interrupted turn" notice) keeps it.
   let stoppedBubble: ChatMessage | null = null
+  let hiddenTurn = false
 
   /** `bubble` takes output that continues the reply, so a stopped bubble before it did not end there. */
   const wentOn = (bubble: ChatMessage) => {
@@ -667,7 +679,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       delete stoppedBubble.interrupted
     }
 
+    if (hiddenTurn) {
+      bubble.afterHiddenPrompt = true
+    }
+
     stoppedBubble = bubble.interrupted ? bubble : null
+    hiddenTurn = false
   }
 
   /** A row drawn on its own: assistant output goes on with the reply, anything else stands between. */
@@ -676,6 +693,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       wentOn(bubble)
     } else {
       stoppedBubble = null
+      hiddenTurn = false
     }
   }
 
@@ -879,6 +897,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       } else {
         flushPendingTools(index)
         activeAssistantIndex = null
+        hiddenTurn = startsHiddenTurn(rawDisplayContent, content, stoppedBubble, hiddenTurn)
         emptyRow(message)
       }
 
@@ -958,6 +977,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),
+      ...replyToField(message),
       ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

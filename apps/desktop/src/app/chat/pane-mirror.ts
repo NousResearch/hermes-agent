@@ -48,11 +48,19 @@ export interface PaneMirror<T> {
   /** Chrome flag: the tile leaves the grid on a narrow viewport and is revealed as an edge
    *  overlay instead (see NarrowOverlays). Read on every sync like `width`. */
   collapsible?: (tile: T) => boolean | undefined
+  /** Sash-fold chrome (see PaneChrome.dragCollapseBelow): the length under which a deep drag
+   *  of the tile's zone seam folds it away. Static per mirror — folded into every pane's data. */
+  dragCollapseBelow?: string
+  /** How a deep sash drag folds the tile (see PaneChrome.onDragCollapse), bound to its key. */
+  onDragCollapse?: (key: string) => void
   title: (key: string) => string
   /** Custom lead NODE for the tile's tab (rendered before the label). A live,
    *  self-subscribing component (e.g. a session's status dot) so the strip needn't
    *  re-sync on status/color change — only `title` drives re-registration. */
   tabLead?: (key: string) => ReactNode
+  /** The SPOKEN twin of `tabLead` (see PaneChrome.tabDescription): the strip
+   *  points the tab's `aria-describedby` at it, so it self-subscribes too. */
+  tabDescription?: (key: string) => ReactNode
   /** Custom label NODE for the tile's tab, self-subscribing for the same reason
    *  as `tabLead` — a name that moves faster than re-registration (see
    *  PaneChrome.tabTitle). Falls back to `title`. */
@@ -127,6 +135,7 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
     tabDrag: cfg.tabDrag
       ? (event: ReactPointerEvent<HTMLElement>, onTap: () => void) => cfg.tabDrag!(key, event, onTap)
       : undefined,
+    tabDescription: cfg.tabDescription ? () => cfg.tabDescription!(key) : undefined,
     tabLead: cfg.tabLead ? () => cfg.tabLead!(key) : undefined,
     tabTitle: cfg.tabTitle ? () => cfg.tabTitle!(key) : undefined,
     tabTitleText: cfg.tabTitleText ? () => cfg.tabTitleText!(key) : undefined,
@@ -189,10 +198,12 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
           ...tabChrome(key),
           collapsible,
           dock,
+          dragCollapseBelow: cfg.dragCollapseBelow,
           lifecycleKeepAlive: cfg.lifecycleKeepAlive?.(key),
           minWidth: cfg.minWidth,
           width,
           newTab: cfg.newTab?.(key),
+          onDragCollapse: cfg.onDragCollapse?.bind(undefined, key),
           // Every mirrored tile is a full workspace surface docked beside main —
           // and closeable, which is what keeps its tab when it lands in a zone of
           // its own (see strip-visibility.ts).

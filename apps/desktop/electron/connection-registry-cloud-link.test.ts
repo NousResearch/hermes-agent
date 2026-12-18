@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { rememberSshEnumeration, rosterSourceKind, updateEligibility } from './connection-registry'
+import { normalizeRegistry, rememberSshEnumeration, rosterSourceKind, updateEligibility } from './connection-registry'
 
 test('a row with the machine link is a Hermes Cloud machine whatever kind it was saved with', () => {
   const adopted = { kind: 'remote' as const, cloudAccountId: 'user-1:o1', cloudMachineId: 'm2' }
@@ -41,4 +41,28 @@ test('a Cloud machine whose first enumeration is refused keeps its default agent
     profiles: null,
     error: 'down'
   })
+})
+
+test('normalizeRegistry preserves cloudSelfAccountId and cloudSelfLabel on local rows only', () => {
+  const registry = normalizeRegistry({
+    version: 2,
+    connections: [
+      { id: 'local', kind: 'local', label: 'Spark', cloudSelfAccountId: 'u1:o1', cloudSelfLabel: 'Spark' },
+      {
+        id: 'r1',
+        kind: 'remote',
+        label: 'Peer',
+        url: 'https://peer.example.test',
+        cloudSelfAccountId: 'u1:o1',
+        cloudSelfLabel: 'Peer'
+      }
+    ]
+  })
+  const local = registry.connections.find(c => c.id === 'local')
+  const remote = registry.connections.find(c => c.id === 'r1')
+
+  assert.equal(local?.cloudSelfAccountId, 'u1:o1')
+  assert.equal(local?.cloudSelfLabel, 'Spark')
+  assert.equal(remote?.cloudSelfAccountId, undefined)
+  assert.equal(remote?.cloudSelfLabel, undefined)
 })

@@ -505,7 +505,8 @@ export function useDesktopIntegrations({
       if (action.type === 'composer-blueprint') {
         const slots = Object.entries(action.params || {})
           .map(([k, v]) => {
-            const sval = /\s/.test(v) ? `"${v.replace(/"/g, '\\"')}"` : v
+            // shlex.split treats backslashes and both quote styles specially outside quotes.
+            const sval = /[\s'"\\]/.test(v) ? `"${v.replace(/["\\]/g, '\\$&')}"` : v
 
             return `${k}=${sval}`
           })

@@ -34,6 +34,10 @@ export interface ComposerScope {
   /** Owner profile of this scope's session (a Bot tile runs on the Bot's own
    *  profile). Voice playback synthesizes with it; undefined → active profile. */
   profile?: null | string
+  /** The durable chat key this composer is filed under (`queueSessionKey ??
+   *  runtime id`). Per-session presentation such as a pending reply keys on
+   *  it, so switching chats cannot leak one chat's quote into another. */
+  sessionKey?: null | string
   /** Focus-bus routing key (`'main'` | `'tile:<id>'`). */
   target: ComposerTarget
 }

@@ -300,6 +300,28 @@ describe('useMessageStream status-bar usage scoping', () => {
     expect(usage?.calls).toBe(3)
   })
 
+  it.each(['session.usage', 'message.complete'] as const)(
+    'retires pre-checkpoint context on %s before a new breakdown arrives',
+    type => {
+      mountStream()
+      act(() => stream.handleEvent({ payload: GATEWAY_FRAME, session_id: SID, type: 'session.usage' }))
+      act(() => stream.handleEvent({ payload: { api_calls: 4 }, session_id: SID, type: 'session.usage' }))
+      expect(meters($currentUsage.get())).toEqual(METERS)
+
+      // The compressor reports a checkpoint but has no measurement of the new prompt yet.
+      const usage = { calls: 4, compressions: 1, input: 1_300, output: 400, total: 42_500 }
+      act(() => stream.handleEvent({ payload: { text: 'done', usage }, session_id: SID, type }))
+
+      expect(meters($currentUsage.get())).toEqual(['', '', '86%', '63 t/s'])
+      expect($currentUsage.get()).toMatchObject(usage)
+      expect(sessionStates.get(SID)?.usage).toEqual($currentUsage.get())
+
+      const fresh = { ...usage, calls: 5, context_max: 200_000, context_percent: 5, context_used: 10_000 }
+      act(() => stream.handleEvent({ payload: { usage: fresh }, session_id: SID, type: 'session.usage' }))
+      expect(usageContextLabel($currentUsage.get())).toBe('10k/200k')
+    }
+  )
+
   it('applies message.complete usage from the focused session', () => {
     mountStream()
 

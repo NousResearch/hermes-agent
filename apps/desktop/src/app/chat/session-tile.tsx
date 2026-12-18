@@ -89,6 +89,7 @@ import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
+import { PortalChatTabMark, PortalChatTabStatus } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -284,6 +285,7 @@ function TileChat({
 
   const { selectModel } = useModelControls({
     cacheOwnerConnectionId: ownerRoute?.connectionId || undefined,
+    setupProfile: ownerRoute?.profile,
     cacheProfile: ownerRoute?.targetProfile || ownerRoute?.profile || undefined,
     queryClient,
     requestGateway: requestTileGateway
@@ -378,6 +380,7 @@ function TileChat({
           ownerConnectionId={ownerRoute?.connectionId || undefined}
           profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
           requestGateway={requestTileGateway}
+          setupProfile={ownerRoute?.profile}
         />
       ) : null,
     [
@@ -1066,15 +1069,28 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
   tabPaneId: `session-tile:${storedSessionId}`
 })
 
-function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
+export function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
   const portal = usePortalShell()
   const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
 
   if (portal) {
-    return canonicalBotChat ? <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} /> : null
+    return canonicalBotChat ? (
+      <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} />
+    ) : (
+      <PortalChatTabMark storedSessionId={storedSessionId} />
+    )
   }
 
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
+}
+
+/** The spoken twin of `SessionTileTabLead` — only a Portal chat's tab, never a
+ *  canonical Bot Chat's face or Classic's own status dot, announces a state. */
+function SessionTileTabDescription({ storedSessionId }: { storedSessionId: string }) {
+  const portal = usePortalShell()
+  const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
+
+  return portal && !canonicalBotChat ? <PortalChatTabStatus storedSessionId={storedSessionId} /> : null
 }
 
 /** Keep pane contributions mirroring `$sessionTiles` (+ titles from
@@ -1109,8 +1125,11 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   before: t => t.before,
   minWidth: '20rem',
   title: tileCaption,
-  // Classic keeps the status dot; Portal chat tabs carry no icon/dot (Figma 00 · Global).
+  // Portal leads with the sidebar's live mark while the chat is working,
+  // waiting, or finished unread (idle tabs stay quiet); Classic keeps the
+  // status dot.
   tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
+  tabDescription: storedSessionId => <SessionTileTabDescription storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering. An
   // unsent draft's stub is not a real row: Portal names it locally until the first
   // send lists the chat; classic keeps the registered placeholder exactly as before.

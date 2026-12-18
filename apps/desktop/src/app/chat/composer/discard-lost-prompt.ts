@@ -1,5 +1,6 @@
 import type { GatewayRequest } from '@/app/session/hooks/use-prompt-actions/utils'
 import { ownerHoldsQueueOf, unparkQueuedPrompts } from '@/store/composer-queue'
+import { type ReplyTarget, replyToWire } from '@/store/reply-target'
 import { requestForOwnedSession } from '@/store/session-states'
 
 export async function discardLostPrompt(
@@ -83,12 +84,15 @@ export async function replaceQueuedPrompt(
   admissionId: string,
   text: string,
   submissionId: string,
-  request: GatewayRequest
+  request: GatewayRequest,
+  replyTo?: ReplyTarget
 ): Promise<unknown> {
   return requestForOwnedSession(queueSessionKey, request, 'prompt.replace_queued', {
     session_id: sessionId ?? queueSessionKey,
     admission_id: admissionId,
     submission_id: submissionId,
-    text
+    text,
+    // The owner keeps a quote the edit omits; send this one only when the composer holds it.
+    ...(replyTo ? { reply_to: replyToWire(replyTo) } : {})
   })
 }

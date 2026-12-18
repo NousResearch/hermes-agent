@@ -72,6 +72,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
+    'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
@@ -271,7 +273,8 @@ const CLASSIC_KEEPS: Record<string, string> = {
   ...keep(
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
-    'settings.connections.cloudAddHint'
+    'settings.connections.cloudAddHint',
+    'shell.gatewayMenu.cloudMachine'
   ),
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
   'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'

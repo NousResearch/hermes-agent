@@ -406,6 +406,36 @@ def test_render_evidence_style_includes_quotes(sources_mod, ledger: Path) -> Non
     assert "Water expands" not in plain
 
 
+def test_evidence_renderer_marks_every_continuation_including_empty_lines(sources_mod):
+    quote = 'The screen measured 17"\n\n> 90% [2].\n    > "literal"'
+    block = sources_mod.render_sources(
+        [{"id": 1, "url": "https://example.org/pilot", "quotes": [{"text": quote}]}], style="evidence",
+    )
+    assert block.splitlines()[-5:] == [
+        '    <!--hermes-evidence:4--> > "The screen measured 17"', '    <!--hermes-evidence-line-->',
+        '    <!--hermes-evidence-line-->> 90% [2].', '    <!--hermes-evidence-line-->    > "literal""',
+        '    <!--/hermes-evidence-->',
+    ]
+
+
+def test_evidence_roundtrip_preserves_literal_references_but_not_following_caveat(sources_mod, monkeypatch):
+    # Exercise the actual producer and consumer; neither skill imports the other.
+    office = SKILL_DIR.parents[1] / "productivity" / "microsoft-office" / "scripts"
+    monkeypatch.syspath_prepend(str(office))
+    from report_md import parse_report, missing_sources
+
+    for first in ('The evaluator reported: "', 'Display size 17"', 'She called it "complete"'):
+        for literal in (2, 17):
+            quote = f'{first}\n\n> 90% completed [{literal}]."'
+            block = sources_mod.render_sources([
+                {"id": 1, "url": "https://example.org/pilot", "quotes": [{"text": quote}]},
+                {"id": 2, "url": "https://example.org/budget"},
+            ], style="evidence")
+            report = parse_report(block + '\n> Ordinary caveat [37]: 17"\n')
+            assert not report.problems and report.sources[1]["quotes"] == [f'"{quote}"']
+            assert report.cited_ids() == [37] and missing_sources(report) == [37]
+
+
 def test_cli_quote_and_evidence_verify_roundtrip(sources_mod, tmp_path: Path, capsys) -> None:
     ledger = tmp_path / "ev.json"
     page = tmp_path / "page.txt"

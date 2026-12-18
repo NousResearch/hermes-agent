@@ -33,9 +33,7 @@ if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
 
 
-# After this many consecutive non-success attempts on a task/profile the
-# dispatcher parks the task in ``blocked`` with a reason — prevents retry storms.
-DEFAULT_FAILURE_LIMIT = 2
+from hermes_cli.kanban_constants import DEFAULT_FAILURE_LIMIT
 
 # Keep a little wall-clock budget for the worker to observe a terminal timeout
 # and make a terminal board call (kanban_block/kanban_complete/kanban_request_review)

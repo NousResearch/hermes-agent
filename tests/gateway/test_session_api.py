@@ -177,6 +177,27 @@ async def test_forked_session_stays_listable_and_parent_survives_failed_fork(ada
 
 
 @pytest.mark.asyncio
+async def test_list_sessions_hides_internal_sources_unless_requested(adapter, session_db):
+    """#172287: oneshot, kanban and tool sessions stay off the default listing (the mobile app
+    showed them as Untitled rows), pinned or not. An explicit ``?source=`` and the exact-title
+    lookup still reach them."""
+    seed_session(session_db, "chat", "api_server")
+    seed_session(session_db, "internal-oneshot", "oneshot")
+    seed_session(session_db, "internal-kanban", "kanban", pinned=True)
+    seed_session(session_db, "internal-tool", "tool", title="Worker A")
+    app = _create_session_app(adapter)
+    async with TestClient(TestServer(app)) as cli:
+        listed = await (await cli.get("/api/sessions")).json()
+        by_source = {source: await (await cli.get(f"/api/sessions?source={source}")).json()
+                     for source in ("oneshot", "kanban", "tool")}
+        by_title = await (await cli.get("/api/sessions?title=Worker%20A")).json()
+    assert {row["id"] for row in listed["data"]} == {"chat"}
+    for source, page in by_source.items():
+        assert [row["id"] for row in page["data"]] == [f"internal-{source}"]
+    assert [row["id"] for row in by_title["data"]] == ["internal-tool"]
+
+
+@pytest.mark.asyncio
 async def test_list_sessions_resurrects_bot_chat_off_the_event_loop(adapter, session_db, monkeypatch):
     """Canonical Bot Chat recovery must not run SQLite work in the HTTP loop."""
     session_id = seed_session(session_db, "archived-bot-chat", "gateway_botmode")

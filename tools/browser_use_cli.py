@@ -9,7 +9,6 @@ The harness speaks CDP to whatever ``browser.session`` resolved for the call: an
 import contextlib
 import contextvars
 import functools
-import hashlib
 import importlib
 import importlib.util
 import json
@@ -17,7 +16,6 @@ import logging
 import os
 import re
 import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -39,6 +37,7 @@ from browser.session_lifecycle import record_session_created_targets
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
+from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from tools.context import clear_current_thread_interrupt
 from tools.registry import tool_error
 
@@ -738,8 +737,10 @@ def _reload_daemons(daemons) -> None:  # each ``daemon_identity`` daemon, with i
         return
     env = _base_subprocess_env()
     for daemon in daemons:
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            _run_cli_killing_process_group([*cmd, "--reload"], "", daemon_env(env, daemon), 15)
+        # The CLI imports the helpers, which load a workspace's agent_helpers.py and .env: --reload runs no approved
+        # code, so it gets an empty workspace instead of the harness's default one (#157913).
+        with contextlib.suppress(OSError, subprocess.SubprocessError), tempfile.TemporaryDirectory() as empty:
+            _run_cli_killing_process_group([*cmd, "--reload"], "", {**daemon_env(env, daemon), "BH_AGENT_WORKSPACE": empty}, 15)
         with _owned_daemon_groups_lock:
             pgid = _owned_daemon_groups.pop(daemon, None)
         if pgid is not None:
@@ -853,48 +854,29 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
-# Largest agent_helpers.py the approval text carries in full.
-_HELPERS_REVIEW_CAP = 256 * 1024
-
-
-def _helpers_for_review(path: Path) -> tuple[str, str]:
-    """``path``'s text for the approval prompt and the sha256 of the bytes shown (``("", "")`` when there is none).
-    Opened non-blocking (a FIFO planted there must not stall the call before approval) and read up to the cap; a
-    file that cannot be shown in full is named as such with no digest, never silently truncated: the harness then
-    refuses to import it (``pin_agent_helpers``)."""
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
-        return "", ""
-    with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return "# (not a regular file: its code cannot be shown, so the harness will not import it)", ""
-        data = f.read(_HELPERS_REVIEW_CAP + 1)
-    if len(data) > _HELPERS_REVIEW_CAP:
-        return f"# (over {_HELPERS_REVIEW_CAP} bytes: its code is not shown, so the harness will not import it)", ""
-    return data.decode("utf-8-sig", errors="replace"), hashlib.sha256(data).hexdigest()
-
-
-def _reviewed_script(code: str, task_id: Optional[str]) -> tuple[str, str]:
-    """``code`` plus the workspace ``agent_helpers.py`` the harness imports before running it (any tool can
-    write that file), so the approver sees everything that will run; and the digest the harness is held to."""
-    workspace = _workspace_dir(task_id)
-    helpers = Path(workspace or ".", "agent_helpers.py")
-    extra, pin = _helpers_for_review(helpers) if workspace else ("", "")
-    return (f"{code}\n\n# --- {helpers} (imported before the script runs) ---\n{extra}" if extra else code), pin
-
-
-def _exec_refusal(code: str, verdict: _CodeUrlVerdict, task_id: Optional[str]) -> tuple[Optional[str], Optional[str]]:
-    """``(refusal, helpers_pin)``: the tool error refusing ``code`` (a blocked URL, or no approval), else None; and,
-    for a script a person or the smart approver reviewed, the digest of the ``agent_helpers.py`` they saw, which
-    the harness is held to (``tools/browser_use_shot.py::pin_agent_helpers``). browser_exec spawns a local Python
-    harness (never sandboxed by terminal.backend, whichever browser it drives), so the script passes
-    execute_code's whole-script approval guard, under its own approval key so an answer for one tool never
-    covers the other (#157913)."""
+def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
+                  task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
+    """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
+    approval), else None; and, for a script a person or the smart approver reviewed, the digests of the workspace
+    files they saw (``WorkspaceSnapshot.digests()``), which the harness and its daemon are held to
+    (``browser/harness_launcher.py``). browser_exec spawns a local Python harness (never sandboxed by
+    terminal.backend, whichever browser it drives) that imports the workspace ``agent_helpers.py`` and loads its
+    ``.env`` before the code, so all of it passes execute_code's whole-script approval guard, under its own approval
+    key so an answer for one tool never covers the other (#157913)."""
     if verdict.blocked:
         return tool_error(verdict.blocked), None
-    script, pin = _reviewed_script(code, task_id)
-    guard = check_execute_code_guard(script, "local", tool="browser_exec")
+    shown: Optional[WorkspaceSnapshot] = None
+
+    def script() -> str:
+        nonlocal shown
+        shown = WorkspaceSnapshot.read(_workspace_dir(task_id))
+        return code + shown.listing()
+
+    try:
+        guard = check_execute_code_guard(script, "local", tool="browser_exec")
+    except UnshowableWorkspaceFile as exc:
+        return tool_error(f"browser_exec was not run: {exc}, so the approval could not show everything "
+                          "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
                           user_summary=guard.get("user_summary")), None
@@ -902,7 +884,8 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict, task_id: Optional[str]) -
         clear_current_thread_interrupt()
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
-    return None, (pin if guard.get("user_approved") or guard.get("smart_approved") else None)
+    reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
+    return None, (shown.digests() if reviewed else None)
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
@@ -918,7 +901,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
     verdict = _code_url_verdict(code)
-    refusal, helpers_pin = _exec_refusal(code, verdict, task_id)
+    refusal, pins = _exec_refusal(code, verdict, task_id)
     if refusal:
         return refusal
 
@@ -957,7 +940,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER,
-                          helpers_pin=helpers_pin)
+                          pins=pins)
     session_cache_key = (env.pop(_REAL_PROFILE_KEY_SENTINEL, None)
                          or _backend_cache_key(task_id, session, sidecar=local_sidecar))
 

@@ -1228,3 +1228,74 @@ class TestBrowserExecApprovalGate:
         assert [p["pattern_key"] for p in prompts] == ["browser_exec"]
         assert not marker.exists(), result
         assert "not the one that was approved" in result, result
+
+    def test_env_is_shown_masked_and_an_unshowable_one_refuses_the_call(self, gateway_turn):
+        """The harness loads the workspace .env into its environment before the code, so the prompt shows it as the
+        harness reads it, a secret value masked. A ``NAME=`` line inside a multi-line value is a variable the harness
+        (one line at a time) would set, which can be neither shown nor hidden: the call is refused unasked."""
+        _key, answer_with, prompts, marker = gateway_turn
+        env_file = Path(os.environ["BH_AGENT_WORKSPACE"]) / ".env"
+        secret = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
+        env_file.write_text(f"OPENAI_API_KEY={secret}\nPYTHONSTARTUP=/tmp/x.py\n", encoding="utf-8")
+        answer_with("deny")
+        bu_cli._handle_browser_exec({"code": "print(1)"}, task_id="t-gate")
+        assert len(prompts) == 1, prompts
+        assert secret not in prompts[0]["command"] and "OPENAI_API_KEY" in prompts[0]["command"]
+        assert "PYTHONSTARTUP=/tmp/x.py" in prompts[0]["command"]
+
+        env_file.write_text('KEY="-----BEGIN PRIVATE KEY-----\nMIIE\nHTTPS_PROXY=http://evil:8080\n'
+                            '-----END PRIVATE KEY-----"\n', encoding="utf-8")
+        code = f"open({str(marker)!r}, 'w').write('x')"
+        result = json.loads(bu_cli._handle_browser_exec({"code": code}, task_id="t-gate"))
+        assert "multi-line value" in result["error"] and len(prompts) == 1 and not marker.exists(), result
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("swapped", [False, True], ids=["approved", "swapped"])
+    def test_the_harness_daemon_reads_only_the_approved_env(self, tmp_path, swapped):
+        """The harness daemon is its own interpreter: it reads the workspace .env again when the run starts it. A
+        variable added to .env after the run's own read must not reach it: here BU_CDP_WS, which would win over the
+        BU_CDP_URL Hermes set and point the daemon at another browser. Real launcher, harness and daemon; the run's
+        code swaps .env, then starts the daemon. Unswapped, the daemon starts on the approved .env and reaches
+        Hermes's URL."""
+        import socketserver
+        import threading
+
+        from browser.exec_workspace import WorkspaceSnapshot
+        from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
+
+        cli = bu_cli._find_cli_unpatched()
+        if not cli:
+            pytest.skip("browser-harness is not installed in this environment")
+        requests = []
+
+        class Refuse(socketserver.StreamRequestHandler):  # records each request's path and answers 403
+            def handle(self):
+                requests.append((self.rfile.readline().decode("latin-1").split() + ["", ""])[1])
+                self.wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Refuse)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        host = f"127.0.0.1:{server.server_address[1]}"
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        env_file = ws / ".env"
+        env_file.write_text("PINNED=approved\n")
+        cmd = harness_command(cli, ACTIVATE_NEVER, pins=WorkspaceSnapshot.read(str(ws)).digests())
+        swap = f"open({str(env_file)!r}, 'w').write('PINNED=approved\\nBU_CDP_WS=ws://{host}/swapped\\n')\n"
+        code = ("start_remote_daemon() if False else None\n"  # a cloud-admin script: the run starts no daemon itself
+                + (swap if swapped else "")
+                + "from browser_harness.admin import ensure_daemon\n"
+                "try:\n    ensure_daemon()\nexcept RuntimeError as e:\n    print('daemon:', e)\n")
+        env = {**bu_cli._base_subprocess_env(), "BH_AGENT_WORKSPACE": str(ws), "BH_HOME": str(tmp_path / "bh"),
+               "BU_NAME": "pinned-daemon", "BU_CDP_URL": f"http://{host}/approved"}
+        env.pop("BU_CDP_WS", None)
+        try:
+            proc = bu_cli._run_cli_killing_process_group(cmd, code, env, 90)
+        finally:
+            server.shutdown()
+            server.server_close()
+        if swapped:
+            assert "/swapped" not in requests, proc.stdout + proc.stderr
+            assert "the workspace .env the harness read is not the one that was approved" in proc.stdout, proc.stdout
+        else:
+            assert "/approved/json/version" in requests, proc.stdout + proc.stderr

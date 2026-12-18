@@ -50,7 +50,15 @@ async def subagent_control(connection, ref, params, *, steer):
     target = physical_target(connection.authority, ref)  # reads storage: before the event lock
     with live.event_stream.lock:
         _require_current_route(connection.authority, ref, target=target)
-        child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
+        parent, records = _owner_objects(connection.authority, ref)
+        child = next((r['agent'] for r in records if r.get('subagent_id') == sub), None)
+    if not steer and child is None:  # not live yet: this session's own continue may hold it before its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        if stop_unregistered_continue(parent, sub):
+            return {'found': True, 'subagent_id': sub}
+        with live.event_stream.lock:  # it attached meanwhile: stop the running child itself
+            child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1]
+                          if r.get('subagent_id') == sub), None)
     if not steer:
         from agent.interrupt_compat import request_hard_interrupt
         return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),

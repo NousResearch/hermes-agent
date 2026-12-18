@@ -124,6 +124,33 @@ def test_session_copy_requires_planned_docker(monkeypatch, docker_scope, mode):
     assert spill_session_text("sample") is None and not copies
 
 
+@pytest.mark.parametrize("multimodal", [False, True])
+def test_per_tool_budget_without_routed_container(monkeypatch, tmp_path, docker_scope, multimodal):
+    from agent.tool_executor import _commit_tool_result, _ToolCallRef
+
+    copies = {}
+    monkeypatch.setattr(terminal_tool, "_active_environments", {"parent": _container(copies)})
+    home = tmp_path / "profile/profiles/second"
+    home.mkdir(parents=True)
+    token = set_hermes_home_override(home)
+    try:
+        with bind_terminal_task("parent"):
+            agent = MagicMock()
+            agent._subdirectory_hints.check_tool_call.return_value = ""
+            agent._tool_result_content_for_active_model.side_effect = lambda name, v: v["content"] if multimodal else v
+            agent.tool_result_metadata_callback = None
+            text = "second profile\n" * 12000
+            value = {"_multimodal": True, "content": [{"type": "text", "text": text}]} if multimodal else text
+            messages = []
+            _commit_tool_result(agent, messages, _ToolCallRef("browser_exec", {}, "parent", "testcall", []),
+                                value, budget=BudgetConfig(), tool_duration=1, is_error=False, blocked=False,
+                                effect_disposition=None)
+            assert not copies and str(home) not in str(messages)
+            assert "Full output could not be saved" in str(messages)
+    finally:
+        reset_hermes_home_override(token)
+
+
 @pytest.mark.parametrize("raw", [True, False])
 def test_turn_budget_without_routed_container(monkeypatch, tmp_path, docker_scope, raw):
     from agent.tool_executor import _finalize_tool_batch

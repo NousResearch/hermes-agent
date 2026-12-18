@@ -37,6 +37,8 @@ export interface CodeEditorApi {
   formatJson: () => FormatOutcome
   /** The primary selection with 1-based line/column ends, or null when it is empty. */
   getSelection: () => EditorSelectionRange | null
+  /** True while this editor holds keyboard focus. */
+  hasFocus: () => boolean
   /** Select exactly `from`..`to` (buffer offsets) and scroll it into view. */
   selectRange: (from: number, to: number) => void
   setCursor: (pos: number) => void
@@ -334,6 +336,7 @@ export function CodeEditor({
 
           return { from: point(from), fromOffset: from, text: current.state.sliceDoc(from, to), to: point(to), toOffset: to }
         },
+        hasFocus: () => viewRef.current?.hasFocus ?? false,
         selectRange: (from, to) => {
           const length = view.state.doc.length
           const anchor = Math.max(0, Math.min(from, length))

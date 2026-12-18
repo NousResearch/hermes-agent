@@ -73,7 +73,9 @@ export function useEditorSelectionSend({ baselineRef, draftRef, editing, filePat
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isComposerChord(event) && sendRef.current()) {
+      // Every tab in edit mode listens; only the editor holding focus sends (a hidden tab's
+      // editor would otherwise stage its own, unrelated selection).
+      if (isComposerChord(event) && editorApiRef.current?.hasFocus() && sendRef.current()) {
         event.preventDefault()
         event.stopPropagation()
       }

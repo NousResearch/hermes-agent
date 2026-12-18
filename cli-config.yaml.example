@@ -1553,6 +1553,9 @@ platform_toolsets:
 #       # Render live tool calls as Slack-native plan/task cards. This explicit
 #       # opt-in works even though Slack text tool_progress defaults to off.
 #       native_task_cards: false
+#       # Where task cards render: "all" (default) or "dm" (1:1 DMs only, so
+#       # channel and group-DM threads do not show tool names and paths).
+#       native_task_cards_scope: all
 #       # Slack user IDs whose Web-API posts (user token, e.g. your own
 #       # dashboard/mobile front-end) count as human instead of being dropped
 #       # as app traffic. Narrower than allow_bots: all. Users only — never apps.

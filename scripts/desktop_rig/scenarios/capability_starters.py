@@ -100,7 +100,7 @@ def choose_starter(leg, prefix: str, expected: str):
     leg.eval("document.querySelector('[data-starter-prompt]').click()")
     try:
         leg.wait_for(f"{DRAFT}.then(d => d === {json.dumps(expected)})", 20, "the staged draft")
-    except Exception as exc:  # keep the readback: a missing draft is the finding
+    except TimeoutError as exc:  # keep the readback: a missing draft is the finding
         leg.record(f"{prefix}_draft_error", str(exc)[:200])
     time.sleep(2.0)
     leg.record(f"{prefix}_draft_matches", leg.eval(f"{DRAFT}.then(d => d === {json.dumps(expected)})"))

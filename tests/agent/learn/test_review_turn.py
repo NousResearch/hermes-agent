@@ -212,3 +212,55 @@ def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_
     assert review_turn.approve_command("s1", " ".join(v2)).startswith("Saved Proposal v2")
     assert rules.read_text() == "# Rules\n- run tests with scripts/run_tests.sh, never bare pytest\n"
     assert "No pending" in review_turn.approve_command("s1", " ".join(v2))
+
+
+def test_chooser_routes_a_reusable_setup_to_the_existing_skill_and_holds_back_a_trusted_duplicate(
+        tmp_path, monkeypatch):
+    """Hermes, not the model, checks each lesson against the project rules and installed skills: a
+    rule already in a skill is held back (shown, digest-bound, never written), a new skill that
+    repeats part of an existing one is flagged, and approval saves only the routed skill update."""
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "AGENTS.md").write_text("# Rules\n")
+    skill = home / "skills" / "dev-setup" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    old = "---\nname: dev-setup\ndescription: Set up the dev env.\n---\n1. Install uv with the official script.\n"
+    skill.write_text(old)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_CWD", str(repo))
+    new = old + "2. Run uv sync --all-extras before tests.\n"
+    lessons = [
+        {"kind": "skill", "destination": "dev-setup", "before": old, "after": new,
+         "evidence": "user: always sync extras first", "reason": "reusable setup step"},
+        {"kind": "rule", "destination": "AGENTS.md", "before": "# Rules\n",
+         "after": "# Rules\n- Install uv with the official script.\n",
+         "evidence": "user correction", "reason": "repo rule"},
+        {"kind": "skill", "destination": "uv-setup", "before": "",
+         "after": "---\nname: uv-setup\ndescription: uv.\n---\n1. Install uv with the official script.\n"
+                  "2. Pin the Python version in the project.\n",
+         "evidence": "user correction", "reason": "new procedure"},
+    ]
+    agent = SimpleNamespace(session_id="route", _learn_review_mode=None)
+    token = review_turn.begin_turn(agent, "[/learn:propose] ...")
+    try:
+        shown = review_turn.render_review(agent, json.dumps({"lessons": lessons}))
+    finally:
+        review_turn.end_turn(agent, token)
+    assert "Hermes overlap check: already in skill dev-setup; not saved" in shown, shown
+    assert "Hermes overlap check: 1 of 2 new lines already in skill dev-setup" in shown
+    assert "b/rule:AGENTS.md" not in shown and "b/skill:dev-setup" in shown
+    approval = " ".join(shown.split("/learn --approve ")[1].split()[:2])
+    review_turn._store().discard(review_turn._store().scope_for_session("route"))
+    assert "No pending" in review_turn.approve_command("route", approval)
+
+    del lessons[2]  # the user drops the near-duplicate new skill and approves the rest
+    token = review_turn.begin_turn(agent, "[/learn:revise] ...")
+    try:
+        shown = review_turn.render_review(agent, json.dumps({"lessons": lessons}))
+    finally:
+        review_turn.end_turn(agent, token)
+    approval = " ".join(shown.split("/learn --approve ")[1].split()[:2])
+    assert review_turn.approve_command("route", approval).startswith("Saved Proposal")
+    assert skill.read_text() == new
+    assert (repo / "AGENTS.md").read_text() == "# Rules\n"
+    assert not (home / "skills" / "uv-setup").exists()

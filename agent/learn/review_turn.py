@@ -31,7 +31,7 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
-from agent.learn import save
+from agent.learn import overlap, save
 from agent.learn.proposal import (
     Current, LessonKind, ProposalError, ProposalScope, ProposalStore, ProposalView, StagedChange,
 )
@@ -175,6 +175,40 @@ def _reader(scope: ProposalScope):
     return read
 
 
+MAX_OVERLAP_SOURCES = 1000
+
+
+def _trusted_sources(scope: ProposalScope) -> list[tuple[str, str, str]]:
+    """``(label, location, text)`` of the project's existing instruction files and the installed
+    skills, read by Hermes (never the model) for the overlap check; unreadable ones are skipped."""
+    from agent.skill_utils import get_all_skills_dirs
+    from tools.skill_manager_tool import _iter_skill_dirs
+    found: list[tuple[str, Path]] = [(name, Path(scope.project) / name) for name in sorted(RULE_FILES)]
+    for root in get_all_skills_dirs():
+        if root.exists():
+            found += [(f"skill {d.name}", d / "SKILL.md") for d in _iter_skill_dirs(root)]
+    out = []
+    for label, path in found[:MAX_OVERLAP_SOURCES]:
+        try:
+            current = save.bind(path)
+        except (OSError, ProposalError):
+            continue
+        if current.text:
+            out.append((label, current.location, current.text))
+    return out
+
+
+def _reviewer(scope: ProposalScope):
+    """Hermes' own overlap decision per change: a full duplicate of a trusted source is held back."""
+    sources = _trusted_sources(scope)
+
+    def review(change: StagedChange) -> tuple[str, bool]:
+        finding = overlap.check(change.before, change.after,
+                                ((label, text) for label, where, text in sources if where != change.location))
+        return finding.note, finding.duplicate
+    return review
+
+
 def _applier(scope: ProposalScope):
     """All-or-nothing writer (``agent.learn.save``): every target re-resolved and re-verified against
     its reviewed location and bytes at write time, skill targets through the skill_manage content
@@ -192,6 +226,8 @@ def _format_view(view: ProposalView) -> str:
     for n, lesson in enumerate(view.lessons, 1):
         where = f"{lesson.kind.value} -> {lesson.destination}" if lesson.kind is not LessonKind.SKIP else "skip"
         rows.append(f"{n}. {where}: {lesson.reason} (evidence: {lesson.evidence})")
+        if n <= len(view.notes) and view.notes[n - 1]:
+            rows.append(f"   Hermes overlap check: {view.notes[n - 1]}")
     for change, diff in zip(view.changes, view.diffs, strict=True):
         # Unchanged context can itself contain a closing Markdown fence.
         width = max((len(run) for run in re.findall(r"`{3,}", diff)), default=2) + 1
@@ -214,7 +250,8 @@ def render_review(agent: Any, answer: Any) -> Any:
     _, scope, generation = turn
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.strip())
     try:
-        view = _store().stage(scope, json.loads(text), _reader(scope), generation=generation)
+        view = _store().stage(scope, json.loads(text), _reader(scope), generation=generation,
+                              review=_reviewer(scope))
     except ValueError as exc:  # JSONDecodeError and ProposalError
         logger.info("learn proposal not staged (session=%s): %s", scope.session_id, exc)
         _store().discard(scope, generation=generation)
@@ -242,5 +279,5 @@ def approve_command(session_id: str, arg: str) -> str:
         return f"Save failed and some changes could not be undone: {exc}"
     except ProposalError as exc:
         return f"Not saved: {exc}. Nothing was written."
-    saved = ", ".join(c.location for c in changes) or "nothing (every lesson was skip)"
+    saved = ", ".join(c.location for c in changes) or "nothing (no lesson needed a change)"
     return f"Saved Proposal v{version}: {saved}"

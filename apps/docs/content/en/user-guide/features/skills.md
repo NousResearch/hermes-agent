@@ -211,6 +211,17 @@ written. Personal facts are not saved from a proposal (they are listed as skippe
 memory). Approval is CLI-only for now: in the gateway, TUI and Desktop, `--approve`
 is refused.
 
+Hermes also checks every proposed change itself against the project's instruction
+files (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.hermes.md`) and your installed
+skills, without relying on the model's own explanation. Under the lesson it shows
+`Hermes overlap check: …`: when some of the new lines already exist somewhere, it names
+where (for example `1 of 2 new lines already in skill dev-setup`), so you can revise the
+lesson into an update of that skill instead. When every new line is already written
+down, it shows `already in …; not saved` and leaves that change out of the proposal
+completely. A reusable procedure that belongs to an existing skill is proposed as an
+edit of that skill's `SKILL.md`, never as a second copy, and Hermes never overwrites a
+skill that already exists under the proposed new name.
+
 ## Progressive Disclosure
 
 Skills use a token-efficient loading pattern:

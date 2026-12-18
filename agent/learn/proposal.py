@@ -133,12 +133,17 @@ class ProposalView:
     version: int
     digest: str
     lessons: tuple[Lesson, ...]
-    diffs: tuple[str, ...]  # one exact unified diff per non-skip lesson, same order as changes
-    changes: tuple[StagedChange, ...]
+    diffs: tuple[str, ...]  # one exact unified diff per change, same order
+    changes: tuple[StagedChange, ...]  # the writes: non-skip lessons minus held ones
+    notes: tuple[str, ...] = ()  # per lesson: the caller's trusted overlap note ("" for none)
+    held: tuple[bool, ...] = ()  # per lesson: held back by that check, never written
 
 
 Reader = Callable[[LessonKind, str], Current]
 Applier = Callable[[tuple[StagedChange, ...]], object]
+# Trusted overlap check for one verified change: (note, hold it back). Runs at stage time only;
+# its result is stored with the record and covered by the digest.
+Reviewer = Callable[[StagedChange], tuple[str, bool]]
 
 
 def _text(value: object, name: str, limit: int) -> str:
@@ -237,8 +242,10 @@ def exact_diff(change: StagedChange) -> str:
 
 
 def _digest(scope: ProposalScope, version: int, nonce: str, lessons: tuple[Lesson, ...],
-            changes: tuple[StagedChange, ...]) -> str:
+            changes: tuple[StagedChange, ...], notes: tuple[str, ...] = (), held: tuple[bool, ...] = ()) -> str:
     body = {
+        "notes": list(notes),
+        "held": list(held),
         "scope": [scope.session_id, scope.profile, scope.project],
         "version": version,
         "nonce": nonce,
@@ -322,16 +329,20 @@ class ProposalStore:
         try:
             lessons = parse_lessons({"lessons": data["lessons"]})
             creates, bound = data["creates"], data["bound"]
+            notes, held = data.get("notes", [""] * len(lessons)), data.get("held", [False] * len(lessons))
+            if not (isinstance(notes, list) and isinstance(held, list) and len(notes) == len(held) == len(lessons)
+                    and all(isinstance(n, str) for n in notes) and all(isinstance(h, bool) for h in held)):
+                return None
             if not isinstance(creates, list) or not all(isinstance(flag, bool) for flag in creates):
                 return None
             if not isinstance(bound, list) or not all(
                     isinstance(b, list) and len(b) == 2 and all(isinstance(s, str) for s in b) for b in bound):
                 return None
-            edits = (x for x in lessons if x.kind is not LessonKind.SKIP)
+            edits = (x for x, h in zip(lessons, held) if x.kind is not LessonKind.SKIP and not h)
             changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, flag, *where)
                             for x, flag, where in zip(edits, creates, bound, strict=True))
             view = ProposalView(scope, int(data["version"]), str(data["digest"]), lessons,
-                                tuple(exact_diff(c) for c in changes), changes)
+                                tuple(exact_diff(c) for c in changes), changes, tuple(notes), tuple(held))
             return _Record(view, str(data["nonce"]))
         except (KeyError, TypeError, ValueError):
             return None
@@ -355,6 +366,8 @@ class ProposalStore:
             body["record"] = {"scope": [sid, scope.profile, scope.project], "version": v.version,
                               "digest": v.digest, "nonce": record.nonce, "creates": [c.creates for c in v.changes],
                               "bound": [[c.location, c.state] for c in v.changes],
+                              "notes": list(v.notes) or [""] * len(v.lessons),
+                              "held": list(v.held) or [False] * len(v.lessons),
                               "lessons": [{f: (x.kind.value if f == "kind" else getattr(x, f)) for f in _FIELDS}
                                           for x in v.lessons]}
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -386,26 +399,41 @@ class ProposalStore:
             return self._generation(scope.session_id)
 
     def stage(self, scope: ProposalScope, payload: object, reader: Reader, *,
-              generation: int | None = None) -> ProposalView:
+              generation: int | None = None, review: Reviewer | None = None) -> ProposalView:
         """Stage a new proposal or a revision; always invalidates the scope's previous one.
 
         With ``generation`` (from :meth:`begin`), a turn superseded by a newer begin, stage or
-        discard is refused and the newer state is left untouched."""
+        discard is refused and the newer state is left untouched. ``review`` notes each verified
+        change and may hold it back (a duplicate); held changes are shown, never written."""
         with self._session(scope.session_id):
             if generation is not None and generation != self._generation(scope.session_id):
                 raise ProposalError("stale revision: a newer /learn turn or decision replaced this one")
             version = self._next_version(scope)
             self._store(scope, None, bump=True)  # a failed revision still kills the old approval
             lessons = parse_lessons(payload)
-            changes = tuple(_to_change(x, reader) for x in lessons if x.kind is not LessonKind.SKIP)
+            notes, held, kept = [], [], []
+            for lesson in lessons:
+                note, hold = "", False
+                if lesson.kind is not LessonKind.SKIP:
+                    change = _to_change(lesson, reader)
+                    if review is not None:
+                        note, hold = review(change)
+                        note, hold = _text(note, "overlap note", MAX_FIELD_CHARS), bool(hold)
+                    if not hold:
+                        kept.append(change)
+                notes.append(note)
+                held.append(hold)
+            changes = tuple(kept)
             nonce = secrets.token_hex(16)
             view = ProposalView(
                 scope=scope,
                 version=version,
-                digest=_digest(scope, version, nonce, lessons, changes),
+                digest=_digest(scope, version, nonce, lessons, changes, tuple(notes), tuple(held)),
                 lessons=lessons,
                 diffs=tuple(exact_diff(c) for c in changes),
                 changes=changes,
+                notes=tuple(notes),
+                held=tuple(held),
             )
             self._store(scope, _Record(view, nonce))
             return view
@@ -435,7 +463,7 @@ class ProposalStore:
             view = record.view
             if version != view.version:
                 raise ProposalError(f"stale approval: version {version} is not current ({view.version})")
-            expected = _digest(scope, view.version, record.nonce, view.lessons, view.changes)
+            expected = _digest(scope, view.version, record.nonce, view.lessons, view.changes, view.notes, view.held)
             given = digest.encode("utf-8", "replace") if isinstance(digest, str) else b""
             if not secrets.compare_digest(given, view.digest.encode()) or view.digest != expected:
                 raise ProposalError("approval digest does not match the reviewed proposal")

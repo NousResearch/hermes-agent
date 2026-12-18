@@ -5,11 +5,14 @@
 
 pub mod config;
 pub mod context;
+pub mod display_kinds;
 pub mod error;
 pub mod i18n;
 pub mod paths;
+pub mod safe_continuation;
 pub mod secrets;
 mod subagent_schema;
+pub mod tool_outcomes;
 pub mod types;
 pub mod yaml;
 
@@ -22,10 +25,18 @@ pub use context::{
     DEFAULT_CONTEXT_MAX_CHARS, LoadedContext, load_startup_context, load_subdirectory_hint,
     truncate_head_tail,
 };
+pub use display_kinds::{
+    INTERNAL_NOTIFICATION_DISPLAY_KIND, MACHINERY_DISPLAY_KINDS, PRODUCER_NOTICE_DISPLAY_KINDS,
+    is_machinery_display_kind,
+};
 pub use error::{HermesError, HermesResult};
 pub use i18n::{I18nCatalog, normalize_language};
 pub use paths::{
     DEFAULT_PROFILE, HermesHome, ensure_private_dir, open_regular_nofollow, validate_profile_name,
+};
+pub use safe_continuation::{
+    ContinuationFences, ContinuationReason, SafeContinuationVerdict, StoredTurnRow,
+    evaluate_safe_continuation, is_unfinished_stored_turn_result,
 };
 pub use secrets::{
     FILE_BACKED_ENV_KEYS, LocalSecretStore, LocalSecretStoreProvider, ScopeBoundSecretStore,
@@ -35,6 +46,9 @@ pub use subagent_schema::{
     MAX_OUTPUT_SCHEMA_BYTES, MAX_OUTPUT_SCHEMA_DEPTH, MAX_OUTPUT_SCHEMA_KEY_BYTES,
     MAX_OUTPUT_SCHEMA_NODES, MAX_OUTPUT_SCHEMA_PROPERTIES, MAX_OUTPUT_SCHEMA_STRING_BYTES,
     validate_subagent_schema_definition,
+};
+pub use tool_outcomes::{
+    is_interrupted_tool_result, is_unfinished_message_result, is_unfinished_tool_result,
 };
 pub use types::{
     AgentEvent, ApprovalChoice, Message, Role, SessionId, SessionMetadata, ThemeName, TokenUsage,

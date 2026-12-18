@@ -74,6 +74,17 @@ def _hour12(hr: int) -> str:
     return f"{hr % 12 or 12}{'AM' if hr < 12 else 'PM'}"
 
 
+def _hour24(hr: int) -> str:
+    return f"{hr:02d}:00"
+
+
+def _hour_label(hr: int) -> str:
+    """Hour label on the clock ``display.timestamp_format`` implies."""
+    from hermes_cli.clock_format import use_24h_clock
+
+    return _hour24(hr) if use_24h_clock() else _hour12(hr)
+
+
 def _day(ts: Any) -> str:
     return safe_strftime(datetime.fromtimestamp(ts), "%b %d") if ts and (ts := coerce_epoch(ts)) else "?"
 
@@ -468,7 +479,7 @@ class InsightsEngine:
             lines += [f"  {d['day']}  {bar:<15} {d['count']}" for bar, d in zip(bars, act["by_day"])] + [""]
             busy_hours = [h for h in sorted(act["by_hour"], key=lambda x: x["count"], reverse=True) if h["count"] > 0][:5]
             if busy_hours:
-                hour_strs = [f"{_hour12(h['hour'])} ({h['count']})" for h in busy_hours]
+                hour_strs = [f"{_hour_label(h['hour'])} ({h['count']})" for h in busy_hours]
                 lines.append(f"  Peak hours: {', '.join(hour_strs)}")
             if act.get("active_days"):
                 lines.append(f"  Active days: {act['active_days']}")
@@ -511,7 +522,7 @@ class InsightsEngine:
             lines.append("")
         act = report.get("activity", {})
         if act.get("busiest_day") and act.get("busiest_hour"):
-            lines.append(f"**📅 Busiest:** {act['busiest_day']['day']}s ({act['busiest_day']['count']} sessions), {_hour12(act['busiest_hour']['hour'])} ({act['busiest_hour']['count']} sessions)")
+            lines.append(f"**📅 Busiest:** {act['busiest_day']['day']}s ({act['busiest_day']['count']} sessions), {_hour_label(act['busiest_hour']['hour'])} ({act['busiest_hour']['count']} sessions)")
             if act.get("active_days"):
                 lines.append(f"**Active days:** {act['active_days']}")
             if act.get("max_streak", 0) > 1:

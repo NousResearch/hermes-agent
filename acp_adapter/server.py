@@ -17,10 +17,10 @@ from typing import Any, Callable, Deque, Optional
 
 import acp
 from acp.schema import (
-    AgentCapabilities, AgentMessageChunk, AuthenticateResponse, ClientCapabilities, ForkSessionResponse,
+    AgentCapabilities, AgentMessageChunk, AuthenticateResponse, ClientCapabilities, CloseSessionResponse, ForkSessionResponse,
     Implementation, InitializeResponse, ListSessionsResponse, LoadSessionResponse, McpServerHttp, McpServerSse,
     McpServerStdio, NewSessionResponse, PromptCapabilities, PromptResponse, ResumeSessionResponse,
-    SessionCapabilities, SessionForkCapabilities, SessionInfo, SessionInfoUpdate, SessionListCapabilities,
+    SessionCapabilities, SessionCloseCapabilities, SessionForkCapabilities, SessionInfo, SessionInfoUpdate, SessionListCapabilities,
     SessionMode, SessionModeState, SessionModelState, SessionResumeCapabilities, SetSessionConfigOptionResponse,
     SetSessionModeResponse, SetSessionModelResponse, TextContentBlock, Usage, UsageUpdate, UserMessageChunk,
 )
@@ -593,7 +593,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 load_session=True,
                 prompt_capabilities=PromptCapabilities(image=True),
                 session_capabilities=SessionCapabilities(
-                    fork=SessionForkCapabilities(), list=SessionListCapabilities(), resume=SessionResumeCapabilities(),
+                    close=SessionCloseCapabilities(), fork=SessionForkCapabilities(), list=SessionListCapabilities(),
+                    resume=SessionResumeCapabilities(),
                 ),
             ),
             auth_methods=auth_methods,
@@ -703,7 +704,12 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         # get_session restores a not-in-memory id from the DB (full AIAgent build) and waits
         # on the restore lock — off the loop, like new/load/resume/fork (#58083).
         state = await asyncio.to_thread(self.session_manager.get_session, session_id)
-        if not (state and state.cancel_event):
+        if state is not None:
+            self._interrupt_turn(state)
+
+    @staticmethod
+    def _interrupt_turn(state: SessionState) -> None:
+        if not state.cancel_event:
             return
         with state.runtime_lock:
             if state.is_running and state.current_prompt_text:
@@ -715,8 +721,8 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 if state.agent:
                     request_hard_interrupt(state.agent)  # this turn only: background delegations keep running
             except Exception:
-                logger.debug("Failed to interrupt ACP session %s", session_id, exc_info=True)
-        logger.info("Cancelled session %s", session_id)
+                logger.debug("Failed to interrupt ACP session %s", state.session_id, exc_info=True)
+        logger.info("Cancelled session %s", state.session_id)
 
     async def fork_session(
         self, cwd: str, session_id: str, mcp_servers: list | None = None, **kwargs: Any
@@ -757,6 +763,49 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
         ]
         next_cursor = sessions[-1].session_id if has_more and sessions else None
         return ListSessionsResponse(sessions=sessions, next_cursor=next_cursor)
+
+    async def close_session(
+        self, session_id: str, **kwargs: Any
+    ) -> Optional[CloseSessionResponse]:
+        """session/close (unstable): the host is done with this session.
+
+        Runs the same end-of-session memory path as CLI exit —
+        ``shutdown_memory_provider`` with the live transcript so memory
+        providers' ``on_session_end`` hooks commit the real conversation
+        (cli.py mirrors this for the #15165 empty-transcript bug) — then
+        drops the session. Without this handler the host's close was a
+        silent no-op, and providers relying on the end-of-session commit
+        (openviking, mem0, honcho, ...) silently lost it in ACP mode
+        (#87448).
+        """
+        state = self.session_manager.remove_session(session_id)
+        if state is None:
+            # Idempotent close for an unknown / already-closed session.
+            return CloseSessionResponse()
+        self._interrupt_turn(state)  # the spec's first step: as if session/cancel was called
+
+        def _shutdown_memory() -> None:
+            shutdown = getattr(state.agent, "shutdown_memory_provider", None)
+            if not callable(shutdown):
+                return
+            # Forward the transcript so on_session_end sees the real
+            # conversation, not an empty list.
+            session_msgs = getattr(state.agent, "_session_messages", None)
+            if isinstance(session_msgs, list):
+                shutdown(session_msgs)
+            else:
+                shutdown()
+
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(_executor, _shutdown_memory)
+        except Exception:
+            logger.warning(
+                "Memory shutdown failed while closing ACP session %s",
+                session_id,
+                exc_info=True,
+            )
+        return CloseSessionResponse()
 
     # ---- Prompt (core) ------------------------------------------------------
 

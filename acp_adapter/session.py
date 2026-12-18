@@ -339,6 +339,11 @@ class SessionManager:
         self._schedule_git_metadata(state, self._claim_cwd_generation(state))
         return state
 
+    def remove_session(self, session_id: str) -> Optional[SessionState]:
+        """Drop a session from memory (its stored transcript stays loadable); the dropped state, or None."""
+        with self._lock:
+            return self._sessions.pop(session_id, None)
+
     def save_session(self, session_id: str) -> None:
         """Persist a session; called by the server after prompt completion,
         history-mutating slash commands, and model switches."""

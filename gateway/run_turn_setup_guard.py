@@ -122,7 +122,8 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     (channel_prompt, turn_source))``, hook_ctx None for a heartbeat whose owner moved meanwhile;
     ``(None, reply)`` when the turn ends here. A deadline ends it with a visible resend notice, so
     a person's message is never dropped silently; a /stop or /new answers for itself."""
-    turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
+    trace = turn_trace_begin("inbound", received=getattr(event, "_received_monotonic", None))
+    event._phase_timing = trace.phases if trace is not None else None
     event._setup_ended = False
     session_entry = None
     try:

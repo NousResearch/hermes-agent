@@ -114,6 +114,9 @@ tools:
     max_search_limit: 25
     listing: auto       # embed a grouped name+description catalog manifest
     listing_max_tokens: 4000
+    quick_routes:
+      calendar: []      # exact model-facing names for your calendar tools
+      tasks: []         # exact model-facing names for your task tools
     defer:              # replace the curated default; [] keeps every tool eager
       - computer_use
       - session_search
@@ -139,9 +142,81 @@ shipped curated set; the runtime fallback uses the same value.
 | `listing` | `auto` | Embed a skills-style manifest of every deferred tool (name + first sentence of its description, ≤60 chars, grouped by MCP server) in the `tool_search` bridge description. `auto` includes it when it fits the budget (falling back to names-only, then to the tier-2 server summary); `on`/`off` force either way. |
 | `listing_max_tokens` | `4000` | Absolute cap on the embedded listing, regardless of context size. Range 200–60000. Large catalogs degrade to names-only or per-server summaries, keeping full schemas available through search. |
 | `defer` | Curated list | Tool names replaced by the bridge by default. The list may include cold built-in tools as well as MCP/plugin tools; an explicit list replaces it, and `[]` disables deferral for every tool. |
+| `quick_routes` | Empty | Keep the named `calendar` and `tasks` tools visible with their full schemas. Use exact model-facing names. Only tools already enabled and available in the session are eligible. |
 
 Per-call array caps are internal safety bounds, not configuration. Over-cap
 calls return an error so the model can retry with a smaller batch.
+
+### Calendar and task requests
+
+Put the few tools you use most in `quick_routes`. Their schemas stay in the
+session's normal tool inventory from its first request, and the existing schema
+cache can reuse them when building other sessions in the same profile. Hermes
+adds a short note to a clear calendar or task request in English or Italian to
+point the model to the visible tools. This includes questions such as “Ci sono
+cose che devo fare oggi?”. Ambiguous requests use the regular
+selection flow. Use `/new` to apply the new inventory without changing the
+cached prefix of an existing conversation.
+
+For example, with MCP servers named `google_calendar_local` and `microsoft365`,
+merge these options into the existing profile configuration. Substitute the
+names exposed by your servers and retain their existing auth and tool filters.
+
+```yaml
+tools:
+  tool_search:
+    quick_routes:
+      calendar:
+        - mcp__google_calendar_local__get_day_agenda
+        - mcp__google_calendar_local__list_events
+      tasks:
+        - mcp__microsoft365__list_todo_task_lists
+        - mcp__microsoft365__list_todo_tasks
+        - mcp__microsoft365__get_todo_task
+        - mcp__microsoft365__create_todo_task
+        - mcp__microsoft365__update_todo_task
+
+mcp_servers:
+  microsoft365:
+    supports_parallel_tool_calls: true
+    # For an already authenticated connector serving data tools that do not
+    # use MCP server-initiated LLM calls or input forms.
+    sampling: { enabled: false }
+    elicitation: { enabled: false }
+    tools:
+      lookup_cache:
+        list-todo-task-lists:
+          ttl_seconds: 300
+          invalidate_on: [create-todo-task-list, update-todo-task-list, delete-todo-task-list]
+      parallel_by:
+        list-todo-tasks: [todoTaskListId]
+        update-todo-task: [todoTaskListId, todoTaskId]
+        get-todo-task: [todoTaskListId, todoTaskId]
+      verify_updates:
+        update-todo-task: get-todo-task
+```
+
+If the same Microsoft To Do lists are shown in Apple Reminders, keep Microsoft
+To Do as the source for those items. One Microsoft update changes the shared item.
+Calendar events continue through the calendar tools. For several changes in one
+list, the note asks the model to resolve the list once, look up the matching
+items together, and verify the updated IDs in one round of point reads. When a
+day overview needs several lists, independent list reads can overlap. A list
+read and an edit within that list run in order.
+Tool authorization and approvals still run on every call. Keep server-initiated
+input enabled if the server needs it. In that case the transport runs calls serially.
+
+Gateway turns report a local `Turn phase timing` line in `agent.log`. It measures
+elapsed milliseconds from the gateway event or durable admission, plus separate
+intervals for transcription, tool search, schema assembly and description,
+model calls, tool calls, approval waits and provider writes. Overlapping
+intervals count once in each phase's wall time. `final_verified` is recorded
+only when the configured reads confirm all tracked writes. Text and voice
+delivery stamps describe the gateway's submission or acknowledgement where
+available. They cannot measure when audio starts playing on the user's device.
+Live voice clients that hand the gateway transcribed text are measured from
+that text event. The phase logs contain timings and a randomly generated
+correlation value, with no request or response content.
 
 ### Why the listing exists
 

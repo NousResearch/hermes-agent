@@ -16,6 +16,7 @@ from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from agent.prompt_cache_scope import conversation_id
+from agent.stream_diag import TurnTrace
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
 from tools.registry import registry
@@ -45,6 +46,9 @@ def emit_on_tool_start(
     middleware_trace: Optional[list] = None,
 ) -> None:
     """Emit the non-blocking ``on_tool_start`` observer hook after authorization (fail-open)."""
+    trace = getattr(agent, "_api_turn_trace", None)
+    if isinstance(trace, TurnTrace):
+        trace.phases.tool_started(tool_call_id, function_name)
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook
         if not has_hook("on_tool_start"):
@@ -75,6 +79,9 @@ def emit_terminal_post_tool_call(
     middleware_trace: Optional[list] = None,
 ) -> None:
     """Emit the one terminal ``post_tool_call`` hook for a tool_call_id (best-effort)."""
+    trace = getattr(agent, "_api_turn_trace", None)
+    if isinstance(trace, TurnTrace):
+        trace.phases.tool_ended(tool_call_id)
     try:
         from tools.calls import _emit_post_tool_call_hook
         _emit_post_tool_call_hook(

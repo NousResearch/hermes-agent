@@ -44,6 +44,8 @@ async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_c
         result = await delivery_adapter._send_with_retry(
             chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
+        if result.success and (timing := getattr(event, "_phase_timing", None)) is not None:
+            timing.final_delivered()
         return result
 
     return await ledger_bracket(adapter, event, session_key, text_content, _send, metadata=metadata,

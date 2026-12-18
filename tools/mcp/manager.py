@@ -23,6 +23,7 @@ from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
 from tools.mcp import transport as _config
+from tools.mcp.fast_path import resource_key, tool_policy
 from tools.mcp.models import (
     MCPRuntimeStore,
     _key_name,
@@ -36,7 +37,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.policy import _check_circuit_breaker
-from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, mcp_prefixed_tool_name
 from hermes_cli.profile_env import is_process_home
 
 logger = logging.getLogger("tools.mcp.client")
@@ -803,6 +804,24 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
     with _store.lock:
         server_name = _store.tool_server_names.get(tool_name)
         return bool(server_name and _server_key(server_name) in _store.parallel_safe)
+
+
+def mcp_parallel_target(tool_name: str, args: dict) -> tuple | None:
+    """An empty tuple retains the existing unscoped parallel policy. None is a barrier."""
+    with _store.lock:
+        server_name = _store.tool_server_names.get(tool_name)
+        if not server_name:
+            return ()
+        key = _resolve_server_key(server_name)
+        server = _store.servers.get(key)
+        config = server._config if server is not None else _store.lazy_configs.get(key, {})
+    scopes = tool_policy(config, "parallel_by")
+    if not scopes:
+        return ()
+    fields = next((fields for name, fields in scopes.items()
+                   if isinstance(name, str) and mcp_prefixed_tool_name(server_name, name) == tool_name), None)
+    target = resource_key(fields, args)
+    return (key, *target) if target is not None else None
 
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:

@@ -287,6 +287,9 @@ def stops_reply_clock(send_or_edit: Callable[..., Any]) -> Callable[..., Any]:
         ok = await send_or_edit(self, *args, **kwargs)
         if ok is True and getattr(self, "_last_sent_text", None):
             stop_reply_clock(getattr(self, "adapter", None), getattr(self, "chat_id", None))
+            from agent.phase_timing import Milestone
+            from agent.stream_diag import phase_mark
+            phase_mark(Milestone.FIRST_TEXT_DELIVERED)
         return ok
 
     return wrapper

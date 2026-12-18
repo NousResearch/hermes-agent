@@ -1673,6 +1673,13 @@ platform_toolsets:
 #     entry falls back to the normal eager connect. The banner and the TUI show
 #     such a server as "lazy" with its cached tool count until it is first used.
 #
+# For frequently used calendar and task tools, add their exact model-facing names.
+# tools:
+#   tool_search:
+#     quick_routes:
+#       calendar: []
+#       tasks: []
+#
 # mcp_servers:
 #   time:
 #     command: uvx

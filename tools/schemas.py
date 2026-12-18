@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from agent.phase_timing import Phase
+from agent.stream_diag import phase_span
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
@@ -109,8 +111,9 @@ def get_tool_definitions(enabled_toolsets: Optional[list[str]] = None, disabled_
     the tool_search bridge should use it (it reads the real, uncollapsed catalog).
     """
     def compute():
-        return _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
-                                         skip_tool_search_assembly=skip_tool_search_assembly)
+        with phase_span(Phase.INVENTORY):
+            return _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
+                                             skip_tool_search_assembly=skip_tool_search_assembly)
     if not quiet_mode:
         return compute()
     cache_key = _tool_defs_cache_key(enabled_toolsets, disabled_toolsets, skip_tool_search_assembly)

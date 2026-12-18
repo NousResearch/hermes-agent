@@ -1949,9 +1949,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # Absolute cap on the embedded listing in tokens (chars/4), regardless of context size.
             # Range 200..60000.
             "listing_max_tokens": 4000,
-            # Tools replaced by the bridge by default. This list intentionally includes cold,
-            # event-triggered built-ins; an explicit list replaces it wholesale and [] keeps every
-            # tool eager. The runtime fallback in tools/deferral.py derives from this value.
+            # Already-enabled tools to keep visible for calendar or task requests.
+            "quick_routes": {"calendar": [], "tasks": []},
+            # Cold built-ins deferred by default. An explicit list replaces it wholesale.
             "defer": [
                 "computer_use", "session_search", "image_generate",
                 "todo_list", "process_manage", "cronjob_manage", "browser_vault", "text_to_speech",

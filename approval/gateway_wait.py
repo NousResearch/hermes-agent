@@ -16,6 +16,8 @@ import threading
 import time
 import uuid
 
+from agent.phase_timing import Phase
+from agent.stream_diag import phase_span
 from tools.context import get_interrupt_reason, is_interrupted
 from approval import context as _ctx
 from approval.human_wait import activity_heartbeat, human_wait_window
@@ -93,7 +95,7 @@ def _poll_event(event: threading.Event, session_key: str, *, interrupt_log: str,
     withdrawn prompt without inventing a user refusal."""
     deadline = time.monotonic() + max(_ctx._get_approval_timeout() if timeout_s is None else timeout_s, 0)
     heartbeat = activity_heartbeat("waiting for user approval")
-    with human_wait_window(session_key):
+    with human_wait_window(session_key), phase_span(Phase.APPROVAL):
         while True:
             # The poll loop below is verifiably blocked on a human answer (the user tapping approve/deny on
             # the gateway surface), bounded by the approval timeout. Record it as human-wait time so the

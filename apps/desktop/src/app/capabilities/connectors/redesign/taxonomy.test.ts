@@ -93,7 +93,7 @@ const CATEGORY_COUNTS = {
   'model-providers': 1,
   'customers-growth': 16,
   'data-analytics': 8,
-  'design-content': 10,
+  'design-content': 11,
   engineering: 24,
   money: 11,
   reference: 6,
@@ -107,7 +107,7 @@ const section = (sections: readonly ConnectionCardSection[], id: string) =>
 describe('connection taxonomy', () => {
   it('covers every category with its app counts', () => {
     expect(CONNECTION_TAXONOMY.map(category => category.id)).toEqual([...SIMPLE_CATEGORY_ORDER])
-    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(107)
+    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(108)
 
     for (const category of CONNECTION_TAXONOMY) {
       expect(category.subgroups.flatMap(subgroup => subgroup.apps)).toHaveLength(CATEGORY_COUNTS[category.id])
@@ -194,6 +194,20 @@ describe('connection taxonomy', () => {
       category: 'design-content',
       subgroup: 'websites-assets'
     })
+  })
+
+  it('groups configured and hosted Soldy cards with AI media while preserving their actions', () => {
+    const local = card('soldy', { local: true })
+    const hosted = card('soldy_mcp')
+
+    for (const entry of [local, hosted]) {
+      expect(taxonomyAppForCard(entry)).toMatchObject({
+        category: 'design-content',
+        subgroup: 'ai-media-presentations'
+      })
+    }
+    expect(cardCtaKind(local)).toBe('manage')
+    expect(cardCtaKind(hosted)).toBe('connect')
   })
 
   it('falls back to "other" for an unmapped local server', () => {
@@ -351,7 +365,7 @@ describe('main page grouping', () => {
 
     const design = section(sections, 'design-content')
     expect(design?.cards.map(entry => entry.slug)).toEqual(['figma', 'miro', 'memelord', 'comfy-cloud'])
-    expect(design?.totalCount).toBe(10)
+    expect(design?.totalCount).toBe(11)
 
     const engineering = section(sections, 'engineering')
     expect(engineering?.cards.map(entry => entry.slug)).toEqual([

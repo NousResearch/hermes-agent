@@ -290,6 +290,20 @@ def preprocess_context_references(
         return pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
 
 
+def _chip_label(ref: ContextReference) -> str:
+    if ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
+        return Path(ref.target).name
+    return ref.raw
+
+
+def render_reference_chips(message: str, refs: list[ContextReference]) -> str:
+    """Keep client chip positions but label host-only files by basename for the model."""
+    for ref in reversed(refs):
+        if (label := _chip_label(ref)) != ref.raw:
+            message = message[:ref.start] + label + message[ref.end:]
+    return message
+
+
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
@@ -316,9 +330,9 @@ async def preprocess_context_references_async(
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
-    warnings = [warning for warning, _ in expanded if warning]
+    warnings = [warning.replace(ref.raw, _chip_label(ref)) for ref, (warning, _) in zip(refs, expanded) if warning]
     warnings.extend(
-        f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
+        f"{_chip_label(ref)}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
         for ref in refs[_MAX_EXPANDED_REFERENCES:]
     )
     blocks = [block for _, block in expanded if block]
@@ -337,11 +351,7 @@ async def preprocess_context_references_async(
     # The `@file:`/`@folder:` tokens stay where the user typed them: the token IS the
     # reference (clients render it as an inline chip); stripping it left a hole in the
     # sentence and forced the desktop to re-derive refs from the attached block.
-    final = message
-    # Keep the original chip for clients, but not a host-only locator in the model text.
-    for ref, (_, block) in reversed(list(zip(refs, expanded))):
-        if block and ref.kind == "file" and Path(ref.target).is_absolute() and _agent_visible_path(Path(ref.target)) is None:
-            final = final[:ref.start] + Path(ref.target).name + final[ref.end:]
+    final = render_reference_chips(message, refs)
     if warnings:
         final = f"{final}\n\n--- Context Warnings ---\n" + "\n".join(f"- {warning}" for warning in warnings)
     if blocks:

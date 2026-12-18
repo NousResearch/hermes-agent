@@ -1810,8 +1810,9 @@ class GatewayInboundMixin(
         self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
-        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+        if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
             return None
+        message_text, attached = rendered
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:

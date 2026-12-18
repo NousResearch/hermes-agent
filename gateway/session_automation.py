@@ -3,6 +3,7 @@
 Reuse the private native route envelope and FIFO, retaining nonhuman turn semantics.
 A producer ACK means committed input, not successful inference or outbound delivery.
 """
+import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -64,6 +65,19 @@ def completion_admission(runner, event):
             from gateway.session_authority import admission_row
             return admission_row(row)
     return None
+
+
+async def completion_admission_async(runner, event):
+    """Await :func:`completion_admission` off the event loop.
+
+    The lookup decodes every admission of the session (a folded batch's siblings are only
+    reachable by scanning its ``identities``), which on a long-lived conversation is a
+    synchronous SQLite read of thousands of rows. Run on the loop it stalls every adapter,
+    heartbeat and desktop backend call; three missed liveness probes make the shutdown
+    watchdog exit the gateway (exit 75). The ledger read uses the store's pooled read
+    connections (``check_same_thread=False``), so a worker thread is safe.
+    """
+    return await asyncio.to_thread(completion_admission, runner, event)
 
 
 async def deliver_heartbeat(runner, event):
@@ -440,8 +454,20 @@ def committed_route_envelope(authority, entry, *, human_only=False, user_id=None
     automation wake's own envelope, so a reused route cannot launder a sender through it;
     ``user_id`` keeps a shared route's wake on the producer's own authenticated sender."""
     # Admissions belong to the logical root; ``entry.session_id`` is only the transcript tip.
-    prior = authority_persistence(authority).admissions.list(session_id=authority.logical_owner(entry.session_id),
-                                                             pending_only=False)
+    store = authority_persistence(authority)
+    owner = authority.logical_owner(entry.session_id)
+    if user_id is None and not human_only:
+        # The unfiltered read wants the newest envelope, which is what a whole-history scan finds
+        # first: ask the ledger for it directly (newest-first, stops at the first match) instead of
+        # decoding every row on the delivery path (#165095 review). A row whose envelope value is
+        # empty falls back to the scan below.
+        row = store.admissions.latest_admission(session_id=owner, payload_marker='native_text_v1')
+        envelope = row.payload.get('native_text_v1') if row is not None else None
+        if envelope:
+            return envelope if 'provenance' in envelope else None
+        if row is None:
+            return None
+    prior = store.admissions.list(session_id=owner, pending_only=False)
     for row in reversed(prior):
         envelope = row.payload.get('native_text_v1')
         if not envelope or (human_only and 'automation' in envelope):

@@ -1,9 +1,11 @@
 """A producer wake enters its route as the committed human turn, whatever the route's stored origin
 says about labels and speakers, from a subagent's process, and over the relay."""
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+import gateway.session_automation as automation
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
@@ -448,3 +450,52 @@ async def test_consecutive_route_wakes_on_a_shared_route_keep_landing(tmp_path, 
         assert [r.payload['text'] for r in rows[-3:]] == ['tick-1', 'tick-2', 'tick-3']
     finally:
         authority.runner.session_store.close_all_db_handles()
+
+
+class _AdmissionsSpy:
+    """The admissions facade with a spy on the history scan (``list``)."""
+
+    def __init__(self, admissions):
+        self._admissions = admissions
+        self.list_calls = []
+
+    def __getattr__(self, name):
+        return getattr(self._admissions, name)
+
+    def list(self, **kwargs):
+        self.list_calls.append(kwargs)
+        return self._admissions.list(**kwargs)
+
+
+class _PersistenceSpy:
+    """The persistence facade whose ``admissions`` is the spy above."""
+
+    def __init__(self, persistence):
+        self._persistence = persistence
+        self.admissions = _AdmissionsSpy(persistence.admissions)
+
+    def __getattr__(self, name):
+        return getattr(self._persistence, name)
+
+
+@pytest.mark.asyncio
+async def test_committed_envelope_reads_the_newest_row_without_scanning_the_ledger(tmp_path, monkeypatch):
+    """The unfiltered delivery read asks the ledger for the newest native envelope; only a filtered
+    read (a shared route's requester) still walks the list."""
+    from gateway.session_automation import committed_route_envelope
+
+    runner, authority, _adapter, _source, metadata = await _native_owner(tmp_path, monkeypatch, 'human-1')
+    try:
+        spy = _PersistenceSpy(authority.persistence)
+        monkeypatch.setattr(automation, 'authority_persistence', lambda _authority: spy)
+        entry = SimpleNamespace(session_id=metadata['gateway_session_id'])
+        envelope = committed_route_envelope(authority, entry)
+        rows = authority.persistence.admissions.list(
+            session_id=authority.logical_owner(metadata['gateway_session_id']), pending_only=False)
+        assert envelope == rows[-1].payload['native_text_v1']
+        assert spy.admissions.list_calls == [], 'the unfiltered read must not walk the session ledger'
+        requester = rows[-1].payload['native_text_v1']['source']['user_id']
+        assert committed_route_envelope(authority, entry, human_only=True, user_id=requester) is not None
+        assert len(spy.admissions.list_calls) == 1
+    finally:
+        runner.session_store.close_all_db_handles()

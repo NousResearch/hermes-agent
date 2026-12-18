@@ -102,6 +102,11 @@ class PluginOperationError(Exception):
         if failure_class is not None:
             self.failure_class = failure_class
 
+    def as_markup(self) -> str:
+        # The report already escaped its raw fields. Rich consumes a backslash
+        # even before non-tags like [1], so quote every opening bracket only.
+        return str(self).replace("[", r"\[[none][/]")
+
 
 class PluginSourceMoved(PluginOperationError):
     """The source is no longer at the commit the install dialog reviewed. Clients answer it by reading

@@ -481,7 +481,8 @@ class TestInstallIntegration:
 
     @pytest.mark.platforms("linux", "macos")  # colon in a file name
     @pytest.mark.parametrize("mode", ["install", "update", "bulk"])
-    def test_declined_scan_keeps_literal_filename(self, tmp_path, monkeypatch, mode):
+    @pytest.mark.parametrize("width", [44, 80, 120, 160, 320])
+    def test_declined_scan_keeps_literal_filename(self, tmp_path, monkeypatch, mode, width):
         from io import StringIO
         from types import SimpleNamespace
 
@@ -492,11 +493,11 @@ class TestInstallIntegration:
 
         root = tmp_path / "demo"
         root.mkdir()
-        names = ["[job:rocket:].py"]
+        names = ["[job:rocket:].py", r"file\[1].py", r"file\\[1].py"]
         for name in names:
             (root / name).write_text("eval('1 + 1')\n")  # scanner input only
         sink = StringIO()
-        console = Console(file=sink, width=160, color_system=None)
+        console = Console(file=sink, width=width, color_system=None)
         monkeypatch.setattr(pc, "_console", lambda: console)
         monkeypatch.setattr(pc, "_is_tty", lambda: False)
         monkeypatch.setattr(pc, "_require_installed_plugin", lambda *a: root)
@@ -520,8 +521,11 @@ class TestInstallIntegration:
                 else:
                     update.cmd_update("demo")
             assert exc.value.code == 1
+        _, prompt, refusal = sink.getvalue().split("Scan: demo ")
+        report = prompt.split("\nError:" if mode == "bulk" else "\nBlocked:")[0]
+        assert refusal.startswith(report + "\n")
         for name in names:
-            assert sink.getvalue().count(name + ":1") == 2
+            assert name.replace("\\", "\\\\") + ":1" in report
 
     def test_reviewed_note_keeps_shortcode_and_escape_spelling(self, tmp_path, monkeypatch):
         from io import StringIO

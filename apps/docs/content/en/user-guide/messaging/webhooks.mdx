@@ -494,6 +494,27 @@ The job reference is validated when you create the subscription, so typos surfac
 - Paused/disabled jobs are not fired; the event is logged and dropped.
 - The POST returns `202 Accepted` immediately; the job runs in the background.
 
+### Queueing several events for one run [#queueing-several-events-for-one-run]
+
+By default every event fires the job on its own, and an event that arrives while the job is already running is dropped by the job's in-flight guard. Add a `batch` block to keep every distinct event and hand them to **one** run together:
+
+```yaml
+          cron_job: "ticket-triage"
+          batch:
+            window_seconds: 30     # start once no new event has arrived for this long (default 30)
+            max_wait_seconds: 300  # never hold the first event longer than this (default 300)
+            max_events: 20         # start at once when this many are waiting (default 20, max 200)
+```
+
+or `hermes webhook subscribe tickets --cron-job ticket-triage --batch-window 30 --batch-max 20`.
+
+- One queue per profile and job: routes that fire the same job share it. Each event appears once in the run's context, oldest first; a provider retry of an event already accepted is answered `duplicate` and not added again.
+- Each accepted event returns `202` with `"status": "queued"` and the current `pending` count.
+- `hermes webhook pending <name>` lists the waiting delivery ids; `hermes webhook flush <name>` starts the run now. A flush and the window timer can never start the same events twice.
+- Events that arrive while a batched run is in progress wait for the next run, which starts when the current one ends. When `max_events` are already waiting behind a running batch, further events get `429` so the provider retries later.
+- If the job is not started (paused, missing, already running from its schedule), the queued events are logged and their ids are forgotten so a provider retry is accepted again.
+- The queue is in memory: stopping the gateway starts any waiting batch first, but a crash loses it.
+
 ---
 
 ## Dynamic Subscriptions (CLI) [#dynamic-subscriptions]

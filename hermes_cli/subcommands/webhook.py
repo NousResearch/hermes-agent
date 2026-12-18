@@ -60,6 +60,13 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         "starting a fresh agent run. The rendered --prompt template is passed to the job as transient "
         "per-run context; the job's own prompt, skills, and delivery settings apply. Mutually exclusive "
         "with --deliver-only.")
+    wh_sub.add_argument(
+        "--batch-window", dest="batch_window", type=float, default=None, metavar="SECONDS",
+        help="With --cron-job: queue distinct events and fire the job ONCE for all of them after SECONDS "
+        "without a new event (default off: every event fires the job).")
+    wh_sub.add_argument(
+        "--batch-max", dest="batch_max", type=int, default=None, metavar="EVENTS",
+        help="With --cron-job: start the queued run as soon as EVENTS events are waiting (default 20).")
 
     webhook_subparsers.add_parser("list", aliases=["ls"], help="List all dynamic subscriptions")
 
@@ -70,5 +77,9 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
     wh_test.add_argument("name", help="Subscription name to test")
     wh_test.add_argument(
         "--payload", default="", help="JSON payload to send (default: test payload)")
+
+    for action, text in (("pending", "Show events queued for a batched cron route"),
+                         ("flush", "Run a batched cron route's queued events now")):
+        webhook_subparsers.add_parser(action, help=text).add_argument("name", help="Subscription name")
 
     webhook_parser.set_defaults(func=cmd_webhook)

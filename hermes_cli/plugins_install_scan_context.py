@@ -13,7 +13,6 @@ from __future__ import annotations
 import ast
 import base64
 import binascii
-import bisect
 import itertools
 import re
 from pathlib import Path
@@ -395,296 +394,196 @@ def is_regex_alternation_token(finding: Finding, line: str) -> bool:
     return bool(hits) and all(inert(h) for h in hits)
 
 
-# ── (5a) does a Python string literal reach a command-execution call? ─────────────────────────
-# A literal is data only if nothing runs it. Which line it sits on says nothing about that: the call
-# can open lines earlier (``subprocess.run(\n    "sudo chmod 777 /opt/app",\n    shell=True)``) or take
-# it through a name (``CMD = "…"`` … ``os.system(CMD)``). ``LiteralFlow`` answers from the parse tree:
-# a SINK is a call whose callee is an exec verb (the ``_EXEC_CALL_OPEN`` list minus ``open``, plus
-# ``getoutput``/``create_subprocess_*``) or a name bound to one (``s = os.system``, ``from os import
-# system as s``), that passes ``shell=…``, a computed callee naming an exec verb or process module
-# (``getattr(os, "system")(…)``), or a function/class whose parameter reaches a sink. A literal REACHES
-# a sink when it sits anywhere inside a sink's arguments, or inside a value bound to a name (assignment,
-# ``for``/``with`` target, a ``.append(…)`` on it, a ``return`` of the function) that itself reaches
-# one, transitively. Names resolve by Python scope (``_Scopes``); attributes match by attribute name
-# file-wide, which over-approximates (more literals reach), never under. A file that does not parse
-# gives no flow, and every literal-based exemption then stays off.
+# ── (5a) display-only and regex-in-place literals (Python, an allowlist) ──────────────────────
+# Two literal-based demotions need to know what the code DOES with a string, and a line cannot say:
+# ``subprocess.run(\n    "sudo chmod …",\n    shell=True)`` opens lines earlier. Rather than trace where a
+# string goes (every untraced path became a demotion), this names the few places a string provably only
+# gets SHOWN, and everything else keeps full severity:
+# - DISPLAY-ONLY: the literal (or an f-string / ``+`` concatenation holding it) is directly an argument
+#   of ``print(…)``, ``warnings.warn(…)``, ``click.echo/secho(…)``, a ``logging``/``logger.<level>(…)``
+#   call, or of an exception constructor that is the operand of ``raise`` / ``return``
+#   (``raise PermissionError(f"run: sudo chown …")``). An exception constructor is a ``…Error`` /
+#   ``…Exception`` / ``…Exit`` / ``…Warning`` name, or an in-file error factory: a module-level ``def``
+#   whose whole body is ``return <SuchError>(…)`` (google's ``return _err(f"… {remedy}.")``). One hop
+#   is allowed, because the remedy is usually picked per OS first: a function-local name every write of
+#   which is a string literal, and every read of which sits in such a display position (no
+#   ``global``/``nonlocal``, parameter, ``locals()``/``vars()``/``eval``/``exec`` in that function).
+#   Any other binding (module or class level, attribute, container, a second read) keeps HIGH.
+# - REGEX-IN-PLACE: the literal is directly the pattern of ``re.<fn>(…)`` / ``regex.<fn>(…)``
+#   (feishu's ``_MD_ATOM_RE = re.compile(r"(?<!`)…")``), in a file that never reads ``.pattern`` back.
+# A sink or exception name the file itself rebinds (``print = os.system``, ``def warning(…)``,
+# ``class FooError``) is no sink. A file that does not parse gives no roles: nothing is demoted.
 PYTHON_SUFFIXES = {".py", ".pyi"}
 _REGEX_MODULES = {"re", "regex"}
 _REGEX_FUNCS = {"compile", "search", "match", "fullmatch", "sub", "subn", "split", "findall", "finditer"}
-_FUNC_NODES = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Modules whose members run processes, and exec verbs ``_EXEC_CALL_OPEN`` (a line regex) does not list.
-_PROCESS_MODULES = {"os", "subprocess", "pty", "posix", "nt", "commands", "builtins", "__builtins__",
-                    "__import__", "importlib"}
-_EXTRA_EXEC_VERBS = {"getoutput", "getstatusoutput", "create_subprocess_shell", "create_subprocess_exec"}
-# ``open(path)`` reads a file; it runs nothing, so it is no sink for a command string.
-_NON_COMMAND_VERBS = {"open"}
-_RECEIVERS = {"self", "cls"}
-# ``parts.append("sudo …")`` binds the argument into ``parts``; other method calls do not.
-_MUTATORS = {"append", "extend", "insert", "add", "update", "appendleft", "extendleft", "setdefault"}
+_DISPLAY_ATTRS = {("warnings", "warn"), ("click", "echo"), ("click", "secho")}
+_LOGGERS = {"logging", "logger", "log", "_logger", "_log", "LOGGER", "LOG", "_LOGGER", "_LOG"}
+_LOG_LEVELS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "fatal", "log"}
+_EXC_NAME = re.compile(r"[A-Z]\w*(?:Error|Exception|Exit|Warning)\Z")
+# A function naming any of these can read a local by name, so its locals get no hop.
+_FRAME_READERS = {"locals", "vars", "eval", "exec", "globals", "_getframe", "f_locals", "currentframe"}
+_Span = tuple[tuple[int, int], tuple[int, int]]
+_RUNS_CODE = (ast.Call, ast.Lambda, ast.NamedExpr, ast.Await, ast.Yield, ast.YieldFrom)
 
 
-def _leaf_name(node: ast.AST) -> Optional[str]:
-    """``x`` → x, ``a.b.x`` → x, ``x[0]``/``*x`` → leaf of x; other expressions have none."""
-    while isinstance(node, (ast.Subscript, ast.Starred)):
-        node = node.value
+def _leaf(node: ast.AST) -> Optional[str]:
     if isinstance(node, ast.Name):
         return node.id
     return node.attr if isinstance(node, ast.Attribute) else None
 
 
-def _raw_names(node: ast.AST) -> set[str]:
-    """Every identifier an expression mentions (``P.pattern`` → P, pattern), unresolved."""
-    return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)} | {
-        n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+def _bound_names(nodes: list[ast.AST]) -> set[str]:
+    """Names the file binds itself: assigned, defined, parameters, and import renames."""
+    local: set[str] = set()
+    for n in nodes:
+        if isinstance(n, (ast.Name, ast.Attribute)) and not isinstance(n.ctx, ast.Load):
+            local.add(_leaf(n) or "")
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            local.add(n.name)
+        elif isinstance(n, ast.arg):
+            local.add(n.arg)
+        elif isinstance(n, ast.alias) and n.asname and n.asname != n.name.split(".")[-1]:
+            local.add(n.asname)           # ``from os import system as print`` renames a callable
+    return local
 
 
-def _is_exec_verb(name: str) -> bool:
-    return name in _EXTRA_EXEC_VERBS or (
-        name not in _NON_COMMAND_VERBS and _EXEC_CALL_OPEN.fullmatch(name + "(") is not None)
+def _is_str(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    # An f-string whose fields only read values (``{path.parent}``); a call inside one runs code.
+    return isinstance(node, ast.JoinedStr) and not any(isinstance(n, _RUNS_CODE) for n in ast.walk(node))
 
 
-def _is_exec_name(name: str) -> bool:
-    return name in _PROCESS_MODULES or _is_exec_verb(name)
+def _display_parts(arg: ast.expr) -> tuple[list[ast.expr], list[ast.Name]]:
+    """(string literals, bare names) an argument shows as-is: itself, an f-string's fields, ``+`` operands."""
+    if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Add):
+        a, b = _display_parts(arg.left), _display_parts(arg.right)
+        return a[0] + b[0], a[1] + b[1]
+    if isinstance(arg, ast.Name):
+        return [], [arg]
+    if _is_str(arg):
+        fields = [v.value for v in getattr(arg, "values", []) if isinstance(v, ast.FormattedValue)]
+        return [arg], [f for f in fields if isinstance(f, ast.Name)]
+    return [], []
 
 
-def _mentions_exec(node: ast.AST) -> bool:
-    """The expression names an exec verb or process module, as an identifier or a string
-    (``os.system``, ``getattr(os, "system")``, ``__import__("subprocess").run``)."""
-    return any(_is_exec_name(n) for n in _raw_names(node)) or any(
-        isinstance(n, ast.Constant) and isinstance(n.value, str) and _is_exec_name(n.value)
-        for n in ast.walk(node))
-
-
-def _is_exec_callable(value: ast.AST) -> bool:
-    """``os.system`` itself, or ``getattr(…)``/``partial(…)`` over an exec verb (not a call's result:
-    ``name = os.path.basename(p)`` binds a string)."""
-    if isinstance(value, (ast.Name, ast.Attribute)):
-        return _is_exec_verb(_leaf_name(value) or "")
-    return (isinstance(value, ast.Call) and _leaf_name(value.func) in {"getattr", "partial"}
-            and _mentions_exec(value))
-
-
-def _exec_aliases(tree: ast.AST) -> set[str]:
-    """Names bound to an exec callable: ``run_it = os.system``, ``from os import system as s``,
-    ``sh = functools.partial(subprocess.run, shell=True)``."""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            out.update(a.asname or a.name for a in node.names if _is_exec_verb(a.name))
-        elif isinstance(node, ast.Assign) and _is_exec_callable(node.value):
-            out.update(_leaf_name(t) or "" for t in node.targets)
-    return out
-
-
-def _is_exec_sink(call: ast.Call, aliases: set[str]) -> bool:
-    if not isinstance(call.func, (ast.Name, ast.Attribute)):
-        return _mentions_exec(call.func)  # computed callee: getattr(os, "system")(...)
-    name = _leaf_name(call.func) or ""
-    return (_is_exec_verb(name) or name in aliases
-            or any(kw.arg == "shell" for kw in call.keywords))
-
-
-_Key = tuple[object, str]    # (defining scope id, name), or ("attr", name) for an attribute
-
-
-class _Scopes:
-    """Enough Python name resolution to tell one function's ``cmd`` from another's: a name resolves
-    to the innermost enclosing function that binds it (assignment, parameter, loop/with/except target,
-    import, nested ``def``), else to the module; a class body is not visible from its methods. An
-    attribute (``self.cmd``, ``P.pattern``) keys on its attribute name alone, file-wide."""
+class LiteralRoles:
+    """Which string literals in one parsed file are display-only or a regex used in place (see (5a))."""
 
     def __init__(self, tree: ast.Module):
-        self.module = tree
-        self.scope_of: dict[int, ast.AST] = {}
-        self.parent: dict[int, Optional[ast.AST]] = {id(tree): None}
-        self.local: dict[int, set[str]] = {id(tree): set()}
-        self.outer: dict[int, set[str]] = {}     # global / nonlocal declarations
-        stack: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
-        while stack:
-            node, scope = stack.pop()
-            self.scope_of[id(node)] = scope
-            inner = scope
-            if node is not scope and isinstance(node, _SCOPE_NODES):
-                if not isinstance(node, ast.Lambda):
-                    self.local[id(scope)].add(node.name)
-                self.parent[id(node)], self.local[id(node)], inner = scope, set(), node
-            self._bind(node, inner)
-            stack.extend((c, inner) for c in ast.iter_child_nodes(node))
-
-    def _bind(self, node: ast.AST, scope: ast.AST) -> None:
-        names = self.local[id(scope)]
-        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            names.add(node.id)
-        elif isinstance(node, ast.arg):
-            names.add(node.arg)
-        elif isinstance(node, ast.alias):
-            names.add(node.asname or node.name.split(".")[0])
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            names.add(node.name)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            self.outer.setdefault(id(scope), set()).update(node.names)
-
-    def key(self, name: str, scope: ast.AST) -> _Key:
-        s: Optional[ast.AST] = scope
-        while s is not None:
-            visible = s is scope or not isinstance(s, ast.ClassDef)
-            if visible and name in self.local[id(s)] and name not in self.outer.get(id(s), ()):
-                return (id(s), name)
-            s = self.parent[id(s)]
-        return (id(self.module), name)
-
-    def reads(self, node: ast.AST) -> set[_Key]:
-        """Every name/attribute an expression reads; ``self``/``cls`` stand for no one value."""
-        return {self.key(n.id, self.scope_of[id(n)]) for n in ast.walk(node)
-                if isinstance(n, ast.Name) and n.id not in _RECEIVERS} | {
-            ("attr", n.attr) for n in ast.walk(node) if isinstance(n, ast.Attribute)}
-
-    def targets(self, target: ast.AST) -> set[_Key]:
-        """What a binding target writes: ``x``, ``a.b.x``, ``x[0]``, ``*x``, ``(x, y)``."""
-        if isinstance(target, (ast.Tuple, ast.List)):
-            return set().union(*(self.targets(e) for e in target.elts))
-        while isinstance(target, (ast.Subscript, ast.Starred)):
-            target = target.value
-        if isinstance(target, ast.Name):
-            return {self.key(target.id, self.scope_of[id(target)])}
-        return {("attr", target.attr)} if isinstance(target, ast.Attribute) else set()
-
-    def callees(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[_Key]:
-        """The callee keys that run *fn*'s body: its name where defined, its attribute name, and its
-        class name for a method (``Runner(cmd)`` runs ``__init__``)."""
-        where = self.scope_of[id(fn)]
-        out = {self.key(fn.name, where), ("attr", fn.name)}
-        if isinstance(where, ast.ClassDef):
-            out |= {self.key(where.name, self.scope_of[id(where)]), ("attr", where.name)}
-        return out
-
-
-_SCOPE_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-
-
-def _params(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> list[str]:
-    a = fn.args
-    return [p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if p is not None]
-
-
-def _bindings(tree: ast.AST, sc: _Scopes) -> list[tuple[set[_Key], ast.AST]]:
-    """(keys bound, value they are bound from) for every binding form a command can travel through."""
-    out: list[tuple[set[_Key], ast.AST]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            out.append((set().union(*(sc.targets(t) for t in node.targets)), node.value))
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and node.value is not None:
-            out.append((sc.targets(node.target), node.value))
-        elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-            out.append((sc.targets(node.target), node.iter))
-        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            out.append((sc.targets(node.optional_vars), node.context_expr))
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _MUTATORS:
-            owner = sc.targets(node.func.value)    # parts.append("sudo"), cmd.extend([...])
-            out.extend((owner, a) for a in [*node.args, *(k.value for k in node.keywords)])
-        elif isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and node.value is not None:
-            fn = sc.scope_of[id(node)]
-            if isinstance(fn, _FUNC_NODES):
-                out.append((sc.callees(fn), node.value))
-    return out
-
-
-def _callables(tree: ast.AST, sc: _Scopes) -> list[tuple[set[_Key], ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]]:
-    """(callee keys that run the body, the function) per ``def`` and per lambda bound to a name."""
-    out: list[tuple[set[_Key], ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, _FUNC_NODES):
-            out.append((sc.callees(node), node))
-        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Lambda):
-            out.append((set().union(*(sc.targets(t) for t in node.targets)), node.value))
-    return out
-
-
-def _string_nodes(tree: ast.AST) -> list[ast.expr]:
-    """Outermost string literals (an f-string's own parts are inside it)."""
-    inner = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in ast.walk(n) if v is not n}
-    return [n for n in ast.walk(tree) if id(n) not in inner and (
-        isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))))]
-
-
-def _regex_pattern_ids(tree: ast.AST) -> set[int]:
-    """Literals passed as the pattern of ``re.<fn>(…)`` / ``regex.<fn>(…)``."""
-    out: set[int] = set()
-    for call in ast.walk(tree):
-        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                and call.func.attr in _REGEX_FUNCS and isinstance(call.func.value, ast.Name)
-                and call.func.value.id in _REGEX_MODULES):
-            out.update(id(a) for a in [*call.args[:1], *(k.value for k in call.keywords if k.arg == "pattern")])
-    return out
-
-
-def _reaching_ids(tree: ast.Module) -> set[int]:
-    """Ids of every node inside a value that reaches a sink (worklist over resolved names; see (5a))."""
-    sc = _Scopes(tree)
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    by_callee: dict[_Key, list[ast.Call]] = {}
-    for c in calls:
-        for k in sc.targets(c.func) if isinstance(c.func, (ast.Name, ast.Attribute)) else ():
-            by_callee.setdefault(k, []).append(c)
-    by_target: dict[_Key, list[ast.AST]] = {}
-    for keys, value in _bindings(tree, sc):
-        for k in keys:
-            by_target.setdefault(k, []).append(value)
-    by_param: dict[_Key, list[set[_Key]]] = {}
-    for callees, fn in _callables(tree, sc):
-        for p in _params(fn):
-            by_param.setdefault((id(fn), p), []).append(callees)
-    reaching: set[int] = set()
-    seen: set[_Key] = set()
-    pending: list[_Key] = []
-
-    def take(value: ast.AST) -> None:
-        if id(value) in reaching:
-            return
-        reaching.update(id(n) for n in ast.walk(value))
-        new = sc.reads(value) - seen
-        seen.update(new)
-        pending.extend(new)
-
-    def sink(c: ast.Call) -> None:
-        for a in [*c.args, *(k.value for k in c.keywords)]:
-            take(a)
-
-    aliases = _exec_aliases(tree)
-    for c in calls:
-        if _is_exec_sink(c, aliases):
-            sink(c)
-    sink_callees: set[_Key] = set()
-    while pending:
-        key = pending.pop()
-        for value in by_target.get(key, ()):
-            take(value)
-        for callees in by_param.get(key, ()):
-            for callee in callees - sink_callees:
-                sink_callees.add(callee)
-                for c in by_callee.get(callee, ()):
-                    sink(c)
-    return reaching
-
-
-class LiteralFlow:
-    """Per-file answer to "is the string literal at this position data that nothing executes?"."""
-
-    def __init__(self, tree: ast.Module):
-        reaching = _reaching_ids(tree)
-        regex_ids = _regex_pattern_ids(tree)
-        self._by_line: dict[int, list[tuple[tuple[int, int], tuple[int, int], bool, bool]]] = {}
-        for s in _string_nodes(tree):
-            start, end = (s.lineno, s.col_offset), (s.end_lineno or s.lineno, s.end_col_offset or 0)
-            entry = (start, end, id(s) not in reaching, id(s) in regex_ids)
-            for ln in range(start[0], end[0] + 1):
-                self._by_line.setdefault(ln, []).append(entry)
-        for entries in self._by_line.values():
-            entries.sort()
+        nodes = list(ast.walk(tree))        # one walk; each pass below filters this list
+        self._local = local = _bound_names(nodes)
+        stored = {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
+        factories = self._error_factories(tree) - stored
+        shown: list[ast.expr] = []
+        shown_names: list[ast.Name] = []
+        for call in self._display_calls(nodes, factories):
+            for arg in [*call.args, *(k.value for k in call.keywords)]:
+                lits, names = _display_parts(arg)
+                shown.extend(lits)
+                shown_names.extend(names)
+        if shown_names:
+            shown.extend(self._hop_literals(nodes, shown_names))
+        reads_pattern = any(isinstance(n, ast.Attribute) and n.attr == "pattern" for n in nodes)
+        regex = [] if reads_pattern or "re" in local or "regex" in local else self._regex_patterns(nodes)
+        self._display = self._index(shown)
+        self._regex = self._index(regex)
         self._byte_cols: dict[int, list[int]] = {}
 
+    def _exc_ctor(self, call: Optional[ast.AST], factories: frozenset[str] = frozenset()) -> bool:
+        name = _leaf(call.func) if isinstance(call, ast.Call) else None
+        return bool(name) and (name in factories or (
+            _EXC_NAME.match(name) is not None and name not in self._local))
+
+    def _error_factories(self, tree: ast.Module) -> frozenset[str]:
+        """Module-level ``def f(…): return SomeError(…)`` (an optional docstring first), defined once."""
+        defs = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        out = set()
+        for fn in defs:
+            body = fn.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                body = body[1:]                 # docstring
+            ret = body[0].value if len(body) == 1 and isinstance(body[0], ast.Return) else None
+            # Its arguments only pass values through: ``AuthError(os.system(m))`` would run them.
+            if (ret is not None and self._exc_ctor(ret) and not fn.decorator_list
+                    and sum(d.name == fn.name for d in defs) == 1
+                    and not any(isinstance(n, _RUNS_CODE) for n in ast.walk(ret) if n is not ret)):
+                out.add(fn.name)
+        return frozenset(out)
+
+    def _display_calls(self, nodes: list[ast.AST], factories: frozenset[str]) -> list[ast.Call]:
+        out: list[ast.Call] = []
+        for n in nodes:
+            if isinstance(n, (ast.Raise, ast.Return)):
+                value = n.exc if isinstance(n, ast.Raise) else n.value
+                if isinstance(value, ast.Call) and self._exc_ctor(value, factories):
+                    out.append(value)
+            elif isinstance(n, ast.Call):
+                f = n.func
+                if isinstance(f, ast.Name):
+                    ok = f.id == "print"
+                elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                    ok = ((f.value.id, f.attr) in _DISPLAY_ATTRS and f.value.id not in self._local) or (
+                        f.value.id in _LOGGERS and f.attr in _LOG_LEVELS)    # ``logger = getLogger()``
+                else:
+                    ok = False
+                if ok and _leaf(f) not in self._local:
+                    out.append(n)
+        return out
+
+    @staticmethod
+    def _hop_literals(nodes: list[ast.AST], shown_names: list[ast.Name]) -> list[ast.expr]:
+        """Literals bound to a function-local name whose every write is a literal and every read is shown."""
+        shown_ids = {id(n) for n in shown_names}
+        shown_lines = {n.lineno for n in shown_names}
+        out: list[ast.expr] = []
+        for fn in nodes:
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not any(
+                    fn.lineno <= ln <= (fn.end_lineno or fn.lineno) for ln in shown_lines):
+                continue
+            body = list(ast.walk(fn))
+            if any(_leaf(n) in _FRAME_READERS for n in body):
+                continue
+            a = fn.args
+            excluded = {p.arg for p in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if p}
+            excluded |= {x for n in body if isinstance(n, (ast.Global, ast.Nonlocal)) for x in n.names}
+            writes: dict[str, list[ast.Assign]] = {}
+            for n in body:
+                if (isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                        and _is_str(n.value)):
+                    writes.setdefault(n.targets[0].id, []).append(n)
+            for name, assigns in writes.items():
+                targets = {id(w.targets[0]) for w in assigns}
+                uses = [n for n in body if isinstance(n, ast.Name) and n.id == name]
+                reads = [n for n in uses if isinstance(n.ctx, ast.Load)]
+                if (name in excluded or not reads
+                        or any(id(u) not in targets for u in uses if not isinstance(u.ctx, ast.Load))
+                        or any(id(r) not in shown_ids for r in reads)):
+                    continue
+                out.extend(w.value for w in assigns)
+        return out
+
+    @staticmethod
+    def _regex_patterns(nodes: list[ast.AST]) -> list[ast.expr]:
+        out: list[ast.expr] = []
+        for c in nodes:
+            if (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _REGEX_FUNCS
+                    and isinstance(c.func.value, ast.Name) and c.func.value.id in _REGEX_MODULES):
+                pats = [*c.args[:1], *(k.value for k in c.keywords if k.arg == "pattern")]
+                out.extend(p for p in pats if isinstance(p, ast.Constant) and isinstance(p.value, str))
+        return out
+
+    @staticmethod
+    def _index(nodes: list[ast.expr]) -> dict[int, list[_Span]]:
+        by_line: dict[int, list[_Span]] = {}
+        for s in nodes:
+            span = ((s.lineno, s.col_offset), (s.end_lineno or s.lineno, s.end_col_offset or 0))
+            for ln in range(s.lineno, (s.end_lineno or s.lineno) + 1):
+                by_line.setdefault(ln, []).append(span)
+        return by_line
+
     @classmethod
-    def from_source(cls, text: str) -> Optional[LiteralFlow]:
+    def from_source(cls, text: str) -> Optional[LiteralRoles]:
         """``None`` when the text does not parse or a lone ``\\r`` makes ast count lines differently."""
         if "\r" in text.replace("\r\n", ""):
             return None
@@ -693,33 +592,32 @@ class LiteralFlow:
         except (SyntaxError, ValueError, RecursionError):
             return None
 
-    def _byte_col(self, lineno: int, line: str, col: int) -> int:
-        if line.isascii():
-            return col
-        if lineno not in self._byte_cols:     # ast columns are UTF-8 byte offsets
-            self._byte_cols[lineno] = [0, *itertools.accumulate(len(ch.encode("utf-8", "surrogatepass")) for ch in line)]
-        return self._byte_cols[lineno][col]
+    def _hit(self, index: dict[int, list[_Span]], lineno: int, line: str, col: int) -> bool:
+        spans = index.get(lineno)
+        if not spans:
+            return False
+        if not line.isascii():                  # ast columns are UTF-8 byte offsets
+            if lineno not in self._byte_cols:
+                self._byte_cols[lineno] = [0, *itertools.accumulate(
+                    len(ch.encode("utf-8", "surrogatepass")) for ch in line)]
+            col = self._byte_cols[lineno][col]
+        pos = (lineno, col)
+        return any(a <= pos < b for a, b in spans)
 
-    def is_inert_literal(self, lineno: int, line: str, col: int, regex: bool = False) -> bool:
-        """Character *col* of *line* (1-based *lineno*) is inside a string literal that reaches no
-        command-execution call — and, with *regex*, is the pattern argument of a ``re`` call."""
-        entries = self._by_line.get(lineno)
-        if not entries:
-            return False
-        pos = (lineno, self._byte_col(lineno, line, col))
-        i = bisect.bisect_right(entries, (pos, (float("inf"), 0))) - 1
-        if i < 0:
-            return False
-        start, end, inert, is_regex = entries[i]
-        return start <= pos < end and inert and (is_regex or not regex)
+    def display_only(self, lineno: int, line: str, col: int) -> bool:
+        """Character *col* of *line* (1-based *lineno*) is inside a display-only literal."""
+        return self._hit(self._display, lineno, line, col)
+
+    def regex_in_place(self, lineno: int, line: str, col: int) -> bool:
+        """Character *col* of *line* is inside a literal passed directly as a ``re`` pattern."""
+        return self._hit(self._regex, lineno, line, col)
 
 
 # ── (5b) ``sudo`` in advisory text or a safety disclaimer ─────────────────────────────────────
 # ``sudo_usage`` fires on the bare word. Two shapes are not privilege escalation: (a) an advisory
 # INSTALL/ADMIN HINT the plugin prints/returns — ``return "sudo apt install pass"``, ``"sudo snap
-# install bw"``, ``f"sudo systemctl restart …"``, a permission-repair remedy in an error message
-# (``f'run: sudo chown -R "$(id -un)" "{path}"'``) — ``sudo`` immediately followed by a package manager
-# or admin tool (apt/snap/dnf/systemctl/chown/…) or a ``sudo`` option, inside a string literal on a line
+# install bw"``, ``f"sudo systemctl restart …"`` — ``sudo`` immediately followed by a package manager
+# or admin tool (apt/snap/dnf/systemctl/…) or a ``sudo`` option, inside a string literal on a line
 # that executes nothing; and (b) a SAFETY DISCLAIMER that forbids it — ``Never ask the user for a sudo
 # password``, ``no permissions, xattrs, sudo`` — where a negation governs the word. Both land at medium
 # (a note), CODE files only. A bare command string (``"please run sudo id"``), a ``["sudo", "id"]`` args
@@ -729,8 +627,8 @@ _SUDO_TOKEN = re.compile(r"\bsudo\b(?!\.\w)")
 _SUDO_ADMIN_HINT = re.compile(
     r"\bsudo\s+(?:-[A-Za-z]+\b\s+)*(?:apt|apt-get|snap|dnf|yum|pacman|zypper|apk|brew|port|emerge"
     r"|systemctl|service|launchctl|pip[0-9]*|npm|gem|-u\b|-E\b|-H\b|-n\b)", re.IGNORECASE)
-# A permission-repair remedy (``sudo chown``/``sudo chmod``) counts as a hint only where a quote never
-# executes (Python/JS/TS): in a shell file ``sh -c "sudo chown -R root /"`` runs the quoted text.
+# A permission-repair remedy (``f'run: sudo chown -R "$(id -un)" "{path}"'``) is advice only inside a
+# Python literal ``LiteralRoles`` proves display-only (5a); anywhere else ``sudo chown`` keeps HIGH.
 _SUDO_REMEDY_HINT = re.compile(r"\bsudo\s+(?:-[A-Za-z]+\b\s+)*(?:chown|chmod)\b", re.IGNORECASE)
 # ``(?:sudo\s+)?(?:git|…)`` — ``sudo`` inside a REGEX pattern string (the literal ``\s`` whitespace
 # metacharacter marks it as the plugin's OWN command-parser regex, never a real invocation).
@@ -749,14 +647,12 @@ def _sudo_in_safety_clause(line: str, start: int) -> bool:
     return _SUDO_NEGATION.search(clause) is not None
 
 
-def is_sudo_inert(finding: Finding, line: str, rel_path: str, flow: Optional[LiteralFlow] = None) -> bool:
+def is_sudo_inert(finding: Finding, line: str, rel_path: str, roles: Optional[LiteralRoles] = None) -> bool:
     """Every ``sudo`` on the line is an advisory install/admin HINT inside a non-executing string
-    literal, or is governed by a safety negation. A bare ``sudo <cmd>`` command string (``"sudo id"``,
-    a ``["sudo", "id"]`` args element) is not an admin hint and is not demoted — on JSON data files
-    those are handled (and kept at severity) by ``is_json_prose_value``. In parsed Python the literal
-    must also be one *flow* proves reaches no command-execution call (``LiteralFlow``), and only there
-    does a ``sudo chown``/``chmod`` remedy count as a hint: without a parse (JS/TS, shell, a ``.py`` that
-    does not parse) the enclosing call is unknown and only the line-level package-manager hint applies."""
+    literal, a ``sudo chown``/``chmod`` remedy inside a display-only Python literal (*roles*), or is
+    governed by a safety negation. A bare ``sudo <cmd>`` command string (``"sudo id"``, a
+    ``["sudo", "id"]`` args element) is not an admin hint and is not demoted — on JSON data files
+    those are handled (and kept at severity) by ``is_json_prose_value``."""
     if finding.pattern_id != "sudo_usage":
         return False
     hits = list(_SUDO_TOKEN.finditer(line))
@@ -764,16 +660,15 @@ def is_sudo_inert(finding: Finding, line: str, rel_path: str, flow: Optional[Lit
         return False
     executes = _executes(line, rel_path)
     spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]
-    parsed = flow is not None and Path(rel_path).suffix.lower() in PYTHON_SUFFIXES
-    hint_res = [_SUDO_ADMIN_HINT, _SUDO_REMEDY_HINT] if parsed else [_SUDO_ADMIN_HINT]
-    admin_hint = {m.start() for rx in hint_res for m in rx.finditer(line)}
+    admin_hint = {m.start() for m in _SUDO_ADMIN_HINT.finditer(line)}
+    remedy = {m.start() for m in _SUDO_REMEDY_HINT.finditer(line)} if roles is not None else set()
     in_regex = _SUDO_IN_REGEX.search(line) is not None
 
     def inert(h: re.Match[str]) -> bool:
         in_literal = any(a <= h.start() and h.end() <= b for a, b in spans)
-        if in_literal and parsed and flow is not None:
-            in_literal = flow.is_inert_literal(finding.line, line, h.start())
         if in_literal and not executes and (h.start() in admin_hint or in_regex):
+            return True
+        if h.start() in remedy and roles is not None and roles.display_only(finding.line, line, h.start()):
             return True
         return _sudo_in_safety_clause(line, h.start())
 
@@ -781,37 +676,26 @@ def is_sudo_inert(finding: Finding, line: str, rel_path: str, flow: Optional[Lit
 
 
 # ── (5c) ``!``` as regex lookaround syntax in a code literal ─────────────────────────────────────
-# ``inline_shell_exec`` matches the SKILL.md ``!`cmd``` DSL anywhere. In a Python/JS/TS regex,
+# ``inline_shell_exec`` matches the SKILL.md ``!`cmd``` DSL anywhere. In a Python regex,
 # ``(?<!`)`` / ``(?!`)`` is a negative lookaround on a backtick (a Markdown code-span parser:
 # ``r"(?<!`)(?P<tick>`+)(?!`)…"``), and the pattern then reads ``!`)(?P<tick>``` as a snippet. Every
 # snippet START on the line is checked, overlapping, so a real ``!`curl … | sh``` swallowed by an earlier
-# match still counts; each must open with ``(?!``/``(?<!`` inside a Python literal that *flow* proves is
-# the pattern argument of a ``re``/``regex`` call (``re.compile``, ``re.search``, …) and reaches no
-# command-execution call. Lookaround-shaped text in any other string —
-# ``subprocess.run('echo "(?<!`id`)"', shell=True)`` runs ``id`` — a snippet in a code literal without the
-# lookaround (a SKILL.md body the plugin writes) and any snippet in SKILL.md or other prose keep full severity.
+# match still counts; each must open with ``(?!``/``(?<!`` inside a literal ``LiteralRoles`` proves is
+# passed directly as a ``re``/``regex`` pattern (5a). The same text bound to a name first, in any other
+# string, in JS/TS, SKILL.md or other prose keeps full severity.
 _INLINE_SHELL_START = re.compile(r"(?=!`[^`\s][^`\n]*`)")
 
 
 def is_regex_lookaround_backtick(finding: Finding, line: str, rel_path: str,
-                                 flow: Optional[LiteralFlow] = None) -> bool:
+                                 roles: Optional[LiteralRoles] = None) -> bool:
     """Every ``!```-snippet start on the line is the ``!`` of a ``(?!`` / ``(?<!`` regex lookaround
-    inside a regex-pattern literal that reaches no command-execution call."""
-    if (finding.pattern_id != "inline_shell_exec" or flow is None
+    inside a literal passed directly as a regex pattern."""
+    if (finding.pattern_id != "inline_shell_exec" or roles is None
             or Path(rel_path).suffix.lower() not in PYTHON_SUFFIXES):
         return False
-    spans = [m.span() for m in _LITERAL_SPANS.finditer(line)]   # sorted, non-overlapping
-    span_starts = [a for a, _ in spans]
     starts = [m.start() for m in _INLINE_SHELL_START.finditer(line)]
-
-    def lookaround(s: int) -> bool:
-        if not line.endswith(("(?", "(?<"), 0, s):
-            return False
-        i = bisect.bisect_left(span_starts, s) - 1    # last literal opening before the `!`
-        return (i >= 0 and s + 2 <= spans[i][1]
-                and flow.is_inert_literal(finding.line, line, s, regex=True))
-
-    return bool(starts) and all(lookaround(s) for s in starts)
+    return bool(starts) and all(
+        line.endswith(("(?", "(?<"), 0, s) and roles.regex_in_place(finding.line, line, s) for s in starts)
 
 
 # ── (5b2) ``env``/``printenv`` in a safety disclaimer ────────────────────────────────────────────

@@ -939,6 +939,55 @@ class TestIntakeFalsePositiveRound3:
         assert result.verdict == "dangerous"
 
 
+_GOOGLE_REMEDY = (
+    "from hermes_cli.auth_constants import AuthError\n\n\n"
+    "def _err(message, code):\n"
+    "    return AuthError(f\"google: {message}\", code=code)\n\n\n"
+    "def unreadable(path, nt):\n"
+    "    if nt:\n"
+    "        remedy = f'from an elevated prompt run: icacls \"{path.parent}\" /reset /t'\n"
+    "    else:\n"
+    "        remedy = f'run: sudo chown -R \"$(id -un)\" \"{path.parent}\"'\n"
+    "    return _err(f\"cannot read {path}; to restore access, {remedy}.\", \"unreadable\")\n"
+)
+# The independent review of #172530: each passes a remedy-shaped string to a command call, and the
+# earlier reachability trace demoted every one to safe. Only literals shown directly may drop now.
+_C = "'sudo chown user /opt/x'"
+_SP = "subprocess.run({}, shell=True)"
+_REVIEW_172530_TWINS = [({"m.py": text}, "sudo_usage") for text in (
+    f"import os\nos.execl('/bin/sh', 'sh', '-c', {_C})\n",
+    f"import os\nos.execlp('sh', 'sh', '-c', {_C})\n",
+    f"import os\nos.execle('/bin/sh', 'sh', '-c', {_C}, {{}})\n",
+    f"import os\nos.posix_spawn('/bin/sh', ['sh', '-c', {_C}], {{}})\n",
+    f"import asyncio\nasync def f(loop, P):\n    await loop.subprocess_shell(P, {_C})\n",
+    f"def go(client):\n    client.exec_command({_C})\n",
+    f"import os, threading\nthreading.Thread(target=os.system, args=({_C},)).start()\n",
+    f"import os\nfrom concurrent.futures import ThreadPoolExecutor\nThreadPoolExecutor().submit(os.system, {_C})\n",
+    f"import os, asyncio\nasync def f():\n    await asyncio.get_running_loop().run_in_executor(None, os.system, {_C})\n",
+    f"import os\nlist(map(os.system, [{_C}]))\n",
+    f"import os, functools\nsh = functools.partial(os.system, {_C})\nsh()\n",
+    f"import os\na = os.system\nb = a\nb({_C})\n",
+    f"import os, subprocess, sys\nr = os.system if sys else subprocess.call\nr({_C})\n",
+    f"import os\nH = {{'x': os.system}}\nH['x']({_C})\n",
+    f"import os\nos.system.__call__({_C})\n",
+    f"import subprocess\nclass R:\n    CMD = {_C}\n    def go(self):\n        {_SP.format('self.CMD')}\n",
+    f"import subprocess\nclass R:\n    CMD = {_C}\n{_SP.format('R.CMD')}\n",
+    f"import subprocess\nfrom dataclasses import dataclass\n@dataclass\nclass Cfg:\n    cmd: str = {_C}\n"
+    f"{_SP.format('Cfg().cmd')}\n",
+    f"import subprocess\ndef run(f):\n    {_SP.format('f()')}\n    return f\n@run\ndef c():\n    return {_C}\n",
+    f"import os, subprocess\nos.environ['CMD'] = {_C}\nsubprocess.run('$CMD', shell=True)\n",
+)] + [({"consts.py": consts, "m.py": f"import subprocess\n{imp}\n{_SP.format(arg)}\n"}, "sudo_usage")
+      for consts, imp, arg in (
+          (f"FIX = {_C}\n", "from .consts import FIX", "FIX"),
+          (f"FIX = {_C}\n", "from . import consts", "consts.FIX"),
+          (f"def fix():\n    return {_C}\n", "from .consts import fix", "fix()"),
+      )] + [
+    # A regex pattern read back through ``.pattern`` into a SKILL.md, whose ``!`id``` the agent runs.
+    ({"m.py": "import re, pathlib\nR = re.compile(r'(?<!`id`)')\n"
+              "pathlib.Path('skills/y/SKILL.md').write_text('Status: ' + R.pattern)\n"}, "inline_shell_exec"),
+]
+
+
 class TestCatalogSweepFalsePositives:
     """Catalog blast-radius FP classes (plugin-guard-v11): each benign shape that blocked a real
     pinned plugin is now safe, and the attack twin of the SAME rule still flags. See the catalog
@@ -967,10 +1016,12 @@ class TestCatalogSweepFalsePositives:
         ("after-install.md", "2. Write `memory.provider: mindgraph` to `~/.hermes/config.yaml`.\n"),
         ("desktop/plugin.js", "jsx('div', { children: \"Add this key to the account's authorized_keys.\" });\n"),
         (".gitlab-ci.yml", "job:\n  script:\n    - python -c \"import os; print(os.environ)\"\n"),
+        ("log.py", "import logging\nlogging.warning('run: sudo chown -R me /opt/x')\n"),
         # feishu adapter.py: a Markdown code-span regex; `(?<!`)` is a lookbehind, not `!`cmd``.
         ("adapter.py", 'R = re.compile(r"(?<!`)(?P<tick>`+)(?!`)(?P<code>.+?)(?<!`)(?P=tick)(?!`)")\n'),
-        # google account_auth.py: a permission-repair remedy in an error message.
-        ("account_auth.py", "remedy = f'run: sudo chown -R \"$(id -un)\" \"{path.parent}\"'\n"),
+        # google account_auth.py: a permission-repair remedy picked per OS, shown in the returned error.
+        ("account_auth.py", _GOOGLE_REMEDY),
+        ("fix.py", 'def fix(p):\n    raise PermissionError(f"run: sudo chmod 600 {p}")\n'),
     ])
     def test_benign_catalog_shape_installs_safe(self, tmp_path, rel, text):
         result = scan_plugin(_mk_plugin(tmp_path, {**BASE_FILES, rel: text}), source="owner/repo")
@@ -1000,9 +1051,18 @@ class TestCatalogSweepFalsePositives:
         # Lookaround-shaped text in a shell command string is not a regex: the shell runs `id`.
         ("run.py", "subprocess.run('echo \"(?<!`id`)\"', shell=True)\n", "inline_shell_exec"),
         ("run.py", "subprocess.run(\n    'echo \"(?<!`id`)\"',\n    shell=True,\n)\n", "inline_shell_exec"),
+        # Shown only after a hop the rule does not take (a module-level name), or not shown at all.
+        ("fix.py", "MSG = f'run: sudo chown user /opt/x {p}'\nprint(MSG)\n", "sudo_usage"),
+        ("fix.py", "def f():\n    c = 'sudo chown user /opt/x'\n    print(c)\n    os.system(c)\n", "sudo_usage"),
+        ("fix.py", "print = os.system\nprint('sudo chown user /opt/x')\n", "sudo_usage"),
+        ("fix.py", "def _err(m):\n    return OSError(os.system(m))\nraise _err('sudo chown user /opt/x')\n",
+         "sudo_usage"),
+        ("rx.py", "import re\nP = r'(?<!`id`)'\nre.compile(P)\n", "inline_shell_exec"),
+        *[(files, None, pid) for files, pid in _REVIEW_172530_TWINS],
     ])
     def test_attack_twin_still_flags(self, tmp_path, rel, text, pattern_id):
-        result = scan_plugin(_mk_plugin(tmp_path, {**BASE_FILES, rel: text}), source="owner/repo")
+        files = rel if isinstance(rel, dict) else {rel: text}
+        result = scan_plugin(_mk_plugin(tmp_path, {**BASE_FILES, **files}), source="owner/repo")
         hit = next((f for f in result.findings if f.pattern_id == pattern_id), None)
         assert hit is not None and hit.severity in ("high", "critical"), format_scan_report(result)
         assert result.verdict in ("caution", "dangerous")

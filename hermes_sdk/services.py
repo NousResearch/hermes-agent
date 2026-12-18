@@ -3,7 +3,9 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol, get_args
+
+MediaKind = Literal["audio", "images", "videos"]
 
 
 class SettingsService(Protocol):
@@ -61,11 +63,21 @@ class Services:
     llm: LlmService
     redaction: RedactionService
     _directory: Callable[[], Path] = field(repr=False)
+    _media: Callable[[MediaKind], Path] = field(repr=False)
 
     @property
     def data_dir(self) -> Path:
         """The plugin's existing profile-local data path. Create it before writing."""
         return self._directory()
+
+    def media_dir(self, kind: MediaKind) -> Path:
+        """The profile's directory for generated files of this kind, created if needed.
+
+        Put `MEDIA:<path>` on its own line in a reply to deliver a file from it.
+        """
+        if kind not in get_args(MediaKind):
+            raise ValueError(f"Unknown media kind: {kind}")
+        return self._media(kind)
 
 
 @dataclass(frozen=True, slots=True)

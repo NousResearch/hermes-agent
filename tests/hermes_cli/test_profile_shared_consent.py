@@ -327,3 +327,27 @@ def test_failed_force_update_keeps_recipient_choices(profile_env, tmp_path, monk
         update_distribution("shared", force_config=True)
     assert _consent(target)["command_allowlist"] == ["git push"]
     assert (target / "config.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("reinstall", [False, True])
+def test_concurrent_edit_stops_config_replacement(profile_env, tmp_path, monkeypatch, reinstall):
+    from hermes_cli.config import atomic_config_replace
+
+    src = _dist_source(tmp_path, [])
+    local = install_distribution(str(src)).target_dir / "config.yaml"
+    atomic_config_replace(local, {"command_allowlist": ["one", "two"]})
+    (src / "SOUL.md").write_text("v2", encoding="utf-8")
+    copy = shutil.copy2
+
+    def edit_during_copy(source, target, **kwargs):
+        if Path(source).name == "SOUL.md":
+            atomic_config_replace(local, {"command_allowlist": ["one"]})
+        return copy(source, target, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", edit_during_copy)
+    with pytest.raises(ValueError, match="changed.*retry"):
+        if reinstall:
+            install_distribution(str(src), force=True)
+        else:
+            update_distribution("shared", force_config=True)
+    assert _consent(local.parent)["command_allowlist"] == ["one"]

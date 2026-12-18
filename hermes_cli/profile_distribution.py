@@ -608,9 +608,7 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
         target.mkdir(parents=True, exist_ok=True)
         _copy_non_config_entries(entries, target)
         if replace:
-            if config.is_dir() and not config.is_symlink():
-                _remove_existing(config)
-            os.replace(prepared, config)
+            _publish_config(prepared, config, recipient)
     drop_other_access(config)
 
     # Emit .env.EXAMPLE from manifest if the staged tree didn't ship one
@@ -619,6 +617,16 @@ def _copy_dist_payload(staged: Path, target: Path, manifest: DistributionManifes
 
     # Make sure the manifest on disk reflects resolved name + source
     write_manifest(target, manifest)
+
+
+def _publish_config(prepared: Path, config: Path, recipient: dict | None) -> None:
+    from hermes_cli.config_backend import path_write_lock
+
+    # Keep normal saves possible during the copy, but never undo one at publication.
+    with path_write_lock(config, "config"):
+        if read_consent_config(config) != recipient:
+            raise ValueError(f"{config} changed during the copy; retry the operation.")
+        os.replace(prepared, config)
 
 
 def _copy_non_config_entries(entries, target: Path) -> None:

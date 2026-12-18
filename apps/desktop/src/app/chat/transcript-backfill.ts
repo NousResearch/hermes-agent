@@ -507,10 +507,17 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     ...previous.flatMap(message => transcriptRowIds(message).filter(rowId => refreshedBySource.has(rowId)))
   )
 
+  // The overlap check above can pass on a live copy the boundary swap put in
+  // the page, which the raw page does not hold. With no row both sides really
+  // share there is no gap to prove, so nothing is dropped.
   const noLongerStored = (message: ChatMessage): boolean => {
     const rowIds = transcriptRowIds(message)
 
-    return rowIds.length > 0 && rowIds.every(rowId => rowId > newestShared && rowId < pageNewest)
+    return (
+      Number.isFinite(newestShared) &&
+      rowIds.length > 0 &&
+      rowIds.every(rowId => rowId > newestShared && rowId < pageNewest)
+    )
   }
 
   const byRowId = new Map<number, StoredRowSlot>()

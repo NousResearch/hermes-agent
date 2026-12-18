@@ -497,8 +497,11 @@ def _launcher_scripts() -> list[tuple[Path, str, str]]:
 
 
 def _render_launchers(settings: tuple[str, str, str, str], script_path: Path) -> list[tuple[Path, str, str]]:
+    from hermes_cli.gateway_windows_startup import build_decision_launcher, decision_launcher_path
     return [(script_path, _build_gateway_cmd_script(*settings), "utf-8"),
-            (script_path.with_suffix(".vbs"), _build_gateway_vbs_script(*settings), "utf-16")]
+            (script_path.with_suffix(".vbs"), _build_gateway_vbs_script(*settings), "utf-16"),
+            (decision_launcher_path(script_path), build_decision_launcher(settings, _quote_vbs_string),
+             "utf-16")]
 
 
 def _write_launcher_scripts(scripts: list[tuple[Path, str, str]]) -> None:
@@ -1424,10 +1427,12 @@ def uninstall() -> bool:
         else:
             print(f"⚠ schtasks /Delete returned code {code}: {detail}")
 
+    from hermes_cli.gateway_windows_startup import decision_launcher_path
     for path, label in (
         (get_startup_entry_path(), "Windows login item"), (_legacy_startup_entry_path(), "legacy Windows login item"),
         (_startup_staging_path(), "Windows login item staging file"),
         (script_path, "Task script"), (script_path.with_suffix(".vbs"), "Task launcher"),
+        (decision_launcher_path(script_path), "login item decision launcher"),
     ):
         try:
             path.unlink()

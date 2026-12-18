@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ choisir · Entrée suivant · Échap eff
 pickers.model.modelStage.noMatches: "aucun modèle ne correspond au filtre"
 pickers.model.modelStage.noneListed: "aucun modèle listé pour ce fournisseur"
 pickers.model.modelStage.subtitle: "{0} · Échap retour"
+pickers.model.modelStage.switchRereads: "passer à {1} : relit ~{0} jetons de contexte sans cache{2}"
 pickers.model.modelStage.title: "Choisir un modèle (étape 2/3)"
 pickers.model.modelStage.unknownProvider: "(fournisseur inconnu)"
 pickers.model.noProviders: "aucun fournisseur disponible"

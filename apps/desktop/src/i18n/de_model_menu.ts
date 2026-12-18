@@ -1,5 +1,7 @@
 export const deModelMenu = {
   pickDeferred: (model: string) => `${model} gilt ab deiner nächsten Nachricht`,
+  preSwitch: (tokens: string, model: string, cost: string) =>
+    (model ? `Wechsel zu ${model} liest ~${tokens} Tokens Kontext ohne Cache neu` : `Ein Modellwechsel liest ~${tokens} Tokens Kontext ohne Cache neu`) + (cost ? ` (${cost})` : ''),
   pickRereads: (model: string, tokens: string, cost: string) =>
     `Wechsel zu ${model}: Die nächste Antwort liest ~${tokens} Tokens Kontext ohne Cache neu` +
     (cost ? ` (${cost})` : ''),

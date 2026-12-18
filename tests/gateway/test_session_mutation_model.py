@@ -742,9 +742,10 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
 
 @pytest.mark.asyncio
 async def test_model_pick_answers_with_the_prefix_it_re_reads_uncached(tmp_path, monkeypatch):
-    """A canonical pick that leaves the session's route answers with the measured prompt the next
-    reply re-reads uncached, priced at the target's cache-write rate; an unpriced target shows
-    tokens only. The estimate rides on the RPC answer, never on the stored receipt."""
+    """A canonical pick that leaves the session's route answers with the prompt the provider measured on
+    that route, priced at the target's cache-write rate (tokens only when unpriced). The estimate rides on
+    the RPC answer, never the stored receipt, and stale evidence prices nothing: a size measured on another
+    route, a compacted (cleared) count, or the persisted anchor alone."""
     from decimal import Decimal
     from types import SimpleNamespace
     from agent import usage_pricing
@@ -765,11 +766,14 @@ async def test_model_pick_answers_with_the_prefix_it_re_reads_uncached(tmp_path,
                              input_cost_per_million=Decimal(3))
     monkeypatch.setattr(usage_pricing, 'get_pricing_entry',
                         lambda model, **k: priced if model == 'priced' else None)
+    route = {'model': 'frozen'}
+    agent = SimpleNamespace(model='frozen', context_compressor=SimpleNamespace(last_prompt_tokens=40_000))
+    resident = {'agent': None}
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
     runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
-                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
-                             _resolve_session_agent_runtime=lambda **k: ('frozen', {}))
+                             _evict_cached_agent=lambda r: None, _cached_agent_for=lambda r: resident['agent'],
+                             _resolve_session_agent_runtime=lambda **k: (route['model'], {}))
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(db.scope.profile_dir),
                                  epoch=db.runtime.begin_epoch(instance_id='owner'))
@@ -784,21 +788,28 @@ async def test_model_pick_answers_with_the_prefix_it_re_reads_uncached(tmp_path,
                             'expected_generation': snap['runtime_generation']}
         response = await owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': params})
         assert 'result' in response, response
+        route['model'] = session_row(db, ref.session_id)['model'] or route['model']
         return response['result'], params
     try:
         seed_messages(db, ref.session_id, {'role': 'user', 'content': 'hello'}, {'role': 'assistant', 'content': 'hi'})
         db.sessions.patch_model_config(ref.session_id, {
             USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(40_000, 10, conversation(db, ref.session_id))})
+        anchored, _ = await pick('other', 'anchor-only')
+        assert 'prefix_at_risk' not in anchored, 'the persisted anchor records no route: it must not price'
+        resident['agent'], agent.model = agent, route['model']
         applied, params = await pick('priced', 'one')
         assert applied['model'] == 'priced'
-        estimate = applied['prefix_at_risk']
-        assert estimate['tokens'] >= 40_000
-        assert Decimal(estimate['rewrite_usd']) == (Decimal('3.75') * estimate['tokens'] / 1_000_000).quantize(
-            Decimal('0.000001'))
+        assert applied['prefix_at_risk'] == {'tokens': 40_000, 'rewrite_usd': str(Decimal('0.150000'))}
         retried, _ = await pick('priced', 'one', params)
         assert 'prefix_at_risk' not in retried, 'the stored receipt must not carry a stale estimate'
-        unpriced, _ = await pick('unpriced', 'two')
-        assert unpriced['prefix_at_risk']['rewrite_usd'] is None and unpriced['prefix_at_risk']['tokens'] >= 40_000
+        stale, _ = await pick('unpriced', 'after-route-change')
+        assert 'prefix_at_risk' not in stale, 'a size measured on the previous route priced the next switch'
+        agent.model = route['model']  # a reply on the new route measured it again
+        fresh, _ = await pick('back', 'fresh')
+        assert fresh['prefix_at_risk'] == {'tokens': 40_000, 'rewrite_usd': None}, 'an unpriced target shows tokens only'
+        agent.model, agent.context_compressor.last_prompt_tokens = route['model'], 0  # a compaction cleared it
+        compacted, _ = await pick('priced', 'compacted')
+        assert 'prefix_at_risk' not in compacted
     finally:
         await owner.close()
         store.close_all_db_handles()

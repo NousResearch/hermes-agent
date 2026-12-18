@@ -1,5 +1,7 @@
 export const esModelMenu = {
   pickDeferred: (model: string) => `${model} se aplica desde tu próximo mensaje`,
+  preSwitch: (tokens: string, model: string, cost: string) =>
+    (model ? `Cambiar a ${model} relee ~${tokens} tokens de contexto sin caché` : `Cambiar de modelo relee ~${tokens} tokens de contexto sin caché`) + (cost ? ` (${cost})` : ''),
   pickRereads: (model: string, tokens: string, cost: string) =>
     `Cambio a ${model}: la próxima respuesta relee ~${tokens} tokens de contexto sin caché` +
     (cost ? ` (${cost})` : ''),

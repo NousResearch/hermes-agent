@@ -6,7 +6,12 @@ vi.mock('@/store/profile', async (): Promise<object> => {
 vi.mock('@/store/session', async (): Promise<object> => {
   const { atom } = await import('nanostores')
 
-  return { $connection: atom(null), $defaultReasoningEffort: atom<string>('') }
+  return {
+    $activeSessionId: atom<null | string>(null),
+    $connection: atom(null),
+    $currentUsage: atom({}),
+    $defaultReasoningEffort: atom<string>('')
+  }
 })
 
 import type { QueryClient } from '@tanstack/react-query'

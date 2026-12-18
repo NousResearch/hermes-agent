@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ seç · Enter ileri · Esc temizle/geri 
 pickers.model.modelStage.noMatches: "filtreyle eşleşen model yok"
 pickers.model.modelStage.noneListed: "bu sağlayıcı için listelenen model yok"
 pickers.model.modelStage.subtitle: "{0} · Esc geri"
+pickers.model.modelStage.switchRereads: "{1} modeline geçiş: ~{0} bağlam belirtecini önbelleksiz yeniden okur{2}"
 pickers.model.modelStage.title: "Model seçin (adım 2/3)"
 pickers.model.modelStage.unknownProvider: "(bilinmeyen sağlayıcı)"
 pickers.model.noProviders: "kullanılabilir sağlayıcı yok"

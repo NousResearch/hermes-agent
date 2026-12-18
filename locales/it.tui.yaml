@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ seleziona · Invio avanti · Esc cancell
 pickers.model.modelStage.noMatches: "nessun modello corrisponde al filtro"
 pickers.model.modelStage.noneListed: "nessun modello elencato per questo provider"
 pickers.model.modelStage.subtitle: "{0} · Esc indietro"
+pickers.model.modelStage.switchRereads: "passare a {1}: rilegge ~{0} token di contesto senza cache{2}"
 pickers.model.modelStage.title: "Seleziona modello (passo 2/3)"
 pickers.model.modelStage.unknownProvider: "(provider sconosciuto)"
 pickers.model.noProviders: "nessun provider disponibile"

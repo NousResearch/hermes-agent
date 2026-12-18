@@ -10,8 +10,11 @@ import {
 } from '@hermes/shared/plan-usage'
 import { REASONING_EFFORTS } from '@hermes/shared/reasoning-effort'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
+import { formatSwitchUsd, measuredSwitchPrefix, switchRewriteUsd } from '@hermes/shared/switch-cache-estimate'
+import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
+import { $uiState } from '../app/uiStore.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -108,6 +111,7 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [providers, setProviders] = useState<ModelOptionProvider[]>([])
   const [currentModel, setCurrentModel] = useState('')
+  const usage = useStore($uiState).usage
   const [persistGlobal, setPersistGlobal] = useState(false)
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
@@ -805,6 +809,21 @@ export function ModelPicker({
 
   const { items, offset } = windowItems(models, modelIdx, visibleModels)
   const noModelMatches = filtering && models.length === 0
+  // Before the pick: what moving the cursor's model would re-read uncached (a read of the last usage, no request).
+  const switchTokens = measuredSwitchPrefix(usage, currentModel)
+  const switchModel = models[modelIdx]
+  const switchPrice = switchModel ? provider?.pricing?.[switchModel] : undefined
+
+  const switchLine =
+    switchTokens !== null && switchModel && switchModel !== currentModel
+      ? M.modelStage.switchRereads(
+          switchTokens.toLocaleString('en-US'),
+          switchModel,
+          (cost => (cost ? ` (${cost})` : ''))(
+            formatSwitchUsd(switchRewriteUsd(switchTokens, switchPrice?.input, Boolean(switchPrice?.free)))
+          )
+        )
+      : ''
   let sectionLines = 0
 
   return (
@@ -816,6 +835,11 @@ export function ModelPicker({
       <Text color={t.color.muted} wrap="truncate-end">
         {M.modelStage.subtitle(filteredProviderRows[providerIdx]?.name || M.modelStage.unknownProvider)}
       </Text>
+      {switchLine ? (
+        <Text color={t.color.muted} wrap="truncate-end">
+          {switchLine}
+        </Text>
+      ) : null}
       <Text color={filter ? t.color.accent : t.color.muted} wrap="truncate-end">
         {filter ? `${C.filter(filter)}▎` : M.provider.filterHint}
       </Text>

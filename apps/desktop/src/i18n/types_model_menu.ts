@@ -2,6 +2,8 @@ export interface ModelMenuTranslations {
   /** A pick made while a turn runs: the owner records it for the next turn. */
   pickDeferred: (model: string) => string
   /** A pick that leaves the session's route: the context its next reply re-reads uncached (cost may be ''). */
+  /** Before a pick: what switching re-reads uncached (model and cost may be ''). */
+  preSwitch: (tokens: string, model: string, cost: string) => string
   pickRereads: (model: string, tokens: string, cost: string) => string
   search: string
   noModels: string

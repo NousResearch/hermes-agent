@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ roghnaigh · Enter ar aghaidh · Esc gla
 pickers.model.modelStage.noMatches: "níl aon samhail ag teacht leis an scagaire"
 pickers.model.modelStage.noneListed: "níl aon samhail liostaithe don soláthraí seo"
 pickers.model.modelStage.subtitle: "{0} · Esc siar"
+pickers.model.modelStage.switchRereads: "aistriú go {1}: athléann ~{0} comhartha comhthéacs gan taisce{2}"
 pickers.model.modelStage.title: "Roghnaigh samhail (céim 2/3)"
 pickers.model.modelStage.unknownProvider: "(soláthraí anaithnid)"
 pickers.model.noProviders: "níl aon soláthraí ar fáil"

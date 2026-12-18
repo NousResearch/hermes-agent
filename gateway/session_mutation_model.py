@@ -79,11 +79,11 @@ async def prepare_model(authority, live, payload, prepared):
         custom_providers=get_compatible_custom_providers(resolution))
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed')
-    context = await _selection_context(authority, live, prepared['snapshot'], current)
+    agent, context = await _selection_context(authority, live, prepared['snapshot'], current)
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
         authority, live, payload, prepared['snapshot'], current, result, context)
-    estimate = await _prefix_at_risk(context, current, result)
+    estimate = await _prefix_at_risk(_route_measurement(agent, current), current, result)
     if refusal is not None:
         return {**refusal, **estimate}
     frozen = old.config()
@@ -377,8 +377,9 @@ def _persisted_selection_context(authority, snapshot, current):
 
 
 async def _selection_context(authority, live, snapshot, current):
-    """The context a pick puts at stake: the resident agent's last measured prompt, else the
-    session's persisted usage anchor (evicted by the previous switch, or an owner restart)."""
+    """``(agent, context)``: the resident agent and the context a pick puts at stake, its last
+    measured prompt, else the session's persisted usage anchor (evicted by the previous switch, or an
+    owner restart)."""
     from hermes_cli.model_selection_guards import selection_context_for_agent
     lookup = (getattr(authority.runner, '_resident_agent_for', None)
               or getattr(authority.runner, '_cached_agent_for', None))
@@ -386,7 +387,17 @@ async def _selection_context(authority, live, snapshot, current):
     context = selection_context_for_agent(agent)
     if context is None:
         context = await asyncio.to_thread(_persisted_selection_context, authority, snapshot, current)
-    return context
+    return agent, context
+
+
+def _route_measurement(agent, current):
+    """The prompt the provider measured on the route the session runs NOW, else None. A route change
+    evicts the agent and a compaction clears its count, so neither leaves a stale size behind; the
+    persisted anchor (no route recorded) only guards, it never prices a switch."""
+    from hermes_cli.model_selection_guards import selection_context_for_agent
+    if agent is None or getattr(agent, 'model', None) != current.model:
+        return None
+    return selection_context_for_agent(agent)
 
 
 async def _selection_guard_refusal(authority, live, payload, snapshot, current, result, context):

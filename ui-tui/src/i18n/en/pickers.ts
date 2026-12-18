@@ -100,6 +100,8 @@ export const pickersEn = {
         title: 'Select model (step 2/3)',
         // {0} = provider display name (or the `unknownProvider` leaf below).
         subtitle: (providerName: string) => `${providerName} · Esc back`,
+        switchRereads: (tokens: string, model: string, cost: string) =>
+          `switching to ${model} re-reads ~${tokens} tokens of context uncached${cost}`,
         unknownProvider: '(unknown provider)',
         noMatches: 'no models match filter',
         noneListed: 'no models listed for this provider',

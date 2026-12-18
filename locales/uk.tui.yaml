@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ вибір · Enter далі · Esc оч
 pickers.model.modelStage.noMatches: "жодна модель не відповідає фільтру"
 pickers.model.modelStage.noneListed: "для цього провайдера моделей не вказано"
 pickers.model.modelStage.subtitle: "{0} · Esc назад"
+pickers.model.modelStage.switchRereads: "перехід на {1}: заново прочитає ~{0} токенів контексту без кешу{2}"
 pickers.model.modelStage.title: "Виберіть модель (крок 2/3)"
 pickers.model.modelStage.unknownProvider: "(невідомий провайдер)"
 pickers.model.noProviders: "немає доступних провайдерів"

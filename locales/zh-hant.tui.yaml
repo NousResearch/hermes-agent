@@ -688,6 +688,7 @@ pickers.model.modelStage.hint: "↑/↓ 選擇 · Enter 下一步 · Esc 清除/
 pickers.model.modelStage.noMatches: "沒有符合篩選條件的模型"
 pickers.model.modelStage.noneListed: "此提供方未列出任何模型"
 pickers.model.modelStage.subtitle: "{0} · Esc 返回"
+pickers.model.modelStage.switchRereads: "切換到 {1}：將在無快取的情況下重新讀取約 {0} 個上下文權杖{2}"
 pickers.model.modelStage.title: "選擇模型（第 2/3 步）"
 pickers.model.modelStage.unknownProvider: "（未知提供方）"
 pickers.model.noProviders: "沒有可用的提供方"

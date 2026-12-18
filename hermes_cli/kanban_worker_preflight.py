@@ -203,10 +203,11 @@ def guard_launch_skills(conn, claimed, lane, result, *, board, failure_limit) ->
         return False
     from hermes_cli import kanban_db_dispatch as dispatch
     named = ", ".join(sorted(unresolved))
+    unblock = f"hermes kanban{(f' --board {board}' if board else '')} unblock {claimed.id}"
     if dispatch._record_task_failure(
         conn, claimed.id,
         f"card skills {named} resolve to none of profile {claimed.assignee}'s installed skills; "
-        f"re-tag the card or install the skill, then `{(f'hermes kanban' + (f' --board {board}' if board else ''))} unblock {claimed.id}`",
+        f"re-tag the card or install the skill, then `{unblock}`",
         outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
     ):
         result.auto_blocked.append(claimed.id)

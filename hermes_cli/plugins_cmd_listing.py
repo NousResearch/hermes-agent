@@ -50,6 +50,12 @@ def _literal(value: object, style: str = ""):
     return Text().append("" if value is None else str(value), style=style)
 
 
+def _json_key(key: Any) -> str:
+    if key is None or isinstance(key, bool):
+        return json.dumps(key)
+    return str(key)
+
+
 def _json_value(value: Any, active: set[int] | None = None) -> Any:
     """Normalize YAML at the output boundary; only recursive aliases are cycles."""
     if isinstance(value, (Mapping, list, tuple)):
@@ -60,7 +66,7 @@ def _json_value(value: Any, active: set[int] | None = None) -> Any:
         active.add(id(value))
         try:
             if isinstance(value, Mapping):
-                return {str(k): _json_value(v, active) for k, v in value.items()}
+                return {_json_key(k): _json_value(v, active) for k, v in value.items()}
             return [_json_value(v, active) for v in value]
         finally:
             active.remove(id(value))

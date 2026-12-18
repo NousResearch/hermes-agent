@@ -505,6 +505,8 @@ def test_installed_dates_keep_json_inventory_readable(plugin_home, capsys, field
     ("&list [*list]", ["<cycle>"]), ("&map {self: *map}", {"self": "<cycle>"}),
     ("[&pair [1, 2], *pair]", [[1, 2], [1, 2]]),
     (".nan", "nan"), (".inf", "inf"), ("-.inf", "-inf"),
+    ('{true: first, "True": second, null: third, "None": fourth}',
+     {"true": "first", "True": "second", "null": "third", "None": "fourth"}),
     ("{2026-01-02: release}", {"2026-01-02": "release"}),
     ("{1: [.nan, 2.5, true, null]}", {"1": ["nan", 2.5, True, None]}),
 ])

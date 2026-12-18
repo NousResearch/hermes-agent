@@ -248,6 +248,16 @@ Hermes to apply changes to existing sessions. Built-in memory and normal
 plugin-hook spilling are unaffected. See
 [Plugins — oversized-context spill](./plugins/index.md#oversized-context-spill).
 
+Users can also set a per-turn budget across all providers with
+`memory.recall_budget_chars` (see
+[Per-turn recall budget](../user-guide/features/memory.md#per-turn-recall-budget)).
+The budget keeps or holds back whole entries: a column-0 bullet together with
+its indented continuation lines, or a blank-line-separated paragraph. A
+`#` heading, a line ending in `:` or a line directly above a bullet counts
+as a section label. To make your recall budget well, return one fact per
+bullet and put its source and date on the same bullet or on an indented
+line beneath it.
+
 ## Pre-Compress Checkpoints (fail-closed)
 
 `on_pre_compress()` is best-effort by default: if your provider raises, the

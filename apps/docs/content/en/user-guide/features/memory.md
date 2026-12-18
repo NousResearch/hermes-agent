@@ -291,6 +291,7 @@ memory:
   user_char_limit: 1375     # ~500 tokens
   write_approval: false     # false = write freely (default) | true = require approval
   prefetch_spill_enabled: false  # external recall stays intact unless explicitly enabled
+  recall_budget_chars: 0    # per-turn recall cap in chars; 0 = off (see below)
 ```
 
 Setting **both** `memory_enabled` and `user_profile_enabled` to `false` turns the
@@ -325,6 +326,32 @@ hooks continue to spill by default, independently of the memory opt-in. Settings
 are captured at provider registration: restart Hermes after changing them.
 See [oversized prefetch results](../../developer-guide/memory-provider-plugin.md#oversized-prefetch-results)
 for the configuration details.
+
+#### Per-turn recall budget
+
+`memory.recall_budget_chars` (default `0`, off) caps the recall one turn
+injects, across every memory provider. Repeated entries are removed first.
+If the recall is still too long, Hermes keeps whole entries (a bullet with
+the lines beneath it, or a paragraph) and never cuts one in half:
+
+1. Short entries, up to a quarter of the budget, go in first, in the order
+   the provider ranked them. A brief correction or a sourced one-line answer
+   therefore survives next to a long historical note.
+2. Longer entries then fill the remaining room, also in provider order.
+3. Whatever doesn't fit is saved whole to a private file for this session
+   under this profile's `hook_outputs/` (or `hooks.output_spill.directory`).
+   The recall block ends with a note giving the count, the size and that
+   path, so the agent can read the file when those entries matter.
+
+```yaml
+memory:
+  recall_budget_chars: 4000   # 0 = off (default): provider output is passed through unchanged
+```
+
+With a budget set, the head/tail preview from `prefetch_spill_enabled` is
+skipped, because it would split entries before the budget could choose
+between them. Like the other memory settings, the budget is read when the
+provider registers, so restart Hermes after changing it.
 
 ## Controlling memory writes (`write_approval`)
 

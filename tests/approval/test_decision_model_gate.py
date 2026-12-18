@@ -279,17 +279,33 @@ def test_an_unflagged_prompt_band_verdict_asks_under_the_model_key(monkeypatch, 
     assert HIGH in asks[0]["description"]
 
 
-def test_a_grant_on_the_model_key_stands(monkeypatch, tmp_path):
+def test_an_answer_on_the_model_key_covers_one_run_and_persists_nothing(monkeypatch, tmp_path):
     _use_config(monkeypatch, _config(enforce=True))
     _score(monkeypatch, 0.9)
     _log(monkeypatch, tmp_path)
-    asks = _ask(monkeypatch)
-    gate.approve_session(SESSION, "decision_model")
+    answers: list[dict] = []
+    saved: list = []
 
-    result = _guards("git push origin main")
+    def answer_once(command, description, **kwargs):
+        answers.append(kwargs)
+        return "always" if len(answers) == 1 else "deny"
 
-    assert result["approved"] is True
-    assert asks == []
+    monkeypatch.setattr(gate, "prompt_dangerous_approval", answer_once)
+    monkeypatch.setattr(gate, "save_permanent_allowlist", lambda grants: saved.append(grants))
+
+    first = _guards("git push origin main")
+    second = _guards("git push origin main")
+
+    # An older client offering session/always still gets its one run, but the card offers neither...
+    assert first["approved"] is True
+    assert answers[0]["allow_session"] is False
+    assert answers[0]["allow_permanent"] is False
+    # ...and nothing is stored under the model's key, so the next command asks again.
+    assert gate._approval_scope(SESSION, "decision_model") is None
+    assert gate._permanent_approved == set()
+    assert saved == []
+    assert second["approved"] is False
+    assert len(answers) == 2
 
 
 def test_a_failed_score_leaves_the_gate_exactly_as_disabled(monkeypatch, tmp_path):

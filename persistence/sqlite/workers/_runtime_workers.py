@@ -98,8 +98,10 @@ def _detached_hold_link(conn, key, record):
 
 def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
     """Distinguish verified alive, positively gone (exited/zombie/recycled, or declared in an
-    earlier boot), and inconclusive. An unreadable boot id (at declaration or now) proves neither a
-    reboot nor the same boot: a matching process is then only ``unverified``."""
+    earlier boot), and inconclusive. On Linux :func:`worker_birth` is start ticks since boot, which
+    repeat across reboots, so an unreadable boot id (at declaration or now) proves neither a reboot
+    nor the same boot: a matching process is then only ``unverified``. Elsewhere the birth is the
+    wall-clock create time, which identifies the incarnation alone; there is no boot id to read."""
     import psutil
     from hermes_cli.process_identity import _live_boot_id, worker_birth
     pid, birth = record['pid'], record['birth']
@@ -108,6 +110,7 @@ def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
     recorded, current = record['boot_id'], _live_boot_id()
     if recorded and current and recorded != current:
         return 'dead'
+    boot_proven = bool(recorded and current) or not getattr(psutil, 'LINUX', False)
 
     # One fresh retry for an unreadable process identity, never for a known exit or mismatch.
     # Two inconclusive observations must persist a durable hold rather than claiming exit.
@@ -126,7 +129,7 @@ def _detached_worker_liveness(record) -> Literal['alive', 'dead', 'unverified']:
             return 'dead'
         if real_uid != os.getuid() or live_birth != birth:
             return 'dead'
-        return 'alive' if recorded and current else 'unverified'
+        return 'alive' if boot_proven else 'unverified'
     return 'unverified'
 
 

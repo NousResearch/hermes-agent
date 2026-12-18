@@ -1007,10 +1007,6 @@ class GoogleChatAdapter(BasePlatformAdapter):
         sender = msg.get("sender") or {}
         sender_name = sender.get("name") or ""
         sender_email = sender.get("email") or ""
-        # Cache the asker's email per space so _send_file picks the right per-user
-        # OAuth token (lower-cased to match the sanitized token-file lookup).
-        if sender_email and space_name:
-            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         chat_type = "dm" if space_type in {"DIRECT_MESSAGE", "DM"} else "group"
         text = (msg.get("argumentText") or msg.get("text") or "").strip()
         # Slash command: emit MessageType.COMMAND with normalized text.
@@ -1041,11 +1037,17 @@ class GoogleChatAdapter(BasePlatformAdapter):
         media_urls: list[str] = []
         media_types: list[str] = []
         message_type = MessageType.TEXT
+        authorized = self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
+                                                thread_id=session_thread_id)
+        # Cache the asker's email per space so _send_file picks the right per-user OAuth token outside
+        # a turn (lower-cased to match the sanitized token-file lookup). A sender the gateway denies
+        # is not an asker: their message must not move the space's uploads off the owner's token.
+        if sender_email and space_name and authorized is not False:
+            self._last_sender_by_chat[space_name] = _sender_token_key(msg)
         # The fetch spends the bot's credentials and disk on a sender-chosen file: only the gateway's explicit
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         attachments = msg.get("attachment") or []
-        if attachments and self._is_sender_authorized(sender_email or sender_name, chat_type, space_name,
-                                                      thread_id=session_thread_id) is not True:
+        if authorized is not True:
             attachments = []
         for att in attachments:
             try:

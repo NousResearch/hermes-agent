@@ -369,6 +369,53 @@ def test_provider_name_uninstall_alias_never_spawns_stock(client, catalog, monke
     assert result.json()['error']['code'] == 'review_required'
 
 
+@pytest.mark.parametrize(('route', 'field'), [('install', 'identifier'), ('uninstall', 'name')])
+def test_provider_body_profile_and_size_never_fall_through_to_stock(client, monkeypatch, route, field):
+    from hermes_cli import profiles
+    from hermes_cli.web_routers import skills
+    home = get_hermes_home()
+    other = home / 'profiles/other'
+    monkeypatch.setattr(profiles, '_get_profiles_root', lambda: home / 'profiles')
+    make_plugin(other, isolation='in_process')
+    spawned = []
+    monkeypatch.setattr(skills, 'spawn_profile_action', lambda profile, argv, *a, **kw: spawned.append((profile, argv)) or {})
+    url = '/api/skills/hub/' + route
+    headers = {'content-type': 'application/json'}
+
+    def send(value, size=0, suffix=''):
+        raw = json.dumps({field: value, 'profile': 'other'}).encode()
+        return client.post(url + suffix, content=raw.ljust(size), headers=headers)
+
+    cap = 256 * 1024
+    identifier = plan()['identifier']
+    assert send(identifier, cap).status_code == 409
+    assert send(identifier, cap + 1).status_code == 413
+    assert send(identifier, cap + 1, '?profile=current').status_code == 413
+    assert send(identifier, suffix='?profile=current').status_code == 400
+    # Stock strips outer whitespace before spawning. Even a malformed provider reference is reserved.
+    assert send('  ' + identifier, cap + 1).status_code == 413
+    assert send('  ' + identifier).status_code == 400
+    assert not spawned
+    assert send('  local', cap + 1).status_code == 200
+    assert spawned == [('other', ['skills', route, 'local', '--yes'])]
+
+
+@pytest.mark.parametrize('route', ['preview', 'scan'])
+def test_whitespace_provider_reference_never_reaches_stock_lookup(client, monkeypatch, route):
+    from hermes_cli.web_routers import skills
+    lookups = []
+    monkeypatch.setattr(skills, '_resolve_hub_skill', lambda *args: lookups.append(args) or (None, None, None))
+    response = client.get('/api/skills/hub/' + route, params={'identifier': '\t' + plan()['identifier']})
+    assert not lookups
+    assert response.status_code == 400
+
+
+def test_invalid_stock_profile_keeps_validation_response(client):
+    response = client.post('/api/skills/hub/install', json={'profile': ['other'], 'identifier': 'local'})
+    assert response.status_code == 422
+    assert response.json()['detail'][0]['loc'] == ['body', 'profile']
+
+
 @pytest.mark.parametrize('targeted', [False, True])
 @pytest.mark.parametrize('state', ['hidden', 'sign_in_required', 'unavailable', 'ready'])
 def test_search_only_sends_query_to_ready_provider(client, catalog, monkeypatch, targeted, state):

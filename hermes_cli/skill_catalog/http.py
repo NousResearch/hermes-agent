@@ -128,6 +128,12 @@ def _search_source(source):
     return source == 'all' or source.startswith('plugin.')
 
 
+def _provider_reference(value):
+    # Stock require() strips whitespace. Reserve that spelling too, without
+    # silently normalizing the identity used for a reviewed operation.
+    return type(value) is str and value.lstrip().startswith('plugin.')
+
+
 async def delegate(request, stock):
     if not request.url.path.startswith('/api/skills/hub/'):
         return await stock(request)
@@ -141,13 +147,17 @@ async def delegate(request, stock):
     except (ValueError, UnicodeError):
         return await stock(request)
     identifier = body.get('identifier') if type(body) is dict else None
-    if route == 'uninstall' and type(body) is dict and type(body.get('name')) is str and body['name'].startswith('plugin.'):
+    if route == 'uninstall' and type(body) is dict and _provider_reference(body.get('name')):
         identifier = body['identifier'] = body['name']
-    provider = type(identifier) is str and identifier.startswith('plugin.')
+    provider = _provider_reference(identifier)
     extension = route in ('review', 'confirm')
     selected = body.get('profile') if type(body) is dict else None
     if provider or extension:
         _admit(raw, selected, query)
+        if provider and isinstance(identifier, str) and identifier != identifier.strip():
+            raise CatalogError('invalid_identifier', 'Invalid catalog identifier.')
+    elif selected is not None and type(selected) is not str:
+        return await stock(request)  # let the request model report the invalid profile
     service = await asyncio.to_thread(_lookup, selected or query.get('profile'))
     if provider or extension:
         return await _action(request, stock, service, body, identifier, route, selected)

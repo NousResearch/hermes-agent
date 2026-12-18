@@ -20,7 +20,7 @@ The ladder is sized for a provider that is briefly away, not for a machine that 
 network: when the failure is a connect-class error with no HTTP response AND this route's first hop
 (the configured proxy, else the ``base_url`` host) does not accept a TCP connection, the turn instead
 waits for that hop to come back — polled every 5-15 s (each check, DNS included, bounded to 2 s and
-abandoned on Stop), no retry or cycle spent — then resumes the SAME API call.
+abandoned on Stop), no retry, cycle or durable budget spent — then resumes the SAME API call.
 ``agent.offline_wait_minutes`` (default 360, 0 = off) bounds the wait per API call.
 """
 
@@ -34,6 +34,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
 from agent.error_classifier import TRANSIENT_REASONS
+from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -165,7 +166,7 @@ _PROBES_LOCK = threading.Lock()
 def hop_reachable(agent: Any, hop: tuple[str, int]) -> Optional[bool]:
     """One cheap TCP connect to the first hop, DNS and every address inside one ``_PROBE_TIMEOUT_S``
     bound. ``None`` when Stop (or a redirect) arrived first: the probe never holds the turn past it."""
-    if agent._interrupt_requested:
+    if is_interrupt_requested(agent):
         return None
     with _PROBES_LOCK:
         worker, outcome = _PROBES.get(hop, (None, []))
@@ -176,9 +177,9 @@ def hop_reachable(agent: Any, hop: tuple[str, int]) -> Optional[bool]:
             _PROBES[hop] = (worker, outcome)
             worker.start()
     deadline = time.monotonic() + _PROBE_TIMEOUT_S
-    while worker.is_alive() and time.monotonic() < deadline and not agent._interrupt_requested:
+    while worker.is_alive() and time.monotonic() < deadline and not is_interrupt_requested(agent):
         worker.join(0.05)
-    if agent._interrupt_requested:
+    if is_interrupt_requested(agent):
         return None
     return bool(outcome and outcome[0])
 
@@ -217,7 +218,7 @@ def wait_for_network(
         return None
     started, polls, announced = time.monotonic(), 0, False
     while not reachable:
-        if reachable is False and not announced and not agent._interrupt_requested:
+        if reachable is False and not announced and not is_interrupt_requested(agent):
             announced = True
             _announce_wait(agent, hop, cap_s, waited)
         elapsed = time.monotonic() - started

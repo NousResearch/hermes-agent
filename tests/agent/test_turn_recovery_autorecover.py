@@ -512,10 +512,14 @@ def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypat
         dns_down.wait(10)
         return real_getaddrinfo(*a, **k)
 
+    class _Stopped(_Agent):
+        def _settle_turn_end_steer(self):  # the person's Stop, settled by the real interrupt exit
+            self._interrupt_requested = False
+            return TurnEndSettlement(None, True)
+
     monkeypatch.setattr(socket, "getaddrinfo", _hung_resolver)
-    stopped = _Agent()
+    stopped = _Stopped()
     stopped.base_url = "https://dns-down.invalid/v1"
-    stopped.sleep_outcome = {"interrupted": True}
     threading.Thread(target=lambda: resolving.wait(10) and setattr(stopped, "_interrupt_requested", True),
                      daemon=True).start()
     began = time.monotonic()
@@ -526,7 +530,7 @@ def test_offline_turn_waits_for_the_network_then_resumes_the_same_call(monkeypat
         dns_down.set()
     # Stop lands while the probe is stuck in DNS: the turn ends well inside the 10 s resolver hold,
     # and never announces a wait the user already cancelled.
-    assert time.monotonic() - began < 5.0 and verdict.result == {"interrupted": True}
+    assert time.monotonic() - began < 5.0 and verdict.result["interrupted"] is True
     assert not any("Waiting for network" in s for s in stopped.statuses)
 
 
@@ -559,3 +563,26 @@ def test_provider_side_errors_and_a_reachable_host_keep_the_ladder(monkeypatch):
     off.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
     verdict, _ = _settle(off, _connect_error(1), retry=spent())
     assert verdict.result == {"failed": True}
+
+
+def test_the_network_wait_spends_none_of_the_outage_budget_and_a_stop_in_it_ends_the_outage(boot, monkeypatch):
+    """A 503 opens the chat's durable outage; the network then drops. The wait for the first hop charges no
+    attempt of that budget, and the person's Stop during it closes the outage like a Stop in the ladder wait."""
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    agent = boot()
+    agent.base_url = f"http://127.0.0.1:{_closed_port()}/v1"
+    retry = TurnRetryState(primary_recovery_attempted=True)
+    verdict, _ = _settle(agent, _Err(503, "down"), retry=retry)
+    assert verdict.action == "continue" and _record(agent)["remaining_attempts"] == 4
+
+    class _StopMidWait:
+        def __get__(self, owner, cls):  # the first poll of the wait: the person presses Stop
+            owner.interrupt(user_stop=True)
+
+    monkeypatch.setattr(type(agent), "sleep_outcome", _StopMidWait(), raising=False)
+    verdict, _ = _settle(agent, _connect_error(1), retry=retry)
+    assert verdict.action == "return" and verdict.result["interrupted"] is True
+    assert sum("Waiting for network" in s for s in agent.statuses) == 1
+    assert retry.auto_recovery_cycles_used == 1
+    assert (_record(agent)["closed_reason"], _record(agent)["remaining_attempts"]) == ("stopped", 4)

@@ -15,6 +15,12 @@ approval:
   denied: "      ✗ 拒否しました"
   cancelled: "      ✗ キャンセルしました"
   blocklist_message: "このコマンドは無条件ブロックリストに含まれており、承認できません。"
+  browser_handback_title: "ブラウザを戻しますか？"
+  browser_handback_message: "ブラウザを Hermes に戻しますか？保護されたページ: {pages}"
+  browser_handback_description: "このページがパスワード、カード、またはワンタイムコードを求めているため、Hermes はブラウザの読み取りと操作を停止しました。その手順はブラウザでご自身で完了してください。許可すると、Hermes はここに表示されたページだけを再び読み取り・操作できます（そのページにまだ表示されている内容を含みます）。拒否すると非表示のままです。"
+  browser_site_title: "Hermes にこのサイトの使用を許可しますか？"
+  browser_site_message: "Hermes に {origin} の表示と使用を許可しますか？"
+  browser_site_description: "サイトアクセス制限が有効なため、Hermes は許可したサイトだけを見ます。対象はこのアドレスとポートだけで、同じホストの他のものは含みません。一回はこの手順のみ、セッションはチャット終了まで、常には config.yaml の command_allowlist から browser-site:{origin} を削除するまで有効です。"
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,承認,はい,了解,許可,実行,確認"
     deny: "deny,no,reject,cancel,n,拒否,いいえ,却下,キャンセル,だめ"

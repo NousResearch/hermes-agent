@@ -15,6 +15,12 @@ approval:
   denied: "      ✗ Diúltaithe"
   cancelled: "      ✗ Cealaithe"
   blocklist_message: "Tá an t-ordú seo ar an liosta cosc gan choinníoll agus ní féidir é a cheadú."
+  browser_handback_title: "An bhfillfear an brabhsálaí?"
+  browser_handback_message: "An bhfillfear an brabhsálaí ar Hermes? Leathanach cosanta: {pages}"
+  browser_handback_description: "Stop Hermes ag léamh agus ag rialú an bhrabhsálaí mar go n-iarrann an leathanach seo pasfhocal, cárta nó cód aonúsáide. Críochnaigh an chéim sin tú féin sa bhrabhsálaí. Le Ceadaigh, is féidir le Hermes na leathanaigh atá liostaithe anseo amháin a léamh agus a úsáid arís, lena n-áirítear aon rud atá fós le feiceáil orthu; coinníonn Diúltaigh i bhfolach iad."
+  browser_site_title: "Lig do Hermes an suíomh seo a úsáid?"
+  browser_site_message: "Lig do Hermes {origin} a fheiceáil agus a úsáid?"
+  browser_site_description: "Tá rochtain shrianta ar shuíomhanna ar siúl, mar sin ní fhéachann Hermes ach ar shuíomhanna a cheadaíonn tú. Clúdaíonn sé seo an seoladh agus an port seo go díreach, rud ar bith eile ar an óstach céanna. Uair amháin: an chéim seo amháin; Seisiún: go dtí go gcríochnaíonn an comhrá; I gcónaí: go dtí go mbaineann tú browser-site:{origin} as command_allowlist in config.yaml."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,ceadaigh,tá,sea,t"
     deny: "deny,no,reject,cancel,n,diúltaigh,níl,ní hea,cealaigh"

@@ -15,6 +15,12 @@ approval:
   denied: "      ✗ Negato"
   cancelled: "      ✗ Annullato"
   blocklist_message: "Questo comando è nella lista di blocco incondizionata e non può essere approvato."
+  browser_handback_title: "Restituire il browser?"
+  browser_handback_message: "Restituire il browser a Hermes? Pagina protetta: {pages}"
+  browser_handback_description: "Hermes ha smesso di leggere e controllare il browser perché questa pagina chiede una password, una carta o un codice monouso. Completa tu quel passaggio nel browser. Consenti permette a Hermes di leggere e usare di nuovo solo le pagine elencate qui, compreso ciò che vi è ancora mostrato; Nega le mantiene nascoste."
+  browser_site_title: "Consentire a Hermes di usare questo sito?"
+  browser_site_message: "Consentire a Hermes di vedere e usare {origin}?"
+  browser_site_description: "L'accesso limitato ai siti è attivo, quindi Hermes guarda solo i siti che consenti. Vale esattamente per questo indirizzo e questa porta, nient'altro sullo stesso host. Una volta consente solo questo passaggio; Sessione dura fino alla fine della chat; Sempre resta finché non rimuovi browser-site:{origin} da command_allowlist in config.yaml."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,approva,sì,si,conferma,s"
     deny: "deny,no,reject,cancel,n,nega,rifiuta,annulla"

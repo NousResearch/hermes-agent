@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent.proxy_bypass import loopback_connect_kwargs
+from browser import sensitive_pages
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
@@ -547,6 +548,9 @@ def cleanup_single_session(cache_key: str) -> None:
     with bs._cleanup_lock:
         session_info = bs._active_sessions.pop(cache_key, None)
     _forget_session_tracking(cache_key)
+    # Every teardown path (turn end, idle cleaner, replacement, /browser connect) lands here: a handback
+    # never outlives the browser it was given in.
+    sensitive_pages.forget_task(bs.owner_task_id(cache_key))
     if session_info:
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
@@ -567,6 +571,7 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
+        sensitive_pages.forget_task(task)
 
 
 def cleanup_profile_browsers(home_key: str) -> None:

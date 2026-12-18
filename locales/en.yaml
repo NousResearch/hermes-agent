@@ -15,6 +15,12 @@ approval:
   denied: "      ✗ Denied"
   cancelled: "      ✗ Cancelled"
   blocklist_message: "This command is on the unconditional blocklist and cannot be approved."
+  browser_handback_title: "Hand the browser back?"
+  browser_handback_message: "Hand the browser back to Hermes? Protected page: {pages}"
+  browser_handback_description: "Hermes stopped reading and controlling the browser because this page asks for a password, card or one-time code. Finish that step yourself in the browser. Allow lets Hermes read and use only the pages listed here again, including anything still shown on them; Deny keeps them hidden."
+  browser_site_title: "Let Hermes use this site?"
+  browser_site_message: "Let Hermes see and use {origin}?"
+  browser_site_description: "Restricted site access is on, so Hermes only looks at sites you allow. This covers exactly this address and port, nothing else on the same host. Once allows this step only; Session lasts until the chat ends; Always keeps it until you remove browser-site:{origin} from command_allowlist in config.yaml."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y"
     deny: "deny,no,reject,cancel,n"

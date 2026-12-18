@@ -33,7 +33,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from agent.replay_cleanup import _DANGLING_NOTICES
+from session_rules.recovery import DANGLING_NOTICES
 from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
@@ -397,22 +397,24 @@ class TestResumePendingSystemNote:
     # shown = tool results the model-facing history keeps.
     @pytest.mark.parametrize(('case', 'answers', 'text', 'named', 'shown'), [
         pytest.param('plain', 0, '', {'call_read', 'call_write'}, [], id='no-result'),
-        pytest.param('plain', 1, '', {'call_write'}, ['read data'], id='read-result-only'),
-        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data'], id='read-result-only-user-text'),
+        pytest.param('plain', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only'),
+        pytest.param('plain', 1, 'continue', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='read-result-only-user-text'),
         pytest.param('plain', 2, '', set(), ['read data', 'saved'], id='both-results'),
         pytest.param('cached', 1, '', set(), ['read data', 'saved'], id='newer-live-history-has-write'),
-        pytest.param('cached_dangling', 0, '', {'call_write'}, ['read data', _DANGLING_NOTICES[0]],
+        pytest.param('cached_dangling', 0, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]],
                      id='newer-live-history-ends-in-unanswered-write'),
-        pytest.param('merged', 1, '', {'call_write'}, ['read data'], id='merged-request'),
-        pytest.param('observed', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-results'),
-        pytest.param('addressed', 1, '', set(), ['read data'], id='later-addressed-message'),
-        pytest.param('mismatched', 1, '', set(), ['read data'], id='last-user-mismatch'),
-        pytest.param('read_failure', 1, '', set(), ['read data'], id='evidence-read-fails'),
+        pytest.param('merged', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='merged-request'),
+        pytest.param('observed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-results'),
+        pytest.param('addressed', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='later-addressed-message'),
+        # A mismatched fresh read falls back to the snapshot, which now retains the unanswered
+        # write. Name that action, never the newer turn's call_late (late_addressed below).
+        pytest.param('mismatched', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='last-user-mismatch'),
+        pytest.param('read_failure', 1, '', set(), ['read data', DANGLING_NOTICES[0]], id='evidence-read-fails'),
         pytest.param('split_calls', 2, '', set(), ['read data', 'saved'], id='one-call-per-assistant-row'),
-        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data'], id='observed-chatter-between-results'),
+        pytest.param('chatter_between', 2, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-between-results'),
         pytest.param('reused_id', 0, '', {'call_write'}, ['read data'], id='reused-id-second-round-unanswered'),
-        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data'], id='observed-chatter-after-initial-load'),
-        pytest.param('late_addressed', 1, '', set(), ['read data'], id='newer-addressed-call-then-chatter-after-load'),
+        pytest.param('late_chatter', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='observed-chatter-after-initial-load'),
+        pytest.param('late_addressed', 1, '', {'call_write'}, ['read data', DANGLING_NOTICES[0]], id='newer-addressed-call-then-chatter-after-load'),
     ])
     def test_reopened_transcript_names_only_missing_results(self, tmp_path, caplog, case, answers, text, named, shown):
         from gateway.run_turn_runner import TurnRunner
@@ -1600,4 +1602,3 @@ async def test_startup_boot_sends_still_run_when_they_finish_quickly(monkeypatch
     runner._send_restart_notification.assert_awaited_once()
     runner._claim_pending_obligations.assert_awaited_once()
     runner._redeliver_claimed_obligations.assert_awaited_once()
-

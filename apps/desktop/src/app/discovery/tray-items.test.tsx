@@ -358,6 +358,24 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     expect(within(row).queryByRole('button', { name: copy.tray.dismissNamed('Plus plan active') })).toBeNull()
   })
 
+  it('restores the read state of a returning notice while the tray stays open', () => {
+    const saved = { id: 'saved', placement: 'tray' as const, title: 'Saved notice', dismissible: false }
+    const fresh = { id: 'fresh', placement: 'tray' as const, title: 'Fresh notice' }
+    setFreeTierNotices([saved])
+    renderShell()
+    fireEvent.click(bell())
+    const markAll = within(tray()).getByRole('button', { name: copy.tray.markAllRead })
+    fireEvent.click(markAll)
+    expect(noticeRow(saved.title).querySelector('[data-emphasis="primary"]')).toBeTruthy()
+
+    act(() => setFreeTierNotices([fresh, saved]))
+    expect(noticeRow(fresh.title).hasAttribute('data-unread')).toBe(true)
+    act(() => setFreeTierNotices([saved]))
+    expect(bell().getAttribute('aria-description')).toBeNull()
+    expect(noticeRow(saved.title).hasAttribute('data-unread')).toBe(false)
+    expect(markAll.hasAttribute('disabled')).toBe(true)
+  })
+
   it('keeps a non-dismissible #167739 notice visible and loud after its action ran', () => {
     const spy = stubDesktop()
     renderShell()

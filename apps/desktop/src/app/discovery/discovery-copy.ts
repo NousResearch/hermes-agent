@@ -259,7 +259,7 @@ const es: DiscoveryCopy = {
     dismissNamed: headline => `Descartar notificación: ${headline}`,
     closeTray: 'Cerrar el panel',
     unread: 'No leído',
-    notifications: count => `${count} notificación${count === 1 ? '' : 'es'}`,
+    notifications: count => `${count} ${count === 1 ? 'notificación' : 'notificaciones'}`,
     appUpdates: 'Actualizaciones de la app',
     fromHermes: 'De Hermes',
     opensInNewTab: 'se abre en una pestaña nueva',

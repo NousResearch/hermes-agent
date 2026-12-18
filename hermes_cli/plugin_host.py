@@ -481,8 +481,21 @@ class PluginHost:
             self._releases.append(ref)
 
     def invoke(self, ref: int, args: tuple, kwargs: dict, *, generation: Optional[int] = None) -> Any:
-        return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
-                          generation=generation)
+        continuation = kwargs.get("next_call")
+        if not callable(continuation):
+            return self._call("invoke", {"ref": ref, "args": encode(list(args)), "kwargs": encode(kwargs)},
+                              generation=generation)
+        # Only the middleware continuation crosses the wire, only during this invocation.
+        callback_id = next(self._host_callable_ids)
+        self._host_callables[callback_id] = _StrongRef(continuation)
+        try:
+            def encode_continuation(value: Any) -> Optional[dict]:
+                return {"__callable__": callback_id, "name": "next_call"} if value is continuation else None
+
+            return self._call("invoke", {"ref": ref, "args": encode(list(args)),
+                                         "kwargs": encode(kwargs, encode_continuation)}, generation=generation)
+        finally:
+            self._host_callables.pop(callback_id, None)
 
     def obj_invoke(self, slot: _ObjectSlot, method: str, args: tuple, kwargs: dict, returns: Any = None) -> Any:
         ref, generation = slot.live()

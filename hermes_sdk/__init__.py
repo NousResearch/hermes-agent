@@ -1,6 +1,24 @@
 """Public Python declarations for Hermes plugins."""
 
-from .events import CommandContext, HookContext, ModelOutput, ToolCall, model
+from .events import CommandContext, HookContext, ModelOutput, ToolCall
+from .hooks import (
+    approval,
+    command,
+    curator,
+    gateway,
+    input,
+    kanban,
+    model,
+    review,
+    session,
+    skill,
+    stream,
+    subagent,
+    terminal,
+    tool,
+    transcription,
+    turn,
+)
 from .plugin import Plugin, ToolParams
 from .services import (
     LlmService,
@@ -26,5 +44,20 @@ __all__ = [
     "SetupContext",
     "ToolCall",
     "ToolParams",
+    "approval",
+    "command",
+    "curator",
+    "gateway",
+    "input",
+    "kanban",
     "model",
+    "review",
+    "session",
+    "skill",
+    "stream",
+    "subagent",
+    "terminal",
+    "tool",
+    "transcription",
+    "turn",
 ]

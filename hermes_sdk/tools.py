@@ -124,6 +124,7 @@ class Tool:
     toolset: str | None
     emoji: str
     requires_env: tuple[str, ...]
+    summary: str = ""
 
     @property
     def schema(self) -> dict[str, object]:
@@ -173,6 +174,7 @@ def declare_tool(
     toolset: str | None,
     emoji: str,
     requires_env: tuple[str, ...],
+    *, summary: str = "",
 ) -> Tool:
     name, fields = parameters(fn)
     context = bool(fields and fields[0].annotation is ToolCall)
@@ -225,6 +227,7 @@ def declare_tool(
         toolset=toolset,
         emoji=emoji,
         requires_env=requires_env,
+        summary=summary,
     )
 
 

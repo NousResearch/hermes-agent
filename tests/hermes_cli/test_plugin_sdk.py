@@ -60,8 +60,9 @@ class Items(ToolParams, extra="ignore"):
     notes: Optional[dict[str, int]] = None
     gain: Annotated[float, Field(gt=0, description="Scale factor above zero")] = 1
 
-@plugin.tool(available=ready, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",))
+@plugin.tool(available=ready, toolset="warehouse", emoji="box", requires_env=("PACKING_ZONE",), summary="Pack a box")
 def pack_items(ctx: ToolCall, items: Items) -> dict:
+    "Pack these items in a box using the supplied dimensions."
     Path(__file__).with_name("packed").write_text(ctx.session_id)
     return {"session": ctx.session_id, "size": items.sizes, "gain": items.gain, "notes": items.notes}
 
@@ -97,6 +98,9 @@ plugin.tool(label_box, available=ready)
         entry = registry.get_entry("pack_items")
         assert entry and (entry.emoji, entry.requires_env) == ("box", ["PACKING_ZONE"])
         schema = definitions["pack_items"]
+        packed = registry.get_entry("pack_items")
+        assert packed and packed.description == "Pack a box"
+        assert packed.schema["description"] == "Pack these items in a box using the supplied dimensions."
         assert schema["required"] == ["size"] and set(schema["properties"]) == {
             "size",
             "gain",
@@ -252,7 +256,7 @@ def test_services_follow_the_profile_even_when_session_ids_match(
         (root / "workspace").mkdir()
         (root / "config.yaml").write_text(
             f"security:\n  website_blocklist:\n    enabled: true\n    domains: [{owner}.invalid]\n"
-            f"plugins:\n  enabled: [labels]\n  isolation: {mode}\n  entries:\n    labels:\n      settings:\n        owner: {owner}\n"
+            f"plugins:\n  enabled: [labels]\n  isolation: {mode}\n  labels:\n    enabled: false\n    owner: stale\n    path: {owner}\n  entries:\n    labels:\n      settings:\n        owner: {owner}\n"
         )
         (folder / "plugin.yaml").write_text(
             "name: labels\nversion: 1.0.0\ndescription: Label printer\n"
@@ -269,6 +273,9 @@ plugin.auxiliary_task('label_vision', display_name='Read labels', description='I
 def print_label(ctx: ToolCall, text: str) -> dict:
     services = ctx.services
     owner = services.settings.get('owner')
+    assert services.settings.get('enabled', True) is False
+    assert services.settings.get('path') == owner
+    assert services.profile_home == services.data_dir.parent.parent
     previous = services.settings.get('last')
     services.settings.set('last', text)
     services.data_dir.mkdir(parents=True, exist_ok=True)
@@ -337,7 +344,7 @@ def print_label(ctx: ToolCall, text: str) -> dict:
             assert "error" not in value, value
             assert (value.pop("pid") != os.getpid()) == (mode == "host")
             path = Path(value.pop("path"))
-            assert path.parent == root / "plugin-data"
+            assert path == root / "plugin-data" / "labels"
             assert (path / "label").read_text() == text
             location = value.pop("location")
             assert Path(location).expanduser() == root / ".env"

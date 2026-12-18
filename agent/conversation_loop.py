@@ -1585,6 +1585,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
 
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
+    from hermes_cli.middleware import RequestBlocked
+
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
@@ -1600,6 +1602,15 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
+        except RequestBlocked as refusal:
+            from agent.turn_context import _withhold_blocked_prompt
+
+            index = s.current_turn_user_idx
+            if 0 <= index < len(s.messages) and s.messages[index].get("role") == "user":
+                _withhold_blocked_prompt(agent, s.messages[index], s.original_user_message)
+            if not s.retry_count:
+                s.api_call_count -= 1
+            return _turn_without_loop(agent, s, str(refusal))
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None

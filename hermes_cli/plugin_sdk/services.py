@@ -238,5 +238,6 @@ def bind_services(ctx: "Registrar") -> "Services":
 
     return Services(
         _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), lambda: Path(ctx.state.data_dir), _media_dir, ctx.has_provider,
+        _OAuth(ctx), lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
+        _media_dir, ctx.has_provider,
     )

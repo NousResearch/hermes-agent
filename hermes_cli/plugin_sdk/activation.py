@@ -307,6 +307,7 @@ class Activation:
                 emoji=tool.emoji,
                 requires_env=list(tool.requires_env),
                 schema=tool.schema,
+                description=tool.summary,
                 handler=self.tool_handler(tool),
                 check_fn=self.availability(tool),
                 strict_args=True,

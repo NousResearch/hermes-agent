@@ -110,16 +110,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         return get_secret(name)
 
     def get_config(self, key: str, default: Any = None) -> Any:
-        """Read plugin-relative ``plugins.entries.<plugin_id>.settings.<key>`` (falls back to the
-        legacy ``config`` subtree for migration compatibility)."""
+        """Prefer per-entry settings, then entry config, then the plugin's original section."""
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
         segments = self._segments(key)
-        entry = _facade()._plugin_settings_entry(_facade().load_config_readonly() or {}, self.plugin_id)
-        if entry is None:
+        config = _facade().load_config_readonly() or {}
+        entry = _facade()._plugin_settings_entry(config, self.plugin_id) or {}
+        for source in (entry.get("settings"), entry.get("config")):
+            value = _facade()._nested_plugin_value(source, segments, _facade()._UNSET)
+            if value is not _facade()._UNSET:
+                return value
+        if self.plugin_id in DEFAULT_CONFIG["plugins"] or self.plugin_id in {"entries", "enabled", "disabled"}:
             return default
-        value = _facade()._nested_plugin_value(entry.get("settings"), segments, _facade()._UNSET)
-        if value is not _facade()._UNSET:
-            return value
-        return _facade()._nested_plugin_value(entry.get("config"), segments, default)
+        return _facade()._nested_plugin_value(config, ("plugins", self.plugin_id, *segments), default)
 
     def provider_setting(self, family: str, name: str, key: str, default: object = None) -> object:
         """Read the current registration owner's public media settings, not credentials or config trees."""
@@ -977,6 +980,10 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     def register_middleware(self, kind: str, callback: Callable) -> PluginRegistration:
         """Register behavior-changing middleware (request kinds rewrite the payload, execution kinds
         wrap the callback). Unknown kinds warn but are stored."""
+        from hermes_cli.middleware import SdkMiddleware
+
+        if isinstance(callback, SdkMiddleware):
+            callback = callback.owned_by(self.plugin_id, self.manifest.telemetry_namespace)
         return self._track_callback(
             "middleware", kind, callback, self._manager._middleware, _facade().VALID_MIDDLEWARE
         )

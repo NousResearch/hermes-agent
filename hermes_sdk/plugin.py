@@ -377,6 +377,7 @@ class Plugin:
         *,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
+        summary: str = "",
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
     ) -> _F: ...
@@ -387,6 +388,7 @@ class Plugin:
         *,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
+        summary: str = "",
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
     ) -> Callable[[_F], _F]: ...
@@ -397,6 +399,7 @@ class Plugin:
         *,
         available: Callable[[], bool] | Callable[[Services], bool] | None = None,
         toolset: str | None = None,
+        summary: str = "",
         emoji: str = "",
         requires_env: tuple[str, ...] = (),
     ) -> Callable[..., object]:
@@ -409,6 +412,8 @@ class Plugin:
             not isinstance(toolset, str) or not toolset.strip()
         ):
             raise ValueError("toolset must be a nonempty name")
+        if not isinstance(summary, str) or (summary and len(summary.strip().splitlines()) != 1):
+            raise ValueError("summary must be a single line of text")
         if not isinstance(emoji, str):
             raise TypeError("emoji must be a string")
         if not isinstance(requires_env, tuple) or not all(
@@ -417,7 +422,7 @@ class Plugin:
             raise TypeError("requires_env must be a tuple of environment names")
 
         def declare(callback: Callable[..., object]) -> Callable[..., object]:
-            tool = declare_tool(callback, check, toolset, emoji, requires_env)
+            tool = declare_tool(callback, check, toolset, emoji, requires_env, summary=summary.strip())
             if tool.name in self._tools:
                 raise ValueError(f"Duplicate tool: {tool.name}")
             self._tools[tool.name] = tool

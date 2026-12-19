@@ -305,7 +305,7 @@ class MCPServerTask:
                 # Under the RPC lock so a queued refresh can't mix its guard verdicts into this fetch's.
                 self._listing_drops = {}
                 new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
-                self._dropped_tools = self._listing_drops
+                self._dropped_tools = dict(self._listing_drops)  # a copy: keepalive re-lists write the scratch one
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1376,7 +1376,7 @@ class MCPServerTask:
                 self._listing_drops = {}  # under the lock: a queued refresh can't mix verdicts in
                 self._tools = await _paginate_full_list(
                     self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
-                self._dropped_tools = self._listing_drops
+                self._dropped_tools = dict(self._listing_drops)  # a copy: keepalive re-lists write the scratch one
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:

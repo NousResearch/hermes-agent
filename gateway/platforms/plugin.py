@@ -4,7 +4,9 @@ from collections.abc import Mapping
 
 from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
-from gateway.platform_adapter import ApprovalCard, ClarifyCard, Inbound, Media, Outbound, PlatformAdapter
+from gateway.platform_adapter import (
+    ApprovalCard, ClarifyCard, Dispatch, Inbound, Media, Outbound, PlatformAdapter, ReportFailure,
+)
 from gateway.platforms.base import BasePlatformAdapter, ExecApprovalPrompt, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 
@@ -14,6 +16,7 @@ class PluginAdapter(BasePlatformAdapter):
         super().__init__(config, platform)
         self.transport = transport
         self._connection: object | None = None
+        self._callbacks: tuple[Dispatch, ReportFailure] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         connection = self._connection = object()
@@ -30,6 +33,8 @@ class PluginAdapter(BasePlatformAdapter):
             self._set_fatal_error("listener_failed", reason, retryable=retryable)
             await self._notify_fatal_error()
 
+        # A hosted transport reaches these through weak references; they live until the next connect.
+        self._callbacks = (dispatch, report_failure)
         connected = False
         try:
             connected = await self.transport.connect(dispatch, report_failure=report_failure, is_reconnect=is_reconnect)

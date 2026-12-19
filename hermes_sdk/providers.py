@@ -5,11 +5,28 @@ import sys
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from agent.browser_page_backend import (
+        BrowserBackend,
+        BrowserPageBackend,
+        PageValue,
+        is_page_value,
+    )
     from agent.browser_provider import BrowserProvider
     from agent.context_engine import ContextEngine
     from agent.context_references import ContextCompletionItem, ContextReferenceProvider
     from agent.delegation_provider import DelegationProvider, DelegationRouteError
-    from agent.image_gen_provider import ImageGenProvider, success_response as image_result
+    from agent.image_gen_provider import (
+        DEFAULT_ASPECT_RATIO,
+        ImageGenProvider,
+        error_response,
+        normalize_reference_images,
+        resolve_aspect_ratio,
+        save_b64_image,
+        save_url_image,
+    )
+    from agent.image_gen_provider import (
+        success_response as image_result,
+    )
     from agent.memory_provider import MemoryProvider
     from agent.secret_sources.base import ErrorKind, FetchResult, SecretSource
     from agent.terminal_env_provider import TerminalEnvironmentProvider
@@ -18,12 +35,22 @@ if TYPE_CHECKING:
         TranscriptionStreamSession,
     )
     from agent.tts_provider import TTSProvider, resolve_output_format
-    from agent.video_gen_provider import VideoGenProvider, success_response as video_result
+    from agent.video_gen_provider import (
+        VideoGenProvider,
+        save_url_video,
+    )
+    from agent.video_gen_provider import error_response as video_error
+    from agent.video_gen_provider import (
+        success_response as video_result,
+    )
     from agent.web_search_provider import WebSearchProvider
     from providers.base import ProviderProfile
+    from providers.model import ModelProvider
 
     Provider = (
         BrowserProvider
+        | BrowserPageBackend
+        | ModelProvider
         | ImageGenProvider
         | TTSProvider
         | TerminalEnvironmentProvider
@@ -38,6 +65,9 @@ if TYPE_CHECKING:
     )
 
 __all__ = [
+    "DEFAULT_ASPECT_RATIO",
+    "BrowserBackend",
+    "BrowserPageBackend",
     "BrowserProvider",
     "ContextCompletionItem",
     "ContextEngine",
@@ -48,6 +78,8 @@ __all__ = [
     "FetchResult",
     "ImageGenProvider",
     "MemoryProvider",
+    "ModelProvider",
+    "PageValue",
     "ProviderProfile",
     "SecretSource",
     "TTSProvider",
@@ -56,40 +88,50 @@ __all__ = [
     "TranscriptionStreamSession",
     "VideoGenProvider",
     "WebSearchProvider",
+    "error_response",
     "image_result",
+    "is_page_value",
+    "normalize_reference_images",
+    "resolve_aspect_ratio",
     "resolve_output_format",
+    "save_b64_image",
+    "save_url_image",
+    "save_url_video",
+    "video_error",
     "video_result",
 ]
 
 
 def _exports() -> dict[str, tuple[str, str]]:
     return {
-        "BrowserProvider": ("agent.browser_provider", "BrowserProvider"),
+        **{name: (module, name) for module, name in _families()},
+        "BrowserBackend": ("agent.browser_page_backend", "BrowserBackend"),
         "ContextCompletionItem": ("agent.context_references", "ContextCompletionItem"),
-        "ContextEngine": ("agent.context_engine", "ContextEngine"),
-        "ContextReferenceProvider": ("agent.context_references", "ContextReferenceProvider"),
-        "DelegationProvider": ("agent.delegation_provider", "DelegationProvider"),
+        "DEFAULT_ASPECT_RATIO": ("agent.image_gen_provider", "DEFAULT_ASPECT_RATIO"),
         "DelegationRouteError": ("agent.delegation_provider", "DelegationRouteError"),
         "ErrorKind": ("agent.secret_sources.base", "ErrorKind"),
         "FetchResult": ("agent.secret_sources.base", "FetchResult"),
-        "ImageGenProvider": ("agent.image_gen_provider", "ImageGenProvider"),
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),
-        "ProviderProfile": ("providers.base", "ProviderProfile"),
-        "SecretSource": ("agent.secret_sources.base", "SecretSource"),
-        "TTSProvider": ("agent.tts_provider", "TTSProvider"),
-        "TerminalEnvironmentProvider": ("agent.terminal_env_provider", "TerminalEnvironmentProvider"),
-        "TranscriptionProvider": ("agent.transcription_provider", "TranscriptionProvider"),
+        "PageValue": ("agent.browser_page_backend", "PageValue"),
         "TranscriptionStreamSession": ("agent.transcription_provider", "TranscriptionStreamSession"),
-        "VideoGenProvider": ("agent.video_gen_provider", "VideoGenProvider"),
-        "WebSearchProvider": ("agent.web_search_provider", "WebSearchProvider"),
+        "error_response": ("agent.image_gen_provider", "error_response"),
         "image_result": ("agent.image_gen_provider", "success_response"),
+        "is_page_value": ("agent.browser_page_backend", "is_page_value"),
+        "normalize_reference_images": ("agent.image_gen_provider", "normalize_reference_images"),
+        "resolve_aspect_ratio": ("agent.image_gen_provider", "resolve_aspect_ratio"),
         "resolve_output_format": ("agent.tts_provider", "resolve_output_format"),
+        "save_b64_image": ("agent.image_gen_provider", "save_b64_image"),
+        "save_url_image": ("agent.image_gen_provider", "save_url_image"),
+        "save_url_video": ("agent.video_gen_provider", "save_url_video"),
+        "video_error": ("agent.video_gen_provider", "error_response"),
         "video_result": ("agent.video_gen_provider", "success_response"),
     }
 
 
 def _families() -> tuple[tuple[str, str], ...]:
     return (
+        ("agent.browser_page_backend", "BrowserPageBackend"),
+        ("providers.model", "ModelProvider"),
         ("agent.browser_provider", "BrowserProvider"),
         ("agent.image_gen_provider", "ImageGenProvider"),
         ("agent.tts_provider", "TTSProvider"),

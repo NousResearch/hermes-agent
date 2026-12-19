@@ -1,21 +1,56 @@
-"""Text delivery for a gateway platform. Plugin clients stay beside the callbacks."""
+"""Gateway transports and platform listeners. Plugin clients stay beside the callbacks."""
 
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from gateway.platform_adapter import (
+    ApprovalCard,
+    Attachment,
+    ChatInfo,
+    ClarifyCard,
+    Dispatch,
+    Inbound,
+    Media,
+    Outbound,
+    PlatformAdapter,
+    Receipt,
+    ReportFailure,
+)
+from pydantic import BaseModel, ConfigDict
 from pydantic.dataclasses import dataclass
 
 from .services import Services
 
+if TYPE_CHECKING:
+    from gateway.platforms.plugin import CardAdapter, PluginAdapter
+
+
+def __getattr__(name: str) -> object:
+    if name not in ("PluginAdapter", "CardAdapter"):
+        raise AttributeError(name)
+    from gateway.platforms import plugin
+
+    return getattr(plugin, name)
+
+
 __all__ = [
+    "ApprovalCard",
+    "Attachment",
+    "CardAdapter",
     "ChatInfo",
+    "ClarifyCard",
     "DirectMessage",
+    "Dispatch",
     "GraphNotification",
+    "Inbound",
+    "Media",
     "Outbound",
     "Platform",
+    "PlatformAdapter",
     "PlatformHandler",
-    "SendResult",
+    "PluginAdapter",
+    "Receipt",
+    "ReportFailure",
 ]
 
 
@@ -68,29 +103,6 @@ class PlatformHandler:
     callback: Callable[..., Awaitable[None]]
 
 
-class Outbound(_Payload):
-    """One text message and its optional reply and thread addresses."""
-
-    chat_id: str
-    content: str
-    reply_to: str | None = None
-    thread_id: str | None = None
-
-
-class SendResult(_Payload):
-    """A successful send may lack an ID. Set error only on failure."""
-
-    message_id: str | None = None
-    error: str | None = Field(default=None, min_length=1)
-
-
-class ChatInfo(_Payload):
-    """Display name and conversation kind for a chat ID."""
-
-    name: str
-    type: Literal["dm", "group", "channel"]
-
-
 @dataclass(
     frozen=True,
     slots=True,
@@ -98,21 +110,19 @@ class ChatInfo(_Payload):
     config=ConfigDict(strict=True, extra="forbid"),
 )
 class Platform:
-    """Declare a text transport for one profile. Supply functions or bound methods.
+    """Declare a gateway transport for one profile.
 
     `available` checks dependencies with zero arguments or the plugin's services.
-    `connect` receives a reconnect flag
-    and returns whether the connection succeeded. The gateway calls `disconnect`
-    when it stops the adapter. Use plugin setup for activation-wide resources.
+    `create` builds a new `PlatformAdapter` for each gateway adapter. Hermes passes it
+    `dispatch` and `report_failure` on every connect; both stop working once that
+    connection ends. Set `cards` when `send` renders approval and clarification buttons.
     """
 
     name: str
     label: str
     available: Callable[[], bool] | Callable[[Services], bool]
-    connect: Callable[[bool], Awaitable[bool]]
-    disconnect: Callable[[], Awaitable[None]]
-    send: Callable[[Outbound], Awaitable[SendResult]]
-    get_chat_info: Callable[[str], Awaitable[ChatInfo]]
+    create: Callable[[Services], PlatformAdapter]
+    cards: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -123,11 +133,4 @@ class Platform:
             raise ValueError("Expected a lowercase platform name and a display label")
 
     def _owns(self, callback: Callable[..., object]) -> bool:
-        methods = (
-            self.available,
-            self.connect,
-            self.disconnect,
-            self.send,
-            self.get_chat_info,
-        )
-        return any(callback is fn for fn in methods)
+        return callback is self.available or callback is self.create

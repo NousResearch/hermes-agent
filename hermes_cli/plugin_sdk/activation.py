@@ -34,6 +34,7 @@ class Activation:
             session_id,
             lambda: self.ctx.session_cwd(),
             lambda: self.ctx.session_surface(),
+            lambda: self.ctx.current_cron_execution(),
         )
 
     def tool_handler(self, tool: "Tool") -> Callable[..., str]:
@@ -259,11 +260,13 @@ class Activation:
                 handle = self.ctx.register_image_gen_provider(provider)
             case spi.VideoGenProvider():
                 handle = self.ctx.register_video_gen_provider(provider)
+            case spi.BrowserPageBackend():
+                handle = self.ctx.register_browser_page_backend(provider)
             case spi.BrowserProvider():
                 handle = self.ctx.register_browser_provider(provider)
             case spi.TerminalEnvironmentProvider():
-                handle = self.ctx.register_terminal_environment_provider(provider)
-            case spi.ProviderProfile():
+                handle = self.ctx.register_terminal_environment_provider(provider, host_sandbox=True)
+            case spi.ProviderProfile() | spi.ModelProvider():
                 raise ValueError(
                     "A model profile belongs in a kind: model-provider package; ship it in a "
                     "directory of this plugin listed under provides_model_providers"

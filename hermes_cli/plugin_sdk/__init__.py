@@ -78,6 +78,7 @@ def publish_profiles(
     declaration = _declaration(module)
     if declaration is None:
         return
+    from hermes_sdk.models import ModelProvider
     from hermes_sdk.providers import ProviderProfile
 
     if (
@@ -93,7 +94,7 @@ def publish_profiles(
         or declaration.speech_factories
     ):
         raise ValueError("A model-provider package may declare only model profiles")
-    profiles = list(declaration.providers)
+    profiles: list[object] = [*declaration.providers]
     if declaration.model_factories:
         from pathlib import Path
         from agent.secret_scope import get_secret
@@ -109,9 +110,10 @@ def publish_profiles(
         services = ModelServices(lambda: state.data_dir, ModelSecrets(manifest, read_secret or get_secret))
         profiles.extend(factory(services) for factory in declaration.model_factories)
     seen: set[str] = set()
-    for profile in profiles:
+    for declared in profiles:
+        profile = declared.profile() if isinstance(declared, ModelProvider) else declared
         if not isinstance(profile, ProviderProfile):
-            raise TypeError("Expected a ProviderProfile in a model-provider package")
+            raise TypeError("Expected a ModelProvider or ProviderProfile in a model-provider package")
         if profile.name in seen:
             raise ValueError(f"Duplicate provider: {profile.name}")
         seen.add(profile.name)

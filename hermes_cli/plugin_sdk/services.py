@@ -39,13 +39,6 @@ class HostPolicy:
         with _plugin_home_scope(self._home()):
             return redact_registered_vault_values(text)
 
-    def download_image(self, url: str) -> str:
-        from agent.image_gen_provider import save_url_image
-        from hermes_cli.plugins_loader import _plugin_home_scope
-
-        with _plugin_home_scope(self._home()):
-            return str(save_url_image(url))
-
     def cache_path(self, path: str) -> str:
         from hermes_cli.plugins_loader import _plugin_home_scope
         from terminal_backends.credential_files import to_agent_visible_cache_path
@@ -266,6 +259,6 @@ def bind_services(ctx: "Registrar") -> "Services":
 
     return Services(
         _Settings(ctx), _Secrets(ctx), _Llm(ctx), _Redaction(ctx), ctx.policy,
-        _OAuth(ctx), lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
-        _media_dir, ctx.has_provider,
+        _OAuth(ctx), lambda: ctx.media, lambda: Path(ctx.state.data_dir), lambda: Path(ctx.state.profile_home),
+        _media_dir, ctx.has_provider, ctx.inventory,
     )

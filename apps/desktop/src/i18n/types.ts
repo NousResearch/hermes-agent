@@ -1490,6 +1490,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       downloadPausedLabel: string
       downloadPauseAction: string
       downloadResumeAction: string
+      downloadCancelAction: string
       downloadDoneToast: (model: string) => string
       installDoneToast: string
       quickstartTitle: string
@@ -1535,6 +1536,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       downloadFailed: (model: string) => string
       downloadPauseFailed: (model: string) => string
       downloadResumeFailed: (model: string) => string
+      downloadCancelFailed: (model: string) => string
       pillFitsGpu: string
       pillUsesRam: string
       pillTooBig: string

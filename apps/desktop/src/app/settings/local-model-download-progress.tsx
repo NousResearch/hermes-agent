@@ -1,9 +1,9 @@
 import { type ReactElement, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import { pauseLocalDownload, resumeLocalDownload } from '@/hermes'
+import { cancelLocalDownload, pauseLocalDownload, resumeLocalDownload } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Loader2, Pause, Play } from '@/lib/icons'
+import { Loader2, Pause, Play, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
   isCurrentLocalModelsOwner,
@@ -184,32 +184,54 @@ export function LocalModelDownloadActions({
   const copy = t.settings.localModels
   const [busy, setBusy] = useState<boolean>(false)
 
-  const send = async (kind: 'pause' | 'resume'): Promise<void> => {
+  const send = async (kind: 'pause' | 'resume' | 'cancel'): Promise<void> => {
     setBusy(true)
 
     try {
-      // A false paused/resumed flag is usually a benign race (the job
+      // A false paused/resumed/cancelled flag is usually a benign race (the job
       // settled between render and click) — the authoritative refresh
       // below decides what the row shows; only a real transport failure
       // surfaces as an error.
+      const scope = owner ? localModelsRequestScope(owner) : undefined
+
       if (kind === 'pause') {
-        await pauseLocalDownload(job.job_id, owner ? localModelsRequestScope(owner) : undefined)
+        await pauseLocalDownload(job.job_id, scope)
+      } else if (kind === 'resume') {
+        await resumeLocalDownload(job.job_id, scope)
       } else {
-        await resumeLocalDownload(job.job_id, owner ? localModelsRequestScope(owner) : undefined)
+        await cancelLocalDownload(job.job_id, scope)
       }
 
       watchLocalRuntimeJobs(owner)
     } catch (err) {
       if (!owner || isCurrentLocalModelsOwner(owner)) {
-        notifyError(
-          err,
-          kind === 'pause' ? copy.downloadPauseFailed(job.target) : copy.downloadResumeFailed(job.target)
-        )
+        const failed = {
+          pause: copy.downloadPauseFailed,
+          resume: copy.downloadResumeFailed,
+          cancel: copy.downloadCancelFailed
+        }[kind]
+        notifyError(err, failed(job.target))
       }
     } finally {
       setBusy(false)
     }
   }
+
+  // Cancel stops the job for good; it is offered whenever the backend says it can be (running or
+  // parked, in a download phase). The backend decides, never the client.
+  const cancelButton =
+    job.can_cancel === true ? (
+      <Button
+        className={cn(busy && '[&_svg]:animate-spin')}
+        disabled={busy}
+        onClick={() => void send('cancel')}
+        size="sm"
+        variant="ghost"
+      >
+        {busy ? <Loader2 /> : <X />}
+        {copy.downloadCancelAction}
+      </Button>
+    ) : null
 
   if (job.status === 'paused') {
     return (
@@ -231,6 +253,8 @@ export function LocalModelDownloadActions({
             {copy.downloadResumeAction}
           </Button>
         )}
+
+        {cancelButton}
       </div>
     )
   }
@@ -239,28 +263,37 @@ export function LocalModelDownloadActions({
   // verdict; pause_requested keeps the control visible but disabled so a
   // pending request never reads as "gone".
   if (job.status !== 'running' || (!job.pause_requested && job.can_pause !== true)) {
-    return null
+    return cancelButton
   }
 
   if (job.pause_requested) {
     return (
-      <Button className={cn('[&_svg]:animate-spin')} disabled size="sm" variant="outline">
-        <Loader2 />
-        {copy.downloadPauseAction}
-      </Button>
+      <div className="flex items-center justify-end gap-2">
+        <Button className={cn('[&_svg]:animate-spin')} disabled size="sm" variant="outline">
+          <Loader2 />
+          {copy.downloadPauseAction}
+        </Button>
+
+        {cancelButton}
+      </div>
     )
   }
 
   return (
-    <Button
-      className={cn(busy && '[&_svg]:animate-spin')}
-      disabled={busy}
-      onClick={() => void send('pause')}
-      size="sm"
-      variant="outline"
-    >
-      {busy ? <Loader2 /> : <Pause />}
-      {copy.downloadPauseAction}
-    </Button>
+    <div className="flex items-center justify-end gap-2">
+      <Button
+        className={cn(busy && '[&_svg]:animate-spin')}
+        disabled={busy}
+        onClick={() => void send('pause')}
+        size="sm"
+        variant="outline"
+      >
+        {busy ? <Loader2 /> : <Pause />}
+        {copy.downloadPauseAction}
+      </Button>
+
+      {cancelButton}
+    </div>
   )
 }
+

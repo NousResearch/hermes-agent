@@ -685,16 +685,29 @@ def _names(entries: list[dict]) -> str:
     return ", ".join(e.get("unit") or e.get("label") or f"gateway PID {e['pid']}" for e in entries)
 
 
-def _gateway_on_home(home: str, exclude: set[int]) -> int | None:
-    """The gateway serving *home*, by the canonical identity reader (PID file + runtime lock,
-    then the runtime status record), never a process scan: a replayed ``gateway run`` matches the
-    process matcher for the moment before it finds the home already served and exits."""
-    from gateway.status import live_gateway_pid_for_home
+def _gateway_on_home(home: str, exclude_pid: int, exclude_ct=None) -> tuple[str, int | None]:
+    """Classify the verified gateway serving *home* relative to ``(exclude_pid, exclude_ct)``:
+    ``("absent", None)``, ``("adopt", pid)``, ``("same", pid)``, or ``("unknown", pid)``.
+
+    Uses the canonical identity reader (PID file + runtime lock, then the runtime status record),
+    never a process scan: a replayed ``gateway run`` matches the process matcher for the moment
+    before it finds the home already served and exits."""
+    from gateway.status import get_process_start_time, live_gateway_pid_for_home
     try:
         pid = live_gateway_pid_for_home(Path(home))
     except Exception:  # health: allow BLE001 -- unreadable identity files: nothing proven to adopt
-        return None
-    return int(pid) if pid and int(pid) not in exclude else None
+        return "absent", None
+    if not pid:
+        return "absent", None
+    pid_i = int(pid)
+    if pid_i != exclude_pid:
+        return "adopt", pid_i
+    if exclude_ct is None:
+        return "unknown", pid_i
+    actual = get_process_start_time(pid_i)
+    if actual is None:
+        return "unknown", pid_i
+    return ("same" if actual == exclude_ct else "adopt"), pid_i
 
 
 def _replay_env(home: str) -> dict:
@@ -727,8 +740,12 @@ def _bare_replay_env(home: str) -> dict:
 def _relaunch_bare(entry: dict) -> int:
     """Replay a bare gateway from its recorded argv under its recorded home; the new PID once it
     is serving. A gateway already serving that home (an earlier attempt's) is adopted instead."""
-    if (existing := _gateway_on_home(entry["home"], {int(entry["pid"])})) is not None:
+    old_pid, old_ct = int(entry["pid"]), entry.get("ct")
+    status, existing = _gateway_on_home(entry["home"], old_pid, old_ct)
+    if status == "adopt" and existing is not None:
         return existing
+    if status != "absent" and entry.get("_isolated_owner"):
+        raise OwnerStillLive(f"Gateway PID {existing} still serves {entry['home']} without proving a new incarnation")
     logs = Path(entry["home"]) / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     env = _bare_replay_env(entry["home"])
@@ -738,7 +755,8 @@ def _relaunch_bare(entry: dict) -> int:
                                 stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
     deadline = time.monotonic() + _READY_TIMEOUT_S
     while time.monotonic() < deadline:
-        if (pid := _gateway_on_home(entry["home"], {int(entry["pid"])})) is not None:
+        poll_status, pid = _gateway_on_home(entry["home"], old_pid, old_ct)
+        if poll_status == "adopt" and pid is not None:
             return pid  # the replay, or a gateway someone started meanwhile (the replay then exits 0)
         if proc.poll() is not None:
             raise RuntimeError(f"replayed gateway for {entry['home']} exited {proc.returncode} "
@@ -782,16 +800,35 @@ def _drop_attempt_entries(token: dict, entries: list[dict], owned: set[int] | No
     current = {id(e) for e in entries}
     dropped = {str(e["pid"]) for e in entries if e.get("pid") is not None}
     owned_pids = {str(p) for p in owned or ()}
+    owned_cts = {str(e["pid"]): e.get("ct") for e in entries if e.get("pid") is not None and str(e["pid"]) in owned_pids}
 
     def keep(u: dict) -> bool:
         pid_s = str(u.get("pid"))
         if pid_s not in dropped:
             return True
-        return bool(u.get("_isolated_owner") and id(u) not in current and pid_s not in owned_pids)
+        same_owned = pid_s in owned_cts and u.get("ct") is not None and u.get("ct") == owned_cts[pid_s]
+        return bool(u.get("_isolated_owner") and id(u) not in current and not same_owned)
 
     for key in ("posix_units", "unmapped"):
         token[key] = [u for u in token.get(key) or [] if keep(u)]
     token["unmapped_pids"] = [u["pid"] for u in token["unmapped"] if u.get("pid") is not None]
+
+
+def _restore_dropped_identities(token: dict, prior: dict, attempt: list[dict]) -> None:
+    """Restore an earlier incarnation's canonical birth stamp when this attempt's replacement was dropped."""
+    identities = token.get("identities")
+    if not isinstance(identities, dict):
+        return
+    remaining = [*(token.get("posix_units") or []), *(token.get("unmapped") or [])]
+    attempt_ids = {id(e) for e in attempt}
+    active_pids = {str(u["pid"]) for u in remaining if id(u) in attempt_ids and u.get("pid") is not None}
+    kept_pids = {str(u["pid"]) for u in remaining if u.get("pid") is not None}
+    for pid_s in {str(e["pid"]) for e in attempt if e.get("pid") is not None}:
+        if pid_s in kept_pids and pid_s not in active_pids:
+            if pid_s in prior:
+                identities[pid_s] = prior[pid_s]
+            else:
+                identities.pop(pid_s, None)
 
 
 def rollback_cancelled_pause(token: dict | None = None) -> None:
@@ -831,6 +868,9 @@ def rollback_cancelled_pause(token: dict | None = None) -> None:
                 print(f"  ⚠ Could not restart every exited gateway after cancel ({exc}); keeping in recovery debt")
                 failed_units = list(exited_subset.get("posix_units") or [])
                 failed_unmapped = list(exited_subset.get("unmapped") or [])
+            if exited_subset.get("resume_deferred"):
+                failed_units = list(exited_subset.get("posix_units") or [])
+                failed_unmapped = list(exited_subset.get("unmapped") or [])
         still_units = [u for u in active.get("posix_units") or [] if str(u.get("pid")) in still_stopping]
         still_unmapped = [u for u in active.get("unmapped") or [] if str(u.get("pid")) in still_stopping]
         active["posix_units"] = still_units + failed_units
@@ -843,6 +883,9 @@ def rollback_cancelled_pause(token: dict | None = None) -> None:
             resume_paused_set(active)
         except Exception as exc:  # health: allow BLE001 -- keep durable debt so recovery retries
             print(f"  ⚠ Could not restart every gateway after cancel ({exc}); next launch will recover them")
+            pause_record.sync(active)
+            return
+        if active.get("resume_deferred"):
             pause_record.sync(active)
             return
     for restarted in _RESTARTED.values():
@@ -1009,16 +1052,18 @@ def _pause(token: dict) -> str | None:
     from gateway.status import get_process_start_time
     from hermes_cli.update_cmd_windows import _planned_stop_marker_path
     before = copy.deepcopy(token)  # what this attempt may add; a failed record puts it back
-    guarded = any(entry.get("_isolated_owner") for entry in [*supervised, *bare, *adopted_live])
-    for entry in supervised + bare:
+    attempt = supervised + bare
+    guarded = any(entry.get("_isolated_owner") for entry in [*attempt, *adopted_live])
+    for entry in attempt:
         entry["ct"] = get_process_start_time(entry["pid"])  # native birth stamp: what _alive compares
     adopted_ids = {id(e) for e in adopted_live}
     token["posix_units"] = _append_unadopted(token.get("posix_units") or [], supervised, adopted_ids)
     token["unmapped"] = _append_unadopted(token.get("unmapped") or [], bare, adopted_ids)
     token["unmapped_pids"] = [u["pid"] for u in token["unmapped"] if u.get("pid") is not None]
     # Recovery judges liveness by the canonical identity (``ct:<unix seconds>``), never the native stamp.
-    token["identities"] = {**token.get("identities", {}),
-                           **{str(e["pid"]): pause_record.identity(e["pid"])["ct"] for e in supervised + bare}}
+    prior_identities = dict(before.get("identities") or {})
+    token["identities"] = {**prior_identities,
+                           **{str(e["pid"]): pause_record.identity(e["pid"])["ct"] for e in attempt}}
     token["resume_needed"] = True
     try:
         pause_record.record_pause(token, None, [])
@@ -1041,7 +1086,10 @@ def _pause(token: dict) -> str | None:
     # in ``_cmd_update_impl`` for this token), else the next launch's recovery, restarts it.
     token["posix_stopped"] = True
     try:
-        _stop_gateways(token, supervised + bare)
+        try:
+            _stop_gateways(token, attempt)
+        finally:
+            _restore_dropped_identities(token, prior_identities, attempt)
     except StopUnsettled as exc:
         return _abort_unsettled(token, str(exc))
     except UpdateCancelled as exc:
@@ -1092,15 +1140,20 @@ def _abort_unsettled(token: dict, why: str) -> str:
 def _restore_live_isolated(token: dict, draining: dict[str, list[dict]]) -> None:
     if not draining["posix_units"] and not draining["unmapped"]:
         return
+    from hermes_cli import update_pause_record as pause_record
+
     token["posix_units"] = [*(token.get("posix_units") or []), *draining["posix_units"]]
     token["unmapped"] = [*(token.get("unmapped") or []), *draining["unmapped"]]
     token["unmapped_pids"] = [e["pid"] for e in token["unmapped"] if e.get("pid") is not None]
     token["resume_needed"] = False
     token["resume_deferred"] = "gateway pause not confirmed"
+    token["resume_deferred_keys"] = sorted(pause_record._relaunch_keys(draining))
 
 
 def resume_paused_set(token: dict) -> None:
     """Start every paused runtime again; each leaves *token* only on its own verified start."""
+    token.pop("resume_deferred", None)
+    token.pop("resume_deferred_keys", None)
     draining = _split_live_isolated(token)
     failures: list[str] = []
     restarted: list[str] = []
@@ -1130,6 +1183,8 @@ def resume_paused_set(token: dict) -> None:
                 new_pid = _relaunch_bare(entry)
                 _RESTARTED["pids"].add(new_pid)
                 restarted.append(f"gateway PID {entry['pid']} → {new_pid}")
+            except OwnerStillLive:
+                draining["unmapped"].append(entry)
             except Exception as exc:  # health: allow BLE001 -- one failed replay never keeps the others stopped
                 failures.append(str(exc))
                 kept_bare.append(entry)

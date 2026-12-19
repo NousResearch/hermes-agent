@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2a;
 pub mod acp;
 pub mod adapters;
 pub mod dashboard_api;
@@ -18,6 +19,11 @@ pub mod stream;
 pub mod telegram_media;
 pub mod telegram_poller;
 
+pub use a2a::{
+    A2AAgentCard, A2AAuthConfig, A2AAuthScheme, A2AExecutionBackend, A2ASkill, A2ATask,
+    A2ATaskState, DEFAULT_A2A_TASK_TIMEOUT, MAX_A2A_OUTPUT_BYTES, MAX_A2A_PROMPT_BYTES,
+    MAX_A2A_REQUEST_BYTES, MAX_A2A_TASK_ID_BYTES, MAX_A2A_TASKS, build_a2a_router,
+};
 pub use acp::*;
 pub use adapters::*;
 pub use dashboard_api::check_managed_write_allowed;

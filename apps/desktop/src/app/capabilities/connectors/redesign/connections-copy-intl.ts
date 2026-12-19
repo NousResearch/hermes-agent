@@ -123,6 +123,7 @@ export const ja: ConnectionsCopy = {
   },
   page: {
     appsTab: 'アプリ',
+    emptyTitle: '現在利用できるアプリはありません',
     subtitle: 'Hermes があなたの代わりに使えるアプリとツール。',
     title: '接続'
   },
@@ -395,6 +396,7 @@ export const zh: ConnectionsCopy = {
   },
   page: {
     appsTab: '应用',
+    emptyTitle: '暂无可用应用',
     subtitle: 'Hermes 可以为你使用的应用和工具。',
     title: '连接'
   },
@@ -665,6 +667,7 @@ export const zhHant: ConnectionsCopy = {
   },
   page: {
     appsTab: '應用程式',
+    emptyTitle: '目前沒有可用的應用程式',
     subtitle: 'Hermes 可以為你使用的應用程式與工具。',
     title: '連線'
   },
@@ -954,6 +957,7 @@ export const ru: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Приложения',
+    emptyTitle: 'Пока нет доступных приложений',
     subtitle: 'Приложения и инструменты, которые Hermes может использовать за вас.',
     title: 'Подключения'
   },
@@ -1226,6 +1230,7 @@ export const ar: ConnectionsCopy = {
   },
   page: {
     appsTab: 'التطبيقات',
+    emptyTitle: 'لا توجد تطبيقات متاحة حاليًا',
     subtitle: 'التطبيقات والأدوات التي يمكن لـ Hermes استخدامها نيابةً عنك.',
     title: 'الاتصالات'
   },

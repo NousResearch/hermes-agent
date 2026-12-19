@@ -25,7 +25,7 @@ class SdkCallback:
 
         try:
             event = self.hook.snapshot(kwargs)
-        except UnrepresentableValue:
+        except (UnrepresentableValue, TypeError):
             if self.hook.phase == "edit":
                 return None
             raise

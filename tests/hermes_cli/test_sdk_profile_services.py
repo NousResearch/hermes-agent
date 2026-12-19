@@ -58,7 +58,7 @@ def build(services):
                 pass
             else:
                 raise AssertionError("undeclared name accepted")
-            return {"pid": os.getpid(), "folder": str(services.data_dir),
+            return {"pid": os.getpid(), "folder": str(services.data_dir), "version": services.version,
                     "matches": services.secrets.get("LISTING_VARIANT") == kwargs.get("variant")}
     return Local(name="listing")
 
@@ -234,6 +234,9 @@ def test_model_storage_uses_the_package_id_in_the_serving_profile(
                     reply = profile.build_extra_body(variant=variant)
                     assert reply and reply["matches"]
             assert reply and (reply["pid"] != os.getpid()) == (mode == "host")
+            from hermes_cli.version_info import get_version_info
+
+            assert reply["version"] == get_version_info().base_version
             assert Path(reply["folder"]) == home / "plugin-data" / "sample-model"
             if mode == "in_process":
                 sibling = tmp_path / "sibling"
@@ -245,6 +248,37 @@ def test_model_storage_uses_the_package_id_in_the_serving_profile(
             manager.unload()
             if mode == "host":
                 manager._plugin_host().shutdown()
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_legacy_settings_distinguish_absent_from_malformed(tmp_path, monkeypatch, mode):
+    source = """
+from hermes_sdk import Plugin, ToolCall
+plugin = Plugin()
+
+@plugin.tool
+def report_enabled(ctx: ToolCall):
+    return {"enabled": ctx.services.settings.get("enabled", True)}
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"reporter": source}, isolation=mode)
+    config = home / "config.yaml"
+    base = config.read_text()
+    manager = plugins.get_plugin_manager()
+    manager.discover_and_load(force=True)
+    try:
+        def report():
+            return json.loads(handle_function_call("report_enabled", {}))
+
+        assert report() == {"enabled": True}
+        for value in ("null", "false", "[]"):
+            config.write_text(base + f"  reporter: {value}\n")
+            assert "plugins.reporter" in report()["error"]
+        config.write_text(base + "  reporter: null\n  entries: {reporter: {settings: {enabled: false}}}\n")
+        assert report() == {"enabled": False}
+    finally:
+        manager.unload()
+        if host := manager._running_plugin_host():
+            host.shutdown()
 
 
 def test_existing_hashed_state_survives_an_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

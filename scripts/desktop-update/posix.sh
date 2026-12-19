@@ -541,6 +541,14 @@ stop_ui() { # error/manual outcomes keep the window up briefly so a watching
 #     despite a failed preflight.
 # Outcomes mirror decideRelaunchOutcome: relaunch | skew | manual.
 GATE="" GATE_MSG=""
+linux_sandbox_sudo_fixup() { # chrome-sandbox path -- 0 when it is now root-owned setuid
+  local sb="$1"
+  [ -f "$sb" ] && [ ! -L "$sb" ] || return 1
+  command -v sudo >/dev/null 2>&1 || return 1
+  sudo -n chown root:root -- "$sb" </dev/null >/dev/null 2>&1 || return 1
+  sudo -n chmod 4755 -- "$sb" </dev/null >/dev/null 2>&1 || return 1
+  [ ! -L "$sb" ] && [ -u "$sb" ] && [ "$(stat -c %u "$sb" 2>/dev/null)" = "0" ]
+}
 linux_gate() {
   local unpacked="" sb arg cand
   # Canonicalise both sides before the prefix compare. On some distros
@@ -586,6 +594,15 @@ linux_gate() {
   for arg in ${RELAUNCH_ARGS[@]+"${RELAUNCH_ARGS[@]}"}; do
     [ "$arg" = "--no-sandbox" ] && { GATE=relaunch; return; }
   done
+
+  # The rebuild just recreated chrome-sandbox user-owned without setuid, and on
+  # an AppArmor-restricted host (kernel.apparmor_restrict_unprivileged_userns=1)
+  # the namespace probe above fails, so without this every update ended in
+  # "manual" although `hermes desktop` repairs the helper itself on the next
+  # launch. Run that same non-interactive repair (_desktop_linux_sandbox_fixup
+  # in hermes_cli/main_desktop.py): sudo -n never prompts, a symlink is never
+  # followed, and only a helper that re-verifies as root-owned setuid relaunches.
+  if linux_sandbox_sudo_fixup "$sb"; then GATE=relaunch; return; fi
 
   GATE=manual GATE_MSG="Update complete, but the rebuilt app can't relaunch itself (its sandbox helper needs root ownership). Reopen Hermes to finish."
 }

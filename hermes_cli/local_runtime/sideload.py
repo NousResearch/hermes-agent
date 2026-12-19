@@ -21,9 +21,8 @@ A sideloaded model's companions come from, in order:
    attached to the wrong model fails the model's load. A co-located companion whose recorded width
    differs from the model's is skipped either way (``fits_model``).
 
-Deleting a model removes only the companions Hermes downloaded for it (recorded in
-``<runtimes_root>/sideload_downloads.json``, apart from the declarations) and only once no remaining
-model loads them (``in_use``).
+Deleting a sideloaded model removes its model file and its declaration entry, never a companion
+file: a projector may be the user's own or shared with another model, and nothing on disk says which.
 """
 
 from __future__ import annotations
@@ -31,14 +30,13 @@ from __future__ import annotations
 import functools
 import json
 import logging
-import os
 import re
+import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 SIDELOAD_ASSETS_FILE = "sideload_assets.json"
-SIDELOAD_DOWNLOADS_FILE = "sideload_downloads.json"
 KINDS = ("mmproj", "mtp_head")
 
 _MMPROJ_RE = re.compile(r"(?:^|[-_.])mmproj(?:[-_.]|$)", re.IGNORECASE)
@@ -189,35 +187,36 @@ def sideload_assets_path() -> Path:
     return runtimes_root() / SIDELOAD_ASSETS_FILE
 
 
-def load_declared() -> dict[str, dict[str, str]]:
-    """The declaration file; missing or malformed reads as empty (sideloading stays opt-in)."""
+def _load_raw() -> dict:
     try:
         data = json.loads(sideload_assets_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(k): {kk: str(vv) for kk, vv in v.items() if kk in KINDS and vv}
-            for k, v in data.items() if isinstance(v, dict)}
+    return data if isinstance(data, dict) else {}
+
+
+def load_declared() -> dict[str, dict[str, str]]:
+    """The declaration file; missing or malformed reads as empty (sideloading stays opt-in). A path
+    that cannot name a file (a NUL byte, ``~nosuchuser/...``) is skipped here, at read time."""
+    out: dict[str, dict[str, str]] = {}
+    for k, v in _load_raw().items():
+        if isinstance(v, dict):
+            kept = {kk: str(vv) for kk, vv in v.items() if kk in KINDS and vv and _declared_path(str(vv))}
+            out[str(k)] = kept
+    return out
 
 
 def _declared_path(value: str) -> Path | None:
     from hermes_cli.local_runtime.bootstrap import assets_dir
 
     try:
+        if "\0" in value:
+            raise ValueError("embedded NUL byte")
         path = Path(value).expanduser()
-    except (RuntimeError, ValueError) as exc:  # ``~nosuchuser/...`` in a hand edit
+    except (RuntimeError, ValueError) as exc:  # a hand edit: ``~nosuchuser/...``, a NUL byte
         logger.warning("declared companion %r skipped: %s", value, exc)
         return None
     return path if path.is_absolute() else assets_dir() / path
-
-
-def canonical(path: Path) -> Path:
-    """One identity per file however a path spells it (``../assets/x``, a symlink, case on Windows)."""
-    try:
-        return Path(os.path.normcase(path.resolve()))
-    except (OSError, RuntimeError):
-        return path
 
 
 def declared_companion(model_id: str, kind: str) -> Path | None:
@@ -256,7 +255,11 @@ def companions_for_model_id(model_id: str) -> dict[str, Path]:
     return {}
 
 
-def _write_declared(data: dict[str, dict[str, str]]) -> None:
+# Declares (download and sideload workers) and forgets (delete) rewrite the whole file.
+_WRITE_LOCK = threading.Lock()
+
+
+def _write_declared(data: dict) -> None:
     from utils import atomic_write_text
 
     path = sideload_assets_path()
@@ -266,82 +269,25 @@ def _write_declared(data: dict[str, dict[str, str]]) -> None:
 
 
 def declare(model_id: str, kind: str, value: str | Path) -> None:
-    """Record a companion for ``model_id``, keeping every other declaration as it is."""
+    """Record a companion for ``model_id``, keeping every other entry exactly as it is."""
     if kind not in KINDS:
         raise ValueError(f"unknown companion kind: {kind}")
-    data = load_declared()
-    data.setdefault(model_id, {})[kind] = str(value)
-    _write_declared(data)
-
-
-def _downloads_path() -> Path:
-    from hermes_cli.local_runtime.binaries import runtimes_root
-
-    return runtimes_root() / SIDELOAD_DOWNLOADS_FILE
-
-
-def _load_downloads() -> dict[str, list[str]]:
-    try:
-        data = json.loads(_downloads_path().read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {str(k): [str(n) for n in v] for k, v in data.items() if isinstance(v, list)}
-
-
-def _write_downloads(data: dict[str, list[str]]) -> None:
-    from utils import atomic_write_text
-
-    path = _downloads_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True) + "\n",
-                      tmp_prefix=f".{path.name}_")
-
-
-def record_download(model_id: str, name: str) -> None:
-    """Note that Hermes downloaded assets/``name`` for ``model_id``: the only companions a delete may remove."""
-    data = _load_downloads()
-    names = data.setdefault(model_id, [])
-    if name not in names:
-        names.append(name)
-    _write_downloads(data)
-
-
-def forget(model_id: str) -> list[Path]:
-    """Drop ``model_id``'s declarations and download records. Returns the companions Hermes
-    downloaded for it; the caller removes those no remaining model uses (``in_use``)."""
-    from hermes_cli.local_runtime.bootstrap import assets_dir
-
-    data = load_declared()
-    if data.pop(model_id, None) is not None:
+    with _WRITE_LOCK:
+        data = _load_raw()
+        entry = data.get(model_id)
+        data[model_id] = {**(entry if isinstance(entry, dict) else {}), kind: str(value)}
         _write_declared(data)
-    downloads = _load_downloads()
-    names = downloads.pop(model_id, None)
-    if names is None:
-        return []
-    _write_downloads(downloads)
-    return [assets_dir() / n for n in names if n and Path(n).name == n]
 
 
-def in_use() -> set[Path]:
-    """Canonical paths of every companion a staged model would load now (catalog assets, then a
-    sideloaded model's declared or co-located ones) plus every declared path."""
-    from hermes_cli.local_runtime import catalog
-    from hermes_cli.local_runtime.bootstrap import assets_dir, models_dir, staged_in
-    from hermes_cli.local_runtime.gguf import model_id_from_stem
+def forget(model_id: str) -> None:
+    """Drop ``model_id``'s declaration entry. The companion files stay: they may be the user's
+    own or shared with another model, and only the user can tell."""
+    with _WRITE_LOCK:
+        data = _load_raw()
+        if data.pop(model_id, None) is not None:
+            _write_declared(data)
 
-    used: list[Path] = []
-    for gguf in staged_in(models_dir(), require_complete=False):
-        hit = catalog.find_entry_for_model(model_id_from_stem(gguf.stem))
-        if hit is None:
-            used += companions_for(gguf).values()
-        else:
-            used += [assets_dir() / a.local_name for a in (hit[0].mmproj, hit[0].draft, hit[0].mtp_head)
-                     if a is not None]
-    declared = (_declared_path(v) for entry in load_declared().values() for v in entry.values())
-    used += [p for p in declared if p is not None]
-    return {canonical(p) for p in used}
+
 
 
 def adopt_beside(src: Path, model_id: str) -> dict[str, Path]:

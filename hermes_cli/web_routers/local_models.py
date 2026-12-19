@@ -816,16 +816,10 @@ async def local_models_delete(model_id: str):
     files = _variant_files_on_disk(model_id)
     if not files:
         raise HTTPException(status_code=404, detail="model not found")
-    # The model's own files go; a companion goes only when Hermes downloaded it (catalog asset, or
-    # recorded by sideload.py) and no remaining model loads it.
-    companions = [p for p in files if p.parent == bootstrap.assets_dir()] + sideload.forget(model_id)
+    # A sideloaded model's companions stay on disk: only its declaration entry goes (sideload.py).
+    sideload.forget(model_id)
     for path in files:
-        if path not in companions:
-            path.unlink(missing_ok=True)
-    keep = sideload.in_use()
-    for path in companions:
-        if sideload.canonical(path) not in keep:
-            path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
     # Growth state dies with the model: a re-download starts back at its zero-spill window, not a stale grown one.
     _quiet(lambda: growth.clear_window_override(model_id), None, debug="window-override clear skipped")
     spawn_context_thread(_refresh_runtime, args=("post-delete runtime refresh skipped",),
@@ -1091,10 +1085,11 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
         job.update(done_bytes=0, total_bytes=None, ranges={})
     _step(job, "downloading", "Downloading the vision projector and MTP head")
     _download_optional(job, list(rows.values()))
+    if not (bootstrap.models_dir() / model_path.rsplit("/", 1)[-1]).is_file():
+        return  # deleted while its companions downloaded: declare nothing for a model that is gone
     for kind, (_, dest, _) in rows.items():
         if dest.is_file():
             sideload.declare(model_id, kind, dest.name)
-            sideload.record_download(model_id, dest.name)
 
 
 @router.post("/api/local-models/sideload")

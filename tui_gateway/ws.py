@@ -618,6 +618,10 @@ class _WSDispatchLanes:
                              "ws dispatch-crash reply send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
             return
         if resp is not None:
+            if isinstance(resp, dict) and isinstance(resp.get("error"), dict):
+                _err = resp["error"]
+                _log.warning("ws rpc error peer=%s id=%s method=%s code=%s message=%s",
+                             self.peer, req_id, req_method, _err.get("code"), str(_err.get("message"))[:400])
             await self.reply(resp, "send_failed_after_response",
                              "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
 

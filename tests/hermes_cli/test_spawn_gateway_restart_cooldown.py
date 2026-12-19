@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import hermes_cli.web_server_gateway as _web_server_gateway
+from tests.module_clock import TickClock
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +54,7 @@ class TestRepeatRestartWithinCooldown:
         mock_spawn.return_value = proc
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=[100.0, 103.5]
+            "hermes_cli.web_server.time", TickClock([100.0, 103.5])
         ):
             first, first_reused = _spawn_gateway_restart()
             second, second_reused = _spawn_gateway_restart()
@@ -84,7 +85,7 @@ class TestRepeatRestartWithinCooldown:
         clock = [100.0, 103.5, 107.0]
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=clock
+            "hermes_cli.web_server.time", TickClock(clock)
         ):
             _spawn_gateway_restart()
             _spawn_gateway_restart()
@@ -112,7 +113,7 @@ class TestRepeatRestartWithinCooldown:
         mock_spawn.return_value = _exited_proc()
 
         with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=[100.0, 102.0]
+            "hermes_cli.web_server.time", TickClock([100.0, 102.0])
         ):
             _spawn_gateway_restart()
             _web_server_gateway._ACTION_PROCS.clear()

@@ -800,9 +800,9 @@ class TestSessionStartLike:
         from agent.system_prompt import _session_start_like
 
         class _Db:
-            def get_conversation_root(self, sid):
+            def get_compression_lineage(self, sid):
                 assert sid == "20260615_090000_seg9"
-                return "20260101_120000_root"
+                return ["20260101_120000_root", sid]
 
         now = datetime(2026, 6, 16, 9, 0, tzinfo=ZoneInfo("UTC"))
         agent = SimpleNamespace(
@@ -817,7 +817,7 @@ class TestSessionStartLike:
         from agent.system_prompt import _session_start_like
 
         class _Db:
-            def get_conversation_root(self, sid):
+            def get_compression_lineage(self, sid):
                 raise RuntimeError("db locked")
 
         now = datetime(2026, 6, 16, 9, 0, tzinfo=ZoneInfo("UTC"))
@@ -835,8 +835,8 @@ class TestSessionStartLike:
         from agent.system_prompt import _session_start_like
 
         class _Db:
-            def get_conversation_root(self, sid):
-                return "imported-legacy-root"
+            def get_compression_lineage(self, sid):
+                return ["imported-legacy-root", sid]
 
         now = datetime(2026, 6, 16, 9, 0, tzinfo=ZoneInfo("UTC"))
         agent = SimpleNamespace(
@@ -995,11 +995,11 @@ class TestSessionReadsThroughTheStorageInterface:
         from agent.system_prompt import _session_start_like
 
         handle = SimpleNamespace(read_only=False, lineage=MagicMock())
-        handle.lineage.conversation_root.return_value = "20260101_120000_root"
+        handle.lineage.lineage.return_value = ("20260101_120000_root", "20260615_090000_seg9")
         agent = self._agent(handle, session_id="20260615_090000_seg9", session_start=datetime(2026, 6, 15, 9, 0))
         start = _session_start_like(agent, datetime(2026, 6, 16, 9, 0, tzinfo=ZoneInfo("UTC")))
         assert start.strftime("%Y-%m-%d") == "2026-01-01"
-        handle.lineage.conversation_root.assert_called_once_with("20260615_090000_seg9")
+        handle.lineage.lineage.assert_called_once_with("20260615_090000_seg9")
         assert agent._session_db.method_calls == []
 
     def test_agent_home_is_the_handles_profile(self, tmp_path):
@@ -1037,3 +1037,41 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+class TestConversationStartedAfterSessionReset:
+    """Resets start a new conversation; compression keeps the original start date."""
+
+    @staticmethod
+    def _start_after(tmp_path, parent_end_reason, *session_ids, source="telegram"):
+        from agent.system_prompt import _session_start_like
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
+
+        handle = open_persistence(profile_scope(home=tmp_path))
+        try:
+            parent_id = None
+            for session_id in session_ids:
+                if parent_id is not None:
+                    handle.sessions.end(parent_id, parent_end_reason)
+                handle.sessions.create(NewSession(session_id=session_id, source=source, parent_session_id=parent_id))
+                parent_id = session_id
+            agent = SimpleNamespace(
+                session_id=session_ids[-1], session_start=None, _session_db=object(), persistence=handle)
+            now = datetime(2026, 11, 19, 10, 8, tzinfo=ZoneInfo("UTC"))
+            return _session_start_like(agent, now).strftime("%Y-%m-%d")
+        finally:
+            handle.close()
+
+    def test_reset_child_reports_its_own_start(self, tmp_path):
+        assert self._start_after(
+            tmp_path, "session_reset", "20261117_090000_old", "20261119_100754_new") == "2026-11-19"
+
+    def test_compression_chain_still_reports_root_start(self, tmp_path):
+        assert self._start_after(
+            tmp_path, "compression", "20261117_090000_root", "20261119_100754_seg") == "2026-11-17"
+
+    def test_tool_rotations_keep_the_original_start(self, tmp_path):
+        assert self._start_after(
+            tmp_path, "compression", "20261117_090000_root", "20261118_090000_seg1", "20261119_090000_seg2",
+            source="tool") == "2026-11-17"

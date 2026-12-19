@@ -191,8 +191,8 @@ def _session_start_like(agent: Any, now: Any) -> Any:
 
     0. the LINEAGE-ROOT session id's embedded timestamp — compaction can rotate the session id, and each
     rotated id embeds its OWN mint time, so after months of compactions rung 1 alone would quietly re-birth
-    the conversation at its latest rotation. Walking to the lineage root (same walk as
-    ``_conversation_root_id``) recovers the ORIGINAL birth stamp — a Bot Mode forever-chat keeps knowing
+    the conversation at its latest rotation. Walking only compression continuations
+    recovers the ORIGINAL birth stamp — a Bot Mode forever-chat keeps knowing
     when it was first born, across every compaction (maintainer-directed, #98426); 1. the timestamp embedded
     in ``session_id`` (``YYYYMMDD_HHMMSS_...``) — immutable for the life of the session, so the line is
     byte-stable across every rebuild boundary (preserving prefix-cache KV); 2. 3. ``now`` (initial/legacy
@@ -215,12 +215,18 @@ def _session_start_like(agent: Any, now: Any) -> Any:
     session_id = getattr(agent, "session_id", None)
     db = getattr(agent, "_session_db", None)
     try:
+        # /new, /reset and idle resets also set parent_session_id. Follow only compression hops.
         root_id = None
         if db is not None and isinstance(session_id, str) and session_id:
             from agent.agent_init_session import agent_interface
             store = agent_interface(agent)
-            root_id = (store.lineage.conversation_root(session_id) if store is not None
-                       else db.get_conversation_root(session_id))
+            lineage = (store.lineage.lineage(session_id) if store is not None
+                       else db.get_compression_lineage(session_id))
+            root_id = lineage[0] if lineage else None
+            # Tool rotations inherit source="tool", which ordinary lineage treats as a fork.
+            if root_id == session_id:
+                root_id = (store.lineage.tool_rotation_root(session_id) if store is not None
+                           else db.get_tool_rotation_root(session_id))
     except Exception:
         root_id = None
     for candidate in (root_id, session_id):

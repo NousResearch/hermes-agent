@@ -396,7 +396,7 @@ class GatewayAgent:
 
     def switch_model(self, new_model, new_provider="", api_key="", base_url="", api_mode="", capabilities=None, *,
                      once=False, restore=False, alias=""):
-        """Session-scoped ``/model`` and /resume commit ``session.mutate model``.
+        """Session-scoped ``/model`` commits ``session.mutate model``. Resume only updates this viewer.
 
         ``once=True`` does not write the session. The next ``chat`` builds a new agent; that
         constructor carries the pick, because this agent is retired when the route signature

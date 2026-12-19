@@ -290,7 +290,9 @@ def publish(forge, report: dict, *, allow_forks: bool, dry_run: bool = False) ->
         ancestry, touched = forge.compare(prior_sha, report["head_sha"])
     rec = reconcile(state, report, ancestry, touched)
     if rec.mode == "duplicate":
-        return PublishResult("skipped", "duplicate: this head was already reviewed", rec.mode, comment_id)
+        reason = ("duplicate: this head was already reviewed" if report["status"] == "ok" else
+                  f"duplicate: this head's {report['status']} attempt is already recorded; earlier findings stay unverified")
+        return PublishResult("skipped", reason, rec.mode, comment_id)
     new_state = next_state(state, report, rec)
     rendered = render_comment(report, rec, new_state, prior_sha)
     if dry_run:

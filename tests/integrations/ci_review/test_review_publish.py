@@ -77,17 +77,24 @@ def test_recheck_retires_fixed_finding_surfaces_new_one_and_ignores_duplicates(t
 
 
 @pytest.mark.parametrize("forge", ["github", "gitlab"])
-def test_failed_or_unbacked_recheck_never_marks_resolved(tmp_path, monkeypatch, forge):
+def test_failed_or_unbacked_recheck_never_marks_resolved(tmp_path, monkeypatch, capsys, forge):
     state = ForgeState(forge, publisher=PUBLISHER)
     with ForgeStandIn(state) as server:
         state.head = SHA1
         _publish(server, monkeypatch, _report(tmp_path, forge, SHA1, [SQL]), SHA1)
 
         state.head = SHA2
-        assert _publish(server, monkeypatch, _report(tmp_path, forge, SHA2, status="timeout"), SHA2) == 0
+        failed = _report(tmp_path, forge, SHA2, status="timeout")
+        assert _publish(server, monkeypatch, failed, SHA2) == 0
         body = _body(state)
         assert "Resolved" not in body and "### Unverified (1)" in body
         assert decode_state(body)["reviewed_sha"] == SHA1
+
+        # Redelivering the failed report writes nothing and never says the head was reviewed.
+        writes, _ = len(state.writes), capsys.readouterr()
+        assert _publish(server, monkeypatch, failed, SHA2) == 0
+        out = capsys.readouterr().out
+        assert len(state.writes) == writes and "already reviewed" not in out and "timeout attempt" in out
 
         # A "resolved" claim for a file the update never touched stays unverified.
         state.head, state.touched = SHA3, {"README.md"}

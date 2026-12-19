@@ -16,11 +16,13 @@ const FN_KEY_RE =
   // eslint-disable-next-line no-control-regex
   /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+))?([~^$])|(?:1;)?(\d+)?([a-zA-Z]))/
 
-// CSI u (kitty keyboard protocol): ESC [ codepoint [; modifier] u
-// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers)
-// Modifier is optional - when absent, defaults to 1 (no modifiers)
+// CSI u (kitty keyboard protocol): ESC [ codepoint [:shifted[:base]] [; modifier[:event]] u
+// Example: ESC[13;2u = Shift+Enter, ESC[27u = Escape (no modifiers),
+// ESC[1089::99;5u = Ctrl+С on a Russian layout whose base-layout key is c.
+// Modifier is optional - when absent, defaults to 1 (no modifiers). The
+// shifted/base alternates come from the "report alternate keys" flag.
 // eslint-disable-next-line no-control-regex
-const CSI_U_RE = /^\x1b\[(\d+)(?:;(\d+))?u/
+const CSI_U_RE = /^\x1b\[(\d+)(?::(\d*)(?::(\d+))?)?(?:;(\d+)(?::\d+)?)?u/
 
 // xterm modifyOtherKeys: ESC [ 27 ; modifier ; keycode ~
 // Example: ESC[27;2;13~ = Shift+Enter. Emitted by Ghostty/tmux/xterm when
@@ -592,6 +594,19 @@ function decodeModifier(modifier: number): {
  * Numpad codepoints are from Unicode Private Use Area, defined at:
  * https://sw.kovidgoyal.net/kitty/keyboard-protocol/#functional-key-definitions
  */
+/**
+ * The codepoint a CSI u key is named by. A Ctrl/Alt/Super chord whose active
+ * layout produced a non-ASCII character (Ctrl+С on Russian) is named by its
+ * base-layout key when the terminal reported one, so shortcuts keep working on
+ * non-Latin layouts; every other key keeps the character it typed.
+ */
+function csiUChordCodepoint(match: RegExpExecArray, mods: { ctrl: boolean; meta: boolean; super: boolean }) {
+  const codepoint = parseInt(match[1]!, 10)
+  const base = match[3] ? parseInt(match[3], 10) : undefined
+
+  return base !== undefined && codepoint > 127 && (mods.ctrl || mods.meta || mods.super) ? base : codepoint
+}
+
 function keycodeToName(keycode: number): string | undefined {
   switch (keycode) {
     // Kitty keyboard protocol functional keys (F13 through F24) are the
@@ -775,11 +790,10 @@ function parseKeypress(s: string = ''): ParsedKey {
   let match: RegExpExecArray | null
 
   if ((match = CSI_U_RE.exec(s))) {
-    const codepoint = parseInt(match[1]!, 10)
     // Modifier defaults to 1 (no modifiers) when not present
-    const modifier = match[2] ? parseInt(match[2], 10) : 1
+    const modifier = match[4] ? parseInt(match[4], 10) : 1
     const mods = decodeModifier(modifier)
-    const name = keycodeToName(codepoint)
+    const name = keycodeToName(csiUChordCodepoint(match, mods))
 
     return {
       kind: 'key',

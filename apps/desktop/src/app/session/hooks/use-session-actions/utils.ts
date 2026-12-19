@@ -84,7 +84,8 @@ import {
   latestPromptRunOf,
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
-  refusedPromptCounterparts
+  refusedPromptCounterparts,
+  steeringText
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
@@ -959,9 +960,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   const { latestPromptIndex, latestPromptRun } = latestPromptRunOf(messages, projection.turn_started_at)
 
   const persistedInLatestRun = (text: string): boolean =>
-    latestPromptRun.some(
-      message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(text)
-    )
+    latestPromptRun.some(message => steeringText(message) === textWithoutReferenceLines(text).trim())
 
   const inflightUserAlreadyPersisted = isInflightUserAlreadyPersisted({
     inflightUser,

@@ -221,23 +221,26 @@ describe('the redesign’s deep-link anchors', () => {
     await waitFor(() => expect(byId(SETTING_IDS.appearance.readingWidth)).not.toBeNull())
   })
 
-  it('opens Advanced for a row the disclosure holds', async () => {
+  it('highlights an advanced row directly on the flattened overview', async () => {
     const { container } = renderPage(
       'general',
       '/settings?tab=config:appearance&page=general&setting=appearance.reading-width'
     )
+    const row = byId(SETTING_IDS.appearance.readingWidth)
 
-    expect(container.querySelector('details')!.open).toBe(true)
-    await waitFor(() => expect(byId(SETTING_IDS.appearance.readingWidth)).not.toBeNull())
+    expect(container.querySelector('details')).toBeNull()
+    await waitFor(() => expect(row?.classList.contains('setting-field-highlight')).toBe(true))
   })
 
-  it('leaves Advanced closed when the target is on the overview itself', () => {
+  it('highlights a row on the overview itself without a disclosure', async () => {
     const { container } = renderPage(
       'general',
       '/settings?tab=config:appearance&page=general&setting=appearance.artwork'
     )
+    const row = byId(SETTING_IDS.appearance.artwork)
 
-    expect(container.querySelector('details')!.open).toBe(false)
+    expect(container.querySelector('details')).toBeNull()
+    await waitFor(() => expect(row?.classList.contains('setting-field-highlight')).toBe(true))
   })
 })
 

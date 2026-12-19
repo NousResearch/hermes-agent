@@ -56,6 +56,34 @@ def test_other_profiles_scratch_is_not_a_workspace(tmp_path, monkeypatch):
             reset_hermes_home_override(token)
 
 
+@pytest.mark.platforms("posix")
+def test_relocated_sibling_scratch_tracks_new_profiles_and_retargeting(tmp_path, monkeypatch):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    profiles = tmp_path / "profiles"
+    beta = profiles / "beta"
+    beta.mkdir(parents=True)
+    token = set_hermes_home_override(beta)
+    try:
+        link = profiles / "alpha" / "cache" / "scratch"
+        for name in ("one", "two"):
+            root = tmp_path / name
+            (root / ".git").mkdir(parents=True)
+            file = root / "edit.py"
+            file.touch()
+            assert resolve_workspace_for_file(str(file), cwd=str(root)) == (str(root), True)
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.unlink(missing_ok=True)
+            link.symlink_to(root, target_is_directory=True)
+            assert resolve_workspace_for_file(str(file), cwd=str(root)) == (None, False)
+            repo = root / "repo"
+            (repo / ".git").mkdir(parents=True)
+            assert resolve_workspace_for_file(str(repo), cwd=str(root)) == (str(repo), True)
+    finally:
+        reset_hermes_home_override(token)
+
+
 def test_find_git_worktree_finds_dotgit(tmp_path: Path):
     repo = tmp_path / "repo"
     repo.mkdir()

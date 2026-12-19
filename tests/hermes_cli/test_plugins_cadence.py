@@ -12,10 +12,13 @@ import hermes_cli.plugins_cadence as cad
 
 @pytest.fixture
 def homed(tmp_path, monkeypatch):
-    """Cadence state (markers) inside a temp hermes home."""
-    import hermes_constants
+    """Cadence state (markers) inside a temp hermes home.
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    Through ``HERMES_HOME``, never by patching ``hermes_constants.get_hermes_home``: a module these
+    tests import for the first time (``hermes_cli.plugins_cmd``) binds ``get_hermes_home`` by name,
+    so a patched function stays bound to this test's temp home after teardown and later files in
+    the same pytest process read and write plugin metadata there."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     return tmp_path
 
 

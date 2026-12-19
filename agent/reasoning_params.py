@@ -222,6 +222,34 @@ class ReasoningParamsMixin:
             )
             return False
 
+    @staticmethod
+    def _read_reasoning_replay_scope_from_config() -> str:
+        """Read ``model.reasoning_replay`` from config: ``"all"`` (default) or ``"current_turn"``.
+
+        ``"current_turn"`` strips stored reasoning from the assistant rows BEFORE the newest user
+        message on the wire copy, for servers that force ``preserve_thinking`` and re-render every
+        prior turn's thinking client-side (LM Studio does; #166205). The current tool loop keeps
+        its reasoning. Any other value falls back to ``"all"`` with a warning (never raises)."""
+        try:
+            from hermes_cli.config import load_config_readonly
+            raw = (load_config_readonly().get("model") or {}).get("reasoning_replay", "all")
+            scope = str(raw or "all").strip().lower()
+            if scope in ("all", "current_turn"):
+                return scope
+            logging.getLogger("run_agent").warning(
+                "Invalid model.reasoning_replay=%r; expected 'all' or 'current_turn'. Using 'all'.",
+                raw,
+            )
+        except Exception as exc:  # health: allow BLE001 -- a config failure must fall back, not fail init
+            logging.getLogger("run_agent").warning(
+                "Agent configuration for model.reasoning_replay could not be loaded (%s); "
+                "using the default reasoning replay scope. Check the active Hermes Python "
+                "environment and dependencies; run 'hermes config check' after "
+                "configuration imports work again.",
+                type(exc).__name__,
+            )
+        return "all"
+
     # Echo families are host/provider-driven, not model-name-driven: aggregators re-exporting Kimi reject the
     # echo. Rule table: ``message_sanitization._REASONING_ECHO_RULES``. Kimi deliberately passes the raw
     # provider and no model (its rule matches exact provider ids + hosts only).

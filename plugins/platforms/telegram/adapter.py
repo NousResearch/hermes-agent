@@ -163,6 +163,7 @@ from gateway.platforms.base import (
 )
 
 _BOT_COMMAND_DESCRIPTION_LIMIT = 256  # Telegram's ``BotCommand`` description cap
+_COMMAND_MENU_RETRY_DELAY_SECONDS = 3.0  # pause between the two set_my_commands attempts per scope
 
 
 def _unauthorized() -> str:  # one sentence for every refused tap, resolved per tap (never bound at import)
@@ -2519,11 +2520,22 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._command_menu_fingerprint = fingerprint
         for scope_cls in (BotCommandScopeDefault, BotCommandScopeAllPrivateChats, BotCommandScopeAllGroupChats):
             scope_name = getattr(scope_cls, "__name__", str(scope_cls))
-            try:
-                await self._bot.set_my_commands(bot_commands, scope=scope_cls())
-                logger.info("[%s] set_my_commands OK for scope %s (%d cmds)", self.name, scope_name, len(bot_commands))
-            except Exception as scope_err:
-                logger.warning("[%s] set_my_commands FAILED for scope %s: %s", self.name, scope_name, scope_err)
+            for attempt in (1, 2):
+                try:
+                    await self._bot.set_my_commands(bot_commands, scope=scope_cls())
+                except Exception as scope_err:  # health: allow BLE001 -- deliberate per-scope boundary: a failure is non-fatal housekeeping, logged (retry below, FAILED warning on the last try)
+                    if attempt == 1:
+                        # A Bot API base_url that proxies the API can drop one of these rapid
+                        # sequential calls while the very next one succeeds; one retry covers
+                        # that drop and a lasting outage still ends in the FAILED warning.
+                        logger.warning("[%s] set_my_commands failed for scope %s (%s), retrying once",
+                                       self.name, scope_name, scope_err)
+                        await asyncio.sleep(_COMMAND_MENU_RETRY_DELAY_SECONDS)
+                        continue
+                    logger.warning("[%s] set_my_commands FAILED for scope %s: %s", self.name, scope_name, scope_err)
+                else:
+                    logger.info("[%s] set_my_commands OK for scope %s (%d cmds)", self.name, scope_name, len(bot_commands))
+                break
         if hidden_count:
             logger.info(
                 "[%s] Telegram menu: %d commands registered, %d hidden (over %d limit). Use /help <page> for the full list.",

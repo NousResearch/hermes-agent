@@ -49,7 +49,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
     // canonical paths, but leave generated dist/build trees to productOutput.
     ...readdirSync(join(resolve(source), app)).filter(name => !['dist', 'build'].includes(name)).map(name => `${app}/${name}`),
     `${app}/scripts`, 'scripts/build', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
-    'apps/shared', 'node_modules',
+    'apps/shared', 'apps/docs/public/img/catalog', 'node_modules',
     ...[join(resolve(icons), app, 'public'), stamp, nativeDeps].map(input => relative(resolve(source), resolve(input))),
   ]))
   const publicIcons = join(resolve(icons), app, 'public')

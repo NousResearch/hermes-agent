@@ -7,6 +7,7 @@ hermesNpmLib.buildPnpmPackage {
   dirs = [
     "apps/desktop"
     "apps/shared"
+    "apps/docs/public/img/catalog"
     "scripts/build/webapp.mjs"
     "scripts/build/startup-chunks.mjs"
     "scripts/build/node-deps.mjs"

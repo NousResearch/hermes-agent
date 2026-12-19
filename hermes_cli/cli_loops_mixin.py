@@ -13,6 +13,17 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
+class SubmittedPrompt(str):
+    """Keep the human submission time through /queue and gateway adoption, not dequeue time."""
+
+    submitted_at: float
+
+    def __new__(cls, text: str, *, submitted_at: float | None = None):
+        item = super().__new__(cls, text)
+        item.submitted_at = time.time() if submitted_at is None else submitted_at
+        return item
+
+
 class AutomaticPrompt(str):
     """Queue provenance survives until dequeue; matching text typed by a person stays human."""
 
@@ -422,7 +433,7 @@ class CLILoopsMixin:
 
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
-        payload = self._expand_paste_references(text)
+        payload = SubmittedPrompt(self._expand_paste_references(text), submitted_at=getattr(text, "submitted_at", None))
         store = self._gateway_queue_store() if self._agent_running else None
         if store is not None:
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
@@ -517,7 +528,7 @@ class CLILoopsMixin:
             _cprint(f"  {t('cli.queue.usage_edit')}")
             return
         new_prompt = bits[1]
-        new_text = self._expand_paste_references(new_prompt.strip())
+        new_text = SubmittedPrompt(self._expand_paste_references(new_prompt.strip()))
         items = self._queue_items()
         owned = sum(1 for admission, _ in items if admission)
         if 1 <= idx <= owned:
@@ -614,7 +625,7 @@ class CLILoopsMixin:
                 else:
                     _cprint(f"  {t('cli.steer.rejected_empty')}")
         else:
-            self._pending_input.put(payload)
+            self._pending_input.put(SubmittedPrompt(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")
 
     # ────────────────────────────────────────────────────────────────
@@ -944,6 +955,8 @@ class CLILoopsMixin:
         # too in case it rotated). Background processes are never a goal input.
         from hermes_cli.goals import count_active_delegations
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
+        if mgr.awaiting_user() and not mgr.state.accepts_reply_at(getattr(user_message, "submitted_at", None)):
+            user_message = ""
         decision = mgr.evaluate_after_turn(
             last_response, user_initiated=bool(user_message), user_message=user_message, verify_at=verify_at,
             active_delegations=count_active_delegations(getattr(getattr(self, "agent", None), "session_id", None)),

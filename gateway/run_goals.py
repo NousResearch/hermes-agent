@@ -42,15 +42,16 @@ def goal_round_key(state: Any) -> str:
     return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
 
-def _goal_reply(event: Any, is_internal: bool) -> str:
+def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], ...]:
     """The human portion of this turn, never a gateway wake, hidden prompt or prior transcript row."""
     from gateway.response_filters import display_kind_for_event
     if (event is None or is_internal or getattr(event, "inherit_channel_pin", False)
             or display_kind_for_event(event) or (getattr(event, "metadata", None) or {}).get("turn_author")):
         return ""
     reply = getattr(event, "_goal_reply", None)
-    if reply is None:
-        reply = getattr(event, "text", None)
+    if reply is not None:
+        return reply
+    reply = getattr(event, "text", None)
     return reply if isinstance(reply, str) else ""
 
 
@@ -369,7 +370,7 @@ class GatewayGoalsMixin:
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
-        user_message: str = "",
+        user_message: str | tuple[tuple[int, str], ...] = "",
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -386,6 +387,15 @@ class GatewayGoalsMixin:
             return
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
+
+        # A claimed event is constructed at dequeue. Only its original admission order
+        # tells us which parts were sent after the question, including across restarts.
+        if isinstance(user_message, tuple):
+            mark = mgr.state.blocker_seq if mgr.awaiting_user() else 0
+            user_message = "\n\n".join(text for seq, text in user_message
+                                       if mark is not None and seq > mark and isinstance(text, str))
+        elif mgr.awaiting_user() and not mgr.state.accepts_reply_at(turn_received_at):
+            user_message = ""
 
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars

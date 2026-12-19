@@ -549,12 +549,19 @@ class GoalState:
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
     blocker_verify_pending: bool = False
+    # Captured when the blocker is saved, not when its turn or slow judge began.
+    blocker_since: float = 0.0
+    blocker_seq: int | None = None
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
     resumed_at: float = 0.0
     criteria_initialized: bool = False
     evidence: dict[str, list[str]] = field(default_factory=dict)
+
+    def accepts_reply_at(self, submitted_at: float | None) -> bool:
+        """Unsequenced input must have been submitted strictly after this blocker."""
+        return bool(self.blocker_since and isinstance(submitted_at, (int, float)) and submitted_at > self.blocker_since)
 
     def display_subgoals(self) -> list[str]:
         if not self.evidence:
@@ -578,6 +585,8 @@ class GoalState:
             last_reason=data.get("last_reason"),
             paused_reason=data.get("paused_reason"),
             resumed_at=float(data.get("resumed_at") or 0),
+            blocker_since=float(data.get("blocker_since") or 0),
+            blocker_seq=data.get("blocker_seq"),
             criteria_initialized=bool(data.get("criteria_initialized")),
             evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
@@ -753,7 +762,19 @@ def load_goal(session_id: str) -> Optional[GoalState]:
         return None
 
 
-def save_goal(session_id: str, state: GoalState) -> None:
+def _write_goal(db, key: str, state: GoalState, new_blocker: bool, *, expected: str | None = None) -> bool:
+    if new_blocker:
+        def encode(seq: int) -> str:
+            state.blocker_since, state.blocker_seq = time.time(), seq
+            return state.to_json()
+        return db.state_meta.set_at_admission_boundary(key, encode, expected=expected)
+    if expected is not None:
+        return db.state_meta.replace(key, expected, state.to_json())
+    db.state_meta.set(key, state.to_json())
+    return True
+
+
+def save_goal(session_id: str, state: GoalState, *, new_blocker: bool = False) -> None:
     """Persist a goal to the session store. No-op if the store is unavailable."""
     if not session_id:
         return
@@ -762,7 +783,7 @@ def save_goal(session_id: str, state: GoalState) -> None:
         _warn_dropped_write("GoalManager", "goal", session_id)
         return
     try:
-        db.state_meta.set(_meta_key(session_id), state.to_json())
+        _write_goal(db, _meta_key(session_id), state, new_blocker)
     except Exception as exc:
         logger.debug("GoalManager: set_meta failed: %s", exc)
 
@@ -1273,7 +1294,7 @@ class GoalManager:
 
     # --- mutation -----------------------------------------------------
 
-    def _save(self) -> GoalState:
+    def _save(self, *, new_blocker: bool = False) -> GoalState:
         state = self._state
         assert state is not None
         if self._judged is not None:
@@ -1284,11 +1305,11 @@ class GoalManager:
             if db is None or current is None or _identity(current) != self._judged:
                 self.superseded = True
                 return state
-            self.superseded = not db.state_meta.replace(key, raw, state.to_json())
+            self.superseded = not _write_goal(db, key, state, new_blocker, expected=raw)
             if not self.superseded:
                 self._judged = _identity(state)  # a barrier may clear before the verdict is saved
             return state
-        save_goal(self.session_id, state)
+        save_goal(self.session_id, state, new_blocker=new_blocker)
         return state
 
     def _require_goal(self) -> GoalState:
@@ -1306,7 +1327,7 @@ class GoalManager:
             return
         self._state.status = "paused"
         self._state.paused_reason = reason
-        self._save()
+        self._save(new_blocker=reason.startswith(NEEDS_USER_PAUSE_PREFIX))
 
     def _pause_decision(self, paused_reason: str, verdict: str, reason: str, message: str) -> dict[str, Any]:
         self._pause_state(paused_reason)

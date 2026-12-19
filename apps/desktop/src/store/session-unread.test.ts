@@ -87,6 +87,27 @@ describe('persisted unread (session-unread)', () => {
     expect($sessionSeenCounts.get()).toEqual({ default: { s1: 5 } })
   })
 
+  it('seeds a mixed-profile page once per lineage without mutating prior watermarks', () => {
+    const seen = { alpha: { known: 2 }, idle: { kept: 5 } }
+
+    $sessionSeenCounts.set(seen)
+    setSessions([
+      session({ id: 'first', _lineage_root_id: 'root', profile: 'alpha', message_count: 4 }),
+      session({ id: 'other', _lineage_root_id: 'root', profile: 'beta', message_count: 7 }),
+      session({ id: 'later', _lineage_root_id: 'root', profile: 'alpha', message_count: 8 }),
+      session({ id: 'new', profile: 'alpha', message_count: 1 })
+    ])
+
+    expect(seen.alpha).toEqual({ known: 2 })
+    expect($sessionSeenCounts.get()).toEqual({
+      alpha: { known: 2, root: 4, new: 1 },
+      beta: { root: 7 },
+      idle: { kept: 5 }
+    })
+    expect($sessionSeenCounts.get().idle).toBe(seen.idle)
+    expect($unreadFinishedSessionIds.get()).toEqual(['later'])
+  })
+
   it('keeps a live-edge marker across a transient wipe (gateway/profile switch)', () => {
     setSessions([session({ id: 's1', message_count: 4 })])
     markSessionUnreadFinished('s1')
@@ -178,6 +199,15 @@ describe('persisted unread (session-unread)', () => {
     setSessions([session({ id: 'other', message_count: 2 })])
 
     expect($unreadFinishedSessionIds.get()).toContain('fresh')
+  })
+
+  it('retains only unlisted live completions in order, including when loaded aliases overlap', () => {
+    $messagingSessions.set([session({ id: 'inbox' })])
+    $cronSessions.set([session({ id: 'job', _lineage_root_id: 'job-root' })])
+    $unreadFinishedSessionIds.set(['z', 'root', 'inbox', 'job-root', 'middle', 'a', 'z', 'tip'])
+    setSessions([session({ id: 'tip', _lineage_root_id: 'root', _lineage_ids: ['root', 'middle', 'tip'] })])
+
+    expect($unreadFinishedSessionIds.get()).toEqual(['z', 'a'])
   })
 
   it('keeps same-id sessions in different profiles independent', () => {
@@ -342,6 +372,38 @@ describe('persisted unread (session-unread)', () => {
     expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'], beta: ['s1'] })
     ackStoredSessionId('s1', 'beta')
     expect($unreadFinishedMarkers.get()).toEqual({ alpha: ['s1'] })
+  })
+
+  it('publishes complete profile watermarks and marker buckets when marking all read', () => {
+    setSessions([
+      session({ id: 'tip', _lineage_root_id: 'root', profile: 'a', message_count: 4 }),
+      session({ id: 'tip', _lineage_root_id: 'root', profile: 'b', message_count: 6 })
+    ])
+    $cronSessions.set([session({ id: 'cron', profile: 'a', message_count: 3 })])
+    $messagingSessions.set([session({ id: 'room', profile: 'b', message_count: 2 })])
+    const original = { a: { root: 1 }, b: { root: 1 } }
+
+    $sessionSeenCounts.set(original)
+    $unreadFinishedMarkers.set({ a: ['tip'], b: ['root'], other: ['unloaded'] })
+    const counts: unknown[] = []
+    const markers: unknown[] = []
+    const stopCounts = $sessionSeenCounts.listen(value => counts.push(value))
+    const stopMarkers = $unreadFinishedMarkers.listen(value => markers.push(value))
+
+    try {
+      ackAllSessionsRead()
+      ackAllSessionsRead()
+    } finally {
+      stopCounts()
+      stopMarkers()
+    }
+
+    expect(original).toEqual({ a: { root: 1 }, b: { root: 1 } })
+    expect(counts).toEqual([{ a: { root: 4, cron: 3 }, b: { root: 6, room: 2 } }])
+    expect(markers).toEqual([{ other: ['unloaded'] }])
+    expect(Object.getPrototypeOf($unreadFinishedMarkers.get())).toBeNull()
+    markSessionUnreadFinished('late', 'constructor')
+    expect($unreadFinishedMarkers.get()).toEqual({ other: ['unloaded'], constructor: ['late'] })
   })
 
   it('retires hidden-session markers in loaded profiles on ackAllSessionsRead while keeping collapsed profiles unread', () => {

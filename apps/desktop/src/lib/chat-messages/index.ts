@@ -43,7 +43,6 @@ export {
   markQueuedPromptStarted,
   parseStoredToolResult,
   QUESTION_CARD_TOOLS,
-  queuedPromptAwaitsNextTurn,
   rearmRunningToolTail,
   restorePendingBlockingToolCall,
   restorePendingClarifyToolCall,
@@ -56,4 +55,11 @@ export {
   withUniqueToolCallIdsWithinMessage
 } from './tool-parts'
 export type { PendingClarifyProjection, SettledClarifyProjection } from './tool-parts'
-export type { ChatMessage, ChatMessagePart, FailedTurnRetry, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'
+export type {
+  ChatMessage,
+  ChatMessagePart,
+  FailedTurnRetry,
+  GatewayEventPayload,
+  PluginCard,
+  TimelinePartMetadata
+} from './types'

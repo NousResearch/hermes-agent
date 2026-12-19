@@ -596,25 +596,40 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
   const loaded = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
   const loadedProfiles = new Set<string>([normalizeProfileKey($activeGatewayProfile.get())])
 
+  // One action must publish complete records. Calling ackSessionRow in this
+  // loop would copy, encode and persist every earlier count for each row.
+  const batch = seenCountBatch()
+
   for (const row of loaded) {
-    loadedProfiles.add(profileKeyForRow(row))
-    ackSessionRow(row)
+    const profile = profileKeyForRow(row)
+    const id = sessionPinId(row)
+
+    loadedProfiles.add(profile)
+    if (Number.isFinite(row.message_count) && batch.bucketFor(profile)?.[id] !== row.message_count) {
+      batch.write(profile, id, row.message_count)
+    }
   }
 
+  const next = batch.snapshot()
+
+  if (next) {
+    $sessionSeenCounts.set(next)
+  }
+
+  // Loaded profiles lose even their hidden markers, so no per-row matching is needed.
   const markers = $unreadFinishedMarkers.get()
+  const remaining = markerRecord(markers)
+  let changed = false
 
-  if (includeUnloadedProfiles) {
-    if (Object.keys(markers).length) {
-      $unreadFinishedMarkers.set(markerRecord())
+  for (const profile of Object.keys(markers)) {
+    if (includeUnloadedProfiles || (loadedProfiles.has(profile) && markers[profile]?.length)) {
+      delete remaining[profile]
+      changed = true
     }
-
-    return
   }
 
-  for (const profile of loadedProfiles) {
-    if (markers[profile]?.length) {
-      setMarkerBucket(profile, [])
-    }
+  if (changed) {
+    $unreadFinishedMarkers.set(remaining)
   }
 }
 
@@ -670,6 +685,32 @@ export function forgetSessionUnread(
   }
 }
 
+// A list refresh can seed a whole page at once. Copy each changed profile only
+// on its first write. Later rows must see earlier writes to the same lineage,
+// while subscribers holding the old snapshot must never see it mutate.
+function seenCountBatch() {
+  const seen = $sessionSeenCounts.get()
+  const changed = new Map<string, Record<string, number>>()
+
+  const bucketFor = (profile: string) => changed.get(profile) ?? seen[profile]
+
+  function write(profile: string, durableId: string, count: number) {
+    let bucket = changed.get(profile)
+
+    if (!bucket) {
+      bucket = { ...seen[profile] }
+      changed.set(profile, bucket)
+    }
+
+    // Caller-supplied ids, including "__proto__", are own data properties.
+    Object.defineProperty(bucket, durableId, { configurable: true, enumerable: true, value: count, writable: true })
+  }
+
+  const snapshot = (): null | SeenCounts => (changed.size ? { ...seen, ...Object.fromEntries(changed) } : null)
+
+  return { bucketFor, snapshot, write }
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
@@ -679,13 +720,7 @@ function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
   const onScreen = onScreenIds().map(id => ({ id, profile: focusedTileOwner(id) ?? resolveSelectedOwnerProfile(id) }))
-  const seen = $sessionSeenCounts.get()
-  let next: null | SeenCounts = null
-
-  const write = (profile: string, durableId: string, count: number): void => {
-    next ??= { ...seen }
-    next[profile] = { ...next[profile], [durableId]: count }
-  }
+  const batch = seenCountBatch()
 
   for (const row of rows) {
     if (!Number.isFinite(row.message_count)) {
@@ -694,11 +729,11 @@ function ingestRows(rows: readonly SessionInfo[]): void {
 
     const profile = profileKeyForRow(row)
     const durableId = sessionPinId(row)
-    const bucket = next?.[profile] ?? seen[profile]
+    const bucket = batch.bucketFor(profile)
 
     if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
       if (bucket?.[durableId] !== row.message_count) {
-        write(profile, durableId, row.message_count)
+        batch.write(profile, durableId, row.message_count)
       }
 
       // Any lingering explicit marker for the on-screen session is stale.
@@ -712,9 +747,11 @@ function ingestRows(rows: readonly SessionInfo[]): void {
         }
       }
     } else if (!bucket || !(durableId in bucket)) {
-      write(profile, durableId, row.message_count)
+      batch.write(profile, durableId, row.message_count)
     }
   }
+
+  const next = batch.snapshot()
 
   if (next) {
     $sessionSeenCounts.set(pruneSeenCounts(next, rows))
@@ -778,11 +815,31 @@ function recomputeUnread(): void {
     return Boolean(bucket?.includes(durableId) || bucket?.includes(row.id))
   }
 
+  // A live completion can arrive before its row. Remove every loaded alias
+  // from the pending set as we go, instead of rescanning all lists per dot.
+  const current = $unreadFinishedSessionIds.get()
+  const pending = new Set(current)
+
+  function loaded(row: SessionInfo) {
+    if (!pending.size) {
+      return
+    }
+
+    pending.delete(row.id)
+    if (row._lineage_root_id != null) {
+      pending.delete(row._lineage_root_id)
+    }
+    for (const id of row._lineage_ids ?? []) {
+      pending.delete(id)
+    }
+  }
+
   // Watermark + marker unread for chat and cron rows. The selected skip stays
   // profile-blind here (unlike the persisted writes): the paint layer is keyed
   // by row id, so dotting a same-id row from another profile would just put a
   // dot on the session you have open.
   for (const row of rowsFor([$sessions.get(), $cronSessions.get()])) {
+    loaded(row)
     if (isOnScreen(row, onScreen)) {
       continue
     }
@@ -800,21 +857,18 @@ function recomputeUnread(): void {
 
   // Messaging rows: explicit (live-edge) markers only — see header comment.
   for (const row of $messagingSessions.get()) {
+    loaded(row)
     if (!isOnScreen(row, onScreen) && isMarked(row, sessionPinId(row))) {
       unread.push(row.id)
     }
   }
 
-  // Preserve live-edge ids whose row isn't loaded yet.
-  const loadedRows = rowsFor([$sessions.get(), $cronSessions.get(), $messagingSessions.get()])
-
-  for (const id of $unreadFinishedSessionIds.get()) {
-    if (!onScreen.includes(id) && !unread.includes(id) && !loadedRows.some(row => sessionMatchesStoredId(row, id))) {
+  for (const id of pending) {
+    if (!onScreen.includes(id)) {
       unread.push(id)
     }
   }
 
-  const current = $unreadFinishedSessionIds.get()
   const next = stableArray(current, unread)
 
   if (next !== current) {

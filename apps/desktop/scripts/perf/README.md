@@ -115,3 +115,42 @@ better), then register it in `scenarios/index.mjs`. If it's `ci`, add a
 `eval.mjs`, `reload.mjs`, `reload-renderer.mjs`, `probe-renderer.mjs`,
 `probe-thread.mjs`, `click-session.mjs`, `diag-*.mjs` are interactive dev
 helpers, not benchmarks. They can adopt `lib/cdp.mjs` in a follow-up.
+
+## Offline unread sidebar comparison
+
+Use two trusted, dependency-provisioned checkouts. From the candidate's
+`apps/desktop`, point `BASE` at the other checkout's `apps/desktop` folder.
+Both builds need the existing session-tiles probe. The fixture starts its
+own hidden Electron windows and clicks **Mark all as read** on synthetic
+sessions. Never point a destructive replay at a live workspace.
+
+```sh
+BASE=/absolute/path/to/baseline/apps/desktop
+for app in "$BASE" "$PWD"; do
+  (cd "$app" && VITE_PERF_PROBE=1 node_modules/.bin/vite build &&
+    node scripts/bundle-electron-main.mjs --dev) || exit 1
+done
+node scripts/perf/unread-bench.mjs "$BASE" "$PWD" 7 > paired.jsonl
+```
+
+The runner uses the candidate's Electron binary for both arms. Each arm gets
+a fresh temporary home and user-data directory, a sandboxed renderer, the
+corresponding build's preload, no gateway or platform services, and HTTP(S)
+and WebSocket requests blocked. The dev flag bundles the Electron bridge
+without packaging. The Vite renderer uses production React. The fixture
+expects the English sidebar. Run on a graphical desktop.
+
+Each pair alternates launch order. Within a window, cases run in order and
+share the accumulated storage history. Fifty rows is the usual page size.
+The larger lists exercise accumulated history and the 2,000-count pruning
+threshold. The 5,000-row all-unread case is a stress test. The replay checks
+sidebar text, button state, live row count and persisted counts, and fails
+if session and watermark digests diverge within or across pairs.
+
+Compare the per-case medians and pair wins on stderr. Stdout holds the
+untrimmed pairs. Both times start immediately before the action. `sync`
+ends on return from the store action or DOM click. `frames` includes that
+work and ends in the second animation-frame callback. Neither includes
+fixture setup, result validation, network delivery or physical presentation.
+Frame timing is quantized and sensitive to preceding work. Recheck apparent
+regressions with repeated identical refreshes and a quiet machine.

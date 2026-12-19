@@ -24,7 +24,7 @@ PREPARED_COMPACTION_REASONS = frozenset({
     "agent_released", "aux_fallback_main", "chat_closed", "compaction_aborted", "fresh_required", "head_moved",
     "host_cancelled", "none", "other_session", "pass_failed_while_waiting", "provider_context", "rewound",
     "running_not_fit", "session_boundary", "shape_changed", "superseded", "text_changed",
-    "transcript_shorter", "user_reset", "wait_timeout", "would_grow",
+    "transcript_shorter", "undersized", "user_reset", "wait_timeout", "would_grow",
 })
 # ``session_boundary`` (shipped) is no longer emitted: it split into ``user_reset`` (/new, /reset) and
 # ``chat_closed`` (the chat closed; a completed summary is then ``saved`` on the session row instead).

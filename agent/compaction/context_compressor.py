@@ -1890,7 +1890,7 @@ class ContextCompressor(
             )
             return canonical_messages
         prepared = self._take_prepared_summary(
-            messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
+            messages, compress_start, compress_end, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
             provider_context=bool(memory_context.strip()),
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end

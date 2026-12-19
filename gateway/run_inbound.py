@@ -1080,6 +1080,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)
@@ -1206,10 +1209,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            return await self._hm_slash_confirm_reply(event, _quick_key)
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
             _reply = await self._hm_clarify_reply(event, source, _quick_key)

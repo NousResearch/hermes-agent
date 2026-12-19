@@ -133,7 +133,26 @@ REFUSAL_HINTS = {
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
+    'new': 'Start a new conversation with `session.mutate` (operation `reset`).',
+    'branch': 'Branch the conversation with `session.mutate` (operation `branch`).',
 }
+
+# Commands that move a local conversation onto another session row. Typed as a turn
+# (``prompt.submit``) they run inside their own admission, and the move refuses a session with a
+# running admission (``require_not_executing``) only after the handler has already stopped the
+# agent and its background work.
+ROUTE_MOVING_COMMANDS = frozenset({'new', 'branch'})
+
+
+def local_admission_refusal(canonical, source):
+    """What to use instead when *canonical* (as the turn resolved it) is a route-moving command
+    running inside a LOCAL session's own admission, else None."""
+    from gateway.config import Platform
+    from gateway.session_ingress import executing_admission
+    if (canonical in ROUTE_MOVING_COMMANDS and executing_admission.get()
+            and getattr(source, 'platform', None) == Platform.LOCAL):
+        return REFUSAL_HINTS[canonical]
+    return None
 
 
 def refusal_hint(canonical, definition):

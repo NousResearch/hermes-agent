@@ -413,6 +413,10 @@ def _resolve_reasoning(model: str, params: dict[str, Any]) -> tuple[Any, bool]:
                 model, ", ".join(str(level) for level in supported),
             )
         return ("none" if has_none else None), False
+    if supported == ("none",) and str(reasoning_effort or "").strip().lower() not in ("", "none"):
+        # A none-only vocabulary is the disable the route speaks: a graded ask goes out as
+        # ``none`` instead of passing through verbatim (mirrors the chat entry clamp).
+        return "none", reasoning_enabled
     return clamp_effort(reasoning_effort, supported), reasoning_enabled
 
 
@@ -477,7 +481,7 @@ def _codex_efforts_for_route(model: Any, base_url: Any, *, is_codex_backend: boo
     key (#76255). Only the exact OpenAI origin is judged: a relay serving those ids may translate.
     """
     if not is_codex_backend and _is_openai_api_origin(base_url):
-        from agent.model_metadata import openai_model_rejects_reasoning
+        from agent.model_metadata_reasoning import openai_model_rejects_reasoning
 
         if openai_model_rejects_reasoning(str(model or "")):
             return ()
@@ -606,21 +610,24 @@ def _content_cache_key(instructions: str, tools: Optional[list[dict[str, Any]]],
 
 
 def _profile_declared_efforts(provider: Any, model: Optional[str], base_url: Any = None) -> Optional[tuple]:
-    """Provider-profile-declared reasoning-effort vocabulary, or None (fail-open).
+    """Route-declared reasoning-effort vocabulary, or None (fail-open).
 
-    Resolves by endpoint host first, then by provider name: a ``custom:<name>`` entry pointed
-    at a host with a registered profile must follow that host's vocabulary, not the generic
-    custom declaration. Lazy import: provider plugins import this transport during registry
-    discovery.
+    Resolves the user's declaration first, then the endpoint's own publication, then by endpoint
+    host / provider name: a ``custom:<name>`` entry pointed at a host with a registered profile
+    must follow that host's vocabulary, not the generic custom declaration. Lazy import: provider
+    plugins import this transport during registry discovery.
     """
     try:
-        from agent.reasoning_effort import declared_route_efforts
+        from agent.reasoning_effort import declared_route_efforts, endpoint_advertised_efforts
         from providers import get_provider_profile
 
         # The user's per-model ``reasoning_efforts`` for THIS route (base_url, else provider name)
-        # outranks any profile's generic vocabulary (#164122).
+        # outranks any profile's generic vocabulary (#164122); a self-hosted gateway's own
+        # ``reasoning.supported_efforts`` publication follows where the declaration is empty.
         if user_declared := declared_route_efforts(str(provider or ""), model, str(base_url or "") or None):
             return user_declared
+        if advertised := endpoint_advertised_efforts(model, base_url):
+            return advertised
         name = str(provider or "").strip().lower()
         declared = None
         if base_url:
@@ -788,7 +795,7 @@ def _reasoning_fields(
     include = ["reasoning.encrypted_content"] if replay_encrypted_reasoning else []
     fields: dict[str, Any] = {}
     if enabled and is_xai_responses:
-        from agent.model_metadata import grok_supports_reasoning_effort
+        from agent.model_metadata_reasoning import grok_supports_reasoning_effort
 
         fields["include"] = include
         if grok_supports_reasoning_effort(model):

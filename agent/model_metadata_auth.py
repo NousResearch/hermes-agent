@@ -18,14 +18,14 @@ import logging
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from agent.cache_bounds import evict_oldest
 from agent.command_token_source import materialize_probe_api_key
 from agent.credential_persistence import fingerprint_secret_value
 from agent.model_metadata_memo_keys import endpoint_memo_key
 from hermes_cli.config import get_config_path, load_config
-from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none
+from hermes_cli.config_backend import ConfigBackendUnavailable, config_cache_version_or_none, config_published_version_or_none
 from hermes_cli.config_providers import get_custom_provider_extra_headers
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.runtime_provider_custom import _is_model_base_url, _named_entry_probe_key, _owning_entry, _rp, main_endpoint_probe_selection
@@ -137,6 +137,38 @@ def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
     """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot."""
-    url, slot = endpoint_memo_key(normalized, api_key)
     headers = _resolve(normalized)[1] if normalized else {}
+    return _memo_key_with_headers(normalized, api_key, headers)
+
+
+def _memo_key_with_headers(normalized: str, api_key: object, headers: dict[str, str]) -> tuple[str, str]:
+    url, slot = endpoint_memo_key(normalized, api_key)
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
+
+
+def resolved_probe_memo_key(normalized: str, *, allow_expired: bool = False) -> Optional[tuple[str, str]]:
+    """The ``(url, auth slot)`` a foreground probe of *normalized* would memo under, from the
+    in-memory resolution memo ONLY — no config load, just the backend's published-version seam
+    (:func:`config_published_version_or_none`): bounded stat plus its conditional digest on the
+    file backend, and a cold remote raises, which retires the prior account's slot too (the queued
+    warm boots and re-resolves off-thread). ``None`` while unresolved — unresolved is not keyless,
+    so the caller reads nothing and queues the warm — and while the config has rotated since this
+    resolution: a rotated config never answers from the prior credential slot, even inside the
+    TTL. With *allow_expired*, the last positively resolved account's slot answers past the TTL
+    while its catalog memo is itself fresh (the caller's TTL check governs), so an ordinary
+    age-out never masks a still-fresh same-account answer. The keyless slot answers only when
+    resolution positively says the route carries no key, or a live credential source owns the
+    endpoint and probes keyless beside any saved key (:func:`probe_api_key`'s account)."""
+    hit = _resolved.get((str(get_hermes_home()), normalized.strip().rstrip("/")))
+    if hit is None:
+        return None
+    try:  # rotation seam: retire the slot when the config moved since this resolution; an
+        # unknown version (a cold remote state, an unseamed backend) retires it too — the queued
+        # warm boots and re-resolves off-thread
+        rotated = config_published_version_or_none(get_config_path()) != hit[1]
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable version must retire the prior slot, not raise into a menu
+        rotated = True
+    if rotated or (time.monotonic() - hit[0] >= _TTL_SECONDS and not allow_expired):
+        return None
+    slot = "" if _live_credential_source_serves(normalized) else (hit[2] or "")
+    return _memo_key_with_headers(normalized, slot, hit[3])

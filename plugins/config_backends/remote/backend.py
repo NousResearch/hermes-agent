@@ -528,6 +528,19 @@ class RemoteBackend:
                 _remember_read(st)
             return self._version_of(st)
 
+    def published_version(self, home: Path) -> tuple[Any, ...]:
+        """The already-published profile state's version, initializing nothing: a cold (never
+        loaded) state raises ConfigBackendUnavailable instead of paying a synchronous boot fetch
+        or re-arming the poller here, so a foreground rotation check defers the boot to its
+        background warm and simply retires the prior account's slot while the version is unknown."""
+        key = self._key(home)  # raises ConfigBackendUnavailable for a non-profile home
+        st = self._states.get(key)
+        if st is None:
+            raise ConfigBackendUnavailable(
+                "Remote Config: the profile state is not loaded yet, so its published version is unknown.")
+        with st.lock:
+            return self._version_of(st)
+
     def cache_version(self, home: Path, version: tuple[Any, ...]) -> tuple[Any, ...]:
         # The version is exact (etag + local generation): a remote write the cache cannot see
         # always changes it, so nothing is added (the file backend adds a racy content digest).

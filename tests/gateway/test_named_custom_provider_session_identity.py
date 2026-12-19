@@ -121,6 +121,57 @@ def test_bare_custom_sync_uses_canonical_endpoint_fallback(tmp_path, monkeypatch
         db.close()
 
 
+@pytest.mark.parametrize("requested, key, expected", [
+    ("custom", "second-key", "custom:second"), ("custom", "own-key", "custom"), ("ollama", "own-key", "custom")])
+def test_bare_custom_sync_keeps_the_live_account_on_a_shared_url(tmp_path, requested, key, expected):
+    """Saving a bare route must not turn the URL's first entry into an explicit pick on resume."""
+    from hermes_cli.config import atomic_config_write, get_config_path
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider_custom import canonical_custom_identity
+
+    entries = {name: {"api": SHARED_URL, "api_key": f"{name}-key", "models": {"m": {}}}
+               for name in ("first", "second")}
+    entries["elsewhere"] = {"api": "https://other.example/v1", "api_key": "other-key", "models": {"z": {}}}
+    atomic_config_write(get_config_path(), {
+        "model": {"provider": "custom", "base_url": SHARED_URL, "default": "m", "api_key": key},
+        "providers": entries,
+    })
+    runtime = resolve_runtime_provider(requested=requested, target_model="m")
+    assert runtime["api_key"] == key
+    agent = SimpleNamespace(model="m", **runtime)
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(db, "s1", "telegram", model="m")
+        GatewayTurnPrepareMixin._sync_session_model_from_agent(_runner(db), "s1", agent)
+        row = session_row(db, "s1")
+        assert row is not None
+        assert _resumed_route(row) == (SHARED_URL, key)
+        assert _route(db, "s1").provider == expected
+        assert "api_key" not in str(row["model_config"])
+        assert key not in str(row["model_config"])
+        assert _runtime_model_config(agent)["provider"] == expected
+        healed = canonical_custom_identity(base_url=SHARED_URL, requested=requested, model="z")
+        assert healed == (None if expected == "custom" else expected)
+    finally:
+        db.close()
+
+
+def test_session_identity_uses_the_supplied_profile_for_a_bare_route():
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+
+    config = {
+        "model": {"provider": "custom", "base_url": SHARED_URL, "api_key": "second-key"},
+        "providers": {
+            "first": {"api": SHARED_URL, "api_key": "first-key"},
+            "second": {"name": "Other account", "api": SHARED_URL, "api_key": "second-key"},
+        },
+    }
+    assert session_provider_identity("custom", "custom", SHARED_URL, config=config) == "custom:second"
+    assert session_provider_identity("custom", "custom:first", SHARED_URL, config=config) == "custom:first"
+    config["model"]["api_key"] = "own-key"  # no entry holds it: a stale name must not pick one
+    assert session_provider_identity("custom", "custom:gone", SHARED_URL, config=config) == "custom"
+
+
 def test_tui_runtime_config_and_session_info_keep_requested_custom_slug(monkeypatch):
     from hermes_cli.config import atomic_config_write, get_config_path
     from hermes_constants import get_hermes_home

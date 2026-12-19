@@ -143,7 +143,8 @@ def test_telegram_fifo_unknown_and_current_authorization_survive_sigkill(tmp_pat
         env['TELEGRAM_ALLOWED_USERS'] = '101,202'
         for _ in range(2):
             with daemon(root, home, env, barrier=False) as (proc, desc):
-                wait_for(lambda: rows()['SAFE_SECOND']['status'] == 'terminal', diagnostic)
+                wait_for(lambda: rows()['SAFE_SECOND']['status'] == 'terminal'
+                         and rows()['NEVER_REPLAY']['status'] == 'terminal', diagnostic)
                 after = rows()
                 assert after['SAFE_FIRST']['status'] == 'terminal'
                 # The lost chat turn settles at boot and is never re-run; the follower queued behind it runs (#164405).

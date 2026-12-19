@@ -147,7 +147,11 @@ async def settle_unattended_unknown(authority, ref) -> bool:
             logger.warning('Lost admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
         settled = True
-        if not is_unattended(row):
+        # A failed settlement write may commit the turn's retained answer as ``completed`` instead:
+        # that chat gets its answer, never a false "stopped" notice.
+        settled_row = await asyncio.to_thread(authority_persistence(authority).admissions.get,
+                                              admission_id=row['admission_id'])
+        if not is_unattended(row) and getattr(settled_row, 'outcome', None) == 'interrupted':
             logger.info('Lost chat turn %s on session %s settled interrupted (not replayed); telling the chat',
                         row['admission_id'], ref.session_id)
             await _tell_chat(authority, ref, row, notice)

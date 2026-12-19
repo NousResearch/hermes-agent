@@ -68,10 +68,11 @@ describe('remote HTML previews', () => {
     const dataUrl = `data:text/html;base64,${btoa('<h1>remote</h1>')}`
     readDesktopFileDataUrl.mockResolvedValue(dataUrl)
 
-    await expect(normalizeOrLocalPreviewTarget('/srv/report.html')).resolves.toEqual({
+    await expect(normalizeOrLocalPreviewTarget('/srv/report.html')).resolves.toMatchObject({
       ...remoteTarget,
       dataUrl
     })
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
     // No session scope: the read names none.
     expect(readDesktopFileDataUrl).toHaveBeenCalledWith('/srv/report.html', undefined)
   })

@@ -904,14 +904,11 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
-  if (
-    !isDesktopFsRemoteMode() ||
-    !target ||
-    target.kind !== 'file' ||
-    target.previewKind === 'image' ||
-    target.previewKind === 'pdf'
-  ) {
+async function enrichRemotePreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
+  if (!target || target.kind !== 'file' || target.previewKind === 'image' || target.previewKind === 'pdf') {
     return target
   }
 
@@ -940,36 +937,37 @@ export async function normalizeOrLocalPreviewTarget(
   cwd?: string | null,
   scope?: DesktopFsSessionScope
 ): Promise<PreviewTarget | null> {
+  const remoteTarget = isDesktopFsRemoteMode(scope) ? localPreviewTarget(rawTarget, cwd) : null
+
+  // A remote path may be missing here or name an unrelated local file.
+  // Leave filesystem reads to the chat's gateway in either case.
+  if (remoteTarget?.kind === 'file') {
+    return enrichRemotePreviewTarget(remoteTarget, scope)
+  }
+
   try {
     const normalized = await window.hermesDesktop?.normalizePreviewTarget?.(rawTarget, cwd || undefined)
 
     if (normalized) {
-      // Directories and dead links arrive as typed non-previewable results
-      // (#101683). Locally they must not fall through to the renderer's blind
-      // classification below, which would fabricate a text tab for a path
-      // that cannot be previewed. A remote backend's paths are not on this
-      // machine, so remote mode keeps the fabricated fallback the gateway
-      // read resolves later.
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        return null
       }
 
-      return enrichPreviewTarget(normalized, scope)
+      return normalized
     }
 
     // The main process resolved the target against the real filesystem and
     // found nothing openable (`null`); an absent bridge yields `undefined` from
     // the optional call above instead. In local mode the main process's answer
     // is authoritative — the fallback below can only fabricate a broken
-    // preview tab (#101683). Remote-backend paths, and a dev server without
-    // the bridge, keep it.
-    if (!isDesktopFsRemoteMode() && normalized === null) {
-      return null
+    // preview tab (#101683). A dev server without the bridge keeps it.
+    if (normalized === null) {
+      return remoteTarget
     }
   } catch {
     // Running Electron may still have the old HTML-only preview IPC. Fall
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  return remoteTarget ?? localPreviewTarget(rawTarget, cwd)
 }

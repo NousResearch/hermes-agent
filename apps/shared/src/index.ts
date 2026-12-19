@@ -144,6 +144,19 @@ export {
 export { pluginSocketPathFor, pluginWsPath } from './plugin-ws-path'
 export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
+  applyProviderAuthEvent,
+  dismissProviderAuthBanner,
+  EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+  hydrateProviderAuthState,
+  isProviderAuthPayload,
+  providerAuthBannerKey,
+  providerAuthEntryKey,
+  type ProviderAuthHealthEntry,
+  type ProviderAuthHealthState,
+  type ProviderAuthStatus,
+  visibleStaleProviders
+} from './provider-auth-health'
+export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,
   REASONING_EFFORT_VALUES,

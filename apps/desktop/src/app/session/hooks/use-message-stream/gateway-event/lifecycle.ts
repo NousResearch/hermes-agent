@@ -26,6 +26,7 @@ import {
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
+import { hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -57,6 +58,11 @@ function onGatewayReady(
       ? normalizeProfileKey(event.profile)
       : null
   const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+
+  if (activeSource) {
+    const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
+    void hydrateProviderAuthHealth(hydrateProfile)
+  }
 
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.

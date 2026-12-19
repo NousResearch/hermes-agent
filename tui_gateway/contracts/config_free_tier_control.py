@@ -992,3 +992,43 @@ class VerificationStatusResult(Result):
 
 method("verification.status", params=VerificationStatusParams, result=VerificationStatusResult,
        doc="Best known verification evidence for a cwd/session; read-only, never runs checks.")
+
+
+# ── provider.auth.* (live OAuth provider health & one-click refresh) ─────────────────────────
+
+
+class ProviderAuthChangedPayload(Result):
+    """``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition."""
+
+    provider: str
+    provider_label: str
+    status: Literal["healthy", "refreshing", "stale", "absent"]
+    flow: str
+    cli_command: str
+    checked_at: float
+    reason: str | None = None
+    detail: str | None = None
+    profile: str | None = None
+
+
+class ProviderAuthStatusParams(Params):
+    profile: str | None = None
+
+
+class ProviderAuthStatusResult(Result):
+    providers: list[ProviderAuthChangedPayload]
+
+
+class ProviderAuthRefreshParams(Params):
+    provider: str
+    profile: str | None = None
+
+
+class ProviderAuthRefreshResult(Result):
+    health: ProviderAuthChangedPayload
+
+
+method("provider.auth.status", params=ProviderAuthStatusParams, result=ProviderAuthStatusResult,
+       doc="Current OAuth auth-health snapshots for watched providers in the active profile.")
+method("provider.auth.refresh", params=ProviderAuthRefreshParams, result=ProviderAuthRefreshResult,
+       doc="Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health.")

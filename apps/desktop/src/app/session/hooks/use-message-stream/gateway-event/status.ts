@@ -31,10 +31,50 @@ import {
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
+import { handleProviderAuthChanged } from '@/store/provider-auth-health'
 import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext, GatewayEventDeps } from './types'
+
+function handleNoticeEvent(ctx: GatewayEventContext): boolean {
+  const { deps, event } = ctx
+  const { queryClient } = deps
+
+  if (event.type === 'notification.show') {
+    const notice = event.payload as AgentNoticePayload | undefined
+
+    showAgentNotice(notice, noticeOwner(ctx))
+
+    const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
+
+    if (native) {
+      dispatchNativeNotification(native)
+    }
+
+    if (notice?.key?.startsWith('credits.')) {
+      void queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
+    }
+
+    return true
+  }
+
+  if (event.type === 'notification.clear') {
+    const cleared = event.payload as AgentNoticePayload | undefined
+
+    clearAgentNotice(cleared?.key, noticeEnding(ctx, cleared))
+
+    return true
+  }
+
+  if (event.type === 'provider.auth.changed') {
+    handleProviderAuthChanged(event.payload)
+
+    return true
+  }
+
+  return false
+}
 
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
@@ -373,44 +413,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (event.type === 'notification.show') {
-    // Driver-agnostic agent notice (credits usage/grant/depleted/restored
-    // from `agent/credits_tracker.py`). The Ink TUI renders these in its
-    // status bar; the desktop renders them as toasts. The notice key doubles
-    // as the toast id, so the escalating 50→75→90 credits line replaces in
-    // place instead of stacking. Account-wide signal — shown regardless of
-    // which session is focused.
-    const notice = event.payload as AgentNoticePayload | undefined
-
-    showAgentNotice(notice, noticeOwner(ctx))
-
-    // The urgent pair (access paused / restored) also breaks through as a
-    // native OS notification when Hermes is backgrounded; dispatch is gated
-    // by the user's notification prefs + backgrounded check.
-    const native = nativeNoticeInput(notice, translateNow('notifications.native.creditsTitle'))
-
-    if (native) {
-      dispatchNativeNotification(native)
-    }
-
-    // A credits crossing moves the account balance. Settings → Billing polls
-    // `billing.state` every 30s; nudge it so the page reflects the crossing
-    // immediately instead of up to 30s late.
-    if (notice?.key?.startsWith('credits.')) {
-      void queryClient.invalidateQueries({ queryKey: ['billing', 'state'] })
-    }
-
-    return true
-  }
-
-  if (event.type === 'notification.clear') {
-    // Key-matched dismissal (e.g. credits restored clears the depleted
-    // notice). A scoped clear withdraws only the claims it ended, so the
-    // shared toast stays while another chat or backend still raised it.
-    const cleared = event.payload as AgentNoticePayload | undefined
-
-    clearAgentNotice(cleared?.key, noticeEnding(ctx, cleared))
-
+  if (handleNoticeEvent(ctx)) {
     return true
   }
 

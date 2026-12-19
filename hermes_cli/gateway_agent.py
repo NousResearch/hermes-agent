@@ -1043,7 +1043,12 @@ class GatewayAgent:
                     continue  # the previous connection's loss, already reported; this turn is live
                 return frame
             params = frame.get("params") if isinstance(frame, dict) else None
-            if not isinstance(params, dict) or params.get("session_id") != self.session_id:
+            if not isinstance(params, dict):
+                continue
+            event_type = params.get("type")
+            if params.get("session_id") != self.session_id and not (
+                event_type == "provider.auth.changed" and not params.get("session_id")
+            ):
                 continue
             if frame.get("method") in _SERVER_REQUESTS and "id" in frame:
                 self._answer_request(frame)
@@ -1253,6 +1258,44 @@ class GatewayAgent:
     def _on_notice_clear(self, payload, stream_callback, starts):
         if self.notice_clear_callback is not None:
             deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
+
+    def _on_provider_auth_changed(self, payload, stream_callback, starts):
+        from hermes_cli.provider_auth_notice import (
+            ProviderAuthNoticeTrack,
+            apply_provider_auth_event,
+            format_restored_cli_notice,
+            format_stale_cli_notice,
+            provider_auth_notice_key,
+        )
+
+        track = getattr(self, "_provider_auth_track", None)
+        if track is None:
+            track = ProviderAuthNoticeTrack()
+            self._provider_auth_track = track
+        changed, restored = apply_provider_auth_event(track, payload)
+        if not changed:
+            return
+        provider = str(payload.get("provider") or "").strip().lower()
+        profile = payload.get("profile") if isinstance(payload.get("profile"), str) else None
+        key = provider_auth_notice_key(provider, profile)
+        if restored is not None:
+            if self.notice_clear_callback is not None:
+                deliver_notice_clear(self.notice_clear_callback, key, "account")
+            if self.notice_callback is not None:
+                from agent.credits_tracker import AgentNotice
+                self.notice_callback(AgentNotice(
+                    text=format_restored_cli_notice(restored), level="success", kind="ttl",
+                    ttl_ms=4000, key=f"{key}.restored",
+                ))
+            return
+        status = str(payload.get("status") or "").strip().lower()
+        if status == "stale" and self.notice_callback is not None:
+            from agent.credits_tracker import AgentNotice
+            self.notice_callback(AgentNotice(
+                text=format_stale_cli_notice(payload), level="warn", kind="sticky", key=key,
+            ))
+        elif status in ("healthy", "absent") and self.notice_clear_callback is not None:
+            deliver_notice_clear(self.notice_clear_callback, key, "account")
 
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
@@ -1709,6 +1752,7 @@ _HANDLERS = {
     "moa.aggregating": _moa_handler("moa.aggregating"),
     "notification.show": GatewayAgent._on_notice,
     "notification.clear": GatewayAgent._on_notice_clear,
+    "provider.auth.changed": GatewayAgent._on_provider_auth_changed,
     "reaction": GatewayAgent._on_reaction,
     "agent.print": GatewayAgent._on_print,
     "review.summary": GatewayAgent._on_review_summary,

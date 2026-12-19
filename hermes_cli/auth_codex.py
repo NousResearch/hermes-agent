@@ -247,6 +247,9 @@ def _save_codex_tokens(
         _sync_codex_pool_entries(
             target_store, tokens, last_refresh, previous_singleton_tokens=previous_singleton_tokens)
         _save_auth_store(target_store, target_path=target_path)
+    with suppress(Exception):
+        from hermes_cli.provider_auth_monitor import schedule_provider_auth_restored_async
+        schedule_provider_auth_restored_async("openai-codex", newly_minted=True)
 
 
 def _recover_codex_tokens_from_cli(

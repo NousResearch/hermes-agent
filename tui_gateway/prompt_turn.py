@@ -1179,6 +1179,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
             payload["partial"] = True
         if _error_surface:
             payload["error_surface"] = _error_surface
+            from hermes_cli.provider_auth_monitor import notify_auth_surface_failure
+            notify_auth_surface_failure(_error_surface, error_value)
     if st.terminal_callback is not None:
         st.receipt_attempted = True
         st.terminal_callback({

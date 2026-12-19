@@ -182,7 +182,8 @@ import {
   rememberResolvedResumeOwner,
   resolveResumeOwner,
   sessionRouteOwnerForWindow,
-  takeWarmSessionCache
+  takeWarmSessionCache,
+  warmActivationProof
 } from './resume-owner'
 import { coldTranscriptPrefetch, startHoistedTranscriptPrefetch } from './resume-prefetch'
 import {
@@ -1263,13 +1264,15 @@ export function useSessionActions({
       // cache may have changed, and takeWarmCache re-validates belongs-to and
       // purges a cross-wired mapping before we trust the fast-path.
       const warmHit = takeWarmCache()
+      const warmStored = warmHit ? findListedSession(storedSessionId)?.session ?? storedForProfile : undefined
+      const { canActivate, expectedProvenance, hasValidProvenance } = warmActivationProof(
+        warmHit, warmStored, storedSessionId, sessionRestScope, viewRuntimeId, keepsPaintedTranscript, $messages.get().length
+      )
 
-      if (warmHit && !options?.authoritativeSnapshot) {
+      if (warmHit && canActivate && !options?.authoritativeSnapshot) {
         const cachedRuntimeId = warmHit.runtimeId
         const cachedState = warmHit.state
-
-        const stored = findListedSession(storedSessionId)?.session ?? storedForProfile
-
+        const stored = warmStored
         let cachedViewState =
           !cachedState.model && stored?.model != null
             ? {
@@ -1290,18 +1293,6 @@ export function useSessionActions({
           sessionStateByRuntimeIdRef.current.set(cachedRuntimeId, cachedViewState)
           publishSessionState(cachedRuntimeId, cachedViewState)
         }
-
-        const expectedProvenance = stored
-          ? createPersistedDisplayTranscriptProvenance({
-              lineageRootId: stored._lineage_root_id ?? null,
-              scope: sessionRestScope,
-              storedSessionId
-            })
-          : null
-
-        const hasValidProvenance = Boolean(
-          expectedProvenance && hasPersistedDisplayTranscriptProvenance(cachedViewState, expectedProvenance)
-        )
 
         if (!hasValidProvenance) {
           cachedViewState = withoutTranscriptProvenance(cachedViewState)

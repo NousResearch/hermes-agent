@@ -206,11 +206,26 @@ A single entry longer than the whole store's limit (a full checklist, a long
 reference) cannot fit however much is removed, so the tool does not ask for
 compaction. It saves nothing, never truncates the text, and tells the agent to:
 
-1. Save the full text as a skill with `skill_manage`. A skill shows up as one line
-   in the next session's skills list and loads in full only when needed.
-2. Read it back with `skill_view` to confirm it was saved.
-3. Only then add a short pointer to memory, e.g. `Release checklist: see skill
-   release-checklist`, so memory never points to a note that failed to save.
+1. Ask you which installed skill should hold it, and save the full text there as
+   `references/<topic>.md` with `skill_manage`. Reference files never enter the
+   prompt; they load only when asked for. No new skill is created.
+2. Read it back with `skill_view` to confirm the full text was saved.
+3. Only then add a short pointer to memory, e.g. `Release checklist:
+   skill_view(name='release-notes', file_path='references/release-checklist.md')`,
+   so memory never points to a note that failed to save.
+
+To do the same yourself, with a review step:
+
+```bash
+hermes memory save-reference checklist.md --skill release-notes --title "Release checklist"
+```
+
+It shows the size, a hash, the first lines, where the note goes and the exact
+pointer, then waits for `y`. Nothing is written without that (or `--yes`). After
+writing, it reads the note back and compares every character before adding the
+pointer. If the file cannot be written, does not read back identically, or the
+pointer does not fit, the file is removed and `MEMORY.md` is left untouched. The
+skill must already be installed; the command never creates one.
 
 If no memory provider is configured, the message also suggests
 `hermes memory setup`, which can add a provider that stores long notes outside

@@ -1104,7 +1104,11 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         return Path(_history_profile_home(payload.profile))
 
     def capture():
-        _policy, target, _display, _max, _mime = _managed_readable_file(request, path, create_root=False)
+        # The ticket pins the file it names: an agent container path resolves in the
+        # profile the ticket names, not in the backend's own (#85238).
+        _policy, target, _display, _max, _mime = _managed_readable_file(
+            request, path, create_root=False, profile_home=_fs_profile_home(payload.profile),
+        )
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:

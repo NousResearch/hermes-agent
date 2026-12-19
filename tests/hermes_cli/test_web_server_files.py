@@ -528,6 +528,48 @@ def test_managed_reads_resolve_a_container_path_in_the_requested_profile_scope(
 
 
 @pytest.mark.platforms("posix")
+def test_a_stream_ticket_resolves_a_container_path_in_the_requested_profile(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """The Webapp mints a stream ticket for a clip whose session is unknown: the
+    ticket pins the file it names, so it must pin the REQUESTED profile's file,
+    not the backend's own (#85238)."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(b"other clip")
+    # The backend's own profile mounts a different clip: a ticket that pins the
+    # launch profile's file answers with the wrong bytes.
+    launch_workspace = tmp_path / "launch-workspace"
+    launch_workspace.mkdir()
+    (launch_workspace / "clip.mp4").write_bytes(b"launch clip")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{launch_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    _profile_with_own_workspace(hermes_home, "other", workspace)
+    # The Webapp mints file tickets.
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    minted = client.post("/api/files/ticket", json={
+        "route": "stream", "path": "/workspace/clip.mp4", "profile": "other",
+    })
+    assert minted.status_code == 200, minted.text
+    # The ticket is the only credential now: it pins the file it names.
+    del client.headers[web_server._SESSION_HEADER_NAME]
+
+    response = client.get("/api/files/stream", params={
+        "path": "/workspace/clip.mp4", "profile": "other", "ticket": minted.json()["ticket"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.content == b"other clip"
+
+
+@pytest.mark.platforms("posix")
 def test_managed_download_resolves_a_session_in_the_profile_that_owns_it(
     local_files_client, monkeypatch, tmp_path,
 ):

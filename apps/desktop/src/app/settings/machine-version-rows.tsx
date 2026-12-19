@@ -4,14 +4,20 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useUpdateStatusView } from '@/components/update-status'
-import type { DesktopRegistryConnection } from '@/global'
+import type { DesktopMachineUpdateBlocker, DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { Loader2, RefreshCw } from '@/lib/icons'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { type MachineState, useMachineState } from '@/store/machine-status'
-import { $machineVersions, isCloudMachineRow, machineVersionFrom, refreshMachineVersions } from '@/store/machine-versions'
+import {
+  $machineVersions,
+  isCloudMachineRow,
+  machineVersionFrom,
+  refreshMachineVersions,
+  withUpdateBlocker
+} from '@/store/machine-versions'
 import {
   $backendUpdateStatus,
   $backendUpdateStatusScope,
@@ -55,8 +61,15 @@ interface MachineVersionRowProps {
 }
 
 /** The window's own remote machine: Update starts the update the updates window shows, and while it
- *  runs (or waits for active work) the row reopens it. */
-function WindowBackendUpdateAction({ badge }: { badge: null | string }) {
+ *  runs (or waits for active work) the row reopens it. A blocker main knows about removes the
+ *  button the same way it does on any other row. */
+function WindowBackendUpdateAction({
+  badge,
+  blocker
+}: {
+  badge: null | string
+  blocker: DesktopMachineUpdateBlocker | undefined
+}) {
   const { t } = useI18n()
   const copy = useMachineVersionCopy()
   const { view } = useUpdateStatusView('backend')
@@ -77,9 +90,15 @@ function WindowBackendUpdateAction({ badge }: { badge: null | string }) {
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
       <Pill tone="warn">{badge ?? copy.updateAvailable}</Pill>
-      <Button onClick={() => startActiveUpdate('backend')} size="sm" variant="outline">
-        {copy.update}
-      </Button>
+      {blocker ? (
+        <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint" title={blocker.message}>
+          {copy.updateOnRemote}
+        </span>
+      ) : (
+        <Button onClick={() => startActiveUpdate('backend')} size="sm" variant="outline">
+          {copy.update}
+        </Button>
+      )}
     </span>
   )
 }
@@ -103,7 +122,9 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
       ? machineVersionFrom(backendStatus, isCloudMachineRow(connection))
       : null
   const version =
-    live && saved?.state === 'known' ? { ...live, current: live.current ?? saved.current } : (live ?? saved)
+    live && saved?.state === 'known'
+      ? { ...withUpdateBlocker(live, saved.blocker), current: live.current ?? saved.current }
+      : (live ?? saved)
   const reach = STATUS_KEY[useMachineState(connection.id)]
   const current =
     version?.state === 'known' && version.checked && !version.behind && !version.cloud ? copy.upToDate : null
@@ -116,7 +137,10 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
       action={
         <span className="flex items-center gap-2">
           {liveBackend ? (
-            <WindowBackendUpdateAction badge={machineUpdateBadge(version, copy)} />
+            <WindowBackendUpdateAction
+              badge={machineUpdateBadge(version, copy)}
+              blocker={version?.state === 'known' ? version.blocker : undefined}
+            />
           ) : (
             <MachineUpdateAction row={connection} />
           )}

@@ -16,6 +16,7 @@
 
 import { rerunFinishesFollowup } from '../../shared/src/update-debt'
 
+import { backendScopePrefix } from './connection-registry'
 import { expandRemotePath, shq } from './remote-lifecycle'
 import { REMOTE_MARKER_JUDGE_PY } from './remote-update-marker-programs'
 import { encodedPowerShell, powerShellCommand, psLiteral } from './windows-remote-lifecycle'
@@ -1066,6 +1067,47 @@ function managedSshDrainBlocker(
   }
 }
 
+/**
+ * The live blocker for each registered SSH connection, from the scope states main holds right now.
+ * A version status read before any update starts: the same scope identity the updater captures, so
+ * a machine the updater would only skip never offers an Update in the app.
+ */
+function managedSshUpdateBlockers(
+  connections: Iterable<{ id: string; kind: string }>,
+  scopes: Iterable<{
+    key: string
+    state?: { gateway?: unknown; registryConnectionId?: string; remotePlatform?: string } | null
+  }>
+): Record<string, { reason: string; message: string }> {
+  const all = [...scopes]
+  const blockers: Record<string, { reason: string; message: string }> = {}
+
+  for (const connection of connections) {
+    if (connection.kind !== 'ssh') {
+      continue
+    }
+
+    const prefix = backendScopePrefix(connection.id)
+    const own = all.filter(
+      scope => scope.state?.registryConnectionId === connection.id || String(scope.key).startsWith(prefix)
+    )
+    const blocker = managedSshDrainBlocker(
+      own.map(scope => ({
+        profile: String(scope.key).startsWith(prefix)
+          ? String(scope.key).slice(prefix.length) || 'default'
+          : String(scope.key || 'default'),
+        state: scope.state
+      }))
+    )
+
+    if (blocker) {
+      blockers[connection.id] = blocker
+    }
+  }
+
+  return blockers
+}
+
 // One "Update all instances" row for a managed SSH connection. A deliberate
 // refusal with a skip reason is a skip, not a failure, so it is reported
 // per-row without reading as a broken batch.
@@ -1308,6 +1350,7 @@ export {
   managedSshScopeRole,
   managedSshTokenPersistencePlan,
   managedSshUpdateAllRow,
+  managedSshUpdateBlockers,
   type ManagedUpdateDeps,
   type ManagedUpdateOutcome,
   type ManagedUpdateOwedStep,

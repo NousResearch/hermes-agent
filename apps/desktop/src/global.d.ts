@@ -272,6 +272,8 @@ declare global {
       // together (local + any number of remote/cloud/ssh instances).
       connections?: {
         list: () => Promise<DesktopConnectionsRegistry>
+        /** SSH machines Desktop would refuse to update right now, by connection id. */
+        updateBlockers?: () => Promise<Record<string, DesktopMachineUpdateBlocker>>
         save: (
           payload: DesktopRegistryConnectionInput
         ) => Promise<{ ok: boolean; connection: DesktopRegistryConnection; registry: DesktopConnectionsRegistry }>
@@ -1573,6 +1575,13 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+}
+
+/** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS
+ *  drain it cannot prove), reported before any update click. */
+export interface DesktopMachineUpdateBlocker {
+  reason: string
+  message: string
 }
 
 export type DesktopManagedConnectionUpdateOutcome =

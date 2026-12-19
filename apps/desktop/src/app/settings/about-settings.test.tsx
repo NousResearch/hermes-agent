@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopUpdatePrestagePreference, DesktopUpdateStatus, DesktopVersionInfo, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
@@ -28,6 +29,8 @@ import {
   startActiveUpdate,
   type UpdateApplyState
 } from '@/store/updates'
+
+import { connectionTargetKey } from '../../../electron/connection-target'
 
 import { AboutSettings } from './about-settings'
 import { machineVersionCopy } from './machine-version-copy'
@@ -443,6 +446,68 @@ describe('AboutSettings', (): void => {
       rerender(<AboutSettings />)
       expect(rowTitles(container).map(row => row.name)).toEqual(['This device', 'Cloud box', 'Studio box'])
       expect(rowTitles(container).find(row => row.thisWindow)?.name).toBe('Studio box')
+    })
+
+    it('keeps the update badge but replaces Update with the remote instruction, and leaves the machine out of Update all', async () => {
+      const studio = {
+        id: 'studio',
+        kind: 'remote',
+        label: 'Studio box',
+        tokenPreview: null,
+        tokenSet: true,
+        url: 'http://studio:9119'
+      }
+      const mac = {
+        id: 'mac-mini',
+        kind: 'ssh',
+        label: 'Mac mini',
+        host: 'mac.local',
+        user: 'me',
+        tokenPreview: null,
+        tokenSet: false
+      }
+      const blocker = {
+        message: 'Skipped: this connection uses the gateway running on the remote.',
+        reason: 'remote-gateway-attached'
+      }
+      const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+      const updateBlockers = vi.fn(async () => ({ 'mac-mini': blocker }))
+      registry([studio, mac])
+      checkHermesUpdate.mockResolvedValue({
+        behind: -1,
+        can_apply: true,
+        current_version: '1.0.2',
+        source_version: '1.0.3',
+        update_available: true
+      })
+      vi.stubGlobal('hermesDesktop', { connections: { updateAll, updateBlockers } })
+
+      try {
+        render(
+          <>
+            <AboutSettings />
+            <ConfirmHost />
+          </>
+        )
+
+        const row = (await screen.findByText('Mac mini')).closest('[data-slot=settings-row]') as HTMLElement
+        expect(within(row).getByText(machineCopy.updateAvailableMove('1.0.2', '1.0.3'))).toBeTruthy()
+        expect(within(row).queryByRole('button', { name: machineCopy.update })).toBeNull()
+        expect(within(row).getByText(machineCopy.updateOnRemote)).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: machineCopy.updateAll }))
+        const dialog = await screen.findByRole('dialog')
+        expect(within(dialog).getByText(machineCopy.updateOnRemote)).toBeTruthy()
+        fireEvent.click(within(dialog).getByRole('button', { name: machineCopy.updateAllConfirm(1) }))
+
+        await waitFor(() =>
+          expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+            onlyTargets: [{ id: 'studio', target: connectionTargetKey(studio) }]
+          })
+        )
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('reads the window machine’s whole row from its live update check, so status and Update never disagree', () => {

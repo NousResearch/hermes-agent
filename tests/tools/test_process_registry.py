@@ -2055,6 +2055,7 @@ class TestSystemdCgroupIsolation:
             if value == "--property"
         ]
         assert "MemoryAccounting=yes" in properties
+        assert "ManagedOOMPreference=none" in properties
         # systemd rejects OOMPolicy= on transient --scope units across the versions
         # users run (239/245/249, #102486); emitting it fails the probe and every
         # cron worker dispatch. MemoryMax + MemoryAccounting carry the isolation.
@@ -2396,6 +2397,28 @@ class TestSystemdCgroupIsolation:
         )
 
         assert f"MemoryMax={123 * 1024 * 1024}" in argv
+
+    @pytest.mark.parametrize("memory_max", [True, False])
+    def test_scope_argv_reasserts_managed_oom_preference_none(self, monkeypatch, memory_max):
+        """A transient scope inherits the spawning unit's ManagedOOMPreference; a
+        gateway running with ManagedOOMPreference=avoid would otherwise make every
+        child scope invisible to oomd victim selection, so the property is
+        reasserted unconditionally — on both the memory-capped and foreground
+        paths — ahead of the ``--`` separator."""
+        from gateway import systemd_scope
+
+        monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/systemd-run")
+
+        argv = systemd_scope._build_systemd_scope_argv(
+            ["/bin/bash", "-c", "true"],
+            unit_suffix="oom",
+            memory_max=memory_max,
+        )
+
+        assert ["--property", "ManagedOOMPreference=none"] in [
+            list(argv[i:i + 2]) for i in range(len(argv) - 1)
+        ], argv
+        assert argv.index("ManagedOOMPreference=none") < argv.index("--")
 
     def test_worker_memory_limit_caps_oversized_local_guard_override(
         self, monkeypatch

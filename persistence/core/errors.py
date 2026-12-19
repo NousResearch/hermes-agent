@@ -37,6 +37,7 @@ __all__ = [
     "MalformedSchema",
     "NotFound",
     "PermanentStoreError",
+    "PersistenceClosedError",
     "PersistenceError",
     "ProofRejected",
     "PruneRowStale",
@@ -243,6 +244,10 @@ class DiskFull(TransientStoreError):
 
 class PermanentStoreError(PersistenceError):
     """The backend failed in a way that will not succeed on retry (constraint breakage, corrupt state, unsupported schema)."""
+
+
+class PersistenceClosedError(PermanentStoreError, RuntimeError):
+    """An operation used a persistence handle or backend after it was closed."""
 
 
 class CorruptStoreError(PermanentStoreError):

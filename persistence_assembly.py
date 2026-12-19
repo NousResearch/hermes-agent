@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from persistence import ProfileScope, StorageHealth
+from persistence import PersistenceClosedError, ProfileScope, StorageHealth
 from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported, ProfileRepairAdmin, StoreAdmin
 from persistence.core.backend import PersistenceStore
 from persistence.core.context import _canonical_dir
@@ -99,9 +99,9 @@ class Persistence:
         return getattr(self._bound_store(), name)
 
     def require_open(self) -> None:
-        """Raise ``RuntimeError`` once ``close`` has run, as every read through this handle does."""
+        """Raise ``PersistenceClosedError`` once ``close`` has run, as every read through this handle does."""
         if self._release is None:
-            raise RuntimeError("persistence handle used after close")
+            raise PersistenceClosedError("persistence handle used after close")
 
     def _bound_store(self) -> Any:
         """The bound store, bound now if this is the first use; raises after ``close``."""

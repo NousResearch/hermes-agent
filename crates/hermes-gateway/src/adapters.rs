@@ -16,7 +16,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,9 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use hermes_core::{HermesError, HermesResult};
-use hermes_security::{PairingGate, Redactor, SsrfPolicy, is_sensitive_home_credential_path};
+use hermes_security::{
+    OutboundSafetyPolicy, PairingGate, Redactor, SsrfPolicy, is_sensitive_home_credential_path,
+};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
@@ -143,6 +145,10 @@ pub struct OutboundMessage {
 
     /// Message text.
     pub text: String,
+
+    /// Validated outbound media attachment paths or URLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<String>,
 }
 
 impl OutboundMessage {
@@ -156,6 +162,56 @@ impl OutboundMessage {
             platform: platform.into(),
             channel_id: channel_id.into(),
             text: text.into(),
+            media: Vec::new(),
+        }
+    }
+
+    /// Build an outbound message from reply text while stripping `MEDIA:`
+    /// markers and retaining only policy-approved attachments.
+    ///
+    /// `http://` and `https://` targets survive marker validation unchanged and
+    /// are never passed to filesystem validation. Every other surviving target
+    /// is expanded against `home` when it starts with `~/` and validated with
+    /// [`OutboundSafetyPolicy::check_outbound_upload`]. Only existing regular
+    /// files that canonicalize to UTF-8 paths are retained; denied, non-regular,
+    /// duplicate, and over-limit targets are dropped fail-closed.
+    #[must_use]
+    pub fn from_reply_text_safe(
+        platform: impl Into<String>,
+        channel_id: impl Into<String>,
+        text: &str,
+        policy: &OutboundSafetyPolicy,
+        home: Option<&Path>,
+    ) -> Self {
+        let (cleaned, markers) = extract_safe_media_markers(text, home);
+        let mut media = Vec::new();
+        let mut seen_local_paths = BTreeSet::new();
+        for candidate in markers {
+            if media.len() >= MAX_OUTBOUND_MEDIA_ATTACHMENTS {
+                break;
+            }
+            if is_http_media_url(&candidate) {
+                media.push(candidate);
+                continue;
+            }
+            let Some(expanded) = expand_home_relative_media_path(&candidate, home) else {
+                continue;
+            };
+            let Ok(canonical_path) = policy.check_outbound_upload(&expanded) else {
+                continue;
+            };
+            let Some(canonical_str) = canonical_path.to_str() else {
+                continue;
+            };
+            if seen_local_paths.insert(canonical_str.to_owned()) {
+                media.push(canonical_str.to_owned());
+            }
+        }
+        Self {
+            platform: platform.into(),
+            channel_id: channel_id.into(),
+            text: cleaned,
+            media,
         }
     }
 }
@@ -2344,6 +2400,9 @@ pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
 
 const MAX_EXTRACTED_MEDIA_MARKERS: usize = 16;
 
+/// Maximum validated media attachments retained on one outbound message.
+const MAX_OUTBOUND_MEDIA_ATTACHMENTS: usize = 16;
+
 /// Extract `MEDIA:<path>` markers and return cleaned text and unique paths.
 ///
 /// Marker lines are removed, and inline whitespace-delimited markers are removed
@@ -2499,6 +2558,16 @@ fn is_http_media_url(marker: &str) -> bool {
     marker.split_once("://").is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     })
+}
+
+/// Expand a leading `~/` media target against `home`, failing closed when no
+/// home directory was provided.
+fn expand_home_relative_media_path(candidate: &str, home: Option<&Path>) -> Option<PathBuf> {
+    match (candidate.strip_prefix("~/"), home) {
+        (Some(relative), Some(home)) => Some(home.join(relative)),
+        (Some(_), None) => None,
+        (None, _) => Some(PathBuf::from(candidate)),
+    }
 }
 
 fn has_disallowed_uri_scheme(marker: &str) -> bool {
@@ -4111,6 +4180,221 @@ mod tests {
                 "https://example.com/a.png".to_owned(),
             ]
         );
+    }
+
+    struct OutboundMediaFixture {
+        _temporary_directory: tempfile::TempDir,
+        workspace: std::path::PathBuf,
+        home: std::path::PathBuf,
+        sibling: std::path::PathBuf,
+        policy: hermes_security::OutboundSafetyPolicy,
+    }
+
+    impl OutboundMediaFixture {
+        fn new() -> Self {
+            let temporary_directory = tempfile::tempdir().unwrap();
+            let base = temporary_directory.path();
+            let workspace = base.join("workspace");
+            let home = base.join("operator-home");
+            let active = base.join("profiles/active");
+            let root_profile = base.join("profiles/root");
+            let sibling = base.join("profiles/sibling");
+            for directory in [&workspace, &home, &active, &root_profile, &sibling] {
+                std::fs::create_dir_all(directory).unwrap();
+            }
+            let policy = hermes_security::OutboundSafetyPolicy::from_profile_homes(
+                [home.clone()],
+                active,
+                root_profile,
+                [sibling.clone()],
+            );
+            Self {
+                _temporary_directory: temporary_directory,
+                workspace,
+                home,
+                sibling,
+                policy,
+            }
+        }
+    }
+
+    fn write_regular_file(path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, b"outbound attachment fixture").unwrap();
+    }
+
+    fn canonical_path_string(path: &std::path::Path) -> String {
+        std::fs::canonicalize(path)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn outbound_message_new_keeps_empty_media_and_round_trips_legacy_json() {
+        use super::OutboundMessage;
+
+        let message = OutboundMessage::new("telegram", "chat-1", "hello");
+        assert_eq!(message.media, Vec::<String>::new());
+        let encoded = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"platform": "telegram", "channel_id": "chat-1", "text": "hello"})
+        );
+        assert!(encoded.get("media").is_none());
+
+        let legacy: OutboundMessage = serde_json::from_value(json!({
+            "platform": "telegram",
+            "channel_id": "chat-1",
+            "text": "hello"
+        }))
+        .unwrap();
+        assert_eq!(legacy.media, Vec::<String>::new());
+        assert_eq!(legacy, message);
+
+        let with_media: OutboundMessage = serde_json::from_value(json!({
+            "platform": "telegram",
+            "channel_id": "chat-1",
+            "text": "hello",
+            "media": ["https://example.com/a.png"]
+        }))
+        .unwrap();
+        assert_eq!(
+            with_media.media,
+            vec!["https://example.com/a.png".to_owned()]
+        );
+        assert_eq!(
+            serde_json::to_value(&with_media).unwrap()["media"],
+            json!(["https://example.com/a.png"])
+        );
+    }
+
+    #[test]
+    fn outbound_message_from_reply_text_safe_filters_markers_and_expands_home_targets() {
+        use super::OutboundMessage;
+
+        let fixture = OutboundMediaFixture::new();
+        let report = fixture.workspace.join("report.json");
+        let project_auth = fixture.workspace.join("project/auth.json");
+        let home_report = fixture.home.join("report-home.json");
+        let secret_env = fixture.workspace.join(".env");
+        let directory = fixture.workspace.join("folder");
+        let sibling_auth = fixture.sibling.join("auth.json");
+        for file in [
+            &report,
+            &project_auth,
+            &home_report,
+            &secret_env,
+            &sibling_auth,
+        ] {
+            write_regular_file(file);
+        }
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let text = format!(
+            "Before\nMEDIA:{}\nMEDIA:{}\nMEDIA:~/report-home.json\nMEDIA:{}\nMEDIA:{}\nMEDIA:{}\nMEDIA:https://example.com/a.png\nMEDIA:HTTP://example.com/b.png\nMEDIA:file:///etc/passwd\nAfter",
+            report.display(),
+            project_auth.display(),
+            secret_env.display(),
+            directory.display(),
+            sibling_auth.display(),
+        );
+        let message = OutboundMessage::from_reply_text_safe(
+            "telegram",
+            "chat-1",
+            &text,
+            &fixture.policy,
+            Some(&fixture.home),
+        );
+        assert_eq!(message.platform, "telegram");
+        assert_eq!(message.channel_id, "chat-1");
+        assert_eq!(message.text, "Before\nAfter");
+        assert_eq!(
+            message.media,
+            vec![
+                canonical_path_string(&report),
+                canonical_path_string(&project_auth),
+                canonical_path_string(&home_report),
+                "https://example.com/a.png".to_owned(),
+                "HTTP://example.com/b.png".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn outbound_message_from_reply_text_safe_caps_total_attachments() {
+        use std::fmt::Write as _;
+
+        use super::OutboundMessage;
+
+        let fixture = OutboundMediaFixture::new();
+        let mut text = String::new();
+        for index in 0..20 {
+            writeln!(text, "MEDIA:https://example.com/{index}.png").unwrap();
+        }
+        let message = OutboundMessage::from_reply_text_safe(
+            "telegram",
+            "chat-1",
+            &text,
+            &fixture.policy,
+            Some(&fixture.home),
+        );
+        assert_eq!(message.media.len(), 16);
+        assert_eq!(message.media[0], "https://example.com/0.png");
+        assert_eq!(message.media[15], "https://example.com/15.png");
+        assert_eq!(message.text, "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn outbound_message_from_reply_text_safe_drops_credential_and_directory_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        use super::OutboundMessage;
+
+        let fixture = OutboundMediaFixture::new();
+        let ssh_key = fixture.home.join(".ssh/id_ed25519");
+        let aws_credentials = fixture.home.join(".aws/credentials");
+        let sibling_auth = fixture.sibling.join("auth.json");
+        let report = fixture.workspace.join("report.json");
+        for file in [&ssh_key, &aws_credentials, &sibling_auth, &report] {
+            write_regular_file(file);
+        }
+        let directory = fixture.workspace.join("folder");
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let ssh_link = fixture.workspace.join("ssh-link.png");
+        let aws_link = fixture.workspace.join("aws-link.png");
+        let profile_link = fixture.workspace.join("profile-link.png");
+        let directory_link = fixture.workspace.join("directory-link.png");
+        let report_link = fixture.workspace.join("report-link.json");
+        symlink(&ssh_key, &ssh_link).unwrap();
+        symlink(&aws_credentials, &aws_link).unwrap();
+        symlink(&sibling_auth, &profile_link).unwrap();
+        symlink(&directory, &directory_link).unwrap();
+        symlink(&report, &report_link).unwrap();
+
+        let text = format!(
+            "Before\nMEDIA:{}\nMEDIA:{}\nMEDIA:{}\nMEDIA:{}\nMEDIA:{}\nMEDIA:{}\nAfter",
+            ssh_link.display(),
+            aws_link.display(),
+            profile_link.display(),
+            directory_link.display(),
+            report.display(),
+            report_link.display(),
+        );
+        let message = OutboundMessage::from_reply_text_safe(
+            "telegram",
+            "chat-1",
+            &text,
+            &fixture.policy,
+            Some(&fixture.home),
+        );
+        assert_eq!(message.text, "Before\nAfter");
+        assert_eq!(message.media, vec![canonical_path_string(&report)]);
     }
 
     #[test]

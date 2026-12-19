@@ -430,25 +430,53 @@ def test_unchanged_monitor_ticks_admit_nothing_and_a_change_runs_the_agent_once(
                     release.wait(30)
                 return outcome
             monkeypatch.setattr(scheduler, '_apply_monitor_gate', gate_then_pause)
-            (owner.home / 'monitor-value').write_text('reverse')
-            requests = asked()
-            first = asyncio.create_task(asyncio.to_thread(provider.fire_claimed, provider.claim_fire(monitor['id'], manual=True)))
-            try:
-                assert await asyncio.to_thread(entered.wait, 15)
-                claim = cron_jobs.get_job(monitor['id'])['fire_claim']
-                claim['at'] = (cron_jobs._hermes_now() - timedelta(hours=1)).isoformat()
-                cron_jobs.update_job(monitor['id'], {'fire_claim': claim})
-                replacement = provider.claim_fire(monitor['id'], manual=True)
-                assert replacement
-            finally:
-                release.set()
-            await first
-            await _settled(authority)
-            assert asked() == requests, 'the expired fire alerted'
+            # Twice: as is, then with the monitor source edited while A waits (A's owner rechecks it,
+            # and that recheck commits under A's claim too).
+            for value, edit_source in (('reverse', False), ('reverse-edited', True)):
+                entered.clear()
+                release.clear()
+                (owner.home / 'monitor-value').write_text(value)
+                requests = asked()
+                first = asyncio.create_task(asyncio.to_thread(provider.fire_claimed,
+                                                              provider.claim_fire(monitor['id'], manual=True)))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 15)
+                    claim = cron_jobs.get_job(monitor['id'])['fire_claim']
+                    claim['at'] = (cron_jobs._hermes_now() - timedelta(hours=1)).isoformat()
+                    cron_jobs.update_job(monitor['id'], {'fire_claim': claim})
+                    if edit_source:
+                        scripts = owner.home / 'scripts'
+                        (scripts / 'other.py').write_text((scripts / 'monitor.py').read_text())
+                        cron_jobs.update_job(monitor['id'], {'monitor_script': 'other.py'})
+                    replacement = provider.claim_fire(monitor['id'], manual=True)
+                    assert replacement
+                finally:
+                    release.set()
+                await first
+                await _settled(authority)
+                assert asked() == requests, f'the expired fire alerted ({value})'
+                monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
+                await asyncio.to_thread(provider.fire_claimed, replacement)
+                await _settled(authority)
+                assert len(changed_runs(requests)) == 1, f'the valid replacement lost the alert ({value})'
+                monkeypatch.setattr(scheduler, '_apply_monitor_gate', gate_then_pause)
             monkeypatch.setattr(scheduler, '_apply_monitor_gate', real)
-            await asyncio.to_thread(provider.fire_claimed, replacement)
+            # Unclaimed fire, jobs.json write denied while publishing the hash: still alerts once.
+            from cron import monitor as cron_monitor
+            real_stage, denied = cron_jobs._stage_jobs_payload, []
+
+            def deny(dest, rows):
+                if cron_monitor.hash_monitor_output('disk') in str(rows) and not denied:
+                    denied.append(dest)
+                    raise OSError('jobs.json is not writable')
+                return real_stage(dest, rows)
+            (owner.home / 'monitor-value').write_text('disk')
+            monkeypatch.setattr(cron_jobs, '_stage_jobs_payload', deny)
+            requests = asked()
+            await asyncio.to_thread(scheduler.run_job, cron_jobs.get_job(monitor['id']))
             await _settled(authority)
-            assert changed_runs(requests), 'the valid replacement lost the alert'
+            monkeypatch.setattr(cron_jobs, '_stage_jobs_payload', real_stage)
+            assert denied and len(changed_runs(requests)) == 1, 'a jobs.json write failure dropped the alert'
         finally:
             _stop(authority, db)
 

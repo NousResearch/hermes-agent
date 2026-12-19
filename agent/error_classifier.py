@@ -40,6 +40,9 @@ class FailoverReason(enum.Enum):
     auth_permanent = "auth_permanent"    # Auth failed after refresh — abort
     billing = "billing"                  # 402 or confirmed credit exhaustion — rotate immediately
     rate_limit = "rate_limit"            # 429 or quota-based throttling — backoff then rotate
+    chain_exhausted = "chain_exhausted"                  # provider paused every key on the route for the same window
+                                                          # ("pausedKeyCount" + "retryAtMs"): terminal for the route
+                                                          # until its reset — do not burn the retry ladder
     upstream_rate_limit = "upstream_rate_limit"  # Aggregator's upstream model 429 — fallback model, key is healthy
     upstream_blocked = "upstream_blocked"  # 403 from a WAF/CDN/proxy in front of the provider — key is healthy, fallback
     region_blocked = "region_blocked"  # 403 by the provider's region/territory policy — key is healthy, another provider can serve it
@@ -1420,12 +1423,53 @@ def _status_404(c: _Ctx) -> Verdict:
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
 
 
+def _chain_exhausted_body(body: Any) -> dict[str, Any] | None:
+    """Provider payload when it reports a per-key pause chain (``cause: chain_exhausted``).
+
+    LiteLLM/free-tier gateways stop the route by pausing every key at once and saying so in the
+    body: the first key returns at ``retryAtMs`` (epoch ms) and ``pausedKeyCount`` names how many
+    keys are down. That is a *route-level* outage for the window — retrying only burns the retry
+    ladder — so classify it terminal-per-route and let the breaker/fallback decide (design §1/§2).
+    """
+    if not isinstance(body, dict):
+        return None
+    holders = [body]
+    inner = body.get("error")
+    if isinstance(inner, dict):
+        holders.append(inner)
+        if isinstance(inner.get("error"), dict):
+            holders.append(inner["error"])
+    for holder in holders:
+        if str(holder.get("cause") or "").strip().lower() != "chain_exhausted":
+            continue
+        return holder
+    return None
+
+
 def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    chain = _chain_exhausted_body(c.body)
+    if chain is not None:
+        # Every key in the route is paused for the same window (see _chain_exhausted_body).
+        # Terminal for the route: no ladder burn, no credential rotation (the keys are healthy).
+        paused = chain.get("pausedKeyCount")
+        reset_at = chain.get("retryAtMs")
+        if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool):
+            reset_at = float(reset_at) / 1000.0  # epoch milliseconds
+        return _v(
+            FailoverReason.chain_exhausted,
+            retryable=False,
+            should_fallback=True,
+            error_context={
+                "cause": "chain_exhausted",
+                "paused_key_count": paused if isinstance(paused, int) and not isinstance(paused, bool) else None,
+                "reset_at": reset_at if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) else None,
+            },
+        )
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):

@@ -1998,6 +1998,21 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         unavailable = agent._unavailable_fallback_keys
         fb_provider = (fb.get("provider") or "").strip().lower()
         fb_model = (fb.get("model") or "").strip()
+        # Layers 3/5 (rate-limit fix): a chain_exhausted 429 is route-level. The configured first
+        # fallback entry is often the same alias as the primary, so walking would re-enter the
+        # very route that just paused — and a breaker-open entry would too. Hop past both.
+        if reason is FailoverReason.chain_exhausted:
+            from agent.fallback_cooldown import is_route_chain_exhausted, route_key as _chain_route_key
+            fb_route = _chain_route_key(fb_provider, fb_model, fb.get("base_url"))
+            primary_route = _chain_route_key(
+                getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", "")
+            )
+            if fb_route == primary_route:
+                logger.info("Skipping fallback %s/%s: same route as the chain_exhausted primary", fb_model, fb_provider)
+                continue
+            if is_route_chain_exhausted(agent, fb_route):
+                logger.info("Skipping fallback %s/%s: its route is breaker-open for chain_exhausted", fb_model, fb_provider)
+                continue
         if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable):
             continue
 

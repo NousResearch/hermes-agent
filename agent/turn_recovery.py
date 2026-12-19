@@ -1203,7 +1203,7 @@ def max_retries_exhausted_result(
     agent: Any, api_error: Exception, classified: Any, *, attempts: int, is_rate_limited: bool,
     error_msg: str, api_kwargs: Any, api_messages: Any, messages: list[dict[str, Any]],
     conversation_history: Any, api_call_count: int, approx_tokens: int, provider: Any,
-    base_url: Any, model: Any, delivered: str = "",
+    base_url: Any, model: Any, delivered: str = "", chain_exhausted_details: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Terminal path once retries, transport recovery and fallback all failed: flush the
     trace, emit the billing / rate-limit / generic status, print stream-drop or thinking-timeout
@@ -1243,6 +1243,20 @@ def max_retries_exhausted_result(
             f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}"
             f"{f' (resets in {_reset})' if _reset else ''}"
         ))
+        if chain_exhausted_details and chain_exhausted_details.get("reset_at"):
+            # Chain-exhausted: the whole route is paused. Say how long until the first key returns
+            # and how many keys are paused, so the user is not told to retry into the same wall.
+            _reset_at = chain_exhausted_details["reset_at"]
+            _remaining = max(0.0, _reset_at - time.time())
+            _secs = int(_remaining + 0.999)
+            _human = f"{_secs // 60}m {_secs % 60}s" if _secs >= 60 else f"{_secs}s"
+            _paused_txt = (
+                f" ({chain_exhausted_details['paused_key_count']} keys paused)"
+                if chain_exhausted_details.get("paused_key_count") else ""
+            )
+            agent._emit_diagnostic_status(
+                f"⏳ Route paused{_paused_txt}; the provider's first key returns in ~{_human}."
+            )
     else:
         agent._emit_diagnostic_status(TerminalFailureText(f"❌ API failed after {attempts} retries — {_final_summary}"))
     _vlines(agent, f"   💀 Final error: {_final_summary}")

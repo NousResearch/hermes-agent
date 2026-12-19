@@ -4,6 +4,7 @@ Jittered delays (vs. fixed exponential) prevent thundering-herd retry spikes
 when many sessions hit the same rate-limited provider concurrently.
 """
 
+import math
 import random
 import re
 import threading
@@ -227,10 +228,56 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 600.0
 
 
+_RETRY_AT_MS_FLAG_CACHE: tuple[float, bool] = (0.0, False)
+
+
+def _provider_retry_at_ms_enabled() -> bool:
+    """``rate_limit.use_provider_retry_at_ms`` (default False — opt-in per profile).
+
+    Cached ~30 s so the retry hot path does not re-read YAML on every attempt. When the flag is
+    on, a provider epoch-ms ``retryAtMs`` beats the generic backoff because it is the exact
+    instant the provider's first key returns.
+    """
+    global _RETRY_AT_MS_FLAG_CACHE
+    now = time.time()
+    if now - _RETRY_AT_MS_FLAG_CACHE[0] < 30.0:
+        return _RETRY_AT_MS_FLAG_CACHE[1]
+    enabled = False
+    try:
+        from hermes_cli.config import load_config
+        block = (load_config() or {}).get("rate_limit")
+        if isinstance(block, dict) and "use_provider_retry_at_ms" in block:
+            enabled = bool(block["use_provider_retry_at_ms"])
+    except Exception:
+        pass
+    _RETRY_AT_MS_FLAG_CACHE = (now, enabled)
+    return enabled
+
+
+def _provider_retry_at_ms(error: Any) -> Optional[float]:
+    """Provider-declared epoch-ms instant when the first key returns (``retryAtMs``).
+
+    ``retryAtMs`` is millis since the Unix epoch, so it must not be fed to the Retry-After
+    parser as seconds. Prefers the body, then the wrapped ``error`` object.
+    """
+    body = getattr(error, "body", None)
+    payloads = [body] if isinstance(body, dict) else []
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        payloads.append(body["error"])
+    for payload in payloads:
+        raw = payload.get("retryAtMs")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            value = float(raw) / 1000.0
+            if math.isfinite(value) and value > 0:
+                return value
+    return None
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    (top level or nested under ``error``), else a provider ``retryAtMs`` epoch-ms hint when
+    ``rate_limit.use_provider_retry_at_ms`` is on. None when absent, unparseable or zero: a zero or
+    expired cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
     if value is None:
         body = getattr(error, "body", None)
@@ -240,4 +287,14 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
             if value is None and isinstance(nested, dict):
                 # A top-level retry_after can coexist with a nested error object.
                 value = parse_retry_after_seconds(body.get("retry_after"))
-    return value if value is not None and value > 0 else None
+    if value is None and _provider_retry_at_ms_enabled():
+        retry_at_ms = _provider_retry_at_ms(error)
+        if retry_at_ms is not None:
+            value = max(0.0, retry_at_ms - time.time())
+    if value is not None and value <= 0:
+        # A zero or already-elapsed provider wait is not a cooldown: drop it (would hot-loop).
+        return None
+    if value is not None and value > RETRY_AFTER_CAP_S:
+        # Reject pathological values rather than sleeping them (600 s covers realistic windows).
+        value = RETRY_AFTER_CAP_S
+    return value

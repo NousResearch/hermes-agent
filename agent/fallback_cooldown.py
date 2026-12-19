@@ -1,8 +1,12 @@
 """Primary rate-limit cooldown arming and per-session model rejection markers, shared by the
 fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runtime_helpers)."""
+import collections
 import logging
 import math
+import threading
 import time
+from typing import Any
+
 import hermes_time
 
 from agent.error_classifier import FailoverReason
@@ -175,3 +179,244 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+# ── Chain-exhausted / per-key pause breaker (rate-limit fix, stage 2) ────────────────────────
+# The provider pauses every key on a route at once and says so in the 429 body
+# ("cause: chain_exhausted" + "pausedKeyCount" + "retryAtMs"). That is a route-level outage for
+# the window, so:
+#   * classify it non-retryable (see error_classifier._status_429) so the retry ladder is not burned,
+#   * record it per route and open a breaker capped at the provider reset (or 300 s / 120 s default),
+#   * skip routes that are breaker-open in the fallback walk.
+# Policy lives under ``rate_limit`` so rollout is gradual (see profiles/*/config.yaml).
+
+_RATE_LIMIT_POLICY_DEFAULTS: dict[str, Any] = {
+    "use_provider_retry_at_ms": False,
+    "chain_exhausted_action": "fallback",  # "fallback" (default) | "wait" (hold the route, fail fast with the reset)
+    "breaker_enforced": False,
+    "breaker_threshold": 3,
+    "breaker_window_seconds": 600.0,
+    "breaker_max_cooldown_seconds": 300.0,
+    "breaker_default_cooldown_seconds": 120.0,
+}
+_BREAKER_SETTINGS = ("enforced", "threshold", "window_seconds", "max_cooldown_seconds", "default_cooldown_seconds")
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return default
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if math.isfinite(parsed) else default
+
+
+def _as_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _rate_limit_policy(agent: Any) -> dict[str, Any]:
+    """Read the ``rate_limit`` block (flat + ``breaker`` sub-block) with safe defaults.
+
+    Config read failures and malformed values fall back to the safe default: no provider-epoch-ms
+    wait, immediate fallback, breaker logged but not enforced.
+    """
+    policy = dict(_RATE_LIMIT_POLICY_DEFAULTS)
+    block: Any = {}
+    try:
+        from hermes_cli.config import load_config
+        block = (load_config() or {}).get("rate_limit") or {}
+    except Exception:
+        block = {}
+    if not isinstance(block, dict):
+        block = {}
+    for key in ("use_provider_retry_at_ms", "chain_exhausted_action"):
+        if key in block:
+            policy[key] = block[key]
+    breaker = block.get("breaker")
+    if not isinstance(breaker, dict):
+        breaker = {}
+    for key in _BREAKER_SETTINGS:
+        if key in breaker:
+            policy[f"breaker_{key}"] = breaker[key]
+    policy["use_provider_retry_at_ms"] = _as_bool(policy["use_provider_retry_at_ms"], False)
+    policy["chain_exhausted_action"] = str(policy["chain_exhausted_action"] or "fallback").strip().lower()
+    if policy["chain_exhausted_action"] not in ("fallback", "wait"):
+        policy["chain_exhausted_action"] = "fallback"
+    policy["breaker_enforced"] = _as_bool(policy["breaker_enforced"], False)
+    policy["breaker_threshold"] = max(1, _as_int(policy["breaker_threshold"], 3))
+    policy["breaker_window_seconds"] = max(1.0, _as_float(policy["breaker_window_seconds"], 600.0))
+    policy["breaker_max_cooldown_seconds"] = max(0.0, _as_float(policy["breaker_max_cooldown_seconds"], 300.0))
+    policy["breaker_default_cooldown_seconds"] = max(0.0, _as_float(policy["breaker_default_cooldown_seconds"], 120.0))
+    return policy
+
+
+def route_key(provider: Any, model: Any, base_url: Any) -> tuple[str, str, str]:
+    """Route identity: provider, model and endpoint. The provider is NOT the identity alone
+    (two ``custom`` endpoints share a provider name)."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    return (
+        str(provider or "").strip().lower(),
+        str(model or "").strip(),
+        normalize_route_base_url(base_url or ""),
+    )
+
+
+_CHAIN_EXHAUSTED_BREAKER: dict[tuple[str, str, str], dict[str, Any]] = {}
+_CHAIN_EXHAUSTED_BREAKER_LOCK = threading.Lock()
+# Last chain-exhausted events, oldest-first, bounded: ops scripts and the pool medic read this
+# instead of scraping logs for "pausedKeyCount".
+_CHAIN_EXHAUSTED_EVENTS: "collections.deque[dict[str, Any]]" = collections.deque(maxlen=50)
+_PAUSED_KEY_COUNT_ALERT_THRESHOLD = 8
+_PAUSED_KEY_COUNT_ALERT_COOLDOWN_S = 300.0
+_PAUSED_KEY_COUNT_ALERTS: "collections.deque[tuple[float, tuple[str, str, str]]]" = collections.deque(
+    maxlen=100
+)
+
+
+def recent_chain_exhausted_events(limit: int = 20) -> list[dict[str, Any]]:
+    """Newest-first copy of recorded chain-exhausted events (route, paused keys, reset)."""
+    with _CHAIN_EXHAUSTED_BREAKER_LOCK:
+        return [dict(event) for event in list(_CHAIN_EXHAUSTED_EVENTS)[-limit:][::-1]]
+
+
+def _breaker_state_locked(route: tuple[str, str, str]) -> dict[str, Any]:
+    """Per-route breaker record. Caller MUST hold ``_CHAIN_EXHAUSTED_BREAKER_LOCK``.
+
+    (Takes no lock itself: ``record_chain_exhausted`` already holds it, and a non-reentrant
+    Lock here would deadlock the first event.)
+    """
+    return _CHAIN_EXHAUSTED_BREAKER.setdefault(
+        route, {"events": [], "open_until": 0.0, "last_reset_at": None, "paused_key_count": None}
+    )
+
+
+def record_chain_exhausted(
+    agent: Any,
+    reset_at: Any = None,
+    *,
+    route: tuple[str, str, str] | None = None,
+    paused_key_count: Any = None,
+) -> dict[str, Any]:
+    """Record a chain_exhausted 429 and (re)open the route's breaker.
+
+    Cooldown = min(provider reset delay, breaker_max_cooldown_seconds), else
+    breaker_default_cooldown_seconds. A provider reset nearer than the default shortens the block,
+    so a route that returns in 40 s is not held for two minutes.
+    """
+    policy = _rate_limit_policy(agent)
+    key = route or route_key(
+        getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", "")
+    )
+    now = time.time()
+    paused = None
+    if isinstance(paused_key_count, int) and not isinstance(paused_key_count, bool) and paused_key_count > 0:
+        paused = paused_key_count
+    delay = _provider_reset_delay(reset_at)
+    cooldown = min(delay, policy["breaker_max_cooldown_seconds"]) if delay is not None else policy["breaker_default_cooldown_seconds"]
+    with _CHAIN_EXHAUSTED_BREAKER_LOCK:
+        state = _breaker_state_locked(key)
+        window = policy["breaker_window_seconds"]
+        state["events"] = [t for t in state["events"] if now - t <= window]
+        state["events"].append(now)
+        if paused is not None:
+            state["paused_key_count"] = paused
+        if reset_at is not None:
+            state["last_reset_at"] = reset_at
+        opened = len(state["events"]) >= policy["breaker_threshold"]
+        if opened:
+            # Open only at the threshold: earlier events are counted but must not hold the route.
+            state["open_until"] = now + cooldown
+            state["open_reason"] = "chain_exhausted"
+        elif state["open_until"] <= now:
+            state["open_until"] = 0.0
+            state["open_reason"] = None
+        payload = {
+            "route": key,
+            "tracked_at": round(now, 3),
+            "events_in_window": len(state["events"]),
+            "threshold": policy["breaker_threshold"],
+            "cooldown_seconds": round(cooldown, 1),
+            "open_until": round(state["open_until"], 3),
+            "paused_key_count": paused,
+            "reset_at": reset_at,
+        }
+        _CHAIN_EXHAUSTED_EVENTS.append(payload)
+        if paused is not None and paused >= _PAUSED_KEY_COUNT_ALERT_THRESHOLD:
+            last_alerted = _PAUSED_KEY_COUNT_ALERTS[-1] if _PAUSED_KEY_COUNT_ALERTS else (0.0, None)
+            if now - last_alerted[0] >= _PAUSED_KEY_COUNT_ALERT_COOLDOWN_S:
+                _PAUSED_KEY_COUNT_ALERTS.append((now, key))
+                logger.warning(
+                    "RATE LIMIT ALERT: %d keys paused on %s/%s (threshold %d); first key returns in ~%.0fs%s",
+                    paused, key[0], key[1], _PAUSED_KEY_COUNT_ALERT_THRESHOLD,
+                    cooldown if delay is not None else policy["breaker_default_cooldown_seconds"],
+                    f"; breaker open until {state['open_until']:.0f}" if opened else "",
+                )
+                payload["alert"] = True
+    if opened:
+        logger.warning(
+            "Chain-exhausted breaker OPEN for %s/%s (%d events in %.0f s, cooldown %.0fs, %s keys paused)",
+            key[0], key[1], len(state["events"]), window, cooldown,
+            f"{paused}" if paused is not None else "unknown",
+        )
+    else:
+        logger.info(
+            "Chain-exhausted event %d/%d for %s/%s (cooldown %.0fs until %.0f)",
+            len(state["events"]), policy["breaker_threshold"], key[0], key[1], cooldown, state["open_until"],
+        )
+    return payload
+
+
+def is_route_chain_exhausted(agent: Any, route: tuple[str, str, str] | None = None) -> bool:
+    """True while the route's breaker is open (and only when enforcement is on).
+
+    Auto-closes when the cooldown elapses, so an early provider recovery does not leave the route
+    wrongly skipped for the rest of the session.
+    """
+    policy = _rate_limit_policy(agent)
+    if not policy["breaker_enforced"]:
+        return False
+    key = route or route_key(
+        getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", "")
+    )
+    with _CHAIN_EXHAUSTED_BREAKER_LOCK:
+        state = _CHAIN_EXHAUSTED_BREAKER.get(key)
+        if state is None:
+            return False
+        now = time.time()
+        if state["open_until"] > now:
+            return True
+        # Auto-close once the cooldown elapses (drop the marker, keep the event window for
+        # monitoring). open_until == 0.0 means "closed", not "expired", so it must not pop.
+        if state["open_until"] > 0:
+            _CHAIN_EXHAUSTED_BREAKER.pop(key, None)
+        return False
+
+
+def earliest_chain_exhausted_reset() -> float | None:
+    """Earliest instant any route's breaker reopens (epoch), or None when nothing is open."""
+    now = time.time()
+    with _CHAIN_EXHAUSTED_BREAKER_LOCK:
+        open_until = [s["open_until"] for s in _CHAIN_EXHAUSTED_BREAKER.values() if s["open_until"] > now]
+    return min(open_until) if open_until else None
+
+
+def clear_route_chain_exhausted(agent: Any, route: tuple[str, str, str] | None = None) -> bool:
+    """Close the breaker for a route (call after a successful call on that route if one is added)."""
+    key = route or route_key(
+        getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", "")
+    )
+    with _CHAIN_EXHAUSTED_BREAKER_LOCK:
+        return _CHAIN_EXHAUSTED_BREAKER.pop(key, None) is not None

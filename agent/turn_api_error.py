@@ -26,8 +26,27 @@ from agent.turn_recovery import (
     max_retries_exhausted_result, nonretryable_client_error_result, recover_after_classification,
     recover_before_classification, route_classified_error, settle_delivered_partial,
 )
+from agent.fallback_cooldown import (
+    _rate_limit_policy, earliest_chain_exhausted_reset, is_route_chain_exhausted,
+    record_chain_exhausted, route_key,
+)
+from agent.retry_utils import provider_retry_after_seconds as _provider_retry_after_seconds
 
 logger = logging.getLogger("agent.conversation_loop")
+
+
+def _reset_context_reset_hint(api_error: Any, reset_at: Any = None) -> str:
+    """Short human hint for the provider's declared reset, preferring the classifier's parsed
+    ``reset_at`` (which understands ``retryAtMs`` epoch-ms) over the generic Retry-After math."""
+    _reset = reset_at if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) else None
+    if _reset is None:
+        _reset = _provider_retry_after_seconds(api_error)
+    if not _reset:
+        return ""
+    _total = int(_reset + 0.999)
+    if _total >= 60:
+        return f"{_total // 60}m {_total % 60}s"
+    return f"{_total}s"
 
 
 @dataclass
@@ -341,6 +360,40 @@ def settle_unrecovered_error(
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
     _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    # Layers 1-3 (rate-limit fix): chain_exhausted is a route-level provider pause. Record it per
+    # route so the breaker can open, and honor the explicit policy: "wait" fails fast with the
+    # provider reset instead of replaying the identical request through the ladder, "fallback"
+    # (default) goes through the walk — which now skips the same route and any breaker-open route.
+    _chain_exhausted = classified.reason is FailoverReason.chain_exhausted
+    if _chain_exhausted:
+        _reset_ctx = error_context if isinstance(error_context, dict) else {}
+        _reset_at = _reset_ctx.get("reset_at")
+        _paused = _reset_ctx.get("paused_key_count")
+        _policy = _rate_limit_policy(agent)
+        _route = route_key(_provider, _model, getattr(agent, "base_url", ""))
+        record_chain_exhausted(agent, _reset_at, route=_route, paused_key_count=_paused)
+        _chain_details = {
+            "paused_key_count": _paused,
+            "reset_at": _reset_at,
+            "breaker_open": is_route_chain_exhausted(agent, _route),
+            "earliest_reset_at": earliest_chain_exhausted_reset(),
+        }
+        if _policy["chain_exhausted_action"] == "wait":
+            _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
+            return _verdict("return", max_retries_exhausted_result(
+                agent, api_error, classified, attempts=min(retry_count, max_retries),
+                is_rate_limited=True, error_msg=error_msg, api_kwargs=api_kwargs,
+                api_messages=api_messages, messages=messages, conversation_history=conversation_history,
+                api_call_count=api_call_count, approx_tokens=approx_tokens, provider=_provider,
+                base_url=_base, model=_model, delivered=_delivered,
+                chain_exhausted_details=_chain_details,
+            ))
+        agent._buffer_diagnostic_status(
+            f"⚠️ Provider paused this route"
+            + (f" ({_paused} keys paused)" if _paused is not None else "")
+            + (f"; first key returns in {_reset_context_reset_hint(api_error, _reset_at)}" if _reset_at is not None else "")
+            + " — retrying on another route."
+        )
     is_client_error = (
         is_local_validation_error
         or shrink_spent
@@ -357,6 +410,18 @@ def settle_unrecovered_error(
         # slug is dead for this account, so record it before the fallback walk runs (#106475).
         from agent.fallback_cooldown import _mark_entitlement_rejected_model
         _mark_entitlement_rejected_model(agent, api_error)
+        if _chain_exhausted and not agent._has_pending_fallback():
+            # Nothing to hop to: end the attempt cycle with the provider's own reset and key count
+            # instead of an opaque non-retryable error (#112473 terminal shape).
+            _delivered = settle_delivered_partial(agent, messages, current_turn_user_idx)
+            return _verdict("return", max_retries_exhausted_result(
+                agent, api_error, classified, attempts=min(retry_count, max_retries),
+                is_rate_limited=True, error_msg=error_msg, api_kwargs=api_kwargs,
+                api_messages=api_messages, messages=messages, conversation_history=conversation_history,
+                api_call_count=api_call_count, approx_tokens=approx_tokens, provider=_provider,
+                base_url=_base, model=_model, delivered=_delivered,
+                chain_exhausted_details=_chain_details,
+            ))
         # Provider self-heal BEFORE fallback: some providers surface a stale credential as a
         # non-auth error (the profile's ``is_stale_credential_error``), not a 401. Fresh
         # credential + client rebuild, one retry, SAME provider.

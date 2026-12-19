@@ -304,6 +304,18 @@ def _restore_cache_media(held: list[tuple[Path, str]], staged: Path) -> None:
         source.rename(target)
 
 
+def _windows_file_pairs(staged_dir: Path, old_dir: str, new_dir: Path) -> dict[str, str]:
+    """``{<old_dir>\\a\\b.png: <new_dir>/a/b.png}`` for every file under *staged_dir*."""
+    if not staged_dir.is_dir() or staged_dir.is_symlink():
+        return {}
+    pairs: dict[str, str] = {}
+    for path in staged_dir.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            parts = path.relative_to(staged_dir).parts
+            pairs["\\".join((old_dir, *parts))] = str(new_dir.joinpath(*parts))
+    return pairs
+
+
 def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
     """Point what the copied store says about the sender's home at the profile's new home,
     *published*: its chats' media paths (``@image:<old home>/images/...`` and the other
@@ -325,9 +337,14 @@ def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
         for rel in media_dirs():
             for sep in ("/", "\\"):
                 pairs[f"{base}{sep}{rel.replace('/', sep)}{sep}"] = f"{published / rel}{os.sep}"
-            if "\\" in base:  # a Windows home written with ``/``, bare and in a ``file:///C:/...`` URI
+            if "\\" in base:
+                # A Windows home written with ``/`` (bare, or in a ``file:///C:/...`` URI) moves by its
+                # directory. Written with ``\\``, each file the transfer brought is named whole: the
+                # new home separates with ``/`` all along, and where a path ends in free text (a space
+                # in a folder name, the next path) is only known from the files themselves.
                 forward = f"{base.replace(chr(92), '/')}/{rel}/"
                 pairs[forward] = pairs[f"/{forward}"] = f"{published / rel}{os.sep}"
+                pairs.update(_windows_file_pairs(staged / rel, f"{base}\\{rel.replace('/', chr(92))}", published / rel))
     # The staged copy's own store, which nothing serves yet (published only after this).
     store = open_persistence(scope)
     try:

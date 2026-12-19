@@ -236,18 +236,17 @@ def stage_profile(name: str, staged: Path) -> Path:
         fd = os.open(staged / ".env", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
             out.write(without_host_env(read_env_text(env)))
-    from hermes_cli.projects_db import clone_profile_projects, projects_db_path
+    from hermes_cli.projects_db import clone_profile_projects, legacy_projects_pending
     stores = set(found) | {profile_dir / rel for rel in AGENT_ROOT_DBS if (profile_dir / rel).is_file()}
     stores.discard(profile_dir / "projects.db")  # a named agent's pre-shared-store file: superseded
     for source in sorted(stores):
         target = staged / source.relative_to(profile_dir)
         target.parent.mkdir(parents=True, exist_ok=True)
         backup_database(source, target)
-    legacy = profile_dir / "projects.db"
-    if projects_db_path(profile_dir).exists() or not legacy.is_file():
+    if legacy_projects_pending(profile_dir):  # its own file is current: already the per-profile form
+        backup_database(profile_dir / "projects.db", staged / "projects.db")
+    else:  # read from the shared store, never migrating into it
         clone_profile_projects(profile_dir, staged, keep_ids=True)
-    else:  # only the pre-shared-store file, already the per-profile form: never create a shared store here
-        backup_database(legacy, staged / "projects.db")
     return profile_dir
 
 

@@ -145,20 +145,14 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
 
     key = f"migrated_profile:{profile}"
     now = _now()
-    imported: dict[str, str] = {}  # legacy id -> id in the shared store
+    imported = set()
     with write_txn(conn):
         if _get_meta(conn, key) == signature:
             return
         for row in projects:
             pid = str(row["id"])
-            held = conn.execute("SELECT name, created_at FROM projects WHERE id = ?", (pid,)).fetchone()
-            if held is not None and (held[0], int(held[1])) != (
-                    row["name"] or pid, int(_legacy_value(row, "created_at") or now)):
-                # Another project already has this id (a file copied from another host): never
-                # attach to or add folders to it; the agent's project gets an id of its own.
-                pid, held = "p_" + secrets.token_hex(4), None
-            imported[str(row["id"])] = pid
-            if held is None:
+            imported.add(pid)
+            if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is None:
                 conn.execute(
                     "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
                     "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -177,8 +171,8 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                 (pid, profile, int(_legacy_value(row, "created_at") or now)),
             )
         for folder in folders:
-            pid = imported.get(str(folder["project_id"]))
-            if pid:
+            pid = str(folder["project_id"])
+            if pid in imported:
                 conn.execute(
                     "INSERT OR IGNORE INTO project_folders (project_id, path, label, is_primary, added_at) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -201,7 +195,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
         ).fetchone():
             conn.execute(
                 "INSERT OR IGNORE INTO project_active_by_profile (profile, project_id) VALUES (?, ?)",
-                (profile, imported[str(active)]),
+                (profile, active),
             )
         _upsert_meta_locked(conn, key, signature)
 
@@ -899,16 +893,43 @@ def set_project_agents(
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------
 
+def legacy_projects_pending(home: Path) -> bool:
+    """Whether the named agent at *home* has a pre-shared-store ``projects.db`` the host's shared
+    store has not imported as it is now (read-only: nothing is migrated)."""
+    root, owner = shared_projects_root(home)
+    legacy = home / "projects.db"
+    if owner == "default" or not legacy.is_file():
+        return False
+    shared = root / "projects.db"
+    if not shared.is_file():
+        return True
+    try:
+        conn = sqlite3.connect(f"{shared.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return True
+    try:
+        if not _table_exists(conn, "project_meta"):
+            return True
+        return _get_meta(conn, f"migrated_profile:{owner}") != _migration_signature(legacy)
+    except sqlite3.Error:
+        return True
+    finally:
+        conn.close()
+
+
 def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = False) -> None:
     """Stage independent project copies, not a snapshot of the entire host catalog: the projects of
     *source*'s agent, as a per-profile ``projects.db`` the receiving host imports on first use. New
-    ids for a clone on this host; *keep_ids* for a copy to another host, where the agent's chats
-    still name its projects by id."""
+    ids for a clone on this host. *keep_ids* for a copy to another host, where the agent's chats
+    still name its projects by id (a project id names one project on every host, so a repeat copy
+    joins the project the first one brought): the shared store is only read, never migrated."""
     root, owner = shared_projects_root(source)
     shared = root / "projects.db"
     if not shared.exists() and not (source / "projects.db").exists():
         return
-    with connect_closing(shared, profile=owner) as src:
+    if keep_ids and not shared.exists():
+        return
+    with connect_closing(shared, profile=owner, migrate=not keep_ids) as src:
         projects = list_projects(src, include_archived=True, profile=owner)
         active = get_active_id(src, profile=owner)
     if not projects:

@@ -155,7 +155,11 @@ _MESSAGE_TEXT_COLUMNS = ("content", "api_content")
 def _rehome_messages(conn, pairs: list[tuple[str, str]]) -> int:
     columns = {row[1] for row in conn.execute("PRAGMA table_info('messages')")}
     present = [column for column in _MESSAGE_TEXT_COLUMNS if column in columns]
-    forms = sorted({form for old, _new in pairs for form in _stored_forms(old)})
+    # Prefilter on the shortest forms: a file named whole lies under its directory's prefix.
+    forms: list[str] = []
+    for form in sorted({form for old, _new in pairs for form in _stored_forms(old)}):
+        if not forms or not form.startswith(forms[-1]):  # sorted: a prefix sorts right before its kin
+            forms.append(form)
     match = " OR ".join(f"instr({column}, ?) > 0" for column in present for _form in forms)
     params = [form for _column in present for form in forms]
     changed = 0

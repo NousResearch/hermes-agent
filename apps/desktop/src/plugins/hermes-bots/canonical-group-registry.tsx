@@ -7,7 +7,7 @@ import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, 
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
 import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
 import { liveGroupChatNames } from './group-membership'
-import { closeGroupChatMainTab } from './group-panes'
+import { clearCanonicalGroupDraft, closeGroupChatMainTab } from './group-panes'
 import { rpcMethodMissing } from './rpc-errors'
 import { ID } from './shared'
 
@@ -34,7 +34,9 @@ export function forgetCanonicalGroup({ connectionId, profile, roomId }: Canonica
     $groupChats.set(remaining)
   }
 
-  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId)))
+  const roomKey = canonicalGroupKey({ connectionId, profile }, roomId)
+  clearCanonicalGroupDraft(roomKey)
+  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(roomKey))
   $canonicalGroupBindings.set(Object.fromEntries(Object.entries($canonicalGroupBindings.get()).filter(([, binding]) =>
     binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId)))
   refreshGatewayGroupRooms()

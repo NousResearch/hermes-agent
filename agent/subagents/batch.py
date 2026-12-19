@@ -111,6 +111,9 @@ def _report_child_done(parent_agent, spinner_ref, entry, tag, task_labels, n_tas
         if status in SUBAGENT_FAILURE_STATUSES else "")
     if schema_invalid:
         _err_line = "output_schema not satisfied — raw text returned (schema_valid=false)"
+    if isinstance(release := entry.get("release"), dict):  # bounded child: no raw text ever comes back
+        _err_line = ("release boundary: nothing released, output kept local" if release.get("denied")
+                     else f"release boundary: {', '.join(release.get('released') or [])} released")
     if _err_line:
         completion_line += f" — {_err_line}"
     _print_completion_line(parent_agent, spinner_ref, completion_line)

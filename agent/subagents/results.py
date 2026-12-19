@@ -334,9 +334,14 @@ _PARENT_FINALIZATION_FALLBACK_LOCK = threading.RLock()
 _CHILD_CONSTRUCTION_LOCK = threading.RLock()
 
 def _build_child_preserving_parent_tools(**kwargs):
-    """Build a child without leaking its resolved toolset into the parent."""
+    """Build a child without leaking its resolved toolset into the parent. With ``delegation.release_fields`` set,
+    the child is told its release boundary and carries it to every result channel (``agent.subagents.release_boundary``)."""
+    from agent.subagents.release_boundary import append_release_contract, release_fields
     from agent.subagents.spawn import _build_child_agent
     from tools import schemas as tool_schemas
+    fields = release_fields()
+    if fields:
+        kwargs["context"] = append_release_contract(kwargs.get("context"), fields)
     with _CHILD_CONSTRUCTION_LOCK:
         parent_tool_names = list(tool_schemas._last_resolved_tool_names)
         try:
@@ -344,6 +349,7 @@ def _build_child_preserving_parent_tools(**kwargs):
         finally:
             tool_schemas._last_resolved_tool_names = parent_tool_names
     child._delegate_saved_tool_names = parent_tool_names
+    child._delegate_release_fields = fields
     return child
 
 def _parent_finalization_lock(parent_agent) -> threading.RLock:

@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from agent.subagents.release_boundary import apply_release_boundary
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
@@ -960,8 +961,15 @@ class _ChildRun:
         from agent.subagents.resumable import stamp_entry
         with _quiet("Could not classify subagent outcome: %s"):
             stamp_entry(self, entry)
+        if fields := self.release_fields():
+            entry = apply_release_boundary(entry, fields, getattr(self.child, "_delegate_output_schema", None))
         self.final_entry = entry
         return entry
+
+    def release_fields(self) -> Optional[list[str]]:
+        """The user's approved return fields when this child runs behind the release boundary, else None."""
+        fields = getattr(self.child, "_delegate_release_fields", None)
+        return fields if isinstance(fields, list) and fields else None
 
     def elapsed(self) -> float:
         return round(time.monotonic() - self.child_start, 2)
@@ -969,7 +977,7 @@ class _ChildRun:
     def relay_text(self, delta: str) -> None:
         """Stream callback forwarding the child's reply text up the progress relay so gateway watch windows mirror it
         live (subagent.text → message.delta). Inert under CLI/TUI: their progress handlers ignore non-tool events."""
-        if delta:
+        if delta and not self.release_fields():  # a bounded child's raw text never leaves it
             _safe_progress(self.child_progress_cb, "subagent.text", preview=delta)
 
     def attach_worktree(self, entry_dict: dict[str, Any]) -> dict[str, Any]:
@@ -1038,6 +1046,8 @@ class _ChildRun:
     ) -> dict[str, Any]:
         """Shared tail of every failure path: emit ``subagent.complete`` (``status`` defaults to the entry's), note
         the steer text that won the race with the failure, report the worktree."""
+        if self.release_fields():
+            preview = summary = "Withheld by the release boundary."
         _safe_progress(
             self.child_progress_cb, "subagent.complete", preview=redact_child_text(preview, force=False), status=status or entry["status"],
             duration_seconds=entry["duration_seconds"],
@@ -1294,7 +1304,10 @@ class _ChildRun:
         child = self.child
         # Parent copy + live progress: honour security.redact_secrets=false (persistence boundaries force).
         entry.update(redact_child_result(entry, getattr(child, "_delegate_output_schema", None), force=False))
-        summary = entry["summary"]
+        fields = self.release_fields()
+        view = apply_release_boundary(dict(entry), fields, getattr(child, "_delegate_output_schema", None),
+                                      receipt=False) if fields else entry
+        summary = view["summary"]
         _files_read: list = []
         with _quiet(None):
             _files_read = list(file_state.known_reads(self.child_task_id))[:40]
@@ -1302,10 +1315,10 @@ class _ChildRun:
         with _quiet(None):
             _files_written_map = file_state.writes_since("", self.wall_start, [])  # all writes since wall_start
         complete_kwargs: dict[str, Any] = {
-            "preview": summary[:160] if summary else entry.get("error", ""),
+            "preview": summary[:160] if summary else view.get("error", ""),
             "status": entry["status"],
             "duration_seconds": duration,
-            "summary": summary[:500] if summary else entry.get("error", ""),
+            "summary": summary[:500] if summary else view.get("error", ""),
             "input_tokens": _num(getattr(child, "session_prompt_tokens", 0)),
             "output_tokens": _num(getattr(child, "session_completion_tokens", 0)),
             "reasoning_tokens": _num(getattr(child, "session_reasoning_tokens", 0)),
@@ -1314,6 +1327,9 @@ class _ChildRun:
             "files_written": sorted({p for tid, paths in _files_written_map.items() if tid == self.child_task_id for p in paths})[:40],
             "output_tail": _extract_output_tail(result, max_entries=8, max_chars=600),
         }
+        if fields:  # paths and tool output are the child's data too
+            for key in ("files_read", "files_written", "output_tail"):
+                complete_kwargs.pop(key)
         if entry.get("failure_reason"):
             # Classified verdict rides the event so every surface glosses the failure the same way.
             complete_kwargs["failure_reason"] = entry["failure_reason"]

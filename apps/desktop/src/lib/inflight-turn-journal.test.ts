@@ -1014,6 +1014,38 @@ describe('mid-turn redirect corrections', () => {
     vi.useRealTimers()
   })
 
+  it.each([
+    { sameActiveTurn: undefined, live: 'New image', expected: 'New image analysis' },
+    { sameActiveTurn: true, live: 'Updated', expected: 'Updated' }
+  ])('keeps corrected reply progress on resume: $live', ({ sameActiveTurn, live, expected }) => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const steer = user('steer', 'hurry up')
+    const saved = assistantWithTool('saved', 'New image analysis')
+    saved.parts.unshift({ type: 'reasoning', text: 'Checking the image' })
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, { ...steer, rowId: 2 }, assistant('live', live, { pending: true })],
+      [prompt, steer, saved],
+      { keepPending: true, sameActiveTurn }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'hurry up', expected])
+    expect(result.streamId).toBe('live')
+    expect(result.messages.at(-1)).toMatchObject({
+      id: 'live', pending: true, parts: [...saved.parts.slice(0, 2), { type: 'text', text: expected }]
+    })
+  })
+
+  it('keeps divergent snapshots separate without active confirmation', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const result = mergeInFlightMessages(
+      [{ ...prompt, rowId: 1 }, assistant('live', 'Updated', { pending: true })],
+      [prompt, user('steer', 'hurry up'), assistantWithTool('saved', 'New image analysis')],
+      { keepPending: true }
+    )
+    expect(result.messages.map(chatMessageText)).toEqual(['Look', 'New image analysis', 'Updated'])
+    expect(result.messages[1]).toMatchObject({ pending: false, parts: [{ type: 'tool-call' }, { type: 'text' }] })
+    expect(result.streamId).toBe('live')
+  })
+
   // A redirect inserts its correction as a second user row directly before the
   // live reply, so the turn opens with a RUN of user rows. Journaling only back
   // to the nearest one lost the prompt that actually started the turn — the

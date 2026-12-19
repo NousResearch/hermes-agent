@@ -1038,16 +1038,25 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
   // structure onto it instead of treating it as "caught up" — that is how
   // locally recorded tool progress used to get dropped.
   const projection = baseMessages[projectionIndex]
+  const compatible = lastJournalRow && (!input.correctionTurn || sameReplySnapshot(projection, lastJournalRow))
   const sealedRows = remainder.filter(
     message =>
       message !== lastJournalRow &&
       (assistantHasRecoverableContent(message) || (input.correctionTurn === 'active' && message.role === 'user'))
   )
-  const merged =
-    lastJournalRow &&
-    (!input.correctionTurn || (input.correctionTurn === 'active' && sameReplySnapshot(projection, lastJournalRow)))
-      ? overlayProjectionRow(projection, lastJournalRow)
-      : projection
+  let merged = projection
+  if (lastJournalRow && compatible) {
+    merged = overlayProjectionRow(projection, lastJournalRow)
+  } else if (lastJournalRow && input.correctionTurn === 'active') {
+    // Same turn, rewritten prose. Keep the live row's identity and text,
+    // but don't lose progress that the text-only projection cannot carry.
+    const progress = lastJournalRow.parts.filter(part => part.type !== 'text')
+    merged = { ...projection, parts: [...progress, ...projection.parts] }
+  } else if (lastJournalRow) {
+    // No evidence these snapshots describe the same reply. Keep both,
+    // with only the live projection receiving subsequent deltas.
+    sealedRows.push({ ...lastJournalRow, pending: false })
+  }
 
   return {
     applied: true,

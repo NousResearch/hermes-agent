@@ -1,6 +1,6 @@
 import type { CanonicalClientIdentity } from './gateway-contract.generated.js'
 import type { GatewayEvent, GatewayEventName } from './gateway-events.js'
-import { GatewayTransportError } from './gateway-failure.js'
+import { GatewayTransportError, requestTimedOutText } from './gateway-failure.js'
 import {
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
@@ -9,6 +9,7 @@ import {
   JsonRpcRequestChannel,
   type JsonRpcRequestChannelOptions,
   type JsonRpcTransport,
+  PROMPT_HISTORY_METHODS,
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
@@ -70,6 +71,7 @@ export interface GatewayClientOptions {
 
 const ANY = '*'
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
+
 // `approval.respond` rides the SAME deadline the backend grants the user to
 // answer: approval/context.py reads `approvals.timeout` (default 300s —
 // gateway push notifications may not be seen for minutes). A shorter client
@@ -665,7 +667,66 @@ export class JsonRpcGatewayClient {
       return Promise.reject(notConnected())
     }
 
-    return this.channel.request<T>(method, params, timeoutMs, signal, notConnected)
+    if (!PROMPT_HISTORY_METHODS.has(method)) {
+      return this.channel.request<T>(method, params, timeoutMs, signal, notConnected)
+    }
+
+    // The one door out for every request (`channel.request` is reached here and nowhere else), so the check
+    // sits here. The owner says that it filters in `client.capabilities` (`canonical_prompt_history_filter`),
+    // and only for the generation that the frame leaves on. "Has not answered yet" is not "answered no": wait
+    // for the handshake of this generation (it begins at `gateway.ready`, which a native dial does not wait
+    // for), within the caller's own deadline, then check and send in the same turn. A refusal is a plain
+    // Error, not a transport failure: nothing is wrong with the link, and no caller should redial or back off.
+    const started = Date.now()
+
+    return this.waitForHandshake(method, timeoutMs, signal).then(() => {
+      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+        return Promise.reject(notConnected())
+      }
+
+      if (!this.channel.promptHistoryFilter) {
+        return Promise.reject(new Error(`owner not known to filter prompt history: ${method}`))
+      }
+
+      const left = timeoutMs > 0 ? Math.max(1, timeoutMs - (Date.now() - started)) : timeoutMs
+
+      return this.channel.request<T>(method, params, left, signal, notConnected)
+    })
+  }
+
+  /** Wait for this generation's handshake to end, but not past `timeoutMs` or an abort of `signal`. */
+  private waitForHandshake(method: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+
+      function release(): void {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+
+      function onAbort(): void {
+        release()
+        reject(new DOMException('Aborted', 'AbortError'))
+      }
+
+      if (signal?.aborted) {
+        return onAbort()
+      }
+
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          release()
+          reject(new GatewayTransportError('no_reply', requestTimedOutText(Math.round(timeoutMs / 1000), method)))
+        }, timeoutMs)
+      }
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+      // The handshake promise never rejects: it ends with the answer, a refusal or the generation.
+      void this.channel.waitForHandshake().then(() => {
+        release()
+        resolve()
+      })
+    })
   }
 
   private handleEvent(event: GatewayEvent): void {

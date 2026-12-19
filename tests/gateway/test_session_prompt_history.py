@@ -105,3 +105,92 @@ async def test_desktop_adds_no_credential_to_the_shared_file(connect):
             path.chmod(0o644)
             await call('prompt.history.add', {'text': 'one more plain prompt'})
             assert stat.S_IMODE(path.stat().st_mode) == 0o600, repeated
+
+
+@pytest.mark.asyncio
+async def test_the_tui_attaches_with_an_identity_that_can_use_the_history(connect):
+    """The TUI reads and adds history through the owner, so the grant it is minted must reach these methods,
+    and the owner must advertise the filter that the TUI waits for."""
+    from gateway.runtime_bootstrap import TicketStore
+    from gateway.session_worker_reservation import owner_worker_subject
+
+    connect, path = connect
+    store = TicketStore('current', frozenset({str(path.parent)}))
+
+    def attach(subject):
+        # The grant `ui-tui/scripts/gateway_bootstrap.py` is minted ('interactive', the owner's OS user), as
+        # `gateway/run_api.py` turns a redeemed grant into the socket's identity.
+        grant = store.redeem(store.mint(profile_id=str(path.parent), subject=subject, purpose='interactive'),
+                             profile_id=None, purpose='interactive')
+        return connect({'user_id': grant['subject'], 'provider': 'local', 'profile_id': grant['profile_id'],
+                        'instance_id': grant['instance_id'], 'capabilities': grant['capabilities'],
+                        'native_bootstrap': True, 'profile_scope': grant['scope']})
+
+    FileHistory(str(path)).store_string('typed in the classic cli')
+    call = attach(owner_worker_subject())
+
+    # The TUI asks only an owner that says it filters: an older one has these methods and no filter.
+    assert 'prompt-history-filter-v1' in (await call('runtime.describe', {}))['result']['capabilities']
+    assert (await call('prompt.history.list', {}))['result'] == {'entries': ['typed in the classic cli']}
+    assert (await call('prompt.history.add', {'text': 'fix the flaky test'}))['result'] == {'ok': True, 'remembered': True}
+    assert (await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}))['result'] == {'ok': True, 'remembered': False}
+    # A local grant for another OS user is not the owner.
+    other = attach('uid:' + str(os.getuid() + 1))
+    assert (await other('prompt.history.list', {}))['error']['data']['reason'] == 'permission_denied'
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('posix')
+@pytest.mark.parametrize('method, params', [
+    ('prompt.history.list', {}),
+    ('prompt.history.add', {'text': 'a plain prompt'}),
+    ('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}),
+    ('prompt.history.add', {'text': '  '}),
+], ids=['list', 'kept add', 'refused add', 'empty add'])
+async def test_the_owner_narrows_an_older_wide_file_on_every_call(connect, method, params):
+    """The file is plaintext and an older TUI or CLI may have left it world-readable with keys inside. Every
+    entry of the owner narrows it on first contact, whatever the call then does."""
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+    FileHistory(str(path)).store_string('typed by an older tui')
+    path.chmod(0o644)
+
+    await call(method, params)
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('posix')
+async def test_narrowing_neither_creates_a_file_nor_serves_a_peer(connect):
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+
+    # A read and a refused add of an owner who has no history file yet create none.
+    await call('prompt.history.list', {})
+    await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]})
+    assert not path.exists()
+
+    # A principal that is not the owner is refused before anything touches the file, so it cannot narrow it either.
+    FileHistory(str(path)).store_string('private prompt')
+    path.chmod(0o644)
+    peer = connect({'user_id': 'peer-bot', 'provider': 'a2a'})
+    for method, params in (('prompt.history.list', {}), ('prompt.history.add', {'text': 'x'})):
+        assert (await peer(method, params))['error']['data']['reason'] == 'permission_denied'
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.asyncio
+async def test_desktop_and_tui_read_one_fact_about_the_filter(tmp_path, monkeypatch):
+    """Desktop reads the filter from `client.capabilities` and the TUI from `runtime.describe`. They are two
+    clients of one owner, so the two answers must agree: a client that recalls prompts asks only on a yes."""
+    from tests.tui_gateway.test_client_identity_hello import _hello_connection, _request
+
+    conn, connection, peer = await _hello_connection(tmp_path, monkeypatch)
+    try:
+        desktop = (await _request(connection, peer, 1, {'server_requests': True}))['result']
+        tui = 'prompt-history-filter-v1' in (await connection.describe(None, {}))['capabilities']
+        assert desktop['canonical_prompt_history_filter'] is tui is True
+    finally:
+        await connection.close()
+        await conn.connection.close()

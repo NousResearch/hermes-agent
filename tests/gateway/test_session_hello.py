@@ -77,6 +77,7 @@ async def test_the_fold_answers_every_watermark_capabilities_and_the_skin_etag_i
     assert result["skin_etag"] == "etag-1"
     assert result["capabilities_result"]["declines_not_shown"] is True
     assert result["capabilities_result"]["canonical_clarify_batch"] is True
+    assert result["capabilities_result"]["canonical_prompt_history_filter"] is True
     assert result["capabilities_result"]["project_sessions_paging"] is True
     # Every open request, once, across the replayed sessions.
     assert [request["id"] for request in result["open_requests"]] == ["srq-1", "srq-2"]

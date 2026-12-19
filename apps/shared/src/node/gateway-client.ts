@@ -18,6 +18,7 @@ import {
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
   type JsonRpcRequestChannelOptions,
+  PROMPT_HISTORY_METHODS,
   type ServerRequest,
   wireFrameText
 } from '../json-rpc-channel.js'
@@ -31,6 +32,8 @@ const WS_CONNECTING = 0
 const WS_OPEN = 1
 const WS_CLOSING = 2
 const WS_CLOSED = 3
+
+const PROMPT_HISTORY_FILTER = 'prompt-history-filter-v1'
 
 // Keepalive + dead-connection detection (issue #32997) lives in
 // @hermes/shared's JsonRpcRequestChannel; these re-exports keep the TUI's
@@ -900,10 +903,27 @@ export class GatewayClient extends EventEmitter {
   private notConnected = (method: string) =>
     new GatewayTransportError('not_connected', `gateway not connected: ${method}`)
 
+  /** What an owner advertised in `runtime.describe` is true of the socket that it was read from, and only
+   * while that socket is open: a CLOSING socket (the client closed it after a heartbeat drop and the peer
+   * has not answered, which can last minutes) belongs to an owner that is already gone. */
+  private holds(capability: string): boolean {
+    return this.isCanonical && this.ws?.readyState === WS_OPEN && this.runtimeCapabilities.includes(capability)
+  }
+
   /** Only an owner advertising `clarify-batch-v1` knows `clarify_batch`: an older owner's
    * closed submit params would refuse every prompt carrying it. */
   get clarifyBatch(): boolean {
-    return this.isCanonical && this.runtimeCapabilities.includes('clarify-batch-v1')
+    return this.holds('clarify-batch-v1')
+  }
+
+  /** Only an owner advertising `prompt-history-filter-v1` keeps a credential-shaped prompt out of
+   * `prompt.history.*`. An older owner has the methods and no filter: it stores every prompt and serves
+   * the whole file, so a client that trusts it would recall what an older TUI wrote. This getter is the
+   * caller's early exit (a prompt typed while the link is down does not dial a reconnect for history);
+   * the refusal that holds is the check in `requestOverWebSocket`, made on the socket that the frame
+   * leaves on. */
+  get promptHistoryFilter(): boolean {
+    return this.holds(PROMPT_HISTORY_FILTER)
   }
 
   /** The owner's session.create contract. A failed read is not cached: the next
@@ -931,8 +951,19 @@ export class GatewayClient extends EventEmitter {
   }
 
   private requestOverWebSocket<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {
-    return this.ensureAttachedWebSocket(method).then(() =>
-      this.channel.request<T>(method, params, timeoutMs, undefined, () => this.notConnected(method)))
+    return this.ensureAttachedWebSocket(method).then(() => {
+      // The one door out for every request (`channel.request` is called here and nowhere else; the channel's
+      // own pings, handshake and replies carry no history), and the check is in the same turn as the write
+      // (`channel.request` sends before it returns): a caller's earlier look at `promptHistoryFilter` cannot
+      // see that the transport was replaced since (a heartbeat drop, a redial that `ensureAttachedWebSocket`
+      // or `request` made), so a method that needs a capability is checked here, on the socket that it leaves on.
+      // The methods are the channel's shared set (`PROMPT_HISTORY_METHODS`), which Desktop gates too.
+      if (PROMPT_HISTORY_METHODS.has(method) && !this.holds(PROMPT_HISTORY_FILTER)) {
+        return Promise.reject(new Error(`owner not known to advertise ${PROMPT_HISTORY_FILTER}: ${method}`))
+      }
+
+      return this.channel.request<T>(method, params, timeoutMs, undefined, () => this.notConnected(method))
+    })
   }
 
   request<T = unknown>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number): Promise<T> {

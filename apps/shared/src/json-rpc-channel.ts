@@ -97,6 +97,14 @@ export function jsonRpcErrorReason(error: unknown): unknown {
  *  take a correction, so the words are safe to admit as the next prompt — never retried as a control. */
 const UNDELIVERED_CORRECTION_REASONS = new Set(['execution_not_ready', 'stale_generation', 'unsupported_control'])
 
+/**
+ * The methods that only an owner which keeps credential-shaped prompts out of the history file may
+ * receive. An older owner has them and no filter: `prompt.history.add` stores whatever it is sent and
+ * `.list` serves the whole file. One list for every client of the channel (Desktop, web and the TUI's
+ * Node client), so that a third method is gated in one place.
+ */
+export const PROMPT_HISTORY_METHODS: ReadonlySet<string> = new Set(['prompt.history.add', 'prompt.history.list'])
+
 export function isUndeliveredCorrectionRefusal(error: unknown): boolean {
   const reason = error instanceof JsonRpcGatewayError ? (error.data as { reason?: unknown } | undefined)?.reason : null
 
@@ -309,6 +317,8 @@ export class JsonRpcRequestChannel {
   private backendReplySurface = false
   /** The bound generation's canonical owner admits `clarify_batch` on `prompt.submit` (`client.capabilities`). */
   private backendClarifyBatch = false
+  /** The bound generation's canonical owner keeps credential-shaped prompts out of `prompt.history.*` (`client.capabilities`). */
+  private backendPromptHistoryFilter = false
   /** The generation the client label was announced on: once per connection, not per `gateway.ready`. */
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
@@ -328,6 +338,13 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  /**
+   * Settles once the bound generation's handshake has ended: its capabilities answered or refused, or the
+   * generation was dropped first. Unlike `capabilitiesReady` it exists from `attach`, before `gateway.ready`
+   * has come, so a caller that needs to know what the owner said waits for the answer and not for nothing.
+   */
+  private handshakeEnded: Promise<void> = Promise.resolve()
+  private endHandshake: () => void = () => undefined
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -389,6 +406,11 @@ export class JsonRpcRequestChannel {
     return this.backendClarifyBatch
   }
 
+  /** Whether the bound generation's canonical owner keeps credential-shaped prompts out of `prompt.history.*`. */
+  get promptHistoryFilter(): boolean {
+    return this.backendPromptHistoryFilter
+  }
+
   /** Whether the bound generation's backend keeps `client.activity` reports; a client sends none otherwise. */
   get clientActivity(): boolean {
     return this.backendClientActivity
@@ -408,6 +430,19 @@ export class JsonRpcRequestChannel {
   /** Resolves once the bound generation's `client.capabilities` answer (or refusal) has settled. */
   waitForCapabilities(): Promise<void> {
     return this.capabilitiesReady ?? Promise.resolve()
+  }
+
+  /**
+   * Resolves once the owner of the CURRENT generation has answered `client.capabilities` (or refused it), or
+   * the generation ended. Before `gateway.ready` it waits, where `waitForCapabilities` returns at once because
+   * no probe has begun; a caller that must tell "has not answered" from "answered no" uses this one. A
+   * generation that is replaced while it waits is followed to its successor, whose owner has not answered
+   * yet. A backend that never sends `gateway.ready` leaves it pending, so a caller bounds its wait.
+   */
+  waitForHandshake(): Promise<void> {
+    const waited = this.handshakeEnded
+
+    return waited.then(() => (waited === this.handshakeEnded ? undefined : this.waitForHandshake()))
   }
 
   get connected(): boolean {
@@ -431,6 +466,7 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = false
     this.backendReplySurface = false
     this.backendClarifyBatch = false
+    this.backendPromptHistoryFilter = false
     this.backendClientActivity = false
     this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
@@ -438,6 +474,11 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
     this.capabilitiesReady = null
+    // Wake whoever waited on the generation that this one replaces, then open this generation's wait.
+    this.endHandshake()
+    this.handshakeEnded = new Promise<void>(resolve => {
+      this.endHandshake = resolve
+    })
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
     // answer to the boot's first onboarding.state already depends on this. A call of its own, so a
@@ -460,6 +501,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.announcedTo = null
     this.capabilitiesReady = null
+    this.endHandshake()
     this.rejectAllPending(error)
   }
 
@@ -793,9 +835,12 @@ export class JsonRpcRequestChannel {
     this.backendReplySurface = ready.payload?.reply_surface === true
     const transport = this.transport
     const hello = this.options.helloHandshake
+    const end = this.endHandshake
 
     if (!hello || ready.payload?.resumed_handshake !== true) {
-      this.capabilitiesReady = this.probeCapabilities(transport)
+      const probe = this.probeCapabilities(transport)
+      this.capabilitiesReady = probe
+      void probe.then(end)
       this.announceClient(transport)
 
       return
@@ -822,6 +867,7 @@ export class JsonRpcRequestChannel {
         }
       )
       .catch(() => undefined)
+    void this.capabilitiesReady.then(end)
     this.announceClient(transport)
   }
 
@@ -849,6 +895,7 @@ export class JsonRpcRequestChannel {
     const hadClientActivityConnection = this.backendClientActivityConnection
     this.backendCountsDeclines = result?.declines_not_shown === true
     this.backendClarifyBatch = result?.canonical_clarify_batch === true
+    this.backendPromptHistoryFilter = result?.canonical_prompt_history_filter === true
     this.backendClientActivity = result?.client_activity === true
     this.backendClientActivityConnection = result?.client_activity_connection === true
     this.backendProjectSessionsPaging = result?.project_sessions_paging === true

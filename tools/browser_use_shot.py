@@ -152,8 +152,6 @@ def _owner_tabs(helpers: Any) -> tuple[Optional[str], set[str]] | None:
     # but is never in created. A corrupt/unreadable snapshot is not an empty baseline.
     try:
         state = json.loads(helpers.ipc.state_path(helpers.NAME).read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return None, set()
     except (OSError, ValueError):
         return None
     if not isinstance(state, dict):
@@ -169,6 +167,20 @@ def _owner_tabs(helpers: Any) -> tuple[Optional[str], set[str]] | None:
     if current is not None and not isinstance(current, str):
         return None
     return current, set(created)
+
+
+def _existing_pages(send: Callable[..., Any]) -> set[str] | None:
+    # A missing (or stale) owners file cannot prove a cold start. Snapshot live IDs
+    # under the allocation lock; a reused blank tab must never become a cleanup target.
+    try:
+        pages = send({"meta": "tabs"}).get("tabs")
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if not isinstance(pages, list) or not all(
+        isinstance(page, dict) and isinstance(page.get("targetId"), str) for page in pages
+    ):
+        return None
+    return {page["targetId"] for page in pages}
 
 
 def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
@@ -199,7 +211,7 @@ def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
         with lock:
             if lock.fd is None:
                 raise TimeoutError("Browser tab allocation busy; no request sent")
-            before = _owner_tabs(helpers)
+            before = _existing_pages(send) if implicit or req.get("reuse") else None
             result = {}
             try:
                 result = send(req, *args, **kwargs)
@@ -210,7 +222,7 @@ def _track_new_tabs(helpers: Any, log_path: str) -> Callable[..., Any]:
                     _record_target(log_path, result.get("target_id"))
                 elif before is not None and (after := _owner_tabs(helpers)):
                     tid = result.get("target_id") if meta == "new_tab" else result.get("targetId", after[0])
-                    if isinstance(tid, str) and tid in after[1] - before[1] and (meta == "new_tab" or not before[0]):
+                    if isinstance(tid, str) and tid in after[1] and tid not in before:
                         _record_target(log_path, tid)
 
     return tracked_send

@@ -60,6 +60,8 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
 
     h.cdp = cdp
     def send(req, **kwargs):
+        if req.get("meta") == "tabs":
+            return {"tabs": [{"targetId": "T1"}]}
         if req.get("meta") == "current_tab" or req.get("method") == "Page.captureScreenshot":
             h.ipc.state_path(h.NAME).write_text(json.dumps({
                 h.OWNER: {"current": "IMPLICIT", "created": ["IMPLICIT"]},
@@ -68,11 +70,11 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
             return {"targetId": "IMPLICIT", "url": "about:blank", "title": ""}
         if req.get("meta") != "new_tab":
             return {}
-        # Like the daemon, publish creation separately: a reused blank user tab is owned, not created.
+        # The first state publication was lost; the reused tab already existed in Chrome.
         tid = "T1" if req["reuse"] and not state.get("navigated") else "T2"
         state["navigated"] = True
         h.ipc.state_path(h.NAME).write_text(json.dumps({h.OWNER: {
-            "tabs": ["T1", "T2"], "created": [] if tid == "T1" else [tid],
+            "tabs": ["T1", "T2"], "created": [tid],  # even a reused tab can be in the shared owner’s created list
         }}))
         return {"target_id": tid}
 

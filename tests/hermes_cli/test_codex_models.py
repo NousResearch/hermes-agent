@@ -159,6 +159,79 @@ def test_catalog_identity_stays_stable_for_rotation_but_changes_with_route(monke
     assert codex_models.codex_catalog_credential_identity() != first
 
 
+def _write_codex_home(home, *, singleton, pool_rows):
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {"openai-codex": {
+            "tokens": {"access_token": singleton, "refresh_token": "stale-rt"},
+            "auth_mode": "chatgpt",
+        }},
+        "credential_pool": {"openai-codex": pool_rows},
+    }))
+
+
+def test_catalog_probes_live_pool_row_not_stale_singleton(tmp_path, monkeypatch):
+    """Picker uses the inference pool's live row, not an unexpired revoked singleton."""
+    from hermes_cli import auth_codex, codex_models
+    from hermes_cli.models import _codex_catalog
+
+    live, stale = _codex_jwt("live-acct"), _codex_jwt("stale-acct")
+    home = tmp_path / "hermes"
+    _write_codex_home(home, singleton=stale, pool_rows=[
+        {"id": "live", "access_token": live, "last_status": None,
+         "base_url": "https://chatgpt.com/backend-api/codex"},
+    ])
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    seen = []
+    monkeypatch.setattr(
+        codex_models, "_fetch_models_from_api",
+        lambda token, **_kw: seen.append(token) or ["gpt-6-astra", "gpt-5.6-terra"],
+    )
+    before = (home / "auth.json").read_bytes()
+
+    models = _codex_catalog("openai-codex", False)
+    creds = auth_codex.resolve_codex_catalog_credentials()
+
+    assert seen == [live]
+    assert "gpt-6-astra" in models
+    assert creds[0] == live
+    assert creds[1] == "https://chatgpt.com/backend-api/codex"
+    assert (home / "auth.json").read_bytes() == before
+    assert not (home / "auth.lock").exists()
+
+
+def test_catalog_skips_dead_pool_row_for_later_live_row(tmp_path, monkeypatch):
+    """A DEAD row and its unmarked duplicate cannot hide a later live grant."""
+    from hermes_cli import auth_codex, codex_models
+    from hermes_cli.models import _codex_catalog
+
+    live, revoked = _codex_jwt("live-acct"), _codex_jwt("revoked-acct")
+    home = tmp_path / "hermes"
+    _write_codex_home(home, singleton=revoked, pool_rows=[
+        {"id": "dead", "access_token": revoked, "last_status": "dead",
+         "base_url": "https://chatgpt.com/backend-api/codex"},
+        {"id": "clone", "access_token": revoked, "last_status": None,
+         "base_url": "https://chatgpt.com/backend-api/codex"},
+        {"id": "live", "access_token": live, "last_status": None,
+         "base_url": "https://chatgpt.com/backend-api/codex"},
+    ])
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-cli"))
+    seen = []
+    monkeypatch.setattr(
+        codex_models, "_fetch_models_from_api",
+        lambda token, **_kw: seen.append(token) or ["gpt-6-astra"],
+    )
+
+    models = _codex_catalog("openai-codex", False)
+
+    assert seen == [live]
+    assert "gpt-6-astra" in models
+    assert auth_codex._pool_codex_credential()[0] == live
+
+
 
 
 

@@ -5977,6 +5977,19 @@ export interface SessionReplaySnapshot {
   session_id: string
   error?: string | null
 }
+export interface CanonicalRoomMemberYoloParams {
+  profile?: string | null
+  room_id: string
+  member_id: string
+  enabled?: boolean | null
+}
+export interface CanonicalRoomMemberYoloResult {
+  room_id: string
+  member_id: string
+  session_key: string
+  enabled: boolean
+  effective_enabled: boolean
+}
 export interface CanonicalConfigGetResult {
   value?: string | boolean | null
   display?: string | null
@@ -7829,6 +7842,8 @@ export interface CanonicalRpcMethods {
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
   /** Host scoped: list visible rooms across served local profiles, most recently changed first. */
   'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
+  /** Read or explicitly set YOLO for one existing local room participant session. */
+  'groups.member.yolo': { params: CanonicalRoomMemberYoloParams; result: CanonicalRoomMemberYoloResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
@@ -7924,6 +7939,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.create',
   'groups.discard',
   'groups.list_all',
+  'groups.member.yolo',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',

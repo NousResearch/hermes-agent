@@ -19,6 +19,10 @@ class _DummyLockFile:
     def list_installed(self):
         return self._installed
 
+    def record_scan(self, name, verdict, provenance):
+        """Audit writes its verdict back; the double has no lockfile to update."""
+        return False
+
 
 @pytest.fixture()
 def hub_env(monkeypatch, tmp_path):

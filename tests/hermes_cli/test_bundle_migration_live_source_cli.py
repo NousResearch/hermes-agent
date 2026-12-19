@@ -152,7 +152,8 @@ def test_the_switch_waits_for_the_old_update_and_stops_only_the_recorded_old_das
 
         switched = migrate()
         assert switched.ok, switched  # an unrecorded process holds nothing up, as on main
-        assert recorded.wait(15) is not None  # the recorded dashboard was stopped, alone
+        recorded.wait(15)  # the recorded dashboard was stopped, alone (raises if it still runs)
+        assert not recorded.is_running()
         assert dashboard.wait(15) is not None  # and its launcher exited by itself
         assert alive(unrecorded, *bystanders)
     finally:

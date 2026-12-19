@@ -3383,13 +3383,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
           registerUpdateRelaunch(app, fromVersion, {
-            relaunch: () =>
-              startUpdateRelaunchWaiter(
-                PRODUCT_IDENTITY.storeMsix!.identityName,
-                process.resourcesPath,
-                rememberLog,
-                storeMod.storeRelaunchWaiterTimeoutSeconds(STORE_GATEWAY_EXIT_WAIT_SECONDS)
-              )
+            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, storeMod.storeRelaunchWaiterTimeoutSeconds(STORE_GATEWAY_EXIT_WAIT_SECONDS))
           })
       })
     }

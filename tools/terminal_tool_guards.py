@@ -19,6 +19,8 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
+from approval.detection.parser_budget import ParserBudgetExceeded, parser_budget
+from approval.detection.patterns import _iter_shell_command_word_spans, _shell_command_segment
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -708,17 +710,13 @@ _FIND_PRUNE_DELETE_MESSAGE = (
     "without -delete or -depth: `find <paths> <skip-test> -prune -o -type f <match> -exec rm -- {} +`."
 )
 _FIND_NAMES = frozenset({"find", "gfind"})
-# Words after which the same command can still run find (`sudo find`, `xargs -I{} find {}`).
-_FIND_WRAPPERS = frozenset(
-    "sudo doas env nice nohup timeout command exec time stdbuf ionice xargs builtin if elif while "
-    "until then do else !".split())
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 # Primaries whose next word is an operand (a pattern, name or number), never an action.
 _FIND_OPERAND_PRIMARIES = frozenset((
     "-name -iname -path -ipath -wholename -iwholename -regex -iregex -lname -ilname -type -xtype "
     "-user -group -uid -gid -perm -size -links -inum -samefile -mtime -atime -ctime -mmin -amin "
     "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
-    "-files0-from -D"
+    "-files0-from -fprintf -D"
 ).split())
 _SHELL_OP_CHARS = frozenset(";&|<>()")
 _SINGLE_QUOTED_RE = re.compile(r"'([^']*)'?")
@@ -772,26 +770,24 @@ def _shell_words(text: str) -> list:
     return tokens
 
 
-def _find_prunes_and_deletes(tokens: list, start: int) -> bool:
-    """Whether the find expression starting at ``tokens[start]`` holds both -prune and -delete as
-    primaries: operands of -name/-path/…, -exec payloads and redirect targets are skipped, a
-    `(`/`)` (argument substitution, grouping) is stepped over, any other operator ends find."""
-    seen, i, n = set(), start, len(tokens)
-    while i < n:
+def _find_prunes_and_deletes(segment: str) -> bool:
+    """Whether find's arguments (*segment*, one simple command) hold both -prune and -delete as
+    primaries. Operands of -name/-path/…, -exec payloads (to `;`, or `+` right after `{}`),
+    redirect targets and anything inside an argument substitution (`$(…)`, `<(…)`) are skipped."""
+    tokens, seen, depth, i = _shell_words(segment), set(), 0, 0
+    while i < len(tokens):
         text, is_op = tokens[i]
         if is_op:
-            if "<" in text or ">" in text:
-                i += 1  # the redirect target
-            elif text.strip("()"):
-                break
+            depth = max(depth + text.count("(") - text.count(")"), 0)
+            i += 1 if depth == 0 and ("<" in text or ">" in text) else 0  # the redirect target
+        elif depth:
+            pass
         elif text in _FIND_EXEC_ACTIONS:
             i += 1
-            while i < n and tokens[i][0] not in (";", "+"):
+            while i < len(tokens) and not (tokens[i][0] == ";" or (tokens[i][0] == "+" and tokens[i - 1][0] == "{}")):
                 i += 1
-            if i < n and tokens[i][1]:
-                break  # an unescaped `;` ends the shell command, not the -exec
         elif text in _FIND_OPERAND_PRIMARIES or text.startswith("-newer"):
-            i += 1
+            i += 2 if text == "-fprintf" else 1
         elif text in ("-prune", "-delete"):
             seen.add(text)
         i += 1
@@ -800,27 +796,19 @@ def _find_prunes_and_deletes(tokens: list, start: int) -> bool:
 
 def find_prune_delete_block(command: str) -> Optional[str]:
     """Refuse a `find` that combines -prune with -delete, on every backend and in every approval
-    mode: the command never does what -prune says. Returns the JSON error string when blocked."""
+    mode: the command never does what -prune says. find is located with the approval detector's
+    own command-position walk (wrappers, subshells, brace groups, substitutions). Returns the JSON
+    error string when blocked."""
     if "-prune" not in command or "-delete" not in command or "find" not in command:
         return None
-    tokens = _shell_words(strip_inert_heredoc_bodies(command))
-    at_command, wrapped, i = True, False, 0
-    while i < len(tokens):
-        text, is_op = tokens[i]
-        if is_op:
-            if "<" in text or ">" in text:
-                i += 1  # a redirect target is never the command
-            elif "(" in text or text.strip("()"):
-                at_command, wrapped = True, False
-        else:
-            name = text.rsplit("/", 1)[-1]
-            if (at_command or wrapped) and name in _FIND_NAMES:
-                if _find_prunes_and_deletes(tokens, i + 1):
-                    logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
-                    return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")
-                wrapped = False  # the rest of this command is find's arguments: scan it once
-            else:
-                wrapped = wrapped or (at_command and name in _FIND_WRAPPERS)
-            at_command = at_command and _ENV_ASSIGNMENT_RE.match(text) is not None
-        i += 1
-    return None
+    text = strip_inert_heredoc_bodies(command)
+    try:
+        with parser_budget(text):
+            hit = any(os.path.basename(word) in _FIND_NAMES and _find_prunes_and_deletes(_shell_command_segment(text, end))
+                      for _, end, word in _iter_shell_command_word_spans(text))
+    except ParserBudgetExceeded:
+        return None  # an oversized command already asks for approval on the detector's side
+    if not hit:
+        return None
+    logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
+    return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")

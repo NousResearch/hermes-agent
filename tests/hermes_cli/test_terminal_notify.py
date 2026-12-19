@@ -1,6 +1,7 @@
 """display.bell_on_prompt / bell_on_complete also drive OSC 9 + Warp OSC 777 via _ring_bell."""
 
 import json
+import sys
 
 import pytest
 
@@ -32,6 +33,32 @@ def test_osc9_body_emitted_and_sanitized_only_when_flag_on(monkeypatch):
     out = _ring(monkeypatch, flag_on=True, env={}, context="approval\x1b\x07\x00\x7f!")
     assert out == "\a\x1b]9;Hermes: approval!\x07"
     assert _ring(monkeypatch, flag_on=False, env={}, context="approval") == ""
+
+
+@pytest.mark.parametrize(
+    ("stdin_tty", "stdout_tty", "expected"),
+    [(True, True, ["\x1b[?2026h\x1b[?2026l"]), (True, False, []), (False, True, [])],
+)
+def test_classic_startup_releases_terminal_typeahead(monkeypatch, stdin_tty, stdout_tty, expected):
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._inline_images_mode = "off"
+    monkeypatch.setattr(cli, "_ensure_gateway_session", lambda: None)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: stdin_tty)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: stdout_tty)
+    written = []
+    monkeypatch.setattr(terminal_notify, "write_tty", written.append)
+
+    class BannerReached(Exception):
+        pass
+
+    def show_banner():
+        # Stop at the banner, before startup tries to initialize preferences or tools.
+        assert written == expected
+        raise BannerReached
+
+    monkeypatch.setattr(cli, "show_banner", show_banner)
+    with pytest.raises(BannerReached):
+        cli._tui_print_startup()
 
 
 def test_program_status_uses_st_and_encodes_safe_message():

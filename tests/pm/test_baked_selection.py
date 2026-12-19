@@ -50,6 +50,36 @@ def test_build_records_the_extra_list_as_the_store_selection(install, monkeypatc
     assert fact == {"stamp": "stamp:all,messaging,otlp", "extras": ["all", "messaging", "otlp"]}
 
 
+def test_all_extras_image_records_a_selection_accepted_by_refresh(tmp_path, monkeypatch):
+    from pm import build_env
+    from pm.environments import runtime_facts_path
+    from pm.features import declared_extras, opt_in_extras
+    from pm.install import _feature_policy
+    from pm.lock import Facts
+    from pm.packages import Venv
+    from pm.recovery import _image_covers_selection
+
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "store"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "volume"))
+    build_env._record_selection(root, build_env._all_extras_selection(root))
+    fact = Facts(tmp_path / "store/facts.json").get("venv")
+    extras = fact["extras"]
+    assert "all" in extras
+    assert set(extras).isdisjoint(opt_in_extras(root))
+    _feature_policy(extras, repair=True)
+    assert fact["stamp"] == Venv(root).expected_stamp(extras, plugin_dirs=[])
+
+    # A failed refresh wrote the old image's entire list back to the volume.
+    volume = Facts(runtime_facts_path(root))
+    previous = sorted(set(declared_extras(root)) - set(opt_in_extras(root)))
+    volume.record_state("venv", "stale", previous)
+    assert _image_covers_selection(root, [])
+    volume.record_state("venv", "stale", previous + ["kittentts"])
+    assert not _image_covers_selection(root, [])
+
+
 def _all_extras_image(root: Path) -> None:
     """Build the image the way the Dockerfile does: every extra but the opt-in ones, recorded."""
     import pm

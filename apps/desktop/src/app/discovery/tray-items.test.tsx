@@ -217,11 +217,12 @@ describe('the Hermes Mobile item in the notifications tray', () => {
   })
 
   it.each([
-    ['on Free', async () => ({ data: subscription(false), ok: true as const })],
-    ['signed out', async () => ({ data: subscription(null, false), ok: true as const })],
-    ['when the plan cannot be read', async () => ({ ok: false as const, refusal: { kind: 'transport' as const, message: 'down' } })]
-  ])('offers only the app to a person %s', async (_, fetchSubscriptionState) => {
-    const fetch = vi.fn(fetchSubscriptionState)
+    ['on Free', false, async () => ({ data: subscription(false), ok: true as const })],
+    ['signed out', false, async () => ({ data: subscription(null, false), ok: true as const })],
+    ['when the read is refused', true, async () => ({ ok: false as const, refusal: { kind: 'transport' as const, message: 'down' } })],
+    ['when the Portal lookup failed', true, async () => ({ data: { ...subscription(null), error: 'portal down' }, ok: true as const })]
+  ])('offers only the app to a person %s', async (_, retried, fetchSubscriptionState) => {
+    const fetch = vi.fn<BillingApi['fetchSubscriptionState']>(fetchSubscriptionState)
     renderWithPlan(fetch)
     fireEvent.click(bell())
 
@@ -230,6 +231,14 @@ describe('the Hermes Mobile item in the notifications tray', () => {
     expect(within(row()).getByRole('button', { name: copy.mobileApp.action })).toBeTruthy()
     expect(within(row()).getByText(copy.mobileApp.description)).toBeTruthy()
     expect(within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })).toBeNull()
+
+    // A failed read is asked again when the tray next shows the item; a real answer is kept.
+    fetch.mockImplementation(async () => ({ data: subscription(true), ok: true }))
+    fireEvent.click(bell())
+    fireEvent.click(bell())
+    await act(async () => {})
+    expect(fetch).toHaveBeenCalledTimes(retried ? 2 : 1)
+    expect(!!within(row()).queryByRole('button', { name: copy.mobileApp.cloudAction })).toBe(retried)
   })
 })
 

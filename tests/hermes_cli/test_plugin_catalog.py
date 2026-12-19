@@ -548,3 +548,17 @@ def test_load_catalog_cached_merges_like_live_without_network(tmp_path, monkeypa
     os.utime(cache, (expired, expired))
     assert pc.load_catalog_cached() is None
     assert pc.live_cache_signature() is None
+
+
+def test_named_lookup_reads_only_its_manifest_and_supports_renamed_files(tmp_path, monkeypatch):
+    for name in ("alpha", "beta"):
+        (tmp_path / f"{name}.yaml").write_text(yaml.safe_dump(_entry(name)), encoding="utf-8")
+    reads = []
+    read = pc._read_yaml
+    monkeypatch.setattr(pc, "_read_yaml", lambda path: reads.append(path.name) or read(path))
+    entry = pc.get_catalog_entry("beta", tmp_path)
+    assert reads == ["beta.yaml"]
+    entry.capabilities.provides_tools.clear()
+    (tmp_path / "alpha.yaml").rename(tmp_path / "custom.yaml")
+    assert pc.get_catalog_entry("alpha", tmp_path).name == "alpha"
+    assert pc.get_catalog_entry("beta", tmp_path).capabilities.provides_tools == ["t1"]

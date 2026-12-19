@@ -15,7 +15,6 @@ cached copy regardless of age, then falls back to the in-tree copy when no valid
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import json
 import logging
@@ -309,8 +308,8 @@ _YAML_CACHE_LOCK = threading.Lock()
 def _read_yaml(path: Path) -> Any:
     """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
     ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
-    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; the caller
-    gets its own copy."""
+    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; only the builders below
+    see the shared mapping. They construct fresh lists and records for callers."""
     from utils import file_cache_version
     with _YAML_CACHE_LOCK:
         try:
@@ -326,7 +325,7 @@ def _read_yaml(path: Path) -> Any:
         except Exception as exc:
             logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
             return None
-    return copy.deepcopy(data)
+    return data
 
 
 def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
@@ -365,7 +364,17 @@ def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
 
 
 def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional[PluginCatalogEntry]:
-    return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
+    if not _NAME_RE.fullmatch(name):
+        return None
+    root = catalog_dir or get_catalog_dir()
+    path = root / f"{name}.yaml"
+    if path.name != "removed.yaml" and path.is_file():
+        data = _read_yaml(path)
+        entry = entry_from_mapping(data, str(path)) if data is not None else None
+        if entry is not None and entry.name == name:
+            return entry
+    # Local catalogs can give a manifest a filename other than its declared name.
+    return next((e for e in load_catalog(root) if e.name == name), None)
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:

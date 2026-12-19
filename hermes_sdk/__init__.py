@@ -1,5 +1,6 @@
 """Public Python declarations for Hermes plugins."""
 
+from . import terminal
 from .commands import CliArgument, CliContext, CliResult
 from .invocation import CommandContext, HookContext, ToolCall
 from .snapshots import ModelOutput
@@ -16,7 +17,6 @@ from .hooks import (
     skill,
     stream,
     subagent,
-    terminal,
     tool,
     transcription,
     turn,

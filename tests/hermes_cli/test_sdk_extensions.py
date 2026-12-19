@@ -73,7 +73,7 @@ _SOUND = """
 import json, os
 from pathlib import Path
 from hermes_sdk import Plugin, CliArgument, CliResult, CommandContext
-from hermes_sdk.providers import TTSProvider, TranscriptionProvider
+from hermes_sdk.providers import TTSProvider, TranscriptionProvider, TranscriptionStreamSession
 
 plugin = Plugin()
 controls = Plugin()
@@ -107,7 +107,13 @@ class Voice(TTSProvider):
         Path(output_path).write_text(f'{os.getpid()}:{speaker}:{text}')
         return output_path
 
+class Stream(TranscriptionStreamSession):
+    def push_audio(self, chunk): self.size = len(chunk)
+    def finalize(self): return {'transcript': f'{os.getpid()}:{self.size}'}
+
 class Listener(TranscriptionProvider):
+    streaming_capable = True
+    def open_stream_session(self, **options): return Stream()
     name = 'sdk-listener'
     def __init__(self, services): self.services = services
     def transcribe(self, file_path, **options):
@@ -180,6 +186,9 @@ def test_commands_provider_and_skill_survive_hidden_tool(package, capsys):
     assert audio.read_text() == f"{pid}:Ada:hi"
     listener = transcription_registry._registry.get_provider("sdk-listener")
     assert listener is not None
+    stream = listener.open_stream_session()
+    stream.push_audio(b"abcd")
+    assert stream.finalize() == {"transcript": f"{pid}:4"}
     assert listener.transcribe(str(audio)) == {"success": True, "speaker": "Ada"}
     protected = str(folder.parents[1] / ".env")
     assert not listener.transcribe(protected)["success"]
@@ -358,6 +367,8 @@ plugin.memory(Notes)
 
 
 def test_registered_extensions_reach_their_native_readers(package, monkeypatch):
+    from hermes_sdk.context import ContextEngine
+
     folder, activate, expected_pid = package
     monkeypatch.setattr(context_references, "_context_reference_providers", {})
     monkeypatch.setattr(context_references, "_context_reference_owners", {})
@@ -405,7 +416,9 @@ def voice(ctx, params): return [ctx.session_id, params['name'], os.getpid()]
     assert web and web.search("abc") == {"text": "abc", "pid": pid}
     engine = plugins.get_plugin_context_engine()
     copy = context_engine.load_context_engine("soundcheck")
-    assert engine and copy
+    assert engine and isinstance(copy, ContextEngine)
+    clone = engine.clone_for_agent()
+    assert isinstance(clone, ContextEngine)
     engine.update_from_response({"prompt_tokens": 6})
     assert engine.should_compress() and not copy.should_compress()
     assert copy.compress([]) == [{"role": "user", "content": str(pid)}]

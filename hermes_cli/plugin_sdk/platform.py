@@ -1,4 +1,4 @@
-"""Bind SDK text transports by callback reference, never by native client or config."""
+"""Bind SDK transports by callback reference, never by native client or config."""
 
 import weakref
 from collections.abc import Awaitable, Callable
@@ -6,17 +6,14 @@ from typing import TYPE_CHECKING, Any
 
 from hermes_sdk.tools import availability_check
 from hermes_sdk.platform import (
-    ChatInfo,
     DirectMessage,
     GraphNotification,
-    Outbound,
     Platform,
+    PlatformAdapter,
     PlatformHandler,
-    SendResult,
 )
 
 if TYPE_CHECKING:
-    from gateway.config import PlatformConfig
     from gateway.platforms.base import BasePlatformAdapter
     from hermes_cli.plugin_sdk.activation import Registrar
     from hermes_sdk import Plugin, Services
@@ -120,84 +117,16 @@ class DirectMessageFactory:
 
 
 def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") -> None:
-    """Run these callbacks beside the plugin, including in a separate host."""
+    """Each gateway adapter gets its own transport, built beside the plugin, including in a separate host."""
 
-    async def send(payload: Payload) -> Payload:
-        result = await platform.send(Outbound.model_validate(payload))
-        return SendResult.model_validate(result).model_dump()
-
-    async def chat_info(chat_id: str) -> Payload:
-        info = await platform.get_chat_info(chat_id)
-        return ChatInfo.model_validate(info).model_dump()
-
-    async def connect(reconnect: bool) -> bool:
-        return await platform.connect(reconnect) is True
-
-    async def disconnect() -> None:
-        await platform.disconnect()
+    def create() -> PlatformAdapter:
+        return platform.create(services)
 
     available = availability_check(platform.available)
     ctx.register_sdk_platform(
         platform.name,
         platform.label,
         available=lambda: available(services) is True,
-        connect=connect,
-        disconnect=disconnect,
-        send=send,
-        chat_info=chat_info,
+        create=create,
+        cards=platform.cards,
     )
-
-
-def adapter_factory(
-    name: str,
-    connect: Callable[[bool], Awaitable[bool]],
-    disconnect: Callable[[], Awaitable[None]],
-    send: Callable[[Payload], Awaitable[Payload]],
-    chat_info: Callable[[str], Awaitable[Payload]],
-) -> Callable[["PlatformConfig"], "BasePlatformAdapter"]:
-    """Only the gateway process needs the native adapter and its dependencies."""
-    from gateway.config import Platform as GatewayPlatform, PlatformConfig
-    from gateway.platforms.base import BasePlatformAdapter, SendResult as GatewayResult
-
-    class Adapter(BasePlatformAdapter):
-        def __init__(self, config: PlatformConfig) -> None:
-            super().__init__(config, GatewayPlatform(name))
-
-        async def connect(self, *, is_reconnect: bool = False) -> bool:
-            if not await connect(is_reconnect is True):
-                return False
-            self._mark_connected()
-            return True
-
-        async def disconnect(self) -> None:
-            try:
-                await disconnect()
-            finally:
-                self._mark_disconnected()
-
-        async def send(
-            self,
-            chat_id: str,
-            content: str,
-            reply_to: str | None = None,
-            metadata: dict[str, object] | None = None,
-        ) -> GatewayResult:
-            thread_id = metadata.get("thread_id") if metadata else None
-            if thread_id is not None and not isinstance(thread_id, str):
-                raise TypeError("Expected a thread ID string")
-            message = Outbound(
-                chat_id=chat_id, content=content, reply_to=reply_to, thread_id=thread_id
-            )
-            result = SendResult.model_validate(await send(message.model_dump()))
-            return GatewayResult(
-                success=result.error is None,
-                message_id=result.message_id,
-                error=result.error,
-            )
-
-        async def get_chat_info(self, chat_id: str) -> dict[str, str]:
-            if not isinstance(chat_id, str):
-                raise TypeError("Expected a chat ID string")
-            return ChatInfo.model_validate(await chat_info(chat_id)).model_dump()
-
-    return Adapter

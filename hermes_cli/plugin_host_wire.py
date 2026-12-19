@@ -33,7 +33,7 @@ import typing
 from collections import abc
 from concurrent.futures import Future
 from pathlib import PurePath
-from typing import Any, BinaryIO, Callable, Dict, Optional
+from typing import IO, Any, Callable, Dict, Optional
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -219,12 +219,23 @@ def restore(value: Any, hint: Any) -> Any:
     origin = typing.get_origin(hint)
     if origin in (typing.Union, types.UnionType):
         arms = [arm for arm in typing.get_args(hint) if arm is not type(None)]
+        if len(arms) > 1 and isinstance(value, Record):
+            # The record lost its class name on the wire; its field names pick the one matching arm.
+            arms = [arm for arm in arms if isinstance(arm, type) and dataclasses.is_dataclass(arm)
+                    and {f.name for f in dataclasses.fields(arm)} == set(value)]
         return restore(value, arms[0]) if len(arms) == 1 else value
     if origin is not None:
         return _restore_container(value, origin, typing.get_args(hint))
-    if not isinstance(hint, type) or isinstance(value, hint):
+    if isinstance(value, Record):
+        from agent.memory_provider import MemoryStore, SessionMemory
+
+        if hint is MemoryStore:
+            hint = SessionMemory
+    if not isinstance(hint, type):
         return value
     try:
+        if isinstance(value, hint):
+            return value
         if dataclasses.is_dataclass(hint) and isinstance(value, Record):
             hints = typing.get_type_hints(hint)
             return hint(**{f.name: restore(value[f.name], hints.get(f.name))
@@ -352,7 +363,7 @@ def bind_serving_request(request_id: Optional[int]) -> None:
 class Channel:
     """Bidirectional request/response over a pair of byte streams (one JSON document per line)."""
 
-    def __init__(self, reader: BinaryIO, writer: BinaryIO,
+    def __init__(self, reader: IO[bytes], writer: IO[bytes],
                  handler: Callable[[str, dict[str, Any], Optional[int]], Any], *, name: str,
                  on_close: Optional[Callable[[str], None]] = None,
                  context_for_origin: Optional[Callable[[Optional[int]], contextvars.Context]] = None):

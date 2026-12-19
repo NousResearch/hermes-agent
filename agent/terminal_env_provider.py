@@ -81,10 +81,11 @@ class HostSandbox(ShellPolicy, abc.ABC):
         ...
 
     def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
-        """Use an existing scratch directory visible at the same path inside and outside the sandbox."""
-        from terminal_backends.plugin import SandboxedShell
+        """Use an existing scratch directory visible at the same path inside and outside the sandbox.
+        Under ``plugins.isolation: host`` Hermes runs the shell and calls this sandbox in the plugin host."""
+        from terminal_backends.plugin import open_sandbox
 
-        return SandboxedShell(self, cwd, timeout, scratch, persistent)
+        return open_sandbox(self, cwd, timeout, scratch, persistent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,10 +107,11 @@ class ScriptBackend(ShellPolicy, abc.ABC):
         ...
 
     def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
-        """The backend owns its target-side scratch directory and its cleanup."""
-        from terminal_backends.plugin import TransportShell
+        """The backend owns its target-side scratch directory and its cleanup. In-process only: its process
+        handles cannot cross the plugin host, so ``plugins.isolation: host`` refuses it before any script starts."""
+        from terminal_backends.plugin import open_transport
 
-        return TransportShell(self, cwd, timeout, scratch, persistent)
+        return open_transport(self, cwd, timeout, scratch, persistent)
 
 
 class TerminalEnvironmentProvider(ProviderBase):
@@ -149,8 +151,9 @@ class TerminalEnvironmentProvider(ProviderBase):
       hosted scope refuses any backend without it (built-ins included). See below.
 
     ``default_cwd`` home resolution and ``exec_prefix`` need the environment object itself, so they
-    work for in-process plugins only; under ``plugins.isolation: host`` the environment reaches Hermes
-    as an opaque placeholder and Bot Desktop placement refuses a ``supports_streams`` backend.
+    work for in-process plugins only. Under ``plugins.isolation: host`` only an environment from
+    :meth:`HostSandbox.open` reaches Hermes, which runs its shell here; any other is cleaned up in the
+    host and refused, and Bot Desktop placement refuses a ``supports_streams`` backend.
 
     **Hosted scopes** (``terminal_backends/hosted_scope.py``). With a hosted
     :class:`hermes_scope.Scope` bound, the sandbox is the agent's: its identity is

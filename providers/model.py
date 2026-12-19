@@ -85,6 +85,10 @@ class ModelProvider:
         """Register in the current discovery scope, including isolated profile capture."""
         from providers import register_provider
 
+        register_provider(self.profile())
+
+    def profile(self) -> ProviderProfile:
+        """The native registry profile this declaration describes. Registers nothing."""
         spec = self.transport
         if isinstance(spec, ApiEndpoint):
             profile = ProviderProfile(name=self.name, base_url=spec.base_url, env_vars=spec.env_vars)
@@ -105,7 +109,7 @@ class ModelProvider:
         profile.display_name = self.display_name
         profile.fallback_models = self.models
         profile.supports_streaming = self.supports_streaming
-        register_provider(profile)
+        return profile
 
     def logins(self) -> "ExternalLogins":
         """Manage the external CLI's account metadata in the active Hermes profile."""

@@ -2,18 +2,24 @@
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import httpx
 import pytest
 
 import providers
+from agent.delegation_context import delegated_child_context
 from agent.runtime_scope import bind_profile_scope, bind_state, scope_for_profile
+from agent.transcription_provider import TranscriptionProvider
+from agent.tts_provider import TTSProvider
+from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from hermes_cli import plugins
 from hermes_cli.plugins_state import PluginState
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.calls import handle_function_call
+from tools.registry import registry
 
 
 _MEDIA = """
@@ -32,7 +38,7 @@ plugin.provider(Painter())
 def paint_status(ctx: ToolCall, name: str, key: str):
     services = ctx.services
     setting = services.settings.provider("image_gen", name, key)
-    path = services.policy.download_image("https://images.example.invalid/result")
+    path = services.media.cache("image", "https://images.example.invalid/result")
     return [setting, path, (services.data_dir / "ledger").read_text()]
 """
 
@@ -95,6 +101,114 @@ def test_provider_reads_only_its_settings_and_caches_with_the_host(
         for name, key in (("other", "model"), ("paint", "api_key")):
             assert "error" in json.loads(handle_function_call("paint_status", {"name": name, "key": key}))
         assert calls == ["https://images.example.invalid/result"]
+    finally:
+        manager.unload()
+        if mode == "host":
+            manager._plugin_host().shutdown()
+
+
+_RUN = """
+import os
+from hermes_sdk import Plugin, ToolCall
+from hermes_sdk.services import CronExecution, PluginInventory, SpeechSettings
+
+plugin = Plugin()
+
+@plugin.tool
+def run_status(ctx: ToolCall, path: str):
+    media = ctx.services.media
+    chunks = []
+
+    def take(chunk, rate):
+        chunks.append([chunk.decode(), rate])
+        return False
+
+    async def later(chunk, rate):
+        return True
+
+    try:
+        media.stream_pcm("hello", later)
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("async receiver accepted")
+    selected = media.settings()
+    assert isinstance(selected, SpeechSettings)
+    listing = ctx.services.inventory()
+    assert isinstance(listing, PluginInventory)
+    tool = next(item for item in listing.tools if item.name == "run_status")
+    run = ctx.session.cron
+    assert run is None or isinstance(run, CronExecution)
+    return dict(
+        pid=os.getpid(), streamed=media.stream_pcm("hello", take), chunks=chunks,
+        voice=[selected.synthesis_provider, selected.voice], heard=media.transcribe(path).text,
+        spoken=open(media.synthesize("hi").paths[0]).read(), images=media.accepts_images(),
+        enabled=next(item for item in listing.plugins if item.key == "reporter").enabled,
+        tool=[tool.name, tool.toolset], execution=run.execution_id if run else None,
+    )
+"""
+
+
+class _Speaker(TTSProvider):
+    name = "run-speaker"
+    streams_pcm = True
+    stream_sample_rate = 16000
+
+    def synthesize(self, text: str, output_path: str, **options: object) -> str:
+        Path(output_path).write_text(f"{options['voice']}:{text}")
+        return output_path
+
+    def stream(self, text: str, **options: object) -> Iterator[bytes]:
+        yield f"{options['voice']}:{text}".encode()
+        yield b"unwanted"
+
+
+class _Listener(TranscriptionProvider):
+    name = "run-listener"
+
+    def transcribe(self, file_path: str, **options: object) -> dict[str, object]:
+        return {"success": True, "transcript": Path(file_path).read_text(), "provider": self.name}
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_tool_uses_speech_lists_the_profile_and_sees_its_cron_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    home = _home_with_plugins(tmp_path, monkeypatch, {"reporter": _RUN}, isolation=mode)
+    with (home / "config.yaml").open("a") as config:
+        config.write("tts: {provider: run-speaker, voice: Reed}\nstt: {provider: run-listener}\n")
+    recording = tmp_path / "note.mp3"
+    recording.write_text("call me back")
+    manager = plugins.get_plugin_manager()
+    manager.discover_and_load(force=True)
+
+    def report() -> dict[str, object]:
+        result = registry.dispatch("run_status", {"path": str(recording)}, scope=manager.scope_key)
+        assert isinstance(result, str)
+        reply = json.loads(result)
+        assert isinstance(reply, dict) and "error" not in reply, reply
+        return reply
+
+    try:
+        assert not manager.failed_loads()
+        owner = plugins.PluginContext(plugins.PluginManifest(name="voice"), manager)
+        owner.register_tts_provider(_Speaker())
+        owner.register_transcription_provider(_Listener())
+        first = report()
+        assert (first.pop("pid") != os.getpid()) == (mode == "host")
+        assert first == {
+            "streamed": True, "chunks": [["Reed:hello", 16000]], "voice": ["run-speaker", "Reed"],
+            "heard": "call me back", "spoken": "Reed:hi", "images": False, "enabled": True,
+            "tool": ["run_status", "reporter"], "execution": None,
+        }
+        token = enter_cron_execution({"id": "nightly"}, "run-7", {"source": "builtin"})
+        try:
+            assert report()["execution"] == "run-7"
+            with delegated_child_context("child"):
+                assert report()["execution"] is None
+        finally:
+            exit_cron_execution(token)
+        assert report()["execution"] is None
     finally:
         manager.unload()
         if mode == "host":

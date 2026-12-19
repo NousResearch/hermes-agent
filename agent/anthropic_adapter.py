@@ -900,22 +900,28 @@ def _raw_stream_conn(inner: Any) -> Any:
 
 
 def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
-    """Finish reading a compliant server's trailing EOF/zero-chunk so httpx returns the socket to the
-    keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying read so a proxy
-    that withholds the terminating chunk (even after a chunk footer or heartbeat) never stalls."""
+    """Finish reading a compliant HTTP/1.1 server's trailing EOF/zero-chunk so httpx returns the
+    socket to the keep-alive pool, enforcing a hard ~50 ms total deadline across every underlying
+    read so a proxy that withholds the terminating chunk (or sends heartbeats) never stalls.
+    Skipped for HTTP/2 or non-h11 transports so multiplexed streams are never affected."""
     conn = _raw_stream_conn(inner)
+    h11_state = getattr(conn, "_h11_state", None)
     net = getattr(conn, "_network_stream", None)
     orig_read = getattr(net, "read", None)
-    if net is None or not callable(orig_read):
+    if h11_state is None or net is None or not callable(orig_read):
         return
     deadline = time.monotonic() + _POST_STOP_EOF_DRAIN_SECONDS
 
     def _bounded_read(max_bytes: int, timeout: float | None = None) -> bytes:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            net.read = orig_read
             raise TimeoutError("post-message_stop EOF drain deadline expired")
         bounded = remaining if timeout is None else min(timeout, remaining)
-        return orig_read(max_bytes, timeout=bounded)
+        chunk = orig_read(max_bytes, timeout=bounded)
+        if not chunk or getattr(getattr(h11_state, "their_state", None), "name", None) == "DONE":
+            net.read = orig_read
+        return chunk
 
     net.read = _bounded_read
     try:

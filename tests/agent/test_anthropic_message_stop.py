@@ -258,9 +258,22 @@ def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
             self.send_header("content-type", "text/event-stream")
             self.send_header("transfer-encoding", "chunked")
             self.end_headers()
-            # Flush the data chunk + trailing CRLF, but withhold the terminating 0\r\n\r\n chunk.
-            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+            # Flush the data chunk, then send the chunk footer and periodic keepalive chunks separately
+            # beyond the 50 ms drain budget while withholding the terminating 0\r\n\r\n chunk.
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload)
             self.wfile.flush()
+            try:
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+                heartbeat = b": keepalive\n\n"
+                hb_chunk = f"{len(heartbeat):x}\r\n".encode() + heartbeat + b"\r\n"
+                for _ in range(12):
+                    if release.wait(0.015):
+                        return
+                    self.wfile.write(hb_chunk)
+                    self.wfile.flush()
+            except OSError:
+                return
             release.wait(30)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHoldHandler)

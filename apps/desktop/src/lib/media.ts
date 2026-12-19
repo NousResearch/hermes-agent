@@ -215,10 +215,21 @@ export function isFileMediaPath(path: string): boolean {
   return /^(?:file:|\/|~\/|[a-z]:[\\/]|\\\\)/i.test(path)
 }
 
+// Native previews can read local WSL files through the Windows bridge.
+export function deferNetworkPreview(target: string): boolean {
+  const localWsl = /^[\\/]{2}(?:wsl\$|wsl\.localhost)[\\/]/i.test(filePathFromMediaPath(target))
+
+  return !localWsl && isBlockedRemoteFileMediaPath(target)
+}
+
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
 async function readNativeHostMediaDataUrl(readFileDataUrl: NativeReadFileDataUrl, path: string): Promise<string> {
-  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path))
+  if (deferNetworkPreview(path)) {
+    return ''
+  }
+
+  const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), 'automatic')
 
   if (isReadFileErrorResult(dataUrl)) {
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)

@@ -1092,6 +1092,26 @@ def _gateway_drain_timeout(socket_acks: list[dict]) -> float:
         return 10.0
 
 
+def _wait_for_socket_exits(wait, socket_acks: list[dict]) -> set[int]:
+    """Wait in ascending budget order so a longer ACK never extends an unanswered pause."""
+    _gateway_drain_timeout(socket_acks)
+    budgets = {a["pid"]: _socket_exit_timeout(a.get("drain_timeout", 0.0)) for a in socket_acks}
+    pending = [a["pid"] for a in socket_acks]
+    started = _time.monotonic()
+    elapsed = 0.0
+    for limit in sorted(set(budgets.values())):
+        if not pending:
+            return set()
+        step = limit if not math.isfinite(limit) else max(0.0, limit - elapsed)
+        alive = set(wait(pending, timeout=step))
+        pending = [pid for pid in pending if pid in alive]
+        overdue = {pid for pid in pending if budgets[pid] <= limit}
+        if overdue:
+            return overdue
+        elapsed = max(limit, _time.monotonic() - started)
+    return set(pending)
+
+
 def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
     """Stop running Windows gateways before mutating the checkout or venv.
 
@@ -1219,7 +1239,7 @@ def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids
             other_homes={u["pid"]: Path(u["home"]) for u in unmapped if u.get("home")})
         print("→ Stopping Windows gateway process(es) before updating Hermes...")
         if socket_acks:
-            pending = wait([a["pid"] for a in socket_acks], timeout=_gateway_drain_timeout(socket_acks))
+            pending = _wait_for_socket_exits(wait, socket_acks)
             if pending:
                 raise _SocketPauseFailed(f"Gateway(s) {sorted(pending)} did not exit; update stopped before modifying files")
     except (_SocketPauseFailed, OSError):

@@ -9,7 +9,7 @@ import time
 from typing import Mapping, Optional
 
 from persistence.housekeeping.profile_identity import (
-    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace,
+    ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
@@ -121,16 +121,10 @@ def _stored_forms(text: str) -> set[str]:
     return {text, json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
 
 
-def _replace_all(text: str, pairs: list[tuple[str, str]]) -> str:
-    for old, new in pairs:
-        text = text.replace(old, new)
-    return text
-
-
 def _rewrite_strings(value, pairs: list[tuple[str, str]]):
     """*value* (decoded JSON) with every string in it rewritten by *pairs*."""
     if isinstance(value, str):
-        return _replace_all(value, pairs)
+        return rehome_text(value, pairs)
     if isinstance(value, list):
         return [_rewrite_strings(item, pairs) for item in value]
     if isinstance(value, dict):
@@ -148,10 +142,10 @@ def _rehomed(value: object, pairs: list[tuple[str, str]]) -> object:
         try:
             decoded = json.loads(value[len(_CONTENT_JSON_PREFIX):])
         except ValueError:
-            return _replace_all(value, pairs)
+            return rehome_text(value, pairs)
         rewritten = _rewrite_strings(decoded, pairs)
         return value if rewritten == decoded else _CONTENT_JSON_PREFIX + json.dumps(rewritten)
-    return _replace_all(value, pairs)
+    return rehome_text(value, pairs)
 
 
 #: Every stored copy of a message's text: what is shown, and what the model replays on resume.

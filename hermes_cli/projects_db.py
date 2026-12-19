@@ -893,8 +893,11 @@ def set_project_agents(
 
 # --- Shared-store profile lifecycle (rename/delete) ---------------------------
 
-def clone_profile_projects(source: Path, staging: Path) -> None:
-    """Stage independent project copies, not a snapshot of the entire host catalog."""
+def clone_profile_projects(source: Path, staging: Path, *, keep_ids: bool = False) -> None:
+    """Stage independent project copies, not a snapshot of the entire host catalog: the projects of
+    *source*'s agent, as a per-profile ``projects.db`` the receiving host imports on first use. New
+    ids for a clone on this host; *keep_ids* for a copy to another host, where the agent's chats
+    still name its projects by id."""
     root, owner = shared_projects_root(source)
     shared = root / "projects.db"
     if not shared.exists() and not (source / "projects.db").exists():
@@ -906,7 +909,7 @@ def clone_profile_projects(source: Path, staging: Path) -> None:
         return
     with connect_closing(staging / "projects.db", migrate=False) as dst, write_txn(dst):
         for project in projects:
-            pid = "p_" + secrets.token_hex(4)
+            pid = project.id if keep_ids else "p_" + secrets.token_hex(4)
             dst.execute(
                 "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
                 "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",

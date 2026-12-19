@@ -46,8 +46,8 @@ const ACP_EOF_CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// Supported methods are `initialize`, `session/new`, `session/list`,
 /// `session/get_model`, `session/set_model`, `session/get_mode`, `session/set_mode`,
-/// `session/prompt`, and `session/cancel`. Assistant text is emitted as `session/update`
-/// notifications carrying `agent_message_chunk` updates. Invalid JSON receives
+/// `session/prompt`, `session/cancel`, and `session/close`. Assistant text is emitted as
+/// `session/update` notifications carrying `agent_message_chunk` updates. Invalid JSON receives
 /// a JSON-RPC parse-error response, and EOF closes the transport cleanly.
 ///
 /// # Errors
@@ -564,6 +564,19 @@ async fn handle_request(
             )
             .await
         }
+        "session/close" => {
+            handle_close(
+                agent,
+                sessions,
+                controls,
+                *initialized,
+                &params,
+                response_id,
+                has_response_id,
+                secret_ref,
+            )
+            .await
+        }
         _ => Some(rpc_error(
             response_id,
             -32601,
@@ -583,6 +596,9 @@ fn initialize_result() -> Value {
                 "audio": false,
                 "embeddedContext": false,
                 "image": false
+            },
+            "sessionCapabilities": {
+                "close": {}
             }
         },
         "serverInfo": {
@@ -771,6 +787,58 @@ async fn handle_cancel(
                 secrets,
             )
         });
+    }
+    has_response_id.then(|| rpc_result(response_id, json!({})))
+}
+
+/// Handle `session/close`, which is idempotent for unknown session IDs.
+///
+/// A session is only cancelled when this connection owns it: ownership is
+/// proven by removing the ID from the connection registry, and that registry
+/// lock is released before the cancellation await.
+#[allow(clippy::too_many_arguments)]
+async fn handle_close(
+    agent: &Arc<dyn GatewayAgent>,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+    controls: &Arc<TurnControls>,
+    initialized: bool,
+    params: &Value,
+    response_id: Value,
+    has_response_id: bool,
+    secrets: Option<&SecretScope>,
+) -> Option<Value> {
+    if !initialized {
+        return has_response_id
+            .then(|| rpc_error(response_id, -32002, "ACP is not initialized", None, secrets));
+    }
+    let session_id = match required_session_id(params) {
+        Ok(session_id) => session_id,
+        Err((code, message)) => {
+            return has_response_id.then(|| rpc_error(response_id, code, message, None, secrets));
+        }
+    };
+    let owned = {
+        let Ok(mut registry) = sessions.lock() else {
+            return has_response_id.then(|| {
+                rpc_error(
+                    response_id,
+                    -32603,
+                    "Session registry is unavailable",
+                    None,
+                    secrets,
+                )
+            });
+        };
+        registry.remove(&session_id)
+    };
+    if owned && let Err(error) = cancel_session_blocking(agent, controls, &session_id).await {
+        // Closing is best-effort and idempotent: the registry entry is already
+        // gone, so report success while recording the cancellation failure.
+        tracing::warn!(
+            %error,
+            session_id = %session_id,
+            "ACP session close cancellation failed"
+        );
     }
     has_response_id.then(|| rpc_result(response_id, json!({})))
 }
@@ -1011,16 +1079,22 @@ fn is_forbidden_acp_model_char(character: char) -> bool {
     )
 }
 
-fn required_session(
-    params: &Value,
-    sessions: &Arc<Mutex<HashSet<SessionId>>>,
-) -> Result<SessionId, AcpError> {
+/// Validate the `sessionId` string carried by session-scoped methods.
+fn required_session_id(params: &Value) -> Result<SessionId, AcpError> {
     let raw_id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .ok_or((-32602, "sessionId is required"))?;
-    let session_id = SessionId(raw_id.to_owned());
+    Ok(SessionId(raw_id.to_owned()))
+}
+
+/// Resolve a `sessionId` that must be owned by this connection.
+fn required_session(
+    params: &Value,
+    sessions: &Arc<Mutex<HashSet<SessionId>>>,
+) -> Result<SessionId, AcpError> {
+    let session_id = required_session_id(params)?;
     let sessions = sessions
         .lock()
         .map_err(|_| (-32603, "Session registry is unavailable"))?;
@@ -2014,6 +2088,236 @@ mod tests {
 
         c_write.shutdown().await.unwrap();
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn initialize_advertises_session_close_capability() {
+        let mut context = AcpTestContext::new(Arc::new(RecordingAgent::new()));
+        let response = context
+            .request(Some(1), "initialize", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(
+            response["result"]["agentCapabilities"]["sessionCapabilities"]["close"],
+            json!({})
+        );
+        assert_eq!(
+            response["result"]["agentCapabilities"]["loadSession"],
+            false
+        );
+        assert_eq!(
+            response["result"]["agentCapabilities"]["promptCapabilities"]["image"],
+            false
+        );
+        assert_eq!(response["result"]["protocolVersion"], 1);
+        assert_eq!(response["result"]["serverInfo"]["name"], "hermes-agent");
+    }
+
+    #[tokio::test]
+    async fn session_close_cancels_active_turn_and_frees_session_slot() {
+        let started = Arc::new(Notify::new());
+        let mut agent = RecordingAgent::new();
+        agent.started = Some(Arc::clone(&started));
+        agent.hold_prompt = Some("park".to_owned());
+        let stopped = Arc::clone(&agent.stopped);
+        let mut context = AcpTestContext::new(Arc::new(agent));
+        let session_id = context.initialize_and_create_session().await;
+        let session_key = SessionId(session_id.clone());
+
+        {
+            let mut registry = context.sessions.lock().unwrap();
+            for index in 0..(MAX_ACP_SESSIONS - registry.len()) {
+                registry.insert(SessionId(format!("filler-{index}")));
+            }
+            assert_eq!(registry.len(), MAX_ACP_SESSIONS);
+        }
+        let over_cap = context
+            .request(Some(2), "session/new", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(over_cap["error"]["code"], -32029);
+
+        let prompt = context
+            .request(
+                Some(3),
+                "session/prompt",
+                json!({
+                    "sessionId": session_id,
+                    "prompt": [{ "type": "text", "text": "park" }]
+                }),
+            )
+            .await;
+        assert!(prompt.is_none());
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            context.active_sessions.lock().unwrap().get(&session_key),
+            Some(&1)
+        );
+
+        let closed = context
+            .request(Some(4), "session/close", json!({ "sessionId": session_id }))
+            .await
+            .unwrap();
+        assert_eq!(closed["result"], json!({}));
+        assert_eq!(context.sessions.lock().unwrap().len(), MAX_ACP_SESSIONS - 1);
+        assert!(!context.sessions.lock().unwrap().contains(&session_key));
+        assert_eq!(
+            stopped.lock().unwrap().as_slice(),
+            std::slice::from_ref(&session_id)
+        );
+
+        let replacement = context
+            .request(Some(5), "session/new", json!({}))
+            .await
+            .unwrap();
+        assert!(replacement.get("result").is_some(), "{replacement}");
+        assert_eq!(context.sessions.lock().unwrap().len(), MAX_ACP_SESSIONS);
+
+        while let Some(result) = context.tasks.join_next().await {
+            result.unwrap();
+        }
+        assert!(context.active_sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_close_is_idempotent_and_never_cancels_foreign_sessions() {
+        let started = Arc::new(Notify::new());
+        let mut agent = RecordingAgent::new();
+        agent.started = Some(Arc::clone(&started));
+        agent.hold_prompt = Some("park".to_owned());
+        let stopped = Arc::clone(&agent.stopped);
+        let agent: Arc<dyn GatewayAgent> = Arc::new(agent);
+
+        let mut caller = AcpTestContext::new(Arc::clone(&agent));
+        let mut owner = AcpTestContext::new(agent);
+        let caller_session = caller.initialize_and_create_session().await;
+        let owner_session = owner.initialize_and_create_session().await;
+        let owner_key = SessionId(owner_session.clone());
+
+        let prompt = owner
+            .request(
+                Some(2),
+                "session/prompt",
+                json!({
+                    "sessionId": owner_session,
+                    "prompt": [{ "type": "text", "text": "park" }]
+                }),
+            )
+            .await;
+        assert!(prompt.is_none());
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .unwrap();
+
+        for (id, target) in (10_i64..).zip([owner_session.as_str(), "never-created"]) {
+            let closed = caller
+                .request(Some(id), "session/close", json!({ "sessionId": target }))
+                .await
+                .unwrap();
+            assert_eq!(closed["result"], json!({}), "{closed}");
+        }
+        assert!(stopped.lock().unwrap().is_empty());
+        assert!(owner.sessions.lock().unwrap().contains(&owner_key));
+        assert_eq!(
+            owner.active_sessions.lock().unwrap().get(&owner_key),
+            Some(&1)
+        );
+        assert!(
+            caller
+                .sessions
+                .lock()
+                .unwrap()
+                .contains(&SessionId(caller_session.clone()))
+        );
+
+        let closed = caller
+            .request(
+                Some(20),
+                "session/close",
+                json!({ "sessionId": caller_session }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed["result"], json!({}));
+        assert_eq!(
+            stopped.lock().unwrap().as_slice(),
+            std::slice::from_ref(&caller_session)
+        );
+        assert!(owner.sessions.lock().unwrap().contains(&owner_key));
+
+        let closed_again = caller
+            .request(
+                Some(21),
+                "session/close",
+                json!({ "sessionId": caller_session }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(closed_again["result"], json!({}));
+        assert_eq!(
+            stopped.lock().unwrap().as_slice(),
+            std::slice::from_ref(&caller_session)
+        );
+
+        let owner_closed = owner
+            .request(
+                Some(3),
+                "session/close",
+                json!({ "sessionId": owner_session }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_closed["result"], json!({}));
+        assert_eq!(
+            stopped.lock().unwrap().as_slice(),
+            &[caller_session, owner_session.clone()]
+        );
+        while let Some(result) = owner.tasks.join_next().await {
+            result.unwrap();
+        }
+        assert!(owner.active_sessions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_close_rejects_missing_or_invalid_session_id() {
+        let mut context = AcpTestContext::new(Arc::new(RecordingAgent::new()));
+        let uninitialized = context
+            .request(
+                Some(0),
+                "session/close",
+                json!({ "sessionId": "telegram-42" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(uninitialized["error"]["code"], -32002);
+
+        let session_id = context.initialize_and_create_session().await;
+        let invalid = [
+            json!({}),
+            json!({ "sessionId": null }),
+            json!({ "sessionId": "" }),
+            json!({ "sessionId": 42 }),
+            json!({ "sessionId": ["array"] }),
+            json!([]),
+            Value::Null,
+        ];
+        for (id, params) in (30_i64..).zip(invalid) {
+            let rejected = context
+                .request(Some(id), "session/close", params)
+                .await
+                .unwrap();
+            assert_eq!(rejected["error"]["code"], -32602, "{rejected}");
+            assert_eq!(rejected["error"]["message"], "sessionId is required");
+        }
+        assert!(
+            context
+                .sessions
+                .lock()
+                .unwrap()
+                .contains(&SessionId(session_id))
+        );
     }
 
     #[tokio::test]

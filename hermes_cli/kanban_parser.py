@@ -310,6 +310,13 @@ _SPECS = [
         _arg("--result", help="Backfilled task result text for a done task"),
         *_STEP_HANDOFF,
     ], help="Edit task fields or recovery fields on an already-completed task"),
+    _cmd("amend-contract", [
+        _TASK_ID,
+        _arg("--new-contract", required=True,
+             help="New completion contract: local-only, OWNER/REPO, or exact GitHub PR URL"),
+        _arg("--expected-hash", required=True,
+             help="SHA-256 of the currently stored completion contract (from task JSON)"),
+    ], help="CAS-amend a task's completion contract with a durable before-image"),
     _cmd("block", [
         _TASK_ID,
         _arg("reason", nargs="*", help="Reason (also appended as a comment)"),

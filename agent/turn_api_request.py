@@ -236,11 +236,8 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
         return
     state.api_call_count = max(0, state.api_call_count - 1)
     agent._api_call_count = state.api_call_count
-    charged = getattr(state, "_iteration_budget_charged", None)
-    if charged is False or (charged is None and getattr(agent, "_budget_grace_call", False)):
+    if not state._iteration_budget_charged:
         return
-    budget = getattr(agent, "iteration_budget", None)
-    if budget is not None:
-        budget.refund()
-    if charged is True:
-        state._iteration_budget_charged = False
+    if agent.iteration_budget is not None:
+        agent.iteration_budget.refund()
+    state._iteration_budget_charged = False

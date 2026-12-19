@@ -1072,10 +1072,10 @@ def _prepare_runtime_status_update(
     parked_profiles: Any = _UNSET, multiplex_standalone_reason: Any = _UNSET,
     platform_metrics: Any = _UNSET,
     ingress_url: Any = _UNSET, listener_base: Any = _UNSET, clear_profile_platforms: bool = False,
-    drop_profile_platforms: Optional[str] = None, keep_platforms: Iterable[str] = (),
+    drop_profile_platforms: Optional[str] = None, keep_platforms: Iterable[str] = (), boot_platforms: Optional[set[str]] = None,
     load_existing: bool = True, reload_existing: bool = False,
 ) -> tuple[Path, dict[str, Any], dict[str, Any]]:
-    """Merge one update into the process-wide canonical status snapshot."""
+    """Merge one update into the process-wide status snapshot. ``boot_platforms`` drops a primary entry this boot won't start."""
     global _runtime_status_state_path, _runtime_status_state
     path = _get_runtime_status_path()
     with _runtime_status_state_lock:
@@ -1095,7 +1095,7 @@ def _prepare_runtime_status_update(
             drop_prefix = f"{drop_profile_platforms}:" if drop_profile_platforms else None
             payload["platforms"] = {
                 k: v for k, v in payload["platforms"].items()
-                if not isinstance(k, str) or ":" not in k
+                if not isinstance(k, str) or (":" not in k and (boot_platforms is None or k in boot_platforms))
                 or (drop_prefix is not None and not k.startswith(drop_prefix)) or k in keep_platforms
             }
         payload.update({key: current_record[key] for key in ("kind", "pid", "argv", "start_time")})

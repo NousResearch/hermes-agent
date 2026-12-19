@@ -57,7 +57,7 @@ mcp_servers:
     args: ["-y", "pkg-name"]   # (optional) command arguments, default: []
     env:                       # (optional) environment variables for the subprocess
       SOME_API_KEY: "value"
-    timeout: 120               # (optional) per-tool-call timeout in seconds, default: 120
+    timeout: 120               # (optional) per-tool-call timeout in seconds, default: 300
     connect_timeout: 60        # (optional) initial connection timeout in seconds, default: 60
 ```
 
@@ -69,7 +69,7 @@ mcp_servers:
     url: "https://my-server.example.com/mcp"   # (required) server URL
     headers:                                     # (optional) HTTP headers
       Authorization: "Bearer sk-..."
-    timeout: 180               # (optional) per-tool-call timeout in seconds, default: 120
+    timeout: 180               # (optional) per-tool-call timeout in seconds, default: 300
     connect_timeout: 60        # (optional) initial connection timeout in seconds, default: 60
 ```
 
@@ -82,7 +82,7 @@ mcp_servers:
 | `env`             | dict   | `{}`    | Extra environment variables for the subprocess    |
 | `url`             | string | --      | Server URL (HTTP transport, required)             |
 | `headers`         | dict   | `{}`    | HTTP headers sent with every request              |
-| `timeout`         | int    | `120`   | Per-tool-call timeout in seconds                  |
+| `timeout`         | int    | `300`   | Per-tool-call timeout in seconds                  |
 | `connect_timeout` | int    | `60`    | Timeout for initial connection and discovery      |
 
 Note: A server config must have either `command` (stdio) or `url` (HTTP), not both.

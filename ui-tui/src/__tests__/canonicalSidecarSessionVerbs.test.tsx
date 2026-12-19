@@ -36,11 +36,14 @@ const sidecarCalls = (request: ReturnType<typeof vi.fn>) =>
 
 afterEach(() => resetUiState())
 
-async function overlayKey(gw: GatewayClient, key: string, expected = '/agents kill is not available on the shared gateway yet') {
+async function overlayKey(gw: GatewayClient, key: string, expected: string, subtree = false) {
   patchUiState({ sid: 'owner' })
   applyAgentSnapshot('owner', {
     delegations: [],
-    subagents: [{ depth: 0, goal: 'child', status: 'running', subagent_id: 'c1' } as never]
+    subagents: [
+      { depth: 0, goal: 'child', status: 'running', subagent_id: 'c1' } as never,
+      ...(subtree ? [{ depth: 1, goal: 'nested', parent_id: 'c1', status: 'running', subagent_id: 'c2' } as never] : [])
+    ]
   })
   const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 24, isTTY: false })
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => {}, ref: () => {}, unref: () => {} })
@@ -69,6 +72,24 @@ async function overlayKey(gw: GatewayClient, key: string, expected = '/agents ki
     applyAgentSnapshot(null)
   }
 }
+
+it('reports the unconfirmed descendant rather than claiming the whole subtree is stopping', async () => {
+  let calls = 0
+  const { gw } = owner(method => {
+    if (method === 'subagent.interrupt' && ++calls === 2) {
+      throw new Error('storage_unavailable')
+    }
+
+    return { found: true }
+  })
+  await overlayKey(gw, 'X', 'stop unconfirmed: c2', true)
+  expect(calls).toBe(2)
+})
+
+it('distinguishes a missing target from an unconfirmed stop', async () => {
+  await overlayKey(owner(() => ({ found: false })).gw, 'X', 'not found: c1')
+  await overlayKey(owner().gw, 'x', 'stop unconfirmed: c1')
+})
 
 const SITES: [string, () => Promise<void>][] = [
   [
@@ -109,7 +130,7 @@ const SITES: [string, () => Promise<void>][] = [
     "agentsOverlay::killOne (x) is the owner's subagent.interrupt",
     async () => {
       const { gw, request } = owner(method => (method === 'subagent.interrupt' ? { found: true } : {}))
-      await overlayKey(gw, 'x', 'c1')
+      await overlayKey(gw, 'x', 'killing c1')
       await vi.waitFor(() =>
         expect(request).toHaveBeenCalledWith('subagent.interrupt', { session_id: 'owner', subagent_id: 'c1' })
       )

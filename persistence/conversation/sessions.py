@@ -36,6 +36,7 @@ __all__ = [
     "MAX_TITLE_LENGTH",
     "ONBOARDING_RUN_KEY",
     "PREVIEW_MAX_CHARS",
+    "PROVIDER_OUTAGE_PREFIX",
     "RECENT_BROWSE_CANDIDATE_CAP",
     "RECENT_BROWSE_LINEAGE_CAP",
     "RECOVERABLE_END_REASONS",
@@ -84,6 +85,7 @@ __all__ = [
     "SessionRecencyEntry",
     "SessionRecord",
     "SessionRepository",
+    "SessionTitleRef",
     "SessionWindow",
     "SkillScaffoldedSession",
     "TitleConflict",
@@ -142,6 +144,10 @@ LOCAL_CHAT_PREFIX = "local-"
 
 #: State-meta key prefix of the once-per-root gate ``retag_worker_sessions`` records (prefix plus the normalized root).
 RETAG_GATE_PREFIX = "kanban_worker_source_retagged:"
+
+#: State-meta key prefix of a chat's provider-outage records (``agent/provider_outage_budget.py``): prefix, session id,
+#: ``:``, then a colon-free route digest. A session delete drops the chat's records.
+PROVIDER_OUTAGE_PREFIX = "provider_outage:"
 RETAG_SOURCE_FROM = "cli"
 RETAG_SOURCE_TO = "kanban"
 
@@ -650,6 +656,14 @@ class DeclaredScopeIdentity:
 
     is_fork_child: bool
     source: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionTitleRef:
+    """A session's id and its stored title (``None`` when untitled)."""
+
+    session_id: SessionId
+    title: Optional[str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -1171,6 +1185,11 @@ class SessionRepository(Protocol):
 
     def title_holder(self, title: str, *, excluding: SessionId) -> Optional[SessionId]:
         """Another session holding exactly ``title``."""
+        ...
+
+    def title_by_id_or_key(self, *, session_id: Optional[SessionId] = None,
+                           session_key: Optional[str] = None) -> Optional[SessionTitleRef]:
+        """The row with ``session_id`` (titled or not), else the row carrying ``session_key`` with the newest ``last_activity_at`` (``started_at`` when unstamped), ties in no set order; an empty argument is not looked up. ``None`` when neither matches."""
         ...
 
     def get_model_config_value(self, session_id: SessionId, key: str, default: JsonValue = None) -> JsonValue:

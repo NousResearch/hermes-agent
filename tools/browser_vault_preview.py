@@ -24,7 +24,7 @@ import json
 from contextvars import ContextVar
 from typing import Any, Callable
 
-from agent.browser_page_backend import BrowserPageBackend
+from agent.browser_page_backend import PageValue
 
 PreviewCallback = Callable[[dict], Any]
 
@@ -45,7 +45,7 @@ def _request(callback: PreviewCallback, operation: str, **params) -> dict:
     return answer if isinstance(answer, dict) and answer.get("success") is True else _unavailable()
 
 
-class _PreviewPage(BrowserPageBackend):
+class _PreviewPage:
     """The pinned preview page as the vault's page backend for the duration of one operation."""
 
     def __init__(self, callback: PreviewCallback, target: str) -> None:
@@ -58,7 +58,7 @@ class _PreviewPage(BrowserPageBackend):
     def has_page(self, task_id: str) -> bool:
         return True
 
-    def evaluate(self, task_id: str, expression: str, *, secret: bool) -> Any:
+    def evaluate(self, task_id: str, expression: str, *, secret: bool) -> PageValue:
         answer = _request(self._callback, "evaluate", target=self._target, expression=expression)
         if answer.get("success") is not True:
             raise RuntimeError(_UNAVAILABLE)

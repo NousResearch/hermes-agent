@@ -358,6 +358,7 @@ class CLIChatTurnMixin:
         images = [Path(p) for p in image_strs]
         text = message if isinstance(message, str) else ""
         modes = {"image": "text", "audio": "text", "video": "text"}
+        agent = getattr(self, "agent", None)
         try:
             from agent.image_routing import decide_image_input_mode
             from agent.media_input import decide_media_input_mode
@@ -370,7 +371,7 @@ class CLIChatTurnMixin:
             cfg, requested = load_config(), (self.requested_provider or "").strip()
             modes["image"] = decide_image_input_mode(
                 _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested)
-            api_mode = str(getattr(getattr(self, "agent", None), "api_mode", "") or "")
+            api_mode = str(getattr(agent, "api_mode", "") or "")
             for kind in ("audio", "video") if (audio or video) else ():
                 modes[kind] = decide_media_input_mode(
                     kind, _img_provider.strip(), _img_model.strip(), cfg, requested_provider=requested, api_mode=api_mode)
@@ -390,7 +391,7 @@ class CLIChatTurnMixin:
                 from agent.media_input import build_native_media_parts
                 _parts, _skipped = build_native_media_parts(
                     text, native_images, audio_paths=native_audio, video_paths=native_video,
-                    video_audio=modes["audio"] == "native")
+                    video_audio=modes["audio"] == "native", session_id=getattr(agent, "session_id", None))
                 _bad_images = [p for p, _ in _skipped if p in native_images]
                 if _bad_images:
                     _cprint(f"  {_DIM}{t('cli.chat.skipped_unreadable_images', count=len(_bad_images))}{_RST}")

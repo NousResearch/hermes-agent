@@ -750,6 +750,20 @@ def _carries_video_items(items: Any) -> bool:
     return False
 
 
+def _with_video_reader(tools: Any, request: dict, params: dict, *, native: bool) -> Any:
+    """Use the native API item or a normal Codex function, never both or a duplicate."""
+    from agent.transports.video_read import VIDEO_READ_TOOL, WIRE_TOOL, codex_segment_route, segment_tool
+
+    if native and _carries_video_items(request["input"]):
+        return [*(tools or []), dict(WIRE_TOOL)]
+    if (tools and params.get("is_codex_backend") is True
+            and codex_segment_route(params.get("provider"), params.get("base_url"), request["model"])
+            and not any(tool.get("name") == VIDEO_READ_TOOL for tool in tools)
+            and (reader := segment_tool(request["input"], session_id=params.get("session_id")))):
+        return [*tools, reader]
+    return tools
+
+
 def _coerce_timeout(timeout: Any) -> Optional[float]:
     """Finite positive number -> float; anything else (None, bool, str, inf) -> None."""
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and 0 < float(timeout) < float("inf"):
@@ -967,7 +981,7 @@ class ResponsesApiTransport(ProviderTransport):
         response_tools = _attach_persistent_clock_tool(response_tools, self._last_wire_aliases, persistent_mode)
 
         # GPT-6.3 Astra's client video_read tool exists only on the OpenAI API (the Codex backend 400s it).
-        from agent.transports.video_read import WIRE_TOOL, model_reads_video
+        from agent.transports.video_read import model_reads_video
         client_video_read = (
             not is_codex_backend and _is_openai_api_origin(params.get("base_url")) and model_reads_video(wire_model)
         )
@@ -983,8 +997,7 @@ class ResponsesApiTransport(ProviderTransport):
             ),
             "store": False,
         }
-        if client_video_read and _carries_video_items(kwargs["input"]):
-            response_tools = [*(response_tools or []), dict(WIRE_TOOL)]
+        response_tools = _with_video_reader(response_tools, kwargs, params, native=client_video_read)
         # ``tools`` MUST be omitted when empty: the openai SDK iterates it without a None guard.
         if response_tools:
             kwargs["tools"] = response_tools

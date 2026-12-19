@@ -125,8 +125,9 @@ def bot_chat_tip(authority, session_id):
     row = store.sessions.get_by_title('Bot Chat')
     if row is None:
         return None
-    tip = store.lineage.tip(row.session_id)
-    if not tip or store.lineage.tip(session_id) != tip:
+    from bots.live_delivery import bot_chat_target
+    tip = bot_chat_target(store, row.session_id)
+    if not tip or bot_chat_target(store, session_id) != tip:
         return None
     record = store.sessions.get(tip)
     return None if record is None else record.as_session_row()

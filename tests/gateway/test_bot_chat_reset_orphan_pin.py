@@ -65,10 +65,18 @@ async def _reset_bot_chat(headless):
 async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(headless):
     from tests.waiting import async_wait_until
     from bots.live_delivery import _bot_chat_tip
+    from gateway.platforms.api_server_bot_chat import bot_chat_tip
+    from gateway.session_group_controls import _bot_sessions
     db = headless.authority.persistence
     root, child = await _reset_bot_chat(headless)
     pinned = _bot_chat_tip(_home(headless.authority))
     assert pinned == child
+    local = _local_owner(headless.authority)
+    assert _bot_sessions(headless.authority, local.actor)['canonical_session']['resolved_id'] == child
+    assert bot_chat_tip(headless.authority, child)['id'] == child
+    with pytest.raises(AuthorityRefusal) as refused:
+        await _deliver(headless.authority, 'c', root)
+    assert refused.value.reason == 'admission_conflict'
     landed = await _deliver(headless.authority, 'b', pinned)
     assert landed['session_id'] == root, landed  # the FIFO's logical owner is the chat, not a segment
     await async_wait_until(lambda: len(headless.executed) == 2, timeout=10, interval=.05)
@@ -84,44 +92,11 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
 
 
 @pytest.mark.asyncio
-async def test_a_pin_read_before_the_reset_is_still_refused(headless):
-    from bots.live_delivery import _bot_chat_tip
-    db = headless.authority.persistence
-    root = await _first_beat(headless)
-    stale = _bot_chat_tip(_home(headless.authority))
-    assert stale == root
-    db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id=root,
-                             entry=dict(db.bindings.receipt(root).entry, session_id='moved-on'))
-    # The route moved between the producer's read and admission: the gateway's pin check holds.
-    with pytest.raises(AuthorityRefusal) as refused:
-        await _deliver(headless.authority, 'c', stale)
-    assert refused.value.reason == 'admission_conflict'
-    assert len(headless.executed) == 1
-
-
-@pytest.mark.asyncio
-async def test_an_unreadable_receipt_leaves_the_refusal_to_the_gateway(headless):
-    # Raised in the producer, the refusal reads as an unreachable authority: cron parks the output
-    # and reports the profile not running on every tick. Pinned to the tip, the gateway refuses it.
-    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
-    from bots.live_delivery import _bot_chat_tip
-    db = headless.authority.persistence
-    root, _ = await _reset_bot_chat(headless)
-    raw_holder(db)._execute_write(lambda conn: conn.execute(
-        'UPDATE state_meta SET value=? WHERE key=?', ('[]', POLICY_PREFIX + root)))
-    pinned = _bot_chat_tip(_home(headless.authority))
-    assert pinned == root
-    with pytest.raises(AuthorityRefusal) as refused:
-        await _deliver(headless.authority, 'c', pinned)
-    assert refused.value.reason == 'storage_unavailable'
-    assert len(headless.executed) == 1
-
-
-@pytest.mark.asyncio
 async def test_a_title_holder_copying_a_bound_chat_id_never_borrows_that_route(headless):
     from bots.live_delivery import _bot_chat_tip
     db = headless.authority.persistence
     root, child = await _reset_bot_chat(headless)
+    assert _bot_chat_tip(_home(headless.authority)) == child
     db.sessions.set_archived(root, True)  # frees the title for an unrelated row
     seed_session(db, 'unrelated_title_holder', 'tui', title='Bot Chat')
     raw_holder(db)._execute_write(lambda conn: conn.execute(

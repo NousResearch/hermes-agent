@@ -53,6 +53,39 @@ def raise_if_removed(*candidates: str) -> None:
                 f"installation: {detail}", failure_class="removed_from_catalog")
 
 
+def allowed_plugin_sources() -> tuple[str, ...]:
+    """``plugins.allowed_sources`` as read (the managed ``/etc/hermes`` overlay wins over the user's own
+    file); empty = no origin policy. A bare string is one entry; non-string entries are dropped, so a
+    list holding only malformed entries admits nothing rather than everything."""
+    from hermes_cli.config import load_config
+    plugins = load_config().get("plugins")
+    raw = plugins.get("allowed_sources") if isinstance(plugins, dict) else None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not raw:
+        return ()
+    return tuple(s.strip() for s in raw if isinstance(s, str) and s.strip()) or ("",)
+
+
+def raise_if_origin_refused(git_url: str, subdir: Optional[str], *, catalog_pin: bool = False) -> None:
+    """``PluginOperationError`` when ``plugins.allowed_sources`` is set and the resolved source is not on
+    it. Judged on the canonical clone URL (never a display or catalog name), before anything is fetched;
+    *catalog_pin* is the caller's verdict that this fetch is the Hermes catalog's reviewed pin. Passing
+    this check grants nothing: the kill list, security scan, dependency and capability consent still run."""
+    from hermes_cli.plugins_provenance import origin_allowed, origin_key
+    patterns = allowed_plugin_sources()
+    key = origin_key(git_url, subdir)
+    if not patterns or origin_allowed(key, patterns, catalog_pin=catalog_pin):
+        return
+    from hermes_cli.managed_scope import is_key_managed
+    from hermes_cli.plugins_cmd import PluginOperationError, _canonical_source
+    who = "your administrator" if is_key_managed("plugins.allowed_sources") else "this profile's config"
+    allowed = ", ".join(p for p in patterns if p) or "(no valid entries)"
+    raise PluginOperationError(
+        f"Plugin source {key or _canonical_source(git_url, subdir)} is not an approved plugin source. "
+        f"plugins.allowed_sources, set by {who}, allows only: {allowed}.", failure_class="invalid_source")
+
+
 def resolve_catalog_name(identifier: str, console) -> PluginCatalogEntry:
     """Bare name → live catalog entry, or exit 1 with a pointer to ``search``."""
     from hermes_cli.plugins_cmd import _fail

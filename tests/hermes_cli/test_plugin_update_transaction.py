@@ -206,6 +206,47 @@ def test_failed_update_keeps_code_metadata_config_and_environment(installed, mon
     assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=target, text=True).strip() == old_head
 
 
+@pytest.mark.parametrize("installed", ["custom"], indirect=True)
+def test_managed_origin_policy_refuses_unapproved_sources_on_install_dialog_and_update(installed, monkeypatch):
+    """An administrator pins ``plugins.allowed_sources`` in the managed config: a same-named plugin from
+    another origin is refused by the install dialog's inspect, the install core and the Desktop-half
+    installer before any clone, and an installed plugin whose origin is not approved stops updating.
+    Nothing on disk moves."""
+    from hermes_cli import desktop_plugin_install, plugins_cmd, plugins_cmd_inspect
+    from hermes_cli.plugins_cmd import PluginOperationError
+
+    root, home, repo, target, state = installed
+    approved = root / "approved"
+    managed = root / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text(
+        f"plugins:\n  allowed_sources:\n    - {approved.as_uri()}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    clones = []
+    real_clone = plugins_cmd._clone_plugin_repo
+    monkeypatch.setattr(plugins_cmd, "_clone_plugin_repo", lambda *a, **k: clones.append(a) or real_clone(*a, **k))
+    watched = [target / "__init__.py", home / "config.yaml", home / "plugins/.install-metadata.json"]
+    before = {path: path.read_bytes() for path in watched}
+    state["sha"] = _version(repo, "2.0.0")
+
+    result = plugins_cmd_inspect.inspect_plugin_source(repo.as_uri())
+    assert result["ok"] is False and "not an approved plugin source" in result["error"]
+    assert "your administrator" in result["error"]
+    with pytest.raises(PluginOperationError, match="not an approved plugin source"):
+        plugins_cmd._install_plugin_core(repo.as_uri(), force=True)
+    with pytest.raises(PluginOperationError, match="not an approved plugin source"):
+        desktop_plugin_install._resolve_source(repo.as_uri(), None)
+    update = plugins_cmd.dashboard_update_user_plugin("transactional")
+    assert update["ok"] is False and "not an approved plugin source" in update["error"], update
+    assert clones == []
+    assert {path: path.read_bytes() for path in watched} == before
+
+    # Approving the origin restores the normal path (scan, dependency preparation and publication still run).
+    (managed / "config.yaml").write_text(
+        f"plugins:\n  allowed_sources:\n    - {repo.parent.as_uri()}\n", encoding="utf-8")
+    assert plugins_cmd.dashboard_update_user_plugin("transactional")["ok"] is True
+
+
 @pytest.mark.parametrize("installed", ["catalog", "custom"], indirect=True)
 def test_successful_update_publishes_matching_code_and_durable_workspace(installed):
     import tomllib

@@ -124,3 +124,27 @@ def test_origin_url_uses_the_resolved_git_and_survives_no_git_at_all(tmp_path, m
     monkeypatch.setattr(plugins_cmd, "_resolve_git_executable", lambda: "/nonexistent/resolved-git")
     assert plugins_provenance._git_origin_url(plugin) == "https://example/from-config"
     assert spawned == ["/nonexistent/resolved-git"]
+
+
+@pytest.mark.parametrize("source, subdir, catalog_pin, allowed", [
+    ("https://git.acme.internal/tools/notes.git", None, False, True),
+    ("https://user:tok@GIT.ACME.INTERNAL/tools/notes", None, False, True),  # credentials + host case
+    ("git@git.acme.internal:tools/notes.git", None, False, True),           # scp-like SSH form
+    ("ssh://git.acme.internal/tools-evil/notes", None, False, False),       # SSH prefix, no boundary
+    ("http://git.acme.internal/tools/notes", None, False, False),           # another scheme
+    ("https://git.acme.internal/tools", "notes", False, True),              # subdirectory install
+    ("https://git.acme.internal/tools-evil/notes.git", None, False, False),  # prefix without a boundary
+    ("https://git.acme.internal/tools/../evil/notes", None, False, False),   # dot-dot escape
+    ("https://git.acme.internal/other/x", "../../tools/notes", False, False),  # subdir cannot climb into it
+    ("https://git.acme.internal.evil.example/tools/notes", None, False, False),  # look-alike host
+    ("https://github.com/someone/notes.git", None, False, False),           # same name, another origin
+    ("https://github.com/someone/notes.git", None, True, True),             # reviewed catalog pin
+    ("not a url", None, False, False),
+])
+def test_origin_policy_matches_resolved_origins_at_path_boundaries(source, subdir, catalog_pin, allowed):
+    """``plugins.allowed_sources`` admits only what is under an approved prefix after normalization;
+    ``catalog`` admits the reviewed catalog pin and nothing else matched by name or URL."""
+    from hermes_cli.plugins_provenance import origin_allowed, origin_key
+    patterns = ("https://git.acme.internal/tools/", "git@git.acme.internal:tools", "catalog")
+    assert origin_allowed(origin_key(source, subdir), patterns, catalog_pin=catalog_pin) is allowed
+    assert origin_allowed(origin_key(source, subdir), ("catalog",), catalog_pin=False) is False

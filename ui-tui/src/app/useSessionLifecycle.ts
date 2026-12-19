@@ -756,8 +756,6 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       const flight = ++attachmentFlight.current
       pendingAttachments.current.add(flight)
       const current = captureDestination()
-      const previousSid = current.sid
-      const previousSubscription = previousSid ? canonicalSubscriptions.current.get(previousSid) : undefined
 
       const destination =
         current.sid === id || current.storedSid === id ? current : { ...current, sid: id, storedSid: id }
@@ -815,6 +813,16 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               // A successful resume authorizes the requested source → canonical
               // successor mapping; ordinary focus changes never migrate input.
               migratePendingInputs(destination, r.session_id, info?.stored_session_id)
+
+              // Whether the view we leave is mid-turn is decided here, at adoption, not when the row was
+              // picked: a turn can start while session.resume is in flight. A busy session keeps running
+              // in the background with this view's subscription (the owner asks its questions only while
+              // a viewer is attached); an idle one is closed as before. Read before resetSession and the
+              // patch below replace the view's sid and busy flag.
+              const previousSid = getUiState().sid
+              const leavesBusy = Boolean(previousSid && previousSid !== r.session_id && getUiState().busy)
+              const previousSubscription = releasedOnLeave(previousSid, canonicalSubscriptions.current, previousSid !== r.session_id)
+
               resetSession()
               setSessionStartedAt(r.started_at ? r.started_at * 1000 : Date.now())
 
@@ -849,11 +857,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
               cancelResumeScrollRef.current?.()
               cancelResumeScrollRef.current = scheduleResumeScrollToBottom(scrollRef)
 
-              if (previousSid && previousSid !== r.session_id) {
+              if (!leavesBusy && previousSid && previousSid !== r.session_id) {
                 void closeSession(previousSid)
               }
 
-              adoptAttachment(r, previousSid, previousSubscription, true)
+              adoptAttachment(r, previousSid, previousSubscription, !leavesBusy)
             })
             .catch(async (e: Error) => {
               if (flight !== attachmentFlight.current) {

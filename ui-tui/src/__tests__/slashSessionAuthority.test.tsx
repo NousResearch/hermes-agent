@@ -68,7 +68,8 @@ it('branch hydration replaces source authority only after a successful destinati
     expect(setHistoryItems).toHaveBeenLastCalledWith(expect.arrayContaining([
       expect.objectContaining({ role: 'user', text: 'inherited history' })
     ]))
-    expect(request).toHaveBeenCalledWith('session.close', { session_id: 'source' })
+    // A branch also resumes a destination; the source is still busy at adoption and must stay live.
+    expect(request).not.toHaveBeenCalledWith('session.close', { session_id: 'source' })
 
     // A branch response for a destination the user has left must not attach.
     slash('/branch stale')

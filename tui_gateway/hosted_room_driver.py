@@ -293,8 +293,10 @@ class HostedRoomRuntime:
         cancel it there too (#150885). Best effort: that admission can no longer run either way
         (its claim check refuses a cancelled attempt), this only stops it lingering in the queue."""
         binding = self._binding_for_room(identity.room_id)
+        if binding is None or self._remote(task):
+            return  # a member on another gateway holds no queue here; never enter peer recovery for this
         try:
-            transport, profile, session_id = (None, None, None) if binding is None else self._open_session(binding, task)
+            transport, profile, session_id = self._open_session(binding, task)
             withdraw = getattr(transport, "withdraw", None)
             if profile is not None and session_id is not None and callable(withdraw):
                 withdraw(**_session_kw(profile, session_id), expected_task_id=identity.task_id,

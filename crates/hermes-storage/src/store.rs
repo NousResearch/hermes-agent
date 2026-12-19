@@ -50,6 +50,8 @@ const SQLITE_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 const MAX_RESPONSE_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RESPONSE_FIELD_BYTES: usize = 256;
+const MAX_DETACHED_RESULT_FIELD_BYTES: usize = 256;
+const DETACHED_RESULT_SHA256_HEX_LEN: usize = 64;
 const MAX_FORK_TITLE_CHARS: usize = 200;
 
 const WEBHOOK_EVENT_PRUNE_LIMIT: usize = 1_000;
@@ -987,6 +989,66 @@ impl StateStore {
             .execute("DELETE FROM responses WHERE id = ?1", params![id])
             .storage()?;
         Ok(changed > 0)
+    }
+
+    /// Record a detached result once, returning `true` when a new row was inserted.
+    ///
+    /// Validates all identifiers before touching SQLite: `result_key` and optional
+    /// `session_id` must be non-empty, at most 256 bytes, and free of control
+    /// characters and NUL; `payload_sha256` must be exactly 64 lowercase ASCII hex
+    /// digits. Existing keys are ignored, so repeated calls return `false` even when
+    /// the supplied session or digest differs.
+    pub fn record_detached_result_once(
+        &self,
+        result_key: &str,
+        session_id: Option<&str>,
+        payload_sha256: &str,
+        recorded_at: i64,
+    ) -> HermesResult<bool> {
+        validate_detached_result_field("result_key", result_key)?;
+        if let Some(session_id) = session_id {
+            validate_detached_result_field("session_id", session_id)?;
+        }
+        validate_detached_payload_sha256(payload_sha256)?;
+        let connection = self.lock()?;
+        let changes = connection
+            .execute(
+                "INSERT OR IGNORE INTO detached_results(result_key, session_id, payload_sha256, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+                params![result_key, session_id, payload_sha256, recorded_at],
+            )
+            .storage()?;
+        Ok(changes == 1)
+    }
+
+    /// Return whether a detached result with `result_key` has already been recorded.
+    ///
+    /// Rejects empty, oversized, or control-character keys with
+    /// [`HermesError::Validation`].
+    pub fn has_detached_result(&self, result_key: &str) -> HermesResult<bool> {
+        validate_detached_result_field("result_key", result_key)?;
+        let connection = self.lock()?;
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM detached_results WHERE result_key = ?1)",
+                params![result_key],
+                |row| row.get(0),
+            )
+            .storage()?;
+        Ok(exists)
+    }
+
+    /// Delete detached results recorded strictly before `cutoff_unix_ts`.
+    ///
+    /// Returns the number of removed rows.
+    pub fn prune_detached_results_before(&self, cutoff_unix_ts: i64) -> HermesResult<usize> {
+        let connection = self.lock()?;
+        let deleted = connection
+            .execute(
+                "DELETE FROM detached_results WHERE recorded_at < ?1",
+                params![cutoff_unix_ts],
+            )
+            .storage()?;
+        Ok(deleted)
     }
 
     /// Append a message to a session and return its SQLite row ID.
@@ -2076,6 +2138,38 @@ fn validate_response_field(field: &str, value: &str) -> HermesResult<()> {
     if value.chars().any(char::is_control) {
         return Err(HermesError::Validation(format!(
             "response {field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_detached_result_field(field: &str, value: &str) -> HermesResult<()> {
+    if value.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "detached result {field} must not be empty"
+        )));
+    }
+    if value.len() > MAX_DETACHED_RESULT_FIELD_BYTES {
+        return Err(HermesError::Validation(format!(
+            "detached result {field} must not exceed {MAX_DETACHED_RESULT_FIELD_BYTES} bytes"
+        )));
+    }
+    if value.chars().any(char::is_control) || value.contains('\0') {
+        return Err(HermesError::Validation(format!(
+            "detached result {field} must not contain control characters or NUL"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_detached_payload_sha256(payload_sha256: &str) -> HermesResult<()> {
+    if payload_sha256.len() != DETACHED_RESULT_SHA256_HEX_LEN
+        || !payload_sha256
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(HermesError::Validation(format!(
+            "detached result payload_sha256 must be exactly {DETACHED_RESULT_SHA256_HEX_LEN} lowercase hex characters"
         )));
     }
     Ok(())
@@ -3862,5 +3956,126 @@ mod wal_check_tests {
                 .is_symlink()
         );
         assert_eq!(fs::read(&target).unwrap(), b"keep-me");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod detached_result_tests {
+    use super::*;
+
+    const VALID_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER_HASH: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn record_detached_result_once_is_idempotent_per_key() {
+        let store = StateStore::open_in_memory().unwrap();
+        assert!(
+            store
+                .record_detached_result_once("result-1", Some("session-1"), VALID_HASH, 100)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .record_detached_result_once("result-1", Some("session-2"), OTHER_HASH, 200)
+                .unwrap()
+        );
+        assert!(store.has_detached_result("result-1").unwrap());
+    }
+
+    #[test]
+    fn detached_results_persist_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("detached.db");
+        {
+            let store = StateStore::open(&db).unwrap();
+            assert!(
+                store
+                    .record_detached_result_once("persisted", Some("session-1"), VALID_HASH, 10)
+                    .unwrap()
+            );
+        }
+        let store = StateStore::open(&db).unwrap();
+        assert!(store.has_detached_result("persisted").unwrap());
+        assert!(
+            !store
+                .record_detached_result_once("persisted", None, VALID_HASH, 11)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn detached_result_validation_rejects_invalid_inputs() {
+        let store = StateStore::open_in_memory().unwrap();
+        let oversized_key = "k".repeat(257);
+        let oversized_session = "s".repeat(257);
+        let short_hash = "0123456789abcdef";
+        let uppercase_hash = "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef";
+        let non_hex_hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg";
+        let long_hash = format!("{VALID_HASH}0");
+
+        for invalid_key in ["", oversized_key.as_str(), "bad\nkey", "bad\0key"] {
+            assert!(matches!(
+                store.record_detached_result_once(invalid_key, None, VALID_HASH, 1),
+                Err(HermesError::Validation(_))
+            ));
+            assert!(matches!(
+                store.has_detached_result(invalid_key),
+                Err(HermesError::Validation(_))
+            ));
+        }
+
+        for invalid_session in [
+            "",
+            oversized_session.as_str(),
+            "bad\tsession",
+            "bad\0session",
+        ] {
+            assert!(matches!(
+                store.record_detached_result_once("ok", Some(invalid_session), VALID_HASH, 1),
+                Err(HermesError::Validation(_))
+            ));
+        }
+
+        for invalid_hash in [short_hash, uppercase_hash, non_hex_hash, long_hash.as_str()] {
+            assert!(matches!(
+                store.record_detached_result_once("ok", None, invalid_hash, 1),
+                Err(HermesError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn has_detached_result_reports_presence_and_absence() {
+        let store = StateStore::open_in_memory().unwrap();
+        assert!(!store.has_detached_result("missing").unwrap());
+        store
+            .record_detached_result_once("present", None, VALID_HASH, 1)
+            .unwrap();
+        assert!(store.has_detached_result("present").unwrap());
+        assert!(!store.has_detached_result("other").unwrap());
+    }
+
+    #[test]
+    fn prune_detached_results_before_removes_only_older_rows() {
+        let store = StateStore::open_in_memory().unwrap();
+        for (key, recorded_at) in [
+            ("older-1", 100),
+            ("older-2", 199),
+            ("equal", 200),
+            ("newer", 201),
+        ] {
+            assert!(
+                store
+                    .record_detached_result_once(key, None, VALID_HASH, recorded_at)
+                    .unwrap()
+            );
+        }
+        assert_eq!(store.prune_detached_results_before(200).unwrap(), 2);
+        assert!(!store.has_detached_result("older-1").unwrap());
+        assert!(!store.has_detached_result("older-2").unwrap());
+        assert!(store.has_detached_result("equal").unwrap());
+        assert!(store.has_detached_result("newer").unwrap());
+        assert_eq!(store.prune_detached_results_before(200).unwrap(), 0);
     }
 }

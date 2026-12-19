@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -192,6 +192,17 @@ CREATE INDEX IF NOT EXISTS idx_responses_session_created
     ON responses(session_id, created_at DESC);
 ";
 
+const MIGRATION_V9: &str = "
+CREATE TABLE IF NOT EXISTS detached_results (
+    result_key TEXT PRIMARY KEY,
+    session_id TEXT NULL,
+    payload_sha256 TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_detached_results_recorded_at
+    ON detached_results(recorded_at);
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -295,6 +306,16 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         tx.execute(
             "INSERT INTO schema_version(version) VALUES (?1)",
             params![8],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 9 {
+        tx.execute_batch(MIGRATION_V9)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![9],
         )
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }

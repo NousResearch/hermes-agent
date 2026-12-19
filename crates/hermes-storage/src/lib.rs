@@ -1892,7 +1892,7 @@ mod tests {
 
     #[test]
     fn schema_v8_adds_responses_and_upgrades_v7_databases() {
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         let directory = tempdir().unwrap();
         let database = directory.path().join("state.db");
         {
@@ -1912,7 +1912,8 @@ mod tests {
         connection
             .execute_batch(
                 "DROP TABLE responses;
-                 DELETE FROM schema_version WHERE version = 8;",
+                 DROP TABLE detached_results;
+                 DELETE FROM schema_version WHERE version IN (8, 9);",
             )
             .unwrap();
         drop(connection);
@@ -1939,7 +1940,16 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
+        let detached_results_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'detached_results'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(detached_results_table, 1);
         let index_count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master

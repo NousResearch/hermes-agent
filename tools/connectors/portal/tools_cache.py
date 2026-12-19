@@ -12,7 +12,8 @@ from pydantic import ValidationError
 
 from hermes_constants import get_hermes_home
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
-from tools.connectors.portal.client import NotModified, validate_slug
+from tools.connectors.gateway.names import vendor_slug_candidates
+from tools.connectors.portal.client import NotModified, PortalConnectorClient, validate_slug
 from tools.connectors.portal.errors import PortalToolsUnavailable
 from tools.connectors.portal.wire import ConnectorTool, ConnectorToolsListing
 from utils import atomic_json_write, read_json_or_empty
@@ -92,6 +93,23 @@ def _store(path, entry: ToolsRead) -> ToolsRead:
         },
     )
     return entry
+
+
+def portal_client() -> ToolsClient:
+    return PortalConnectorClient()
+
+
+def cached_facet(connector: str, tool: str) -> str:
+    """The facet this member's cached listing gives the tool, read from disk only (never the network);
+    ``unknown`` when no listing is cached, there is no sign-in, or the tool is not in it."""
+    try:
+        client = portal_client()
+        member = _member_key(client.authorization_token())
+        cached = _cached(_cache_path(client.origin(), member, connector)) if member else None
+    except (ToolGatewayError, OSError, ValueError):
+        return "unknown"
+    wanted = {slug.upper() for slug in (tool, *vendor_slug_candidates(connector, tool))}
+    return next((entry.facet for entry in (cached.tools if cached else ()) if entry.slug.upper() in wanted), "unknown")
 
 
 def read_tools(

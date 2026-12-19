@@ -23,6 +23,7 @@ from tools.connectors.portal.wire import (
     ConnectorPolicyWriteResponse,
     ConnectorToolsListing,
 )
+from tools.connectors.coverage import record_policy_read
 from tools.managed_gateway_auth import read_nous_access_token
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
 
@@ -149,11 +150,15 @@ class PortalConnectorClient:
 
     def policy(self) -> ConnectorPolicyResponse:
         response, status, route = self._request("GET", "/api/v1/connectors/policy")
-        return self._parse(ConnectorPolicyResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
+        parsed = self._parse(ConnectorPolicyResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
+        record_policy_read("portal.policy.read", parsed.effective.revision, parsed.effective.mode, response_request_id(response))
+        return parsed
 
     def set_policy(self, body: dict[str, Any]) -> ConnectorPolicyWriteResponse:
         response, status, route = self._request("PUT", "/api/v1/connectors/policy", body)
-        return self._parse(ConnectorPolicyWriteResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
+        parsed = self._parse(ConnectorPolicyWriteResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
+        record_policy_read("portal.policy.write", parsed.revision, parsed.effective.mode, response_request_id(response))
+        return parsed
 
     def _request(
         self,

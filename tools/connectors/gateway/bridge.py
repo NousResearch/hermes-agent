@@ -5,11 +5,13 @@ import logging
 from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
+from tools.connectors.coverage import record_call_outcomes
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.files import execute_with_files, model_parameters
 from tools.connectors.gateway.merge import fill_remote_failure, splice_remote_results
 from tools.connectors.gateway.names import parse_connector_name, vendor_slug_candidates
+from tools.connectors.portal.tools_cache import cached_facet
 from tools.managed_gateway_identity import CallRef
 
 logger = logging.getLogger(__name__)
@@ -141,20 +143,23 @@ def run_remote(
 
     # Try the conventional prefix first; only confirmed misses get a literal retry.
     sent = [dataclass_replace(plan, tool=vendor_slug_candidates(plan.connector, plan.tool)[0]) for plan in planned]
-    connect = functools.cache(client_factory or functools.partial(
-        _default_client_factory, CallRef(turn_id=turn_id, tool_call_id=dispatch_id)))
-    entries = _execute(connect, sent, task_id, dispatch_id)
+    ref = CallRef(turn_id=turn_id, tool_call_id=dispatch_id)
+    connect = functools.cache(client_factory or functools.partial(_default_client_factory, ref))
+    entries = _execute(connect, sent, task_id, ref)
     misses = [slot for slot, entry in enumerate(entries) if entry.get("error", {}).get("code") == "TOOL_NOT_FOUND"]
     if misses:
-        for slot, entry in zip(misses, _execute(connect, [planned[slot] for slot in misses], task_id, dispatch_id)):
+        for slot, entry in zip(misses, _execute(connect, [planned[slot] for slot in misses], task_id, ref)):
             entries[slot] = entry
     return entries
 
 
 def _execute(connect: Callable[[], Any], planned: list, task_id: Optional[str],
-             dispatch_id: Optional[str]) -> list[dict[str, Any]]:
+             ref: CallRef) -> list[dict[str, Any]]:
+    dispatch_id = ref.tool_call_id
     try:
-        return splice_remote_results(planned, execute_with_files(connect(), planned, task_id))
+        results = execute_with_files(connect(), planned, task_id)
+        record_call_outcomes(planned, results, ref, cached_facet)
+        return splice_remote_results(planned, results)
     except ToolGatewayError as exc:
         logger.warning("Connector execute for dispatch %s failed (%s): %s", dispatch_id, exc.code, exc)
         return fill_remote_failure(planned, f"The connector gateway request failed: {exc}")

@@ -159,6 +159,23 @@ Every agent (profile) signed in to your Nous account shares its connected apps. 
 
 An agent with an app turned off does not find its tools in search, and a call to one is refused before it reaches the gateway. This is a setting for your own agents, not a security boundary. An agent can undo it without running any code: it can edit its own `config.yaml` with the file tools, run `hermes connectors enable` from a terminal, or act through another agent (`hermes -p <other> chat`, or a cron job or board task in another profile). An agent that can run code can also call the gateway with your sign-in token directly, as it could any Portal route. Do not rely on it to keep, say, work mail away from an agent you do not trust.
 
+## What each app call leaves behind
+
+Every connected-app call an agent makes adds one line to that agent's `logs/connector-events.log` (one JSON object per line, rotated at 5 MB). Each agent writes only its own file. A line records:
+
+| Field | Meaning |
+|---|---|
+| `request_id` | The gateway's id for the request; `null` when the call never reached the gateway |
+| `dispatch`, `turn`, `session` | The tool call, turn and conversation that asked |
+| `connector`, `tool`, `account` | The app, the tool and the account name the call ran under |
+| `action` | `read`, `write`, `destructive` or `unclassified` from the app's tool list Hermes last fetched; `unknown` when that list is not cached |
+| `decision`, `decided_by` | `allowed` by the `gateway` when it ran the call; `denied` by the `gateway` (your Portal policy) or by the `agent` (turned off for this agent); `unknown` for any other failure |
+| `outcome` | `ok` or the error code |
+| `policy_revision` | Always `null` on call lines: the gateway does not report which policy revision it applied |
+| `service_confirmation` | Always `unknown`: Hermes has no confirmation from the app's own service that a write happened |
+
+When Hermes reads or changes your Portal app policy, it adds a `connector_policy` line with the revision the Portal returned. Lines never contain the call's arguments, the app's response or your sign-in token. This log covers calls made by this machine's agents. It is not a workspace-wide audit trail: calls made elsewhere on your account, and the app services' own logs, are not in it.
+
 ---
 
 ## Configuration reference

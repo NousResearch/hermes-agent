@@ -343,7 +343,7 @@ class ConnectorClient:
             if 200 <= status < 300:
                 reply = _Reply(payload, status, request_id, _EXECUTE_ROUTE)
                 parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result")
-                return _result_dict(parsed.result)
+                return _result_dict(parsed.result, request_id=request_id)
             headers = getattr(response, "headers", None)
             failure = _call_failure(payload)
             code = failure.code if failure else parse_gateway_error(status, payload, headers).code
@@ -384,7 +384,7 @@ class ConnectorClient:
             idempotency_key=idempotency_key,
         )
         parsed = self._checked(wire.ConnectorExecuteResponse, reply, "connector execute response")
-        return [_result_dict(result) for result in parsed.results]
+        return [_result_dict(result, request_id=reply.request_id) for result in parsed.results]
 
     def _post(
         self,
@@ -513,9 +513,12 @@ def _route_key(path: str) -> str:
     return ".".join(parts) or path
 
 
-def _result_dict(result: wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
+def _result_dict(result: wire.ConnectorExecuteSingleResult, *, request_id: Optional[str] = None) -> dict[str, Any]:
+    """``request_id`` is for the coverage log, never the model (``merge.render_remote_entry`` drops it)."""
     error = getattr(result, "error", None)
-    entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
+    entry = {"data": result.data, "error": _error_dict(error, request_id=request_id) if error is not None else None}
+    if request_id and error is None:
+        entry["request_id"] = request_id
     if result.files is not None:
         entry["files"] = result.files
     if result.account:

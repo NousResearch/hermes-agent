@@ -3332,6 +3332,12 @@ impl TelegramPoller {
                         .await
                 }
             }
+            Err(HermesError::Cancelled(_)) => {
+                // `/stop` or another cancelling control owns the user-visible
+                // reply; a cancelled setup or active turn ends silently here.
+                tracing::debug!("Telegram agent turn cancelled without a failure notice");
+                Ok(())
+            }
             Err(error) => {
                 tracing::warn!(error = %format_safe_log_error(&error), "Telegram agent turn failed");
                 let notified = match finished_draft {
@@ -4603,6 +4609,47 @@ mod tests {
                     Err(HermesError::Cancelled("parked turn cancelled".to_owned()))
                 }
             }
+        }
+    }
+
+    struct PreAgentSetupCancelAgent {
+        setup_started: mpsc::UnboundedSender<()>,
+        setup_release: watch::Receiver<bool>,
+        execute_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for PreAgentSetupCancelAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            prompt: &str,
+            _events: Option<crate::server::EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            self.execute_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::server::TurnOutput {
+                content: prompt.to_owned(),
+                usage: hermes_core::TokenUsage::default(),
+            })
+        }
+
+        async fn create_session(
+            &self,
+            _session_id: &SessionId,
+            _platform: &str,
+        ) -> HermesResult<()> {
+            let _ = self.setup_started.send(());
+            let mut release = self.setup_release.clone();
+            loop {
+                if *release.borrow() {
+                    break;
+                }
+                if release.changed().await.is_err() {
+                    break;
+                }
+            }
+            Ok(())
         }
     }
 
@@ -5906,11 +5953,12 @@ mod tests {
             update(42, 42, 42, "/stop")
         ]));
 
-        wait_for_texts(&fixture.api, 3).await;
+        wait_for_texts(&fixture.api, 2).await;
         let texts = fixture.api.sent_texts();
         assert!(texts.iter().any(|text| text == "Active turn stopped."));
         assert!(texts.iter().any(|text| text == "second"));
         assert!(!texts.iter().any(|text| text == "first"));
+        assert!(!texts.iter().any(|text| text == FAILURE_NOTICE));
         assert_eq!(*prompts.lock().unwrap(), vec!["first", "second"]);
 
         shutdown_tx.send(true).unwrap();
@@ -5919,6 +5967,49 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_pre_agent_setup_ends_silently_without_failure_notice() {
+        let (setup_started_tx, mut setup_started_rx) = mpsc::unbounded_channel();
+        let (setup_release_tx, setup_release_rx) = watch::channel(false);
+        let execute_calls = Arc::new(AtomicUsize::new(0));
+        let agent = Arc::new(PreAgentSetupCancelAgent {
+            setup_started: setup_started_tx,
+            setup_release: setup_release_rx,
+            execute_calls: Arc::clone(&execute_calls),
+        });
+        let fixture = Fixture::with_agent("42", "", agent).await;
+        let poller = Arc::clone(&fixture.poller);
+        let turn =
+            tokio::spawn(async move { poller.process_update(&update(1, 42, 42, "hello")).await });
+        tokio::time::timeout(Duration::from_secs(1), setup_started_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // `/stop` lands while the turn is still in pre-agent setup and cancels
+        // the prebooked turn before its agent can run.
+        fixture
+            .poller
+            .process_update(&update(2, 42, 42, "/stop"))
+            .await
+            .unwrap();
+        let _ = setup_release_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(1), turn)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(execute_calls.load(Ordering::SeqCst), 0);
+        let texts = fixture.api.sent_texts();
+        let failure_notices = texts
+            .iter()
+            .filter(|text| text.as_str() == FAILURE_NOTICE)
+            .count();
+        assert_eq!(failure_notices, 0);
+        assert_eq!(texts, vec!["Active turn stopped.".to_owned()]);
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from terminal_backends.local import build_subprocess_env
 
 DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
@@ -97,7 +98,10 @@ def _run_phase_command(
 ) -> PhaseResult:
     started = time.monotonic()
     try:
-        proc = subprocess.run(command, cwd=str(root), timeout=timeout, **_SUBPROCESS_KW, check=False)
+        proc = subprocess.run(
+            command, cwd=str(root), timeout=timeout, env=build_subprocess_env(),
+            **_SUBPROCESS_KW, check=False,
+        )
         output, exit_code, timed_out = proc.stdout or "", proc.returncode, False
     except subprocess.TimeoutExpired as exc:
         raw = exc.output
@@ -175,7 +179,9 @@ def _run_start_phase(
     started = time.monotonic()
     # Owned: the app leads its own group (clean group teardown below) and that group dies with this
     # process if it is killed mid-poll, instead of leaving the dev server running on the port.
-    proc = spawn_owned(recipe.start, purpose="verify-app", cwd=str(root), **_SUBPROCESS_KW)
+    proc = spawn_owned(
+        recipe.start, purpose="verify-app", cwd=str(root), env=build_subprocess_env(), **_SUBPROCESS_KW,
+    )
     output = ""
     try:
         ready, status, error = _poll_readiness(url, ready_timeout)
@@ -202,7 +208,7 @@ def _compose_live_state_reason(root: Path) -> str | None:
         result = subprocess.run(
             ["docker", "compose", "ps", "--status", "running", "--format", "{{.Name}}"],
             cwd=root, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
-            check=False,
+            env=build_subprocess_env(), check=False,
         )
     except FileNotFoundError:
         return None

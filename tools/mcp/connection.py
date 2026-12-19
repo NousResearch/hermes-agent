@@ -999,6 +999,12 @@ class MCPServerTask:
                     await self._task
                 except asyncio.CancelledError:
                     pass
+            except asyncio.CancelledError:
+                # start() already cancelled the task when its caller's connect timeout fired; that
+                # stop is the outcome shutdown wants. Re-raise only when this caller is cancelled.
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
         if self._pending_refresh_tasks:
             for task in list(self._pending_refresh_tasks):
                 task.cancel()

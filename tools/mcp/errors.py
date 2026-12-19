@@ -595,11 +595,13 @@ def _format_connect_error(exc: BaseException) -> str:
     def _flatten_messages() -> list[str]:
         messages: list[str] = []
         for current in nodes:
+            if isinstance(current, asyncio.CancelledError):
+                continue  # cancellation noise: a connect timeout chains the CancelledError it raised from
             # A group's own str() is opaque — only its children speak; a message-less leaf still names its type.
             text = "" if getattr(current, "exceptions", None) else str(current).strip()
             if text:
                 messages.append(text)
-            elif not _exc_children(current):
+            elif isinstance(current, TimeoutError) or not _exc_children(current):
                 messages.append(current.__class__.__name__)
         return messages or [exc.__class__.__name__]
 

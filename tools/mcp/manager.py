@@ -492,9 +492,12 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
         if isinstance(result, BaseException):
             command = new_servers.get(name, {}).get("command")
             message = _note_connect_failure(name, result)
-            logger.warning("Failed to connect to MCP server '%s'%s: %s%s",
-                           name, f" (command={command})" if command else "", message,
-                           _stderr_tail_note(name))
+            with _store.lock:
+                repeat = _store.connect_failures.get(_server_key(name), 0) > 1
+            # Warn on the first failure of a streak; the cooldown retries of a host that stays down log at INFO.
+            (logger.info if repeat else logger.warning)(
+                "Failed to connect to MCP server '%s'%s: %s%s",
+                name, f" (command={command})" if command else "", message, _stderr_tail_note(name))
         else:
             _note_connect_success(name)
 

@@ -753,6 +753,8 @@ class ResumeConversations:
 
     model: tuple[ConversationMessage, ...]
     display: tuple[ConversationMessage, ...]
+    # The ancestor display prefix (``ancestor_display_prefix``) from the same read; None unless requested and supported.
+    ancestor_prefix: Optional[tuple[ConversationMessage, ...]] = None
 
 
 @dataclass(frozen=True, slots=True)

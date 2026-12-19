@@ -1323,11 +1323,15 @@ def _probe_credentials(agent) -> str:
 
 
 def _probe_config_health(cfg: dict) -> str:
-    """Warn on bare YAML keys (`agent:` → None, silently dropping nested settings) and an unknown ``display.personality``."""
+    """Warn on bare YAML keys outside the schema (`mcp_servers:` → None) and an unknown ``display.personality``.
+
+    Schema roots are exempt: nullable scalars (``max_concurrent_sessions``) are meant to be None, and
+    ``_deep_merge`` ignores None over a dict section, so a bare ``gateway:`` header drops nothing."""
     if not isinstance(cfg, dict):
         return ""
     warnings: list[str] = []
-    if null_keys := sorted(k for k, v in cfg.items() if v is None):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    if null_keys := sorted(k for k, v in cfg.items() if v is None and k not in DEFAULT_CONFIG):
         keys = ", ".join(f"`{k}`" for k in null_keys)
         warnings.append(f"config.yaml has empty section(s): {keys}. Remove the line(s) or set them to `{{}}` — "
                         f"empty sections silently drop nested settings.")

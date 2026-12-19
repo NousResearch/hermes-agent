@@ -114,7 +114,8 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
                                   "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation",
                                   "logon-over-two-generation-lines", "logon-over-a-tab-prefixed-generation",
                                   "stop-when-the-login-item-lookup-fails",
-                                  "stop-during-an-update-wait-over-a-damaged-generation"])
+                                  "stop-during-an-update-wait-over-a-damaged-generation",
+                                  "generation-directory-update-at-logon"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
@@ -160,7 +161,9 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
 
     if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
         gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)
-    logon_update = case in ("update-at-logon", "delegated-update-at-logon")
+    if case == "generation-directory-update-at-logon":  # damaged as Hermes reads it: never a stop
+        generation.mkdir()
+    logon_update = case in ("update-at-logon", "delegated-update-at-logon", "generation-directory-update-at-logon")
     if logon_update or case == "stale-update-at-logon":
         marker.write_text(live if logon_update else stale, encoding="ascii", newline="")
     chainer = _chainer(entry)

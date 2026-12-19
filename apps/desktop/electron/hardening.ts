@@ -796,7 +796,7 @@ function decodedPathIfMissing(resolvedPath: string) {
 
 // Check the resolved spelling before even a stat. The local WSL bridge
 // uses UNC syntax too, but its two host names refer to this device.
-function isNetworkShare(value: string): boolean {
+export function isNetworkShare(value: string): boolean {
   return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
 }
 

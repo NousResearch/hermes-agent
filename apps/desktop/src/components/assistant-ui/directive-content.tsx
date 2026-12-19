@@ -12,7 +12,7 @@ import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
-import { gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
+import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
 import { unwrapReferenceValue } from './reference-kinds'
@@ -168,7 +168,7 @@ export const DirectiveText: TextMessagePartComponent = ({ text }: TextMessagePar
  * across initial send and refresh. */
 const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label }) => {
   const id = useSessionFilePath(refId)
-  const deferRead = !isRemoteGateway() && isBlockedRemoteFileMediaPath(id)
+  const deferRead = !isRemoteGateway() && deferNetworkPreview(id)
   // `blob:` joins the direct-URL set: the object URL is already renderer-local
   // (the whole point of the OS-drop preview path), so painting it is free of
   // the IPC read the path branch would issue.

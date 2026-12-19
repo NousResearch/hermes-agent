@@ -319,6 +319,7 @@ import {
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
   isMissingFileError,
+  isNetworkShare,
   missingFileResult,
   readFileDataUrlForIpc,
   resolvePersistedRemoteToken,
@@ -4560,7 +4561,11 @@ function isPackagedInstallPath(dir) {
   })
 }
 
-function resolveHermesCwd() {
+function resolveHermesCwd(automatic = false) {
+  // Keep the configured base for resolution without probing a share or
+  // silently rebasing relative links onto a different local directory.
+  const usable = (dir: string) => (automatic && isNetworkShare(dir)) || directoryExists(dir)
+
   // In a packaged build, `process.cwd()` resolves to the install root (e.g.
   // `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
   // on macOS). Sessions spawned there leave files inside the app bundle
@@ -4569,7 +4574,7 @@ function resolveHermesCwd() {
   // followed by env hints (only honored when packaged if they point at a
   // real directory), then the home dir.
   const candidates = [
-    readDefaultProjectDir(),
+    readDefaultProjectDir(usable),
     process.env.HERMES_DESKTOP_CWD,
     IS_PACKAGED ? null : process.env.INIT_CWD,
     IS_PACKAGED ? null : process.cwd(),
@@ -4588,7 +4593,7 @@ function resolveHermesCwd() {
       continue
     }
 
-    if (directoryExists(resolved)) {
+    if (usable(resolved)) {
       return resolved
     }
   }
@@ -4626,7 +4631,7 @@ function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
 
-function readDefaultProjectDir() {
+function readDefaultProjectDir(usable = directoryExists) {
   try {
     const raw = fs.readFileSync(defaultProjectDirConfigPath(), 'utf8')
     const parsed = JSON.parse(raw)
@@ -4634,7 +4639,7 @@ function readDefaultProjectDir() {
     if (parsed && typeof parsed.dir === 'string' && parsed.dir.trim()) {
       const resolved = path.resolve(parsed.dir)
 
-      if (directoryExists(resolved)) {
+      if (usable(resolved)) {
         return resolved
       }
     }
@@ -5417,7 +5422,7 @@ function expandUserPath(filePath) {
 
 async function previewFileTarget(rawTarget: string, baseDir: string, automatic: boolean) {
   const raw = String(rawTarget || '').trim()
-  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
+  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd(automatic)
 
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
@@ -15332,6 +15337,7 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
 ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
     const { resolvedPath, stat } = await resolveReadableFileForIpc(resolveIpcFileReadPath(filePath), {
+      automatic: options?.automatic === true,
       maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
       purpose: 'Text preview'
     })

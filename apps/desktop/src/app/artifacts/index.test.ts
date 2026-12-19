@@ -544,6 +544,17 @@ ${payload}
     expect(fromNow[0]?.timestamp).toBe(now)
   })
 
+  it.each([String.raw`\\wsl.localhost\Ubuntu\chart.png`, String.raw`\\wsl$\Ubuntu\chart.png`])(
+    'keeps local WSL thumbnails for %s',
+    async path => {
+      const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+      vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+      await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
+    }
+  )
+
   it('does not load network share thumbnails when listing artifacts', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
     vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })

@@ -7,11 +7,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 
 import pytest
 
 from hermes_cli.bundle_migration import inspect_source_install, migrate_from_source
+from tests.waiting import wait_until
 from tests.hermes_cli.bundle_migration_test_support import _fake_bundle_root, _init_source_repo, _seed_hermes_home
 
 
@@ -22,7 +22,15 @@ def _start_source_hermes(source_root: Path, hermes_home: Path, *command: str) ->
     entry.write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(entry), *command], env={**os.environ, "HERMES_HOME": str(hermes_home)},
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(1.0)  # its argv is readable once the interpreter started
+    import psutil
+
+    def started() -> bool:  # its argv is readable once the interpreter is up
+        try:
+            return str(entry) in psutil.Process(proc.pid).cmdline()
+        except psutil.Error:
+            return False
+
+    wait_until(started, timeout=30)
     return proc
 
 

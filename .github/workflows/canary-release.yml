@@ -47,7 +47,11 @@ jobs:
       group: canary-release-pipeline
       queue: max
     # A dispatch from a feature branch would tag unmerged code as the canary.
-    if: github.ref_name == github.event.repository.default_branch
+    # Only this repository publishes to the protected channels: a fork's
+    # scheduled run would fail at its first read, because the channel record's
+    # repository authority is NousResearch/hermes-agent (Channel repository
+    # authority mismatch).
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref_name == github.event.repository.default_branch
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:

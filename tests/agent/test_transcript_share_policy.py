@@ -101,7 +101,8 @@ def test_restricted_inference_keeps_local_only_sessions_off_disallowed_routes(st
         invalidate_managed_cache()
         reason = refused("branch", remote)
         assert "continues local-only session 'root'" in reason and "set by your organization" in reason
-        assert classify_api_error(RestrictedDestinationError(reason)).should_fallback
+        verdict = classify_api_error(RestrictedDestinationError(reason))
+        assert verdict.should_fallback and verdict.error_context["display_message"] == reason
         assert refused("root", lan) is refused("root", local) is refused("unrelated", remote) is None
 
         (managed / "config.yaml").write_text("privacy: [unclosed\n", encoding="utf-8")

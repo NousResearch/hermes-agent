@@ -1127,7 +1127,9 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     typed = ((MoAPresetNotFoundError, _v(_R.model_not_found, retryable=False)),  # renamed/deleted preset: config error
              (InvalidProviderResponseError, _v(_R.incomplete_response, **_ABORT_FALLBACK)),
              (RedirectRefusedError, _v(_R.unknown, **_ABORT_FALLBACK)),  # every resend meets the same redirect
-             (RestrictedDestinationError, _v(_R.provider_policy_blocked, **_ABORT_FALLBACK)))  # never sent; try fallback
+             # Never sent; a fallback is checked anew. The rule's own sentence is the chat copy (not a provider's).
+             (RestrictedDestinationError, _v(_R.provider_policy_blocked, **_ABORT_FALLBACK,
+                                             error_context={"display_message": str(c.error)})))
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 
 

@@ -245,8 +245,27 @@ def _evaluate_all_once(*, attempt_refresh: bool) -> None:
         _evaluate_home_once(home, attempt_refresh=attempt_refresh)
 
 
+def _provider_auth_json_fingerprint(home: Path, provider: str) -> str:
+    """Return a lightweight fingerprint for *provider*'s slice of ``auth.json``."""
+    import hashlib
+    import json
+
+    try:
+        raw = json.loads((home / "auth.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict):
+            return ""
+        providers = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
+        pools = raw.get("credential_pools") if isinstance(raw.get("credential_pools"), dict) else {}
+        slice_obj = {"provider": providers.get(provider), "pool": pools.get(provider)}
+        encoded = json.dumps(slice_obj, sort_keys=True, default=str).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+    except (OSError, ValueError, TypeError):
+        return ""
+
+
 def _monitor_loop(stop_event: threading.Event) -> None:
     last_mtimes_by_home: dict[str, tuple[float, float]] = {}
+    last_fp_by_home_provider: dict[tuple[str, str], str] = {}
     last_proactive_by_home: dict[str, float] = {}
     while not stop_event.is_set():
         now = time.monotonic()
@@ -267,10 +286,17 @@ def _monitor_loop(stop_event: threading.Event) -> None:
                 continue
             prev_mtimes = last_mtimes_by_home.get(home_key)
             last_mtimes_by_home[home_key] = current_mtimes
-            if prev_mtimes is not None and current_mtimes != prev_mtimes:
+            if prev_mtimes is None:
+                for p in ("openai-codex", "nous"):
+                    last_fp_by_home_provider[(home_key, p)] = _provider_auth_json_fingerprint(home, p)
+            elif current_mtimes != prev_mtimes:
                 changed: set[str] = set()
                 if current_mtimes[0] != prev_mtimes[0]:
-                    changed.update(("openai-codex", "nous"))
+                    for p in ("openai-codex", "nous"):
+                        fp = _provider_auth_json_fingerprint(home, p)
+                        if fp != last_fp_by_home_provider.get((home_key, p), ""):
+                            last_fp_by_home_provider[(home_key, p)] = fp
+                            changed.add(p)
                 if current_mtimes[1] != prev_mtimes[1]:
                     changed.add("anthropic")
                 if changed:

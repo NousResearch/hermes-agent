@@ -183,6 +183,13 @@ def _evaluate_codex(*, attempt_refresh: bool, profile: Optional[str]) -> Provide
         return make_health("openai-codex", AuthHealthStatus.HEALTHY, profile=profile)
 
 
+def _entry_is_unexpired(entry: Any) -> bool:
+    expires_ms = getattr(entry, "expires_at_ms", None)
+    if not isinstance(expires_ms, (int, float)) or expires_ms <= 0:
+        return True
+    return float(expires_ms) > time.time() * 1000.0
+
+
 def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Optional[str], bool]:
     """Return ``(has_oauth, hermes_creds, live_pool_token, has_dead_only)`` for Hermes-owned OAuth grants.
 
@@ -207,32 +214,45 @@ def _anthropic_hermes_oauth_state() -> tuple[bool, Optional[dict[str, Any]], Opt
     if not hermes_creds and not pool_entries:
         return False, None, None, False
 
-    live_pool_token = _anthropic_pool_token_from_entries(pool_entries, skip_borrowed=True)
-    has_dead_only = bool(pool_entries) and not live_pool_token and not hermes_creds
+    unexpired_entries = [e for e in pool_entries if _entry_is_unexpired(e)]
+    live_pool_token = _anthropic_pool_token_from_entries(unexpired_entries, skip_borrowed=True)
+    has_dead_only = (
+        bool(pool_entries)
+        and all(getattr(e, "last_status", None) == "dead" for e in pool_entries)
+        and not hermes_creds
+    )
     return True, hermes_creds, live_pool_token, has_dead_only
 
 
 def _refresh_hermes_anthropic_pkce(creds: dict[str, Any]) -> Optional[str]:
-    """Refresh Hermes's own PKCE OAuth file (never touching Claude Code's external credential store)."""
-    from agent.anthropic_credentials import (
-        _oauth_token_state,
-        _write_hermes_oauth_credentials,
-        refresh_anthropic_oauth_pure,
-    )
+    """Refresh Hermes's own PKCE OAuth grant via the pool's locked transaction (never Claude Code)."""
+    from agent.anthropic_credentials import _write_hermes_oauth_credentials, refresh_anthropic_oauth_pure
+    from agent.credential_pool import AUTH_TYPE_OAUTH, load_pool
+
+    # Prefer the pool's locked refresh transaction (handles cross-process lock, peer rotation, and sidecar).
+    try:
+        pool = load_pool("anthropic")
+        if pool:
+            for entry in pool.entries():
+                if getattr(entry, "auth_type", None) == AUTH_TYPE_OAUTH and getattr(entry, "source", None) != "claude_code":
+                    if getattr(entry, "refresh_token", None):
+                        updated = pool._refresh_entry(entry, force=True)
+                        tok = str(getattr(updated, "access_token", "") or "").strip() if updated is not None else ""
+                        if tok:
+                            return tok
+    except Exception:
+        logger.debug("Pool-locked Anthropic refresh failed; checking direct PKCE fallback", exc_info=True)
 
     refresh_token = str(creds.get("refreshToken") or "").strip()
     if not refresh_token:
         return None
-    refreshed = refresh_anthropic_oauth_pure(refresh_token)
-    state = _oauth_token_state(refreshed, fallback_refresh_token=refresh_token)
-    access_token = str(state.get("accessToken") or "").strip()
+    refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=True)
+    access_token = str(refreshed.get("access_token") or "").strip()
+    new_refresh = str(refreshed.get("refresh_token") or refresh_token).strip()
+    expires_at_ms = int(refreshed.get("expires_at_ms") or 0)
     if not access_token:
         return None
-    _write_hermes_oauth_credentials(
-        access_token,
-        str(state.get("refreshToken") or refresh_token),
-        int(state.get("expiresAt") or 0),
-    )
+    _write_hermes_oauth_credentials(access_token, new_refresh, expires_at_ms)
     return access_token
 
 

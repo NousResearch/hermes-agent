@@ -262,7 +262,9 @@ function CronJobSidebarRow({
   // row updates in place.
   const togglePause = async () => {
     try {
-      const updated = isPaused ? await resumeCronJob(job.id) : await pauseCronJob(job.id)
+      const updated = isPaused
+        ? await resumeCronJob(job.id, { profile: job.profile })
+        : await pauseCronJob(job.id, { profile: job.profile })
       updateCronJobs(rows => rows.map(row => (row.id === job.id ? updated : row)))
       notify({ kind: 'success', title: isPaused ? c.resumed : c.paused, message: label })
     } catch (err) {
@@ -283,7 +285,7 @@ function CronJobSidebarRow({
     }
 
     try {
-      await deleteCronJob(job.id)
+      await deleteCronJob(job.id, { profile: job.profile })
       updateCronJobs(rows => rows.filter(row => row.id !== job.id))
       notify({ kind: 'success', title: c.deleted, message: label })
     } catch (err) {
@@ -387,17 +389,19 @@ function CronJobSidebarRow({
           </Tip>
         </SidebarRowShell>
       </ActionsContextMenu>
-      {expanded && <CronJobSidebarRuns jobId={job.id} onOpenRun={onOpenRun} />}
+      {expanded && <CronJobSidebarRuns jobId={job.id} onOpenRun={onOpenRun} ownerProfile={job.profile} />}
     </div>
   )
 }
 
 function CronJobSidebarRuns({
   jobId,
-  onOpenRun
+  onOpenRun,
+  ownerProfile
 }: {
   jobId: string
   onOpenRun: (sessionId: string, session?: SessionInfo) => void
+  ownerProfile?: string
 }) {
   const { t } = useI18n()
   const c = t.cron
@@ -411,7 +415,7 @@ function CronJobSidebarRuns({
     let cancelled = false
 
     const load = () =>
-      getCronJobRuns(jobId, PEEK_RUN_LIMIT)
+      getCronJobRuns(jobId, PEEK_RUN_LIMIT, ownerProfile ? { profile: ownerProfile } : undefined)
         .then(result => {
           // A fresh poll re-evaluates every run already opened (#88443).
           reconcileCronRunVerdicts(result)
@@ -451,7 +455,7 @@ function CronJobSidebarRuns({
       window.clearInterval(intervalId)
     }
     // cronChangeTick: a fired run reloads the peek immediately.
-  }, [changeEventsAvailable, cronChangeTick, jobId, visible])
+  }, [changeEventsAvailable, cronChangeTick, jobId, ownerProfile, visible])
 
   return (
     <div className="mb-1 ml-[1.375rem] flex flex-col gap-px">

@@ -251,3 +251,49 @@ def test_vertex_thought_and_tool_call_in_same_delta_preserves_both():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("collector", ["main", "relay", "aux"])
+def test_vertex_thought_part_joins_reasoning_already_on_the_delta(collector):
+    """A delta that carries its own reasoning AND a flagged thought part keeps both."""
+    deltas = [
+        {"role": "assistant", "content": " and its thought part.", "reasoning_content": "Own reasoning",
+         "extra_content": {"google": {"thought": True}}},
+        {"role": "assistant", "content": "Answer."},
+    ]
+    chunks = [
+        {"id": "vertex-2", "object": "chat.completion.chunk", "created": 1, "model": "google/gemini-4-neon",
+         "choices": [{"index": 0, "delta": d, "finish_reason": "stop" if i == len(deltas) - 1 else None}]}
+        for i, d in enumerate(deltas)
+    ]
+    server, thread = _serve_sse(chunks)
+    base_url = f"http://127.0.0.1:{server.server_port}/v1"
+    kwargs = {"model": "google/gemini-4-neon", "messages": [{"role": "user", "content": "hi"}]}
+    joined = "Own reasoning and its thought part."
+    try:
+        if collector == "main":
+            agent = AIAgent(api_key="local-test", base_url=base_url, provider="vertex", model="google/gemini-4-neon",
+                            platform="subagent", quiet_mode=True, skip_memory=True, skip_context_files=True,
+                            enabled_toolsets=[], save_trajectories=False)
+            msg = interruptible_streaming_api_call(agent, kwargs).choices[0].message
+            assert (msg.content, msg.reasoning_content) == ("Answer.", joined)
+        elif collector == "relay":
+            acc = RelayChatAccumulator()
+            with OpenAI(api_key="local-test", base_url=base_url) as client:
+                with client.chat.completions.create(**kwargs, stream=True) as stream:
+                    for chunk in stream:
+                        acc.observe(chunk.model_dump(mode="json"))
+            msg = acc.finalize()["choices"][0]["message"]
+            assert (msg["content"], msg["reasoning_content"]) == ("Answer.", joined)
+        else:
+            acc = _ChatStreamAccumulator(model="google/gemini-4-neon")
+            with OpenAI(api_key="local-test", base_url=base_url) as client:
+                with client.chat.completions.create(**kwargs, stream=True) as stream:
+                    for chunk in stream:
+                        acc.feed(chunk)
+            msg = acc.finish().choices[0].message
+            assert (msg.content, msg.reasoning) == ("Answer.", joined)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

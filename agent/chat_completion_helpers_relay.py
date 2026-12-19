@@ -63,8 +63,8 @@ class RelayChatAccumulator:
             self._content.append(text)
         self._reasoning_details.extend(delta.get("reasoning_details") or [])
         reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-        if not reasoning and is_thought:
-            reasoning = text
+        if is_thought:  # a flagged part joins (never replaces) reasoning already on the delta
+            reasoning = (reasoning or "") + text
         if reasoning:
             self._reasoning.append(separate_glued_reasoning_blocks(
                 self._reasoning[-1] if self._reasoning else "", reasoning))

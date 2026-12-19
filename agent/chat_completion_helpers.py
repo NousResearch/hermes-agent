@@ -3032,8 +3032,7 @@ class _StreamingCall(StreamingWaitMonitor):
             # with ``delta.extra_content.google.thought = True`` instead of ``delta.reasoning_content``.
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content and is_google_thought_delta(delta):
-                if not reasoning_text:
-                    reasoning_text = delta_content
+                reasoning_text = (reasoning_text or "") + delta_content  # join, never drop either
                 delta_content = ""
             # A profile-declared text carrier doubles as the readable reasoning.
             reasoning_text = carriers.feed(delta, reasoning_text)

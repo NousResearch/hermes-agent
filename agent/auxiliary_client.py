@@ -7001,8 +7001,8 @@ class _ChatStreamAccumulator:
         if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
             reasoning_piece = delta.model_extra.get("reasoning") or delta.model_extra.get("reasoning_content")
         reasoning_piece = flatten_message_text(reasoning_piece, sep="")
-        if not reasoning_piece and is_thought:
-            reasoning_piece = piece
+        if is_thought:  # a flagged part joins (never replaces) reasoning already on the delta
+            reasoning_piece = (reasoning_piece or "") + piece
         if reasoning_piece:
             self.reasoning_parts.append(reasoning_piece)
             made_progress = True

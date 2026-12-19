@@ -1,0 +1,6 @@
+name: protected-results
+version: "0.1.0"
+description: "Screen tool results on this device before they reach the model: mask configured names and email addresses with stable per-session aliases, refuse results carrying restricted fields, and hold images and unreadable attachments. Deterministic rules only (no local model, no network); earlier turns are never rewritten."
+author: NousResearch
+provides_hooks:
+  - transform_tool_result

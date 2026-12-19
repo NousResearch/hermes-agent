@@ -46,7 +46,7 @@ async def edit_overflow_split(
             logger.error("[%s] Overflow split: first-chunk edit failed: %s", adapter.name, _redact_telegram_error_text(e), exc_info=True)
             return SendResult(success=False, error=_redact_telegram_error_text(e))
     if finalize:
-        await adapter._record_sent_text(chat_id, message_id, quotable_text(first_chunk))
+        await adapter._record_sent_text(chat_id, message_id, quotable_text(first_chunk), total=len(chunks))
     # Continuations call adapter._bot.send_message directly to skip adapter.send's pre-chunking.
     continuation_ids: list[str] = []
     delivered_chunks = [first_chunk]
@@ -77,7 +77,8 @@ async def edit_overflow_split(
                 continuation_message_ids=tuple(continuation_ids))
         new_id = str(getattr(sent_msg, "message_id", "")) or prev_id
         if finalize and new_id != prev_id:
-            await adapter._record_sent_text(chat_id, new_id, quotable_text(chunk))
+            await adapter._record_sent_text(chat_id, new_id, quotable_text(chunk),
+                                            prior_ids=[str(message_id), *continuation_ids], total=len(chunks))
         continuation_ids.append(new_id)
         delivered_chunks.append(chunk)
         prev_id = new_id

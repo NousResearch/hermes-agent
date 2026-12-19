@@ -13,10 +13,10 @@ import {
   completeOpenTimelineParts,
   type GatewayEventPayload,
   hasUnresolvedToolCall,
+  hiddenTurnMark,
   isRedeliveredToolEvent,
   mergeFinalAssistantText,
   normalizeWs,
-  opensHiddenTurn,
   partsText,
   queuedPromptAwaitsNextTurn,
   reasoningPart,
@@ -320,7 +320,7 @@ export function useMessageStream({
                   timestamp: occurredAt,
                   pending: true,
                   branchGroupId: groupId,
-                  ...(state.turnLive && opensHiddenTurn(prev, state.turnAnchorId) ? { afterHiddenPrompt: true } : {})
+                  ...hiddenTurnMark(state, prev)
                 }
               ]
             } else {

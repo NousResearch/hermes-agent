@@ -194,6 +194,19 @@ Signal caps a single message at **8,000 characters**. Hermes splits longer respo
 
 The bot sends typing indicators while processing messages, refreshing every 8 seconds.
 
+### Read Receipts
+
+Read receipts tell senders when Hermes has accepted a message. They are off by default. To enable them, add this setting to `~/.hermes/config.yaml`.
+
+```yaml
+signal:
+  send_read_receipts: true
+```
+
+Hermes sends receipts in the background only after a message passes the Signal filters and gateway authorization. For group messages, the receipt goes to the original sender. Hermes skips Note to Self. A later `pre_gateway_dispatch` plugin may still consume the message before the agent runs.
+
+Leave signal-cli's `--send-read-receipts` flag off so Hermes controls which messages get receipts. That flag sends receipts before Hermes can check permissions. Your Signal account's privacy settings can also prevent the sender from seeing a receipt.
+
 ### Tool Progress Display
 
 Signal does not support editing already-sent messages. Hermes therefore suppresses gateway tool-progress bubbles on Signal, even when `/verbose` is enabled and saves a non-`off` mode for the platform.

@@ -18,7 +18,7 @@ Windows pause/resume token is deliberately NOT a signal — it is bookkeeping,
 not a runtime inventory, and its entries have no corresponding
 ``collect_fleet_versions()`` rows (see
 ``test_update_fleet_probe_resume_token.py``).  The same condition gates the
-2.0s settle sleep.
+settle window.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ class TestCallSiteWiring:
         # Contract C3: the code is committed, so verification never fails the update (was SystemExit(1)).
         verify()
         if had_gateway:
-            assert events[0] == "settle"
+            assert events[:2] == ["probe", "settle"]
             assert events.count("probe") > 1
             assert "returned no rows" in capsys.readouterr().out
         else:
@@ -325,7 +325,7 @@ def test_an_idle_on_demand_gateway_that_is_gone_is_not_a_failed_restart(monkeypa
         assert "DOWN" not in out and "still owed" not in out and "returned no rows" not in out
         assert "never touched" not in out
         assert restart.incomplete is False and steps == [] and cleared == [True]
-        assert now[0] == (2.0 if alive_again else 0.0)  # nothing to wait for when no row is expected
+        assert now[0] == 0.0  # a current successor is ready on the first probe
         assert ("up to date" in out) is alive_again
     else:
         assert "DOWN (gateway was running before the update; pid 49659 is gone" in out

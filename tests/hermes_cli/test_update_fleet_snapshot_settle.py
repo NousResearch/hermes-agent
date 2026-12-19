@@ -33,13 +33,12 @@ def test_snapshot_waits_for_late_current_gateway_state(monkeypatch) -> None:
     """A current successor published after 30 seconds still completes verification."""
     clock = _FakeClock()
     expected = {"profile": "default", "pid": 202, "code_sha": "new", "state": "current"}
-    snapshots = iter([[], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [], [expected]])
 
     monkeypatch.setattr(update_cmd_fleet._time, "monotonic", clock.monotonic)
     monkeypatch.setattr(update_cmd_fleet._time, "sleep", clock.sleep)
     monkeypatch.setattr(
         "hermes_cli.update_receipt.collect_fleet_versions",
-        lambda **_kwargs: next(snapshots),
+        lambda **_kwargs: [expected] if clock.now >= 38 else [],
     )
 
     restart = SimpleNamespace(pre_restart_gateway_pids=[101])
@@ -104,14 +103,14 @@ def test_snapshot_waits_for_the_relaunched_pid_to_publish_its_identity(monkeypat
     restart = SimpleNamespace(pre_restart_gateway_pids=[32512], restarted_scoped_units=set())
 
     assert fleet_verify._collect_fleet_snapshot(restart, rows_expected=True) == [current]
-    assert clock.now == 12.0
+    assert 0 < clock.now <= 2.5
 
     # Control: the same unknown row for a pid that was already running pre-update is settled as-is.
     clock.now = 0.0
     monkeypatch.setattr("hermes_cli.update_receipt.collect_fleet_versions", lambda **_kwargs: [dict(unknown)])
     survivor = SimpleNamespace(pre_restart_gateway_pids=[34516], restarted_scoped_units=set())
     result = fleet_verify._collect_fleet_snapshot(survivor, rows_expected=True)
-    assert clock.now == 2.0 and "identity_pending" not in result[0]
+    assert clock.now == 0.0 and "identity_pending" not in result[0]
 
     # Still unknown at the deadline: flagged so the matrix prints restart-aware copy, never "predates".
     clock.now = 0.0

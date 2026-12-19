@@ -1420,6 +1420,8 @@ platform:
       current_model: "Huidige model: `{model}`"
       provider: "Verskaffer: {provider}"
       react_model: "Reageer om 'n model te kies:"
+      page_of: "Bladsy {page} van {total} — reageer om 'n model te kies:"
+      page_arrows: "{prev} = vorige bladsy · {next} = volgende bladsy"
       react_choice: "Reageer om te kies."
       current_suffix: "{label} ← huidig"
       invalid_model_reaction: "Daardie reaksie is nie een van die beskikbare modelkeuses nie."

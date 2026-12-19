@@ -1420,6 +1420,8 @@ platform:
       current_model: "Modelo actual: `{model}`"
       provider: "Proveedor: {provider}"
       react_model: "Reacciona para elegir un modelo:"
+      page_of: "Página {page} de {total} — reacciona para elegir un modelo:"
+      page_arrows: "{prev} = página anterior · {next} = página siguiente"
       react_choice: "Reacciona para elegir."
       current_suffix: "{label} ← actual"
       invalid_model_reaction: "Esa reacción no corresponde a ninguno de los modelos disponibles."

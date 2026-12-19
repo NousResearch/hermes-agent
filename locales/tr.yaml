@@ -1420,6 +1420,8 @@ platform:
       current_model: "Geçerli model: `{model}`"
       provider: "Sağlayıcı: {provider}"
       react_model: "Model seçmek için tepki verin:"
+      page_of: "Sayfa {page}/{total} — model seçmek için tepki verin:"
+      page_arrows: "{prev} = önceki sayfa · {next} = sonraki sayfa"
       react_choice: "Seçmek için tepki verin."
       current_suffix: "{label} ← geçerli"
       invalid_model_reaction: "Bu tepki, kullanılabilir model seçeneklerinden biri değil."

@@ -1420,6 +1420,8 @@ platform:
       current_model: "Текущая модель: `{model}`"
       provider: "Провайдер: {provider}"
       react_model: "Поставьте реакцию, чтобы выбрать модель:"
+      page_of: "Страница {page} из {total} — отреагируйте, чтобы выбрать модель:"
+      page_arrows: "{prev} = предыдущая страница · {next} = следующая страница"
       react_choice: "Поставьте реакцию, чтобы выбрать."
       current_suffix: "{label} ← текущая"
       invalid_model_reaction: "Эта реакция не соответствует ни одной из доступных моделей."

@@ -1420,6 +1420,8 @@ platform:
       current_model: "النموذج الحالي: `{model}`"
       provider: "المزوّد: {provider}"
       react_model: "تفاعل لاختيار نموذج:"
+      page_of: "الصفحة {page} من {total} — تفاعل لاختيار نموذج:"
+      page_arrows: "{prev} = الصفحة السابقة · {next} = الصفحة التالية"
       react_choice: "تفاعل للاختيار."
       current_suffix: "{label} ← الحالي"
       invalid_model_reaction: "هذا التفاعل ليس من خيارات النماذج المتاحة."

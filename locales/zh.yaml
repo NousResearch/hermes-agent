@@ -1420,6 +1420,8 @@ platform:
       current_model: "当前模型：`{model}`"
       provider: "提供方：{provider}"
       react_model: "用表情回应选择模型："
+      page_of: "第 {page} 页，共 {total} 页 — 回应以选择模型："
+      page_arrows: "{prev} = 上一页 · {next} = 下一页"
       react_choice: "用表情回应进行选择。"
       current_suffix: "{label} ← 当前"
       invalid_model_reaction: "该表情回应不在可选模型之列。"

@@ -1420,6 +1420,8 @@ platform:
       current_model: "현재 모델: `{model}`"
       provider: "제공자: {provider}"
       react_model: "반응으로 모델을 선택하세요:"
+      page_of: "페이지 {page}/{total} — 반응하여 모델 선택:"
+      page_arrows: "{prev} = 이전 페이지 · {next} = 다음 페이지"
       react_choice: "반응으로 선택하세요."
       current_suffix: "{label} ← 현재"
       invalid_model_reaction: "이 반응은 선택 가능한 모델에 해당하지 않아요."

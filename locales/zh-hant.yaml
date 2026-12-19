@@ -1420,6 +1420,8 @@ platform:
       current_model: "目前模型：`{model}`"
       provider: "提供方：{provider}"
       react_model: "以反應選擇模型："
+      page_of: "第 {page} 頁，共 {total} 頁 — 回應以選擇模型："
+      page_arrows: "{prev} = 上一頁 · {next} = 下一頁"
       react_choice: "以反應進行選擇。"
       current_suffix: "{label} ← 目前"
       invalid_model_reaction: "此反應不在可選的模型範圍內。"

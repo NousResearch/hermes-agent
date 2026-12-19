@@ -43,6 +43,9 @@ def _prepare_moa_request(agent: Any, api_messages: Any, pending_moa_prepared_req
     """Persistent-MoA request: rebase the pending prepared request onto the new messages
     when the client supports it, else prepare a fresh one. Returns
     ``(prepared_request, api_messages, pending_moa_prepared_request)``."""
+    from agent.subagents.required_context import stop_message
+    if stop_message(agent):  # The normal preflight gate reports the failure and refunds this iteration.
+        return None, api_messages, None
     _moa_completions = getattr(getattr(agent.client, "chat", None), "completions", None)
     prepared: Any = None
     if pending_moa_prepared_request is not None:

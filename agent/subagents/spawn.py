@@ -59,6 +59,7 @@ from agent.subagents.toolsets import (
 from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
 )
+from agent.subagents.required_context import RequiredContext, split_manifest
 from tools.registry import tool_error
 
 _ROLES = frozenset({"leaf", "orchestrator"})
@@ -541,7 +542,8 @@ def _build_children(
         route = routes[i]
         if route.error:
             continue  # refused by its backend: no child; its result entry is the refusal
-        _task_schema = task_schemas[i] if i < len(task_schemas) else None
+        # The explicit mandatory manifest rides the task's output contract and is stripped before it is shown.
+        _task_schema, _required_skills, _ = split_manifest(task_schemas[i] if i < len(task_schemas) else None)
         _child_context = t.get("context")
         try:
             if _task_schema is not None:
@@ -559,9 +561,13 @@ def _build_children(
             pin_child_service_tier(child, route.creds)
             if isinstance(getattr(child, "_delegate_resume", None), dict):
                 child._delegate_resume["route"] = route
+                if _required_skills:
+                    child._delegate_resume["required_skills"] = _required_skills
             if _task_schema is not None:
                 with _quiet("Could not attach output schema to child %d", i):
                     child._delegate_output_schema = _task_schema
+            if _required_skills and getattr(child, "context_compressor", None) is not None:
+                child.context_compressor.required_context = RequiredContext(_required_skills, child=child)
             # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
             _t_images = task_images[i] if task_images and i < len(task_images) else None
             if _t_images:
@@ -686,6 +692,8 @@ def delegate_task(
     task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
     if not err:
         task_schemas, err = _coerce_task_schemas(task_list, output_schema)
+    if not err:
+        err = next((e for s in task_schemas if (e := split_manifest(s)[2])), None)
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:

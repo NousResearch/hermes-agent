@@ -83,6 +83,24 @@ delegate_task(
 
 Keep schemas forgiving: require only the fields you will actually read. Tasks without an `output_schema` are unaffected.
 
+### Keep required skills through compaction
+
+When writing a task for the built-in delegation runner, put the names of essential skills in `x-hermes-required-skills` at the top level of `output_schema`. For example:
+
+```json
+{
+  "goal": "Read the release-checks skill and review the changelog.",
+  "output_schema": {
+    "type": "object",
+    "properties": {"ok": {"type": "boolean"}},
+    "required": ["ok"],
+    "x-hermes-required-skills": ["release-checks"]
+  }
+}
+```
+
+Hermes removes this key before showing or validating the answer schema. The child should still read the skill for its initial work. The child must have access to `skill_view`; naming a skill does not grant access. During normal summary compaction, Hermes restores a missing copy of the required text with the same strict secret redaction as the summary. It does not restore linked files or infer requirements from the transcript. If a required skill cannot be read or the combined text exceeds a quarter of the child's compaction threshold, the normal preflight check stops the child with `required_context_unavailable`. Check for that failure before relying on the result. Native provider-managed compaction is outside this guarantee.
+
 ## How Subagent Context Works
 
 :::warning[Critical: Subagents Know Nothing]

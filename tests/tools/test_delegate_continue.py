@@ -99,6 +99,39 @@ def _spawn(parent, goal):
     return out["subagent_ids"][0], out["delegation_id"]
 
 
+def test_continue_rebuilds_required_skills_without_repeating_the_output_contract():
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.resumable import _spec
+    from agent.subagents.spawn import delegate_task
+
+    model = _ScriptedModel()
+    parent = _parent()
+    names = ["project-checklist"]
+    builds = []
+
+    def build(**kwargs):
+        child = model(**kwargs)
+        builds.append(child)
+        return child
+
+    with patch("run_agent.AIAgent", side_effect=build):
+        task = {"goal": "review", "output_schema": {"x-hermes-required-skills": names}}
+        out = json.loads(delegate_task(tasks=[task], background=True, parent_agent=parent))
+        _completion(out["delegation_id"])
+        sid = out["subagent_ids"][0]
+        stored = _spec(builds[0])
+        assert stored and stored.get("required_skills") == names
+        _recent_subagents.pop(sid, None)  # rebuild using only the durable row
+        again = json.loads(delegate_task(action="continue", subagent_id=sid, message="check again",
+                                         background=True, parent_agent=parent))
+        assert again.get("status") == "dispatched", again
+        _completion(again["delegation_id"])
+
+    assert builds[1].context_compressor.required_context.names == tuple(names)
+    assert builds[1].context_compressor.required_context is not builds[0].context_compressor.required_context
+    assert "OUTPUT CONTRACT" not in model.turns[0]["message"]
+
+
 def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets():
     from agent.subagents.spawn import delegate_task
 

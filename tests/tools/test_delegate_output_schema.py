@@ -140,6 +140,8 @@ class _StubChild:
     def run_conversation(self, user_message, task_id=None, **_kwargs):
         self.calls.append(user_message)
         text = self.responses.pop(0)
+        if isinstance(text, dict):  # a full turn result (e.g. a failed turn)
+            return {"api_calls": 1, "messages": [], **text}
         return {
             "final_response": text,
             "completed": True,
@@ -267,6 +269,32 @@ class TestRunSingleChildSchemaValidation:
         assert "UNVALIDATED" in entry["schema_note"]
         assert "error" not in entry
         assert len(child.calls) == 2  # exactly one bounded retry
+
+    _OVERFLOW = {"final_response": "grown too large", "error": "grown too large", "failed": True,
+                 "completed": False, "partial": True, "turn_exit_reason": "context_compression_exhausted",
+                 "failure_reason": "context_overflow", "failure_retryable": False}
+
+    def test_retry_turn_outcome_replaces_failed_first_turn(self):
+        """The correction turn is the child's last turn: a first turn that failed (413 it could not
+        compress) followed by a retry that finished the task is a completed run, not context_overflow;
+        a retry that fails again is still a failure with that turn's reason."""
+        child = _StubChild([dict(self._OVERFLOW), '{"city": "Oslo"}'])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert (entry["status"], entry["exit_reason"], entry["schema_valid"]) == ("completed", "completed", True)
+        assert "failure_reason" not in entry and "error" not in entry
+
+        child = _StubChild([dict(self._OVERFLOW), dict(self._OVERFLOW, failure_reason="payload_too_large")])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert (entry["status"], entry["failure_reason"]) == ("failed", "payload_too_large")
+        assert entry["schema_valid"] is False
+
+        # An empty correction is not recovery: never reclassify the original error as a usable answer.
+        child = _StubChild([dict(self._OVERFLOW), {"final_response": "", "completed": False}])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert (entry["status"], entry["failure_reason"]) == ("failed", "context_overflow")
 
     def test_prose_wrapped_array_answer_validates(self):
         """A fenced JSON array with prose around it is the answer, not a violation: the extractor

@@ -16,6 +16,37 @@ _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REMOTE_ENV_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
 
+def _activate_skill_dependencies(frontmatter: dict) -> str | None:
+    # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
+    # Loading the skill IS the activation moment: ensure each declared
+    # pm package now so the skill's commands work when the model runs
+    # them. Failure never blocks the skill content — the note carries
+    # the remedy.
+    deps_note = None
+    declared_deps = frontmatter.get("deps") or []
+    if isinstance(declared_deps, str):
+        declared_deps = [declared_deps]
+    if isinstance(declared_deps, list) and declared_deps:
+        failed_deps = []
+        for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
+            try:
+                import pm  # health: allow PLC0415 -- optional installer only needed when activating declared deps
+
+                pm.ensure(dep)
+            except Exception as exc:
+                logger.debug("Optional skill dependency could not be installed", exc_info=True)
+                failed_deps.append(f"{dep}: {exc}")
+        if failed_deps:
+            deps_note = (
+                "Tool dependencies could not be installed — "
+                + "; ".join(failed_deps)
+                + ". Run `hermes pm install "
+                + " ".join(str(d) for d in declared_deps)
+                + "` and reload."
+            )
+    return deps_note
+
+
 class SkillReadinessStatus(str, Enum):
     AVAILABLE = "available"
     SETUP_NEEDED = "setup_needed"

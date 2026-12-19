@@ -20,6 +20,7 @@ from typing import Any, Iterator, Optional
 
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth
+from agent.subagents.required_context import MANIFEST_KEY
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -192,8 +193,11 @@ def _start(
             task_list, None, model=spec.get("model"), provider=route.creds.get("provider"), home=live_home,
         )
         origin = _capture_origin()  # before the build: child construction clobbers the session-id binding
+        # The original context already contains the output contract. Rebuild only the
+        # mandatory names, resolving their bodies again inside the child's own profile.
+        manifest = {MANIFEST_KEY: spec["required_skills"]} if spec.get("required_skills") else None
         children, err = _build_children(
-            [{"goal": spec["goal"], "context": spec.get("context")}], [None], [route], top_role="leaf",
+            [{"goal": spec["goal"], "context": spec.get("context")}], [manifest], [route], top_role="leaf",
             max_iterations=delegate_tool_config._get_max_iterations(), parent_agent=parent_agent,
             live_deleg_id=live_id, live_writers=writers,
             rebuild=[{"toolsets": spec.get("toolsets") or None, "model": spec.get("model") or route.creds["model"],

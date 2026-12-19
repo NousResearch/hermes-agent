@@ -11,6 +11,8 @@ from contextlib import suppress
 from typing import Any
 
 from agent.message_metadata import append_message
+from agent.subagents.required_context import EXIT_REASON as REQUIRED_CONTEXT_EXIT
+from agent.subagents.required_context import stop_message as required_context_stop
 from agent.turn_context import _compression_warrants_another_preflight_pass
 from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
@@ -45,17 +47,8 @@ def run_preflight_gate(
 
     _runtime_context_error = _ollama_context_limit_error(agent, request_pressure_tokens)
     if _runtime_context_error:
-        v.final_response = _runtime_context_error
-        v.failed = True
-        v._turn_exit_reason = "ollama_runtime_context_too_small"
-        append_message(messages, {"role": "assistant", "content": v.final_response})
-        agent._emit_diagnostic_status("❌ Ollama runtime context is too small for Hermes tool use")
-        v.api_call_count -= 1
-        agent._api_call_count = v.api_call_count
-        with suppress(Exception):
-            agent.iteration_budget.refund()
-        v.action = "break"
-        return v
+        return _stop_before_call(agent, v, messages, _runtime_context_error, "ollama_runtime_context_too_small",
+                                 "❌ Ollama runtime context is too small for Hermes tool use")
 
     # Pre-API pressure check: tool results grow a turn and last_prompt_tokens lags
     # them. Mirror the turn-prologue guard chain: defer on noisy estimate, skip in
@@ -87,7 +80,7 @@ def run_preflight_gate(
             f"{_last_preflight_pressure:,}",
             f"{request_pressure_tokens:,}",
         )
-    return run_preflight_compression(
+    v = run_preflight_compression(
         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
         provider_overflow_preflight=_provider_overflow_preflight,
         # An anchored figure is real usage + delta: never deferred. Only a whole-context rough
@@ -100,3 +93,23 @@ def run_preflight_gate(
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id,
     )
+    # Last check before the request leaves: a delegated child whose mandatory references are missing or over
+    # budget (after any compaction above) stops here instead of inferring without them.
+    if v.action == "fallthrough" and (_required_stop := required_context_stop(agent)):
+        return _stop_before_call(agent, v, messages, _required_stop, REQUIRED_CONTEXT_EXIT,
+                                 "❌ Required context unavailable; stopping before the next model call")
+    return v
+
+
+def _stop_before_call(agent: Any, v: PreflightGateVerdict, messages: Any, text: str, reason: str,
+                      status: str) -> PreflightGateVerdict:
+    """End the turn failed with *text* before the API call this iteration counted (refunded)."""
+    v.final_response, v.failed, v._turn_exit_reason = text, True, reason
+    append_message(v.messages if v.messages is not None else messages, {"role": "assistant", "content": text})
+    agent._emit_diagnostic_status(status)
+    v.api_call_count -= 1
+    agent._api_call_count = v.api_call_count
+    with suppress(Exception):
+        agent.iteration_budget.refund()
+    v.action = "break"
+    return v

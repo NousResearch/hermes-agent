@@ -1111,6 +1111,34 @@ hermes kanban swarm "Design a multi-region failover plan" \
 
 The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes after the verifier marks the work clean.
 
+#### Choosing verification depth (evidence policy)
+
+By default the verifier decides for itself what counts as enough evidence. To decide it up front, before any review run is spent, give the swarm an evidence policy:
+
+| Option | Effect on the verifier |
+|---|---|
+| `--evidence-policy demo` | May reuse libraries and existing project code; must re-run the final check itself |
+| `--evidence-policy strict` | May reuse nothing; must run its own independent test for every worker card and re-run the final check |
+| `--allow-reuse KINDS` | Replaces the reuse list: any of `libraries`, `prior_results`, `worker_evidence`, or `none` |
+| `--independent-tests` | Adds the per-worker independent test requirement |
+| `--fresh-check` | Adds the fresh final check requirement |
+
+```bash
+# See the checks and their cost first; nothing is created
+hermes kanban swarm "Ship the demo" --worker alice:API --worker bob:UI \
+  --verifier vera --synthesizer sam --evidence-policy demo --preview
+
+# Create it
+hermes kanban swarm "Ship the demo" --worker alice:API --worker bob:UI \
+  --verifier vera --synthesizer sam --evidence-policy demo
+```
+
+Only the selected checks are written into the verifier card, together with the policy's revision and the exact completion metadata it must send, for example `{"evidence": {"policy_revision": "dd531e1e5db4", "reused": ["libraries"], "fresh_check": "make demo -> 200 OK"}}` (plus `"independent_tests": {"<worker card id>": "..."}` under `strict`). The preview shows the cost per review run: how many independent test passes and fresh final runs the policy adds.
+
+The board enforces the policy when the verifier card completes, from the worker tool, `hermes kanban complete` and the dashboard alike: missing evidence, reuse of a kind the policy does not allow, a missing independent test, or evidence recorded for an older revision is refused and nothing changes (a `completion_blocked_evidence_policy` event records why). A human approving the card out of `review` is not checked, the same as the empty-completion rule. The board checks what the verifier declares; it cannot see whether a command really ran.
+
+`hermes kanban swarm-policy <root>` shows the current policy. Pass the same options with `--preview` to see a change and its effect, without `--preview` to approve it, or `--clear` to remove the policy. Approving a change rewrites the verifier card's checks. If the verifier had already passed under the old rules, it is reopened and every card downstream of it (the synthesizer) goes back to `todo`, so the earlier approval no longer counts. Kanban workers cannot change their own swarm's policy.
+
 ## `/kanban` slash command [#kanban-slash-command]
 
 Every `hermes kanban <action>` verb is also reachable as `/kanban <action>` — from inside an interactive `hermes chat` session **and** from any gateway platform (Telegram, Discord, Slack, WhatsApp, Signal, Matrix, Mattermost, email, SMS). Both surfaces call the exact same `hermes_cli.kanban.run_slash()` entry point that reuses the `hermes kanban` argparse tree, so the argument surface, flags, and output format are identical across CLI, `/kanban`, and `hermes kanban`. You don't have to leave the chat to drive the board.

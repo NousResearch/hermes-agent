@@ -1,0 +1,19 @@
+name: drexpactor
+title: Drexpactor
+repo: https://github.com/nace-ai/drexpactor
+sha: "de3f7f534e361ef7c0ab14f4addbb0698541bcb1"
+subdir: python/src/drexpactor
+description: "Context engine whose compaction is decided by Drex, Nace's decision model: the session is cut instead of summarized, what the work still needs stays word for word, and a recall tool brings back what was cut. Select it with `hermes config set context.engine drexpactor`. Disclosure — each compaction and each recall sends the session's text (images excluded) to Nace's API at console.nace.ai, billed to the DREX_API_KEY read through Hermes's scoped secret API; the uncut session and the turns a cut replaced are stored unencrypted, readable by the user only, under ~/.drexpactor (DREXPACTOR_HOME). Without a key, or for 5 minutes after Drex fails, Hermes's own compressor runs. No daemon, telemetry or self-updater."
+maintainer: nace-ai
+tier: community
+category: memory
+requires_hermes: ">=0.22.2"
+docs_url: https://console.nace.ai/docs/integrations/drexpactor
+version: "0.1.1"
+readme: false
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

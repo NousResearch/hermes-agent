@@ -140,7 +140,9 @@ function admitExecutionEvent(
   ) {
     // Stop belongs to the cancelled execution, not the shared session.
     // Only an accepted newer owner start/snapshot may retire its latch.
-    deps.updateSessionState(sessionId, state => (state.interrupted ? { ...state, interrupted: false } : state))
+    deps.updateSessionState(sessionId, state =>
+      state.interrupted ? { ...state, interrupted: false, interruptedByUser: false } : state
+    )
   }
 
   noteExecutionAdmission(event, sessionId, deps)

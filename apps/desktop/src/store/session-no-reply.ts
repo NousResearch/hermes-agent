@@ -1,4 +1,8 @@
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import {
+  INTERRUPT_STOPPED_BY_USER,
+  INTERRUPT_UNKNOWN_REASON
+} from '@/lib/chat-messages/interrupt-reason'
 import type { ErrorSurface } from '@/lib/error-surface'
 
 // Raised only after the backend confirmed the turn is over and no reply reached
@@ -51,4 +55,59 @@ export function withNoReplyNotice(messages: ChatMessage[]): ChatMessage[] {
       timestamp: occurredAt
     }
   ]
+}
+
+// Interrupted settles that never got a reasoned message.complete still must not go blank.
+// Non-retryable: Stop / system cancel is intentional, not a connection failure (#131205 family).
+const INTERRUPTED_EMPTY_SURFACE: ErrorSurface = { code: 'interrupted', layer: 'runtime', retryable: false }
+
+/** Interrupted turn with no user-visible text and no message.complete reason yet.
+ *  User-stop copy is for a deliberate stop; any other interrupted settle uses the canonical
+ *  unknown fallback instead of blaming the user. */
+export function withInterruptedEmptyNotice(
+  messages: ChatMessage[],
+  userStop = false
+): ChatMessage[] {
+  const error = userStop ? INTERRUPT_STOPPED_BY_USER : INTERRUPT_UNKNOWN_REASON
+  const last = messages.findLast(message => !message.hidden)
+
+  if (last?.role === 'assistant') {
+    return messages.map(message =>
+      message === last
+        ? {
+            ...message,
+            error,
+            errorSurface: INTERRUPTED_EMPTY_SURFACE,
+            interrupted: true
+          }
+        : message
+    )
+  }
+
+  const occurredAt = Date.now() / 1000
+
+  return [
+    ...messages,
+    {
+      completedAt: occurredAt,
+      error,
+      errorSurface: INTERRUPTED_EMPTY_SURFACE,
+      id: `assistant-interrupted-empty-${Date.now()}`,
+      interrupted: true,
+      parts: [],
+      pending: false,
+      role: 'assistant',
+      timestamp: occurredAt
+    }
+  ]
+}
+
+export function withEndedTurnNotice(
+  messages: ChatMessage[],
+  interrupted?: boolean,
+  userStop = false
+): ChatMessage[] {
+  return interrupted
+    ? withInterruptedEmptyNotice(messages, userStop)
+    : withNoReplyNotice(messages)
 }

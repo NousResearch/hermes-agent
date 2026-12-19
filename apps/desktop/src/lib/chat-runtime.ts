@@ -50,6 +50,7 @@ export function createClientSessionState(
     adoptedRunningTurn: false,
     pendingBranchGroup: null,
     interrupted: false,
+    interruptedByUser: false,
     interimBoundaryPending: false,
     needsInput: false,
     runtimeStartedAt: Date.now(),

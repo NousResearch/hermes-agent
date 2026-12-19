@@ -146,13 +146,40 @@ export const zhHantCommandCenter = {
     noSkillActivity: '暫無技能活動。',
     actions: count => `${count} 次動作`,
     maintenance: {
-      debugShareConfirm: '要將偵錯報告上傳到公開貼上服務嗎？',
+      debugShare: '偵錯分享',
+      debugShareDesc: '將包含完整日誌的偵錯套件私密傳送給 Nous 團隊（不是公開貼上服務；14 天後自動刪除）',
+      debugShareConfirm: '要將偵錯報告私密傳送給 Nous 團隊嗎？',
       debugShareConfirmDesc:
-        '將摘要上傳到公開貼上服務：Hermes、Python 與作業系統版本，已連線平台與工具集名稱，設定鍵名（不含值），以及警告/錯誤計數。不包含任何日誌行或訊息文字。貼上內容會在 6 小時後自動刪除；若 paste.rs 無法連線，備援的 dpaste.com 會將其公開保留 1 天，且無法提前刪除。'
+        '將偵錯套件上傳到 Nous 內部儲存空間，而不是公開貼上服務。其中包含系統資訊（作業系統、Python 與 Hermes 版本、供應商、已設定哪些 API 金鑰，但絕不包含金鑰本身），以及完整的智慧體、Hermes 服務與桌面端日誌（每個最多 512 KB，若有更新日誌也會一併包含），這些日誌可能含有對話內容、工具輸出與檔案路徑。上傳前會遮蔽機密資訊。只有 Nous 員工與經授權的 Discord 版主可以檢視，14 天後自動刪除。',
+      debugShareSend: '傳送給 Nous',
+      debugShareRunning: '正在傳送給 Nous…',
+      debugShareSent: '已私密傳送給 Nous 團隊',
+      debugShareSentDesc: '只有 Nous 員工可以開啟此連結。請在支援討論串中分享此連結或參考 ID。偵錯套件將在 14 天後自動刪除。',
+      debugShareViewLink: '員工連結',
+      debugShareReference: '參考 ID',
+      debugShareFailed: '偵錯分享失敗',
+      debugShareBackendTooOld:
+        '未傳送：此應用程式連線的 Hermes 版本過舊，不支援私密偵錯分享。請在該機器上更新 Hermes 後再試一次。',
+      copyLink: '複製連結',
+      linkCopied: '連結已複製',
+      copyId: '複製 ID',
+      idCopied: '參考 ID 已複製'
     }
   },
 
   messaging: {
+    sections: { setUp: '已設定', notSetUp: '未設定' },
+    manage: '管理',
+    setUp: '設定',
+    filter: '篩選',
+    filterShow: '顯示',
+    clearSearch: '清除搜尋',
+    waitingChip: count => `${count} 個等待中`,
+    turnOn: name => `開啟 ${name}`,
+    noChanges: '沒有要儲存的變更',
+    emptyTitle: '找不到訊息平台',
+    emptyQuery: query => `沒有平台符合「${query}」。`,
+    emptyBody: '請嘗試其他搜尋或篩選條件。',
     catalog: {
       sectionTitle: '可安裝',
       badges: { official: '官方', verified: '已驗證' },
@@ -205,6 +232,8 @@ export const zhHantCommandCenter = {
       linkedAccounts: '已連結的帳號',
       unlink: '取消連結',
       unlinkFailed: '無法取消連結這個帳號',
+      unlinkConfirmTitle: '要取消連結這個帳號嗎？',
+      unlinkConfirmDesc: (account, platform) => `重新連結之前，${account} 將無法在 ${platform} 上傳訊息給 Hermes。`,
       stepOpen: (platform: string) => `1. 用手機掃描 QR 碼，或在 ${platform} 開啟機器人。`,
       stepSend: '2. 用要連結的帳號傳這則訊息給機器人：',
       open: (platform: string) => `開啟 ${platform}`,
@@ -269,6 +298,8 @@ export const zhHantCommandCenter = {
     replaceValue: '取代目前值',
     openDocs: '開啟文件',
     clearField: key => `清除 ${key}`,
+    clearConfirmTitle: key => `要清除 ${key} 嗎？`,
+    clearConfirmDesc: platform => `${platform} 將失去這個已儲存的值。要還原，請重新貼上。`,
     addListEntry: '再新增一個',
     removeListEntry: '移除',
     listEntryPlaceholder: '輸入 ID',
@@ -492,6 +523,7 @@ export const zhHantCommandCenter = {
     failedDelete: '刪除設定檔失敗',
     failedCopy: '複製安裝指令失敗',
     failedLoadSoul: '載入 SOUL.md 失敗',
+    unfinishedDelete: '刪除未完成',
     failedSaveSoul: '儲存 SOUL.md 失敗',
     failedCreate: '建立設定檔失敗',
     failedRename: '重新命名設定檔失敗'

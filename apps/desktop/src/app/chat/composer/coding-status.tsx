@@ -66,7 +66,8 @@ export function useComposerCodingRow({
     },
     onSwitchBranch: handleSwitchBranch,
     // Companion chats have no repo: hide the row and avoid git/GitHub probes.
-    repoPath: botChat ? undefined : cwd
+    repoPath: botChat ? undefined : cwd,
+    sessionId
   }
 }
 

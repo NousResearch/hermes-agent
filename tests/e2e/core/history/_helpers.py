@@ -87,7 +87,7 @@ def short(ident: tuple) -> str:
     role, text, tcid, calls = ident
     extra = f" tool_call_id={tcid}" if tcid else ""
     extra += f" calls={list(calls)}" if calls else ""
-    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:8]}"
 
 
 def first_divergence(a: str, b: str) -> str:

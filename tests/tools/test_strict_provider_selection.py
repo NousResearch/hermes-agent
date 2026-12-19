@@ -230,14 +230,22 @@ class TestSttStrictSelection:
         assert "stt is configured to use openai" in str(exc.value)
         assert "hermes tools" in str(exc.value)
 
-    def test_never_configured_keeps_legacy_ladder(self):
+    def test_never_configured_never_bills_a_direct_key(self):
+        """Unset is the free default: only the managed gateway, never the user's own OpenAI key."""
         from speech.transcription import transcriber as tt
 
         with patch.object(tt, "_load_stt_config", return_value={}), \
              patch("tools.tool_backend_helpers.read_selection", return_value=None), \
-             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"), \
+             patch("tools.managed_tool_gateway.resolve_managed_tool_gateway", return_value=None):
+            with pytest.raises(ValueError):
+                tt._resolve_openai_audio_client_config()
+        with patch.object(tt, "_load_stt_config", return_value={}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value=None), \
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"), \
+             patch("tools.managed_tool_gateway.resolve_managed_tool_gateway", return_value=MANAGED):
             api_key, _base_url = tt._resolve_openai_audio_client_config()
-        assert api_key == "sk-env"
+        assert api_key != "sk-env"
 
 
 # ---------------------------------------------------------------------------

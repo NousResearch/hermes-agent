@@ -34,7 +34,7 @@ KEPT_ON_LOOP = {
     # A cron fire's exact-retry check before its off-loop creation commit (``_create``).
     ('gateway/session_cron.py', '_create'),
     # The routing index's one-time load in a fresh process.
-    ('gateway/session_persistence.py', '_load_routing_rows_locked'),
+    ('gateway/session_persistence.py', '_load_routing_rows_into'),
 }
 # The hot paths: a running cron job's poll (every <= 2 s per job) and the FIFO claim's reads (every
 # turn). Their direct reads (the innermost caller of the store) must never be on the loop again.

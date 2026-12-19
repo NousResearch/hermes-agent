@@ -8,6 +8,8 @@ import asyncio
 import time
 from pathlib import Path
 
+import pytest
+
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
@@ -141,6 +143,106 @@ def test_a_peer_home_moves_on_only_from_an_unchanged_retired_attempt(hosted_owne
         answer['owner'] = 'someone-else'
         with pytest.raises(AuthorityRefusal, match='permission_denied'):
             check_remote_hosted_admission(authority, ref, row)
+    finally:
+        for s in servers:
+            asyncio.run_coroutine_threadsafe(s.stop(), loop).result()
+
+
+def test_an_attempt_nothing_can_run_reads_stale_and_every_hard_denial_stays(hosted_owner, monkeypatch):
+    """#150885: a queued turn whose task row is gone or whose room was disbanded can never run (durable
+    evidence), so both the local check and the cross-home ``attest`` say ``stale_hosted_task`` instead
+    of the ``permission_denied`` the drain pauses behind for good. A changed input, a task id rebound to
+    another turn, an unserved or re-seated member home and a new submit stay hard denials."""
+    import json
+    from dataclasses import asdict
+    from gateway.hosted_rooms import disband_room, local_authority_gateway_id
+    from persistence.gateway.hosted_rooms import RoomNotFoundError
+    authority, _, _, _ = hosted_owner
+    service, rpc, identity, _ = _queued_member_turn(hosted_owner, monkeypatch, 'task', 'frozen')
+    ref = rpc.ref
+    row, = [r for r in _admissions(authority_persistence(authority), session_id=ref.session_id) if r['status'] == 'queued']
+    selector = {'room_id': 'room', 'member_id': 'one', 'profile': 'default'}
+    params = {'_target_home': str(authority.profile_id), 'task': asdict(identity), 'execution_generation': 1}
+
+    def reason(call, *args):
+        with pytest.raises(AuthorityRefusal) as refused:
+            call(*args)
+        return refused.value.reason
+
+    gone = HostedTaskIdentity('room', 'pruned', 'thread', 'pruned')
+    pruned = {**row, 'request_id': 'hosted:' + json.dumps([asdict(gone), 1], sort_keys=True, separators=(',', ':'))}
+    assert reason(service.check_admission, ref, pruned) == 'stale_hosted_task'
+    assert reason(service.attest, selector, 'execute', {**params, 'task': asdict(gone)}) == 'stale_hosted_task'
+    rebound = HostedTaskIdentity('room', identity.task_id, 'thread', 'another-turn')  # the id now names another turn
+    assert reason(service.attest, selector, 'execute', {**params, 'task': asdict(rebound)}) == 'permission_denied'
+    moved_turn = {**row, 'request_id': 'hosted:' + json.dumps([asdict(rebound), 1], sort_keys=True, separators=(',', ':'))}
+    assert reason(service.check_admission, ref, moved_turn) == 'permission_denied'
+    assert reason(service.check_admission, ref, {**row, 'payload': {'text': 'changed'}}) == 'permission_denied'
+
+    # A member home missing from the roster (retirement, handoff) is not proof the attempt is dead:
+    # both lanes keep the hard denial the drain pauses behind, so the queued turn survives.
+    monkeypatch.setattr(service, 'profile_homes', dict)
+    assert reason(service.attest, selector, 'execute', params) == 'permission_denied'
+    assert reason(service.check_admission, ref, row) == 'permission_denied'
+    moved = Path(authority.profile_id).parent / 'moved-home'
+    monkeypatch.setattr(service, 'profile_homes', lambda: {'default': moved})
+    assert reason(service.attest, selector, 'execute', params) == 'permission_denied'
+
+    monkeypatch.setattr(service, 'profile_homes', lambda: {'default': Path(authority.profile_id)})
+    disband_room(authority_persistence(authority), placement='profile', room_id='room',
+                 expected_gateway_id=local_authority_gateway_id(), expected_epoch=1)
+    assert reason(service.check_admission, ref, row) == 'stale_hosted_task'
+    assert reason(service.attest, selector, 'execute', params) == 'stale_hosted_task'
+    with pytest.raises(RoomNotFoundError):  # a new submit to a disbanded room is refused as before
+        service.attest(selector, 'submit', params)
+
+
+@pytest.mark.parametrize('verdict, head', [
+    ('stale_hosted_task', ('terminal', 'cancelled', [])),
+    ('permission_denied', ('queued', None, ['permission_denied'])),
+])
+def test_a_source_s_stale_verdict_crosses_the_owner_socket_and_settles_the_head(
+        hosted_owner, tmp_path, monkeypatch, verdict, head):
+    """Across owner sockets the target only learns the source's verdict through ``owner_request``, which
+    maps every reason it does not know to ``runtime_draining`` -- a pause. ``stale_hosted_task`` must
+    reach the target's drain intact so it settles the head; a source denial still pauses it."""
+    from types import SimpleNamespace
+    from gateway.control_socket import GatewayControlServer
+    from gateway.session_contract import SessionRef
+    from gateway.session_hosted_transport import HostedRoomOwnerRPC, install_hosted_transport
+    authority, loop, _, _ = hosted_owner
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir(mode=0o700)
+    target.mkdir(mode=0o700)
+    authority.profile_id = str(target)
+    pauses, pause = [], authority._pause
+    monkeypatch.setattr(authority, '_pause', lambda ref, reason: (pauses.append(reason), pause(ref, reason)))
+
+    def attest(selector, operation, params):
+        if operation == 'execute':
+            raise AuthorityRefusal(verdict)
+        return {'owner': 'room-owner', 'target_home': authority.profile_id, 'prompt': 'pending ask', 'attachments': []}
+
+    def server(home):
+        return GatewayControlServer(home, verb_handlers={'identify': lambda: {
+            'runtime_protocol': 1, 'state': 'ready', 'instance_id': 'test', 'authority_epoch': 1,
+            'served_profiles': [{'home': str(home), 'profile_id': str(home)}],
+            'capabilities': ['session-authority-v1'], 'api_origin': 'http://127.0.0.1:1', 'supervisor': 'none'}})
+    servers = [server(source), server(target)]
+    install_hosted_transport(servers[0], SimpleNamespace(profile_id=str(source)), loop, attest=attest)
+    install_hosted_transport(servers[1], authority, loop, attest=lambda *a: None)
+    for s in servers:
+        assert asyncio.run_coroutine_threadsafe(s.start(), loop).result()
+    try:
+        rpc = HostedRoomOwnerRPC(home=target, source_home=source, room_id='room', member_id='member', profile='default')
+        coords = dict(profile='default', source='bot_room')
+        sid = rpc.create(**coords, title='Group: room')['session_id']
+        rpc.submit(**coords, session_id=sid, prompt='pending ask', task=HostedTaskIdentity('room', 'task', 'thread', 'turn'),
+                   execution_generation=1, member_id='member', on_terminal=lambda r: None)
+        ref = SessionRef(authority.profile_id, sid)
+        asyncio.run_coroutine_threadsafe(authority._claim_with_retry(ref, authority.sessions[sid]), loop).result(15)
+        row, = _admissions(authority_persistence(authority), session_id=sid, pending_only=False)
+        assert (row['status'], row['outcome'], pauses) == head
     finally:
         for s in servers:
             asyncio.run_coroutine_threadsafe(s.stop(), loop).result()

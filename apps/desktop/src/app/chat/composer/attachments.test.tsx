@@ -258,4 +258,29 @@ describe('AttachmentList', () => {
     await renderWithI18n(<AttachmentList attachments={[{ ...file, uploadState: 'error' }]} portal />)
     expect(screen.getByText('248 KB · application/pdf')).toBeTruthy()
   })
+
+  it('renders all six images in a wrap-capable strip, with every remove button reachable', async () => {
+    const onRemove = vi.fn()
+    const images: ComposerAttachment[] = Array.from({ length: 6 }, (_, index) => ({
+      id: `image-${index}`,
+      kind: 'image' as const,
+      label: `shot-${index + 1}.png`,
+      path: `/tmp/shot-${index + 1}.png`,
+      previewUrl: 'data:image/png;base64,aGVsbG8='
+    }))
+
+    const { container } = await renderWithI18n(<AttachmentList attachments={images} onRemove={onRemove} />)
+    const strip = container.querySelector<HTMLElement>('[data-slot="composer-attachments"]')!
+
+    expect(strip.className).toContain('flex-wrap')
+    expect(strip.className).toContain('max-w-full')
+    expect(container.querySelectorAll('[data-slot="composer-attachment"]')).toHaveLength(6)
+    expect(container.querySelectorAll('[data-slot="composer-attachment-remove"]')).toHaveLength(6)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Remove shot-1\.png/ }))
+    })
+
+    expect(onRemove).toHaveBeenCalledWith('image-0')
+  })
 })

@@ -14,7 +14,7 @@ import pytest
 
 from tests.ci.desktop_release_roles import (
     DOWNLOADABLE_DISPATCHES, admitted, commit_summary, gate, native_builds, needs_of, selection_gates, stage_step,
-    termux_builds, universal_assembler,
+    termux_builds, universal_assembler, workflow_jobs,
 )
 from tests.ci.test_desktop_release_tag_admission import _BASH, _child_env, _workflow
 from tests.scripts.test_release_r2 import r2_server
@@ -141,12 +141,12 @@ def test_commit_staging_and_summary_bind_every_produced_file_without_channels(tm
     gates = selection_gates(jobs)
     summary_job = commit_summary(jobs)
     producers = [
-        (legs[('win32-x64', 'commit')], 'win32-x64', ['HermesBundled-0.33.0-win-x64.msix']),
-        (legs[('win32-arm64', 'commit')], 'win32-arm64', ['HermesBundled-0.33.0-win-arm64.msix']),
-        (legs[('darwin-arm64', 'commit')], 'darwin-arm64', [
+        (jobs[legs[('win32-x64', 'commit')]], 'win32-x64', ['HermesBundled-0.33.0-win-x64.msix']),
+        (jobs[legs[('win32-arm64', 'commit')]], 'win32-arm64', ['HermesBundled-0.33.0-win-arm64.msix']),
+        (jobs[legs[('darwin-arm64', 'commit')]], 'darwin-arm64', [
             'HermesBundled-0.33.0-mac-arm64.dmg', 'HermesBundled-0.33.0-mac-arm64.zip',
             'HermesBundled-0.33.0-mac-arm64.zip.blockmap']),
-        (universal_assembler(jobs), 'windows-universal', ['HermesBundled-0.33.0.0-win.msixbundle']),
+        (jobs[universal_assembler(jobs)], 'windows-universal', ['HermesBundled-0.33.0.0-win.msixbundle']),
     ]
     artifact_keys = set()
     for job, target, names in producers:
@@ -155,7 +155,7 @@ def test_commit_staging_and_summary_bind_every_produced_file_without_channels(tm
         for filename in names:
             (release / filename).write_bytes(f'transport fixture: {filename}'.encode())
         result = shell_step(tmp_path, r2_server, '', '', {**env, 'TARGET': target},
-                            script=stage_step(jobs[job])['run'])
+                            script=stage_step(job)['run'])
         assert result.returncode == 0, result.stdout + result.stderr
         receipt_key = f'releases/commit/{sha}/handoff-{target}.json'
         receipt = json.loads(r2_server.store[receipt_key][0])

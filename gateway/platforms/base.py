@@ -18,11 +18,13 @@ import time
 import uuid
 import weakref
 from abc import ABC, abstractmethod
+from contextvars import ContextVar
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
+from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
@@ -429,20 +431,21 @@ from gateway.platform_registry import registered_trait as _registered_trait
 from gateway.platforms.helpers import (
     append_text as _append_text, consume_detached_handler_exception as _consume_detached_handler_exception,
     fence_state_after, reply_file_off, try_reply_file, typing_metadata_for_turn, sender_may_see_activity, typing_pause_key,
-    typing_refresh_wanted)
+    typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
+    finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
 from gateway.platforms.base_exec_approval import (
     approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from agent.secret_scope import is_multiplex_active
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import deny_path_under
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
@@ -766,7 +769,7 @@ _MEDIA_DELIVERY_DENIED_PREFIXES = (
 # Credential / config dirs denied under $HOME (Library/Keychains = macOS), resolved at check time.
 _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS = (
     ".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config", ".azure", ".gcloud",
-    "Library/Keychains")
+    ".claude", ".claude.json", ".codex", "Library/Keychains")
 
 def _sqlite_files(name: str) -> tuple[str, ...]:
     """A SQLite store plus its WAL/SHM/rollback-journal sidecars."""
@@ -780,7 +783,7 @@ def _sqlite_files(name: str) -> tuple[str, ...]:
 _ROOT_CREDENTIAL_PATHS = (
     *HOME_ENV_FILES, "auth.json", "auth.lock", "credentials", "config.yaml", ".anthropic_oauth.json",
     "google_token.json", "google_client_secret.json", "google_oauth_pending.json", os.path.join("auth", "google_oauth.json"),
-    "webhook_subscriptions.json", *SECRET_CACHE_STORES, *CREDENTIAL_STORE_DIRS, "webapp",
+    "webhook_subscriptions.json", *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *CREDENTIAL_STORE_DIRS, "webapp",
     # Whole conversation history (every secret ever pasted into a chat) and the copied browser
     # cookie/login store; sessions/ is the legacy transcript dir. SQLite sidecars are listed
     # too: WAL mode touches state.db-wal on every write, so recency trust alone would leak them.
@@ -967,39 +970,21 @@ def _warn_unresolved_docker_media(candidate: Path, session_key: str, reason: str
 
 
 def _translate_docker_container_media_path(
-    candidate: Path, session_key: str = "", workspace_key: str = "", *, quiet: bool = False, workspace_cwd: str = "",
+    candidate: Path, session_key: str = "", workspace_key: str = "", *, quiet: bool = False,
+    workspace_cwd: str = "", terminal_task_id: str | None = None,
 ) -> Optional[Path]:
     """Container-absolute path -> host path via longest-prefix match over ``docker_volumes``, the
     auto-mounted cache dirs (``/root/.hermes/...``), persistent ``/workspace`` and ``/root``.
 
     ``workspace_key`` is the 16-hex digest of one session's host cwd ``workspace_cwd`` (its cwd
     mount). It selects that session's ``<base>:ws:<digest>`` sandbox and is empty for MEDIA delivery.
+    In-turn MEDIA follows the bound terminal task; ``terminal_task_id`` identifies a connector's task.
     """
     if not candidate.as_posix().startswith("/"):  # POSIX even on Windows gateways (not is_absolute)
         return None
-    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
-    # TERMINAL_* env yet; the bridge is idempotent.
-    with contextlib.suppress(Exception):
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
-    from gateway.platforms.docker_media_paths import (
-        _default_docker_workspace_host_roots, _docker_persistent_sandbox_roots,
-    )
-    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
-    mounted = {c.as_posix() for _, c in mounts}
-    # Synthetic /workspace mounts: this session's workspace sandbox, then the
-    # shared profile layout, then the legacy per-session dir.
-    if "/workspace" not in mounted:
-        mounts.extend(
-            (root, Path("/workspace"))
-            for root in _default_docker_workspace_host_roots(session_key, workspace_key, workspace_cwd))
-    # Synthetic /root mounts catch stray home writes (/root/out.png; cache mounts are longer
-    # prefixes). /root/.hermes/* that missed a cache mount is the container's credential surface —
-    # translating it via the home mount would dodge the host denylist.
-    if "/root" not in mounted and not candidate.as_posix().startswith("/root/.hermes"):
-        mounts.extend(
-            (root, Path("/root"))
-            for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
+    from gateway.platforms.docker_media_paths import docker_media_mounts
+
+    mounts = docker_media_mounts(candidate, session_key, workspace_key, workspace_cwd, terminal_task_id)
     if not mounts:
         _warn_unresolved_docker_media(candidate, session_key, "no sandbox mounts resolved", quiet)
         return None
@@ -1020,7 +1005,9 @@ def _translate_docker_container_media_path(
     return None
 
 
-def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[str]:
+def validate_media_delivery_path(
+    path: str, session_key: str = "", *, terminal_task_id: str | None = None,
+) -> Optional[str]:
     """Safe absolute file path for native media delivery, else None. Default: any existing
     regular file outside the credential / system denylist (symmetric with inbound). Strict
     (``HERMES_MEDIA_DELIVERY_STRICT=1``, public bots where prompt injection must not exfiltrate
@@ -1037,7 +1024,9 @@ def validate_media_delivery_path(path: str, session_key: str = "") -> Optional[s
     if not expanded.is_absolute():
         return None
     # Docker agents emit MEDIA:/workspace/... — map container paths to host paths first.
-    resolved = _translate_docker_container_media_path(expanded, session_key=session_key) or _resolve_path(expanded, strict=True)
+    resolved = _translate_docker_container_media_path(
+        expanded, session_key=session_key, terminal_task_id=terminal_task_id,
+    ) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
     # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
@@ -1156,22 +1145,7 @@ _MEDIA_EXT_ALTERNATION = "|".join(sorted((e.lstrip(".") for e in MEDIA_DELIVERY_
 # ``MEDIA:`` as a boundary so glued tags (``MEDIA:/a.pngMEDIA:/b.png``) never merge; sentence-final
 # ``.`` is a boundary only before whitespace/EOL (``data.csv.`` -> ``data.csv``, ``archive.tar.gz``
 # extends past ``.tar``); CJK full-width punctuation terminates paths (``早报.pdf（782.6 KB）``).
-# A ``MEDIA:`` tag with an unknown extension is left in the text so it can still be picked up by the
-# bare-path detector (extract_local_files) downstream rather than silently deleted. Path anchors: ``~/``
-# (Unix home-relative), ``/`` (Unix absolute), ``X:\\`` or ``X:/`` (Windows drive-letter absolute — #34632).
-# Emphasis tolerance: models routinely wrap the tag in Markdown emphasis (``**MEDIA:/x.pdf**``,
-# ``*MEDIA:/x.pdf*``, ``_MEDIA:/x.pdf_``) when they present a file to the user. The old single-quote anchor
-# (``[`"']?``) and the closing lookahead (which lacked ``*``/``_``) failed to match such tags, so the file
-# was silently never delivered and the literal ``MEDIA:`` text leaked into the chat. Allow a short run of
-# emphasis/quote markers on both sides so the tag is recognised regardless of cosmetic Markdown. Code-block
-# / inline-code / blockquote contexts are still neutralised earlier by ``_mask_protected_spans`` (#35695),
-# so example tags remain non-deliverable. The trailing lookahead also accepts ``MEDIA:`` as a boundary, so
-# the next tag stops the current match cleanly (#68773). The whitespace guard keeps multi-part extensions
-# intact — for ``archive.tar.gz`` the ``.`` after ``tar`` is followed by ``g``, so the match must extend to
-# ``.gz`` instead of stopping early at ``.tar``. CJK full-width punctuation accepted as MEDIA path
-# terminators, mirroring the ASCII set in the looka below. Chinese-language agent output naturally writes
-# ``MEDIA:D:\path\早报.pdf（782.6 KB）`` or ``MEDIA:...pdf：内容`` — without these, the lookahead fails and the
-# attachment is silently dropped (#88038).
+# An underscore closes Markdown emphasis only at a boundary, not in report.pdf_backup.
 _MEDIA_CJK_TERMINATORS = "（）〈〉《》：，。；！？、\u201c\u201d\u2018\u2019【】"
 
 # Image tags ``extract_images`` turns into attachments (the streamed display hides the same tags).
@@ -1179,11 +1153,13 @@ MD_IMAGE_TAG_PATTERN = r'!\[([^\]]*)\]\((https?://[^\s\)]+)\)'
 HTML_IMAGE_TAG_PATTERN = r'<img\s+src=["\']?(https?://[^\s"\'<>]+)["\']?\s*/?>\s*(?:</img>)?'
 _IMAGE_URL_MARKERS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', 'fal.media', 'fal-cdn', 'replicate.delivery')
 
+_MEDIA_KNOWN_PATH = r'''(?:~/|/|[A-Za-z]:[/\\])(?:(?!MEDIA:)\S)+?(?:[^\S\n]+(?:(?!MEDIA:)\S)+?)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r''')'''
 MEDIA_TAG_CLEANUP_RE = re.compile(
     r'''[`"'*_]{0,3}MEDIA:\s*'''
     r'''(?P<path>`[^`\n]+?`|"[^"\n]+?"|'[^'\n]+?'|'''
-    r'''(?:~/|/|[A-Za-z]:[/\\])\S+?(?:[^\S\n]+\S+?)*?\.(?:''' + _MEDIA_EXT_ALTERNATION + r'''))'''
-    r'''(?:(?=[\s`"'*_,;:)\]}\[''' + _MEDIA_CJK_TERMINATORS + r''']|MEDIA:|\.(?:\s|$)|$)[`"'*_]{0,3}\.?|'''
+    # Prefer the full known path (report.pdf_backup copy.txt) before a suffix-only match.
+    + _MEDIA_KNOWN_PATH + "|" + _MEDIA_KNOWN_PATH + r"_(?:(?!MEDIA:)\S)+?)"
+    r'''(?:(?=_{0,3}(?:[\s`"'*,;:)\]}\[''' + _MEDIA_CJK_TERMINATORS + r''']|MEDIA:|\.(?:\s|$)|$))[`"'*_]{0,3}\.?|'''
     # Escaped ``\n``/``\r``/``\t`` ends the path only before a real boundary (else ``\`` is a separator);
     # the run leaves with the tag, but quotes/emphasis after it open the next text, so they stay.
     r'''(?:\\[nrt])+(?=[\s`"'*_,;:)\]}\[''' + _MEDIA_CJK_TERMINATORS + r''']|MEDIA:|$))''',
@@ -1224,9 +1200,7 @@ def _match_extensionless_path(scan_text: str, match: re.Match) -> Optional[tuple
     captured path first, then extended across single spaces (max 8 tokens, never past a newline
     or the next ``MEDIA:``).
 
-    When that fails validation, the candidate is progressively extended forward across single spaces
-    (validation-gated, bounded at 8 tokens, never past a newline or a subsequent ``MEDIA:`` keyword) so
-    unknown-extension paths containing spaces deliver (#24032). Returns ``(safe_path, end_offset)`` where
+    Unknown-extension paths containing spaces deliver (#24032). Returns ``(safe_path, end_offset)`` where
     ``end_offset`` is the index in ``scan_text`` just past the matched path, or ``None`` when nothing
     validates.
     """
@@ -1316,10 +1290,25 @@ def _deliverable_tag_spans(text: str) -> list:
     return spans
 
 
+_BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
+
+
+def _media_tag_matches(masked: str):
+    # A spaced match can run into prose ending in a known extension. Keep a real full
+    # filename first; otherwise stop at a real backup, before the first-space fallback.
+    for match in MEDIA_TAG_CLEANUP_RE.finditer(masked):
+        raw = match.group("path")
+        if (end := _BACKUP_END.search(raw)) and not _existing_regular_file(_normalize_media_tag_path(raw)):
+            shorter = MEDIA_TAG_CLEANUP_RE.match(masked, match.start(), match.start("path") + end.end())
+            if shorter and _existing_regular_file(_normalize_media_tag_path(shorter.group("path"))):
+                match = shorter
+        yield match
+
+
 def _extensionless_media_matches(masked: str):
     """Yield ``(match, safe_path, end_offset)`` for every extension-less / unknown-extension MEDIA tag in
     ``masked`` that validates, skipping one inside a REAL known-extension file's tag (spaced path, #78383)."""
-    known = [m.span() for m in MEDIA_TAG_CLEANUP_RE.finditer(masked) if "MEDIA:" not in m.group("path")
+    known = [m.span() for m in _media_tag_matches(masked) if "MEDIA:" not in m.group("path")
              and _existing_regular_file(_normalize_media_tag_path(m.group("path")))]
     for match in MEDIA_EXTENSIONLESS_TAG_RE.finditer(masked):
         path = _normalize_media_tag_path(match.group("path"))
@@ -1332,7 +1321,7 @@ def _extensionless_media_matches(masked: str):
 def _real_media_tag_spans(masked: str) -> list:
     """(start, end) spans of deliverable MEDIA tags on a masked copy: known-extension tags
     unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
-    spans: list = [m.span() for m in MEDIA_TAG_CLEANUP_RE.finditer(masked)]
+    spans: list = [m.span() for m in _media_tag_matches(masked)]
     spans.extend((match.start(), end) for match, _, end in _extensionless_media_matches(masked))
     return spans
 
@@ -1389,8 +1378,8 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     """Save raw document bytes to the cache as ``doc_{uuid12}_{original_name}`` and return
     the absolute path; raises ValueError if the sanitized path escapes the cache directory."""
     cache_dir = get_document_cache_dir()
-    # Sanitize: strip directory components, null bytes, and control characters
-    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
+    # Sanitize: no directory parts, NULs or "@" (the path is echoed into text read for @ references)
+    safe_name = (Path(filename).name if filename else "document").replace("\x00", "").replace("@", "_").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
     filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
@@ -1406,7 +1395,6 @@ async def cache_document_from_bytes_async(data: bytes, filename: str) -> str:
     return await asyncio.to_thread(cache_document_from_bytes, data, filename)
 
 
-# Unified media caching: classify attachment bytes by ext/MIME, route to cache_*_from_bytes.
 @dataclass
 class CachedMedia:
     """Result of caching one attachment's bytes."""
@@ -1415,12 +1403,12 @@ class CachedMedia:
     kind: str                 # "image" | "video" | "audio" | "document"
     display_name: str         # human-readable name for transcript notes
 
-    def context_note(self) -> str:
-        """One-line transcript annotation pointing the agent at the file (sandbox-translated at
-        render time, never baked into ``path``: ``event.media_urls`` must hold one coordinate
-        system so the routed turn can re-home and translate every entry alike, #101134)."""
-        from terminal_backends.credential_files import to_agent_visible_cache_path
-        return f"[{self.kind} '{self.display_name}' saved at: {to_agent_visible_cache_path(self.path)}]"
+    def context_note(self, *, guidance: str = "") -> str:
+        from terminal_backends.credential_files import map_cache_path_to_container, to_agent_visible_cache_path
+        path = to_agent_visible_cache_path(self.path)
+        if guidance and not path and is_multiplex_active():  # observed transcript; replay decides visibility
+            path = map_cache_path_to_container(self.path)
+        return f"[{self.kind} '{self.display_name}' " + (f"saved at: {path}]{guidance}" if path else "unavailable in this sandbox]")
 
 
 # MIME -> extension reverse lookup; FIRST match across image, video, document tables wins
@@ -1510,6 +1498,7 @@ class _ExtractedResponse:
     local_files: list
     force_document_attachments: bool
     pre_extract: str
+    staging_failed: bool = False
 
 
 _PLAINTEXT_GATEWAY_RESTART_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -1687,11 +1676,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.message_type = MessageType.PHOTO
             elif existing_type == MessageType.TEXT and event.message_type != MessageType.TEXT:
                 existing.message_type = event.message_type
-            # Drop the *derived* STT cache (event changed); the echo ledger must survive or
-            # notes echo twice.
-            for attr in ("_gateway_pending_stt_text", "_gateway_pending_stt_transcripts"):
-                if hasattr(existing, attr):
-                    delattr(existing, attr)
+            existing.forget_pending_stt()
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
         if merge_text and both_text:
@@ -1772,6 +1757,9 @@ _strip_media_directives = _strip_media_tag_directives
 class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
+    # Paths removed after delivery. Deferred transports must retain their own copy.
+    staged_media_paths: ContextVar[frozenset[str]] = ContextVar("staged_media_paths", default=frozenset())
+
     # ``format_message`` renders ``` fences as real code blocks (tool-progress then sends a bare
     # fenced terminal command; plain-text platforms get the preview).
     supports_code_blocks: bool = False
@@ -1848,8 +1836,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Consecutive in-band drains per session of the just-dispatched event bouncing straight
         # back into the queue (session busy elsewhere); drives the drain back-off (#123229).
         self._requeue_counts: dict[str, int] = {}
-        self._pending_text_batches: dict[str, MessageEvent] = {}
-        self._pending_text_batch_tasks: dict[str, asyncio.Task] = {}
+        self._pending_text_batches: dict[TextBatchKey, MessageEvent] = {}
+        self._pending_text_batch_tasks: dict[TextBatchKey, asyncio.Task] = {}
         self._session_tasks: dict[str, asyncio.Task] = {}
         # Busy-text policy is a per-profile config decision the runner installs after construction
         # (``_wire_adapter_handlers``); a constructor-time process-env read would freeze the launch
@@ -1951,44 +1939,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         have no message_id (no edit/reply/delete) — the final answer goes out as a regular ``send``.
         Must be overridden by adapters returning True from :meth:`supports_draft_streaming`."""
         raise NotImplementedError(f"{type(self).__name__} does not implement send_draft")
-
-    # ── Structured stream-event rendering (gateway/stream_events.py): presentation-only,
-    # nothing rendered here is persisted, so what an adapter "eats" never changes history.
-
-    def render_message_event(self, event: Any, sink: Any) -> None:
-        """Render a MessageChunk / MessageStop / Commentary onto the sink (a
-        GatewayStreamConsumer), mapping 1:1 onto its existing primitives."""
-        from gateway.stream_events import MessageChunk, MessageStop, Commentary
-        if isinstance(event, MessageChunk) and event.text:
-            sink.on_delta(event.text)
-        elif isinstance(event, MessageStop) and not event.final:
-            # Intermediate stop (text → tool → text) = segment break; the terminal stop is finish().
-            sink.on_segment_break()
-        elif isinstance(event, Commentary) and event.text:
-            sink.on_commentary(event.text)
-
-    def format_tool_event(self, event: Any, *, mode: str = "all", preview_max_len: int = 40) -> Optional[str]:
-        """Rendered chrome for a ToolCallChunk, or None to eat it (adapters without editing/rich
-        text override to None). ``mode``: tool-progress mode ("all"/"new"/"verbose");
-        ``preview_max_len`` mirrors ``tool_preview_length`` (0 = no cap in verbose)."""
-        from gateway.stream_events import ToolCallChunk
-        if not isinstance(event, ToolCallChunk):
-            return None
-        from agent.display import get_tool_emoji, prepare_tool_preview, verbose_tool_args_text
-        emoji, tool = get_tool_emoji(event.tool_name, default='⚙️'), event.tool_name
-        if mode == "verbose" and event.args:
-            args_str = verbose_tool_args_text(event.args, preview_max_len, self.supports_code_blocks)
-            return t("gateway.progress.tool_verbose", emoji=emoji, tool=tool, keys=list(event.args.keys()), args=args_str)
-        if not event.preview:
-            return t("gateway.progress.tool_pending", emoji=emoji, tool=tool)
-        if mode == "verbose":
-            return t("gateway.progress.tool_preview", emoji=emoji, tool=tool, preview=event.preview)
-        # "all" / "new": short capped preview (default 40; progress bubbles persist as messages).
-        cap = preview_max_len if preview_max_len > 0 else 40
-        prepared = prepare_tool_preview(
-            event.tool_name, event.args, fallback=event.preview, max_len=cap)
-        return t("gateway.progress.tool_preview", emoji=emoji, tool=tool, preview=self.format_tool_preview(prepared))
-
 
     def format_tool_preview(self, preview: "ToolPreview") -> str:
         """Platform-native formatting of a compact tool preview; rich-text adapters may use
@@ -2155,43 +2105,27 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         release_scoped_lock(self._platform_lock_scope, identity)
         self._platform_lock_identity = None
 
-    # Plugin handler factories wired on the live native client: ``(plugin, qualname)`` keys, reset when
-    # the native client is rebuilt. ``None`` = ``connect()`` has not wired yet (class defaults so
-    # subclasses that skip ``super().__init__`` still re-wire safely).
+    # Plugin handler factories wired on the live native client: ``(plugin, qualname) -> (weakref(module), cleanup)``,
+    # reset on native rebuild; a re-imported directory plugin retires its prior native handlers and re-wires (#166360).
+    # ``None`` = ``connect()`` has not wired yet.
     _plugin_handler_native: Any = None
-    _plugin_handlers_wired: Optional[set] = None
+    _plugin_handlers_wired: Optional[dict] = None
 
     def _wire_plugin_handlers(self, native: Any = None) -> None:
         """Invoke plugin-registered native handler factories (``ctx.register_platform_handler``)
-        with ``(native, adapter)``; adapters call this from ``connect()`` once the native
-        client exists and :meth:`rewire_plugin_handlers` re-runs it for plugins loaded later.
-        Idempotent per native client: a factory is keyed by ``(plugin, qualname)`` and skipped once
-        wired on this ``native`` (a force re-discovery hands back NEW function objects for the same
-        plugin, so identity alone would double-register). Each factory is isolated so a bad plugin
-        can't block connecting."""
+        with ``(native, adapter)`` at ``connect()`` and on :meth:`rewire_plugin_handlers`.
+        Keyed by ``(plugin, qualname)`` plus owning module so repeated re-wires stay idempotent
+        while a re-imported directory plugin retires prior native handlers and re-wires (#166360)."""
         try:
             from hermes_cli.plugins import get_plugin_manager
-            factories = get_plugin_manager().get_platform_handler_factories(
-                getattr(self.platform, "value", str(self.platform)))
+            manager = get_plugin_manager()
+            factories = snapshot_platform_factories(manager, getattr(self.platform, "value", str(self.platform)))
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[%s] Could not load plugin handler factories: %s", self.name, e)
             return
         if self._plugin_handler_native is not native or self._plugin_handlers_wired is None:
-            # A rebuilt native client (transient-init rebuild, reconnect) starts with nothing wired.
-            self._plugin_handler_native = native
-            self._plugin_handlers_wired = set()
-        for factory, plugin_name in factories:
-            key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-            if key in self._plugin_handlers_wired:
-                continue
-            try:
-                factory(native, self)
-                logger.info("[%s] Wired native handlers from plugin '%s'", self.name, plugin_name)
-            except Exception as exc:
-                logger.error("[%s] Plugin '%s' handler factory raised: %s", self.name, plugin_name,
-                             exc, exc_info=True)
-            # A raising factory is recorded too: re-wire must not re-raise it on every plugin load.
-            self._plugin_handlers_wired.add(key)
+            self._plugin_handler_native, self._plugin_handlers_wired = native, {}
+        wire_platform_handlers(self, native, factories)
 
     def rewire_plugin_handlers(self) -> None:
         """Register handlers of plugins loaded AFTER ``connect()`` wired the first batch (#87770);
@@ -2422,14 +2356,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
     def _text_batch_key(self, event: MessageEvent) -> str:
-        """Session-scoped key for text batching (subclasses may override)."""
-        return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra)
+        """Session- and sender-scoped key for text batching (an override keeps the sender in it)."""
+        return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra) + shared_sender_suffix(event)
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text event (merging into a pending one) and restart the flush timer."""
         if self._drop_unresolved(event):
             return
-        key = self._text_batch_key(event)
+        key = text_batch_slot(self._pending_text_batches, self._text_batch_key(event), event)
         existing = self._pending_text_batches.get(key)
         if existing is None:
             existing = self._pending_text_batches[key] = event
@@ -2451,7 +2385,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         last_len = getattr(pending, "_last_chunk_len", 0) if pending is not None else 0
         return self._text_batch_split_delay_seconds if last_len >= self._SPLIT_THRESHOLD else self._text_batch_delay_seconds
 
-    def _pop_text_batch(self, key: str) -> Optional[MessageEvent]:
+    def _pop_text_batch(self, key: TextBatchKey) -> Optional[MessageEvent]:
         """Remove and return the pending batch for ``key`` (adapters with side tables override)."""
         return self._pending_text_batches.pop(key, None)
 
@@ -2459,12 +2393,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Hand a flushed batch to the pipeline (adapters with per-chat guards override)."""
         await self.handle_message(event)
 
-    def _flush_text_batch_now(self, key: str) -> Awaitable[None]:
+    def _flush_text_batch_now(self, key: TextBatchKey) -> Awaitable[None]:
         """Take the pending batch for ``key`` NOW (no quiet period); await or schedule its dispatch."""
         event = self._pop_text_batch(key)
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
-    async def _flush_text_batch(self, key: str) -> None:
+    async def _flush_text_batch(self, key: TextBatchKey) -> None:
         """Wait for the quiet period, then dispatch the batch for ``key``.
 
         Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task
@@ -2483,7 +2417,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event = self._pop_text_batch(key)
             if event is None:
                 return
-            logger.info("[%s] Flushing text batch %s (%d chars)", self.name, key, len(event.text or ""))
+            logger.info("[%s] Flushing text batch %s (%d chars)", self.name, hash_for_log(key), len(event.text or ""))
             await asyncio.shield(self._dispatch_text_batch(event))
         except asyncio.CancelledError:
             pass
@@ -2845,7 +2779,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         local files via ``send_image_file``); override to bundle natively (Signal). Returns success when at
         least one image was delivered (a ``link_fallback`` text is not one, #160210) — the outcome the turn-level
         delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153)."""
-        delivered = False
+        delivered = shown = False  # shown: a link or notice reached the chat, so a failed batch says link_fallback
         for image_url, alt_text in images:
             if human_delay > 0:
                 await asyncio.sleep(human_delay)
@@ -2859,8 +2793,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     sender, url_kw = self.send_animation, {"animation_url": image_url}
                 else:
                     sender, url_kw = self.send_image, {"image_url": image_url}
-                img_result = await sender(
-                    chat_id=chat_id, **url_kw, caption=alt_text or None, metadata=metadata)
+                img_result = await sender(chat_id=chat_id, **url_kw, caption=alt_text or None, metadata=metadata)
+                shown = shown or img_result.success or bool(isinstance(r := img_result.raw_response, dict) and r.get("failure_notice_sent"))
                 if not img_result.success:
                     logger.error("[%s] Failed to send image: %s", self.name, img_result.error)
                 else:
@@ -2869,9 +2803,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.error("[%s] Error sending image: %s", self.name, img_err, exc_info=True)
         if not images:
             return SendResult(success=False, error="no images to send")
-        return SendResult(
-            success=delivered,
-            error=None if delivered else "all images failed to send")
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send", link_fallback=shown and not delivered)
 
     async def send_image(
         self, chat_id: str, image_url: str, caption: Optional[str] = None,
@@ -3057,21 +2989,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _notify_media_delivery_failure(
         self, chat_id: str, media_path: str, *, is_voice: bool = False,
-        metadata: Optional[dict[str, Any]] = None) -> None:
-        """User-visible notice when a MEDIA attachment upload failed: the tag was
-        already stripped from the text, so silence would be a silent drop.
-
-        The non-streaming dispatch loop strips ``MEDIA:`` tags before sending attachments. When the
-        subsequent upload returns ``success=False`` (for example Discord accepted the message but attached
-        nothing), the user must see a failure notice instead of a silent drop (#66797).
-        """
+        metadata: Optional[dict[str, Any]] = None, kind: str = "") -> None:
+        """Staging or upload failed after the attachment was stripped from the text (#66797).
+        An empty path gives one generic notice (``kind``: default file) for a failed batch."""
         ext = Path(media_path).suffix.lower()
         if is_voice or should_send_media_as_audio(self.platform, ext, is_voice=is_voice):
             text = _media_failure_text("audio")
         elif ext in _VIDEO_EXTS:
             text = _media_failure_text("video")
         else:
-            text = _media_failure_text("file", os.path.basename(media_path))
+            text = _media_failure_text(kind or "file", os.path.basename(media_path))
         try:
             notice = await self.emit_warning(chat_id, text, metadata=metadata)
             problem = None if notice is None or notice.success else notice.error
@@ -3176,7 +3103,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if path not in seen_paths:
                 seen_paths.add(path)
                 media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in MEDIA_TAG_CLEANUP_RE.finditer(scan_content):
+        for match in _media_tag_matches(scan_content):
             path = _normalize_media_tag_path(match.group("path"))
             if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
                 _add(path if "\x00" in path else os.path.expanduser(path))
@@ -4027,12 +3954,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _wants_auto_tts(self, event: MessageEvent, session_key: str, interrupt_event: asyncio.Event,
                         text_content: str, media_files: list) -> bool:
-        """Auto-TTS on voice input (voice-first), gated by /voice or voice.auto_tts;
-        skipped when streaming TTS already delivered audio this turn."""
+        """Auto-TTS on voice input (voice-first), gated by /voice or voice.auto_tts; skipped when streaming
+        TTS already delivered audio this turn or the reply carries audio (an image or a file still speaks)."""
         generation = getattr(interrupt_event, "_hermes_run_generation", None)
         return bool(
-            self._should_auto_tts_for_chat(event.source.chat_id)
-            and event.message_type == MessageType.VOICE and text_content and not media_files
+            self._should_auto_tts_for_chat(event.source.chat_id) and event.message_type == MessageType.VOICE
+            and text_content and not any(os.path.splitext(p)[1].lower() in _AUDIO_EXTS for p, _ in media_files)
+            and not event.voice_reply_consumed
             and not self._streaming_tts_turn_completed(session_key, generation, event=event))
 
     async def _play_tts_file(
@@ -4050,9 +3978,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
-        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool) -> Optional[str]:
-        """Ledger a final before its send (``base_delivery_ledger.record_final_obligation``); the per-adapter seam."""
-        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter, is_ephemeral_response)
+        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool,
+        routing_metadata: Optional[dict[str, Any]] = None,
+    ) -> Optional[str]:
+        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter,
+                                             is_ephemeral_response, routing_metadata)
 
     async def _finalize_delivery_obligation(
         self, obligation_id: str, result: Any, event: MessageEvent,
@@ -4116,17 +4046,23 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _send_image_batch(
         self, event: MessageEvent, images: list, metadata: dict[str, Any], human_delay: float,
         record_delivery: Callable) -> None:
-        """Batch-send images; a failure is logged (never raised) and recorded, so other attachments still go."""
+        """Batch-send images; a failure is logged (never raised), recorded, and noticed unless a link/notice went out."""
         try:
-            result = await self.send_multiple_images(
-                chat_id=event.source.chat_id, images=images, metadata=metadata, human_delay=human_delay)
+            result = await self.send_multiple_images(chat_id=event.source.chat_id, images=images, metadata=metadata, human_delay=human_delay)
         except Exception as batch_err:
             logger.warning("[%s] Error batching images: %s", self.name, batch_err, exc_info=True)
             result = SendResult(success=False, error=str(batch_err))
         if result is not None and not result.success:
             logger.warning("[%s] %d image(s) not delivered: %s", self.name, len(images), result.error)
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            if not (result.link_fallback or any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred"))):
+                await self._notify_media_delivery_failure(event.source.chat_id, "", kind="image", metadata=metadata)
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
         await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
+
+    def _final_delivery_metadata(self, source: SessionSource, metadata: dict[str, Any]) -> dict[str, Any]:
+        """Resolve transport metadata before recording and sending the same final."""
+        return metadata
 
     async def send_final_ledgered(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
@@ -4139,17 +4075,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         supplies the source and the ledger identity (``ledger_message_id`` or ``message_id``).
         Returns the result with the adapter that sent it: that adapter owns ``result.message_id``
         (an ephemeral delete must go to the same transport)."""
-        async def _send(delivery_adapter: "BasePlatformAdapter", obligation_id: Optional[str]) -> SendResult:
-            logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
-                        len(text_content), event.source.chat_id)
-            if obligation_id is not None:
-                await self._release_turn_marker(event)  # the ledger now owns the crash recovery
-            result = await delivery_adapter._send_with_retry(
-                chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=metadata)
-            stop_reply_clock(delivery_adapter, event.source.chat_id, result)
-            return result
-        return await ledger_bracket(self, event, session_key, text_content, _send,
-                                    is_ephemeral_response=is_ephemeral_response)
+        return await send_ledgered_final(self, event, session_key, text_content, metadata,
+                                         reply_to=reply_to, is_ephemeral_response=is_ephemeral_response)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4191,8 +4118,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     t("gateway.errors.generic_failed"),  # raw exception text can carry credentials (logged above)
                     t("gateway.notify.turn_error"),
                     logical_platform=event.source.platform, chat_id=event.source.chat_id, metadata=_thread_metadata)
-            if content is None:
-                return _thread_metadata
+            if content is None or not sender_may_see_activity(self, event):  # a failure before admission
+                return _thread_metadata  # never answers a sender the gate would drop
             await self.send(chat_id=event.source.chat_id, content=content, metadata=_thread_metadata)
         except Exception as notify_err:
             logger.error(
@@ -4214,7 +4141,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, media_files, local_files,
             force_document_attachments=extracted.force_document_attachments,
             human_delay=human_delay, metadata=metadata, record_delivery=record_delivery)
-        if not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
+        if extracted.staging_failed:
+            await live._notify_media_delivery_failure(event.source.chat_id, "", metadata=metadata)
+        elif not (anything_sent or images or local_files or media_files) and extracted.pre_extract.strip():
             logger.error("[%s] response_delivery_dropped: non-empty response "
                          "(%d chars) produced no delivered message or attachment "
                          "for %s (empty after extract, recovery yielded nothing).", self.name,
@@ -4226,22 +4155,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         ``stop_event`` is passed only when the (possibly overridden) ``_keep_typing`` accepts it."""
         if not typing_refresh_wanted(self, event):  # heartbeats, and senders admission will drop (#149024)
             return None
+        if getattr(event, "voice_consult", False) and not getattr(event, "voice_text_mirror", False):
+            return None  # a voice-only consult's reply never posts here
         kwargs: dict[str, Any] = {"metadata": metadata}
         if self._accepts_kwarg(self._keep_typing, "stop_event", var_kw=False, unknown=True):
             kwargs["stop_event"] = interrupt_event
         return asyncio.create_task(self._keep_typing(event.source.chat_id, **kwargs))
 
     async def _extract_response_content(self, response: str, event: MessageEvent, session_key: str,
-                                        *, is_ephemeral_response: bool) -> _ExtractedResponse:
-        """Split a handler response into deliverable text + attachments. Order matters: MEDIA tags →
-        image URLs → residual directives → bare local paths (skipped for ephemeral notices so config
-        paths stay text; unknown-extension MEDIA tags survive for the bare-path detector). History
-        dedup is bare-path only, off-loop, fail-open. An emptied non-empty response is recovered."""
-        # Captured before extract_media strips it: images then go via send_document (no recompression).
+                                        *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
+        """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
+        dedup against history; recover text if extraction leaves nothing to send."""
         force_document = "[[as_document]]" in response
         pre_extract = response
-        # The handler's routed profile scope is gone by now; Docker MEDIA translation and the
-        # bare-path validator infer the sandbox from the ACTIVE profile (#109024).
+        # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
@@ -4256,8 +4183,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
                 local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
-            from gateway.platforms.docker_media_paths import hand_back_unreadable_media
-            await hand_back_unreadable_media([p for p, _ in media_files] + local_files)
         history = (await self._bounded_history_media_paths_for_session(session_key)
                    if local_files else None)
         if history:
@@ -4268,9 +4193,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 local_files = [p for p in local_files if p not in history]
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
-        # A2 (#29346): extraction can reduce a non-empty response to empty text with no attachment, and the
-        # `if text_content` guard below then drops it silently. Recover on every platform (#33842 was
-        # Discord-only); the guard avoids duplicating an attachment.
+        # Recover text only when extraction left no attachments (#29346).
         if not (text_content or images or local_files or media_files):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
@@ -4279,7 +4202,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                "no attachment; delivering recovered original to %s", self.name,
                                len(pre_extract), event.source.chat_id)
                 text_content = _recovered
+        with self._media_delivery_scope(event.source):
+            from gateway.platforms.docker_media_paths import stage_docker_media
+            before_staging = len(media_files) + len(local_files)
+            media_files, local_files = await stage_docker_media(media_files, local_files, cleanup)
         return footer_onto_photo_caption(self, _ExtractedResponse(text_content=text_content, images=images, media_files=media_files,
+            staging_failed=len(media_files) + len(local_files) < before_staging,
             local_files=local_files, force_document_attachments=force_document, pre_extract=pre_extract), _IMAGE_EXTS)  # #74547
 
     async def _fire_post_delivery_callback(self, session_key: str, generation: int | None) -> None:
@@ -4331,7 +4259,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         _thread_metadata = _thread_metadata_for_event(event)
         _typing_metadata = typing_metadata_for_turn(self, event.source.chat_id, _reply_anchor_for_event(event), _thread_metadata)
         typing_task = self._start_typing_refresh(event, interrupt_event, _typing_metadata)
-        generation = None
+        generation, cleanup = None, contextlib.ExitStack()
         try:
             handler = self._message_handler
             if handler is None:
@@ -4353,11 +4281,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.info("[%s] Suppressing stale response for interrupted session %s", self.name,
                             session_key)
                 response = None
+            voice_only = event.voice_reply_consumed and not event.voice_text_mirror  # attachments only
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
             else:
                 extracted = await self._extract_response_content(
-                    response, event, session_key, is_ephemeral_response=is_ephemeral_response)
+                    response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
                 text_content, media_files = extracted.text_content, extracted.media_files
                 # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
                 _final_thread_metadata = _mark_notify_metadata(_thread_metadata)
@@ -4390,16 +4319,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if text_content or extracted.images or extracted.media_files or extracted.local_files \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered:
+                if text_content and not _tts_caption_delivered and not voice_only:
                     await self._send_final_text(
                         event, session_key, text_content, _final_thread_metadata,
                         is_ephemeral_response, _ephemeral_ttl, _record_delivery)
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered,
+                    anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
-            processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
+            processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)
             # Clean up the per-turn streaming-TTS flag.
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
@@ -4435,6 +4364,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if isinstance(e, (SystemExit, KeyboardInterrupt)) and not isinstance(e, _outage):  # rest contained
                 raise
         finally:
+            cleanup.close()
             await self._release_turn_marker(event)
             event._turn_marker_handoff = False  # a later run of this object clears its own marker
             # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.

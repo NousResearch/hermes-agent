@@ -207,3 +207,70 @@ def test_raw_api_server_child_notice_follows_the_served_profile_policy(
     finally:
         db.close()
     assert turns == ([("raw-session", "builder")] if served_policy else [])
+
+
+def _pair(store, user_id):
+    code = store.generate_code("telegram", user_id, "")
+    assert store.approve_code("telegram", code)
+
+
+def test_unregistered_secondary_ignores_launch_profile_pairing_grants(mux):
+    """A secondary adapter is live before its PairingStore is registered (and stays so when the store
+    cannot be created); a grant in the launch profile's store must not authorize its senders, while
+    the launch profile and unstamped sources keep using that store."""
+    _pair(mux.runner.pairing_store, "555")
+    via_team_b = mux.team_b.build_source(chat_id="555", chat_type="dm", user_id="555")
+    assert via_team_b.profile == "team_b"
+    assert mux.runner._pairing_store_for(via_team_b) is None
+    assert mux.runner._is_user_authorized(via_team_b) is False
+
+    unstamped = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555")
+    launch = SessionSource(platform=Platform.TELEGRAM, chat_id="555", chat_type="dm", user_id="555",
+                           profile="default")
+    for source in (unstamped, launch):
+        assert mux.runner._pairing_store_for(source) is mux.runner.pairing_store
+        assert mux.runner._is_user_authorized(source) is True
+
+    own = PairingStore(profile="team_b")
+    mux.runner.pairing_stores["team_b"] = own
+    assert mux.runner._is_user_authorized(via_team_b) is False
+    _pair(own, "555")
+    assert mux.runner._is_user_authorized(via_team_b) is True
+
+
+def test_sender_authorization_never_waits_for_another_profiles_vault_pull(mux, tmp_path, monkeypatch):
+    """#152902: team_b's sender check enters team_b's scope on the event loop while another profile's
+    secret-source pull is in flight; it must finish without waiting for that pull."""
+    from agent.secret_sources import registry
+    from hermes_cli import env_loader
+
+    vault = tmp_path / "vault_home"
+    vault.mkdir()
+    (vault / "config.yaml").write_text("secrets:\n  command:\n    enabled: true\n    command: \"true\"\n")
+    entered, release = threading.Event(), threading.Event()
+
+    def _slow_pull(cfg, home, environ=None):
+        entered.set()
+        release.wait(timeout=20)
+        raise RuntimeError("vault unreachable")
+
+    monkeypatch.setattr(registry, "apply_all", _slow_pull)
+    env_loader.reset_secret_source_cache()
+    source = mux.team_b.build_source(chat_id="72719239", chat_type="dm", user_id="72719239")
+    puller = threading.Thread(target=env_loader.hydrate_profile_secret_sources, args=(vault,), daemon=True)
+    puller.start()
+    result, done = {}, threading.Event()
+
+    def _authorize():
+        result["allowed"] = mux.runner._is_user_authorized_for_source(source)
+        done.set()
+
+    try:
+        assert entered.wait(timeout=10)
+        threading.Thread(target=_authorize, daemon=True).start()
+        assert done.wait(timeout=5), "sender authorization waited for another profile's vault pull"
+    finally:
+        release.set()
+        puller.join(timeout=10)
+        env_loader.reset_secret_source_cache()
+    assert result["allowed"] is True

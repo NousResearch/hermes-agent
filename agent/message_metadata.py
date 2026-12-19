@@ -21,11 +21,12 @@ from session_rules.turns import (
 # stored-row CAS digest and the durable row adopted onto the live dict. Never transcript payload.
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
-# Set by the agent flush on a batch row (never a live dict) whose ``message_uid`` the agent itself saw durable in
-# this session (written by an earlier flush, or loaded from the store with its marker). Only such a row, with no
-# row address or snapshot, may be skipped as a re-insert of an ACTIVE uid; a bare copied uid proves nothing.
+# Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
+# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
-REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE})
+# Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
+TOOL_WRITE_RETRY = "_tool_write_retry"
+REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 # Unanswered text a merged user row held before the current turn was absorbed
 # (session_rules.turns._merge_consecutive_users); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.
@@ -69,6 +70,14 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
 def data_use_requirement(messages: Any) -> frozenset[str]:
     """The union of ``data_use`` over *messages*: what the model receiving them must guarantee."""
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
+
+
+def without_data_use(messages: list) -> list:
+    """*messages* with each row's ``data_use`` key dropped (copies only where present): strict wires 400 on it."""
+    if not any(isinstance(m, Mapping) and DATA_USE in m for m in messages or ()):
+        return messages
+    return [{k: v for k, v in m.items() if k != DATA_USE} if isinstance(m, Mapping) and DATA_USE in m else m
+            for m in messages]
 
 
 def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> None:
@@ -194,7 +203,8 @@ def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
 def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
     """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
 
-    Minted ONCE per logical message, at its first insert, and stamped on the caller's dict so every later
+    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
+    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
     insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
     derived from content, timestamp or tool-call ids: two distinct messages may share all three.
     """

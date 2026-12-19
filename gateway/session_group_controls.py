@@ -16,10 +16,12 @@ logger = logging.getLogger(__name__)
 GROUP_METHODS = {
     'groups.capabilities': 'session:read',
     'groups.list': 'session:read',
+    'groups.list_all': 'session:read',
     'groups.state': 'session:read',
     'groups.log': 'session:read',
     'groups.create': 'session:control',
     'groups.rename': 'session:control',
+    'groups.members.update': 'session:control',
     'groups.context': 'session:control',
     'groups.disband': 'session:control',
     'groups.send': 'session:submit',
@@ -37,10 +39,12 @@ GROUP_METHODS = {
 _FIELDS = {
     'groups.capabilities': set(),
     'groups.list': {'limit', 'offset', 'include_disbanded'},
+    'groups.list_all': {'limit', 'offset', 'include_disbanded'},
     'groups.state': {'room_id', 'include_disbanded'},
     'groups.log': {'room_id', 'since_seq', 'limit', 'include_disbanded'},
     'groups.create': {'room_id', 'name', 'members'},
     'groups.rename': {'room_id', 'event_id', 'name'},
+    'groups.members.update': {'room_id', 'event_id', 'expected_revision', 'members'},
     'groups.context': {'room_id', 'event_id', 'purpose', 'notes', 'routing', 'lead_member_id'},
     'groups.disband': {'room_id', 'cancel_id'},
     'groups.send': {'room_id', 'event_id', 'payload'},
@@ -92,6 +96,8 @@ async def dispatch_group_control(connection, method, params):
             try:
                 if method in peers.TARGET_METHODS:
                     return peers.dispatch_target(authority, method, supplied)
+                if method == 'groups.list_all':
+                    return _list_all_groups(authority, actor, supplied, host_scope=connection.host_scoped)
                 return _group(authority, actor, method, supplied, host_scope=connection.host_scoped)
             except AuthorityRefusal:
                 raise
@@ -121,6 +127,65 @@ def _store(authority):
     if store is None:
         raise StoreUnavailable('the authority has no storage interface handle')
     return store
+
+
+def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[str, Any]]:
+    from gateway import hosted_rooms as rooms
+    from gateway.owner_identity import same_owner
+
+    # Every page: the merge sorts across profiles, so one capped page could hide older rows.
+    rows: list[dict[str, Any]] = []
+    while True:
+        page = rooms.list_rooms(store, placement='profile', include_disbanded=include_disbanded,
+                                limit=rooms.MAX_ROOM_LIST_LIMIT, offset=len(rows))
+        rows.extend(page)
+        if len(page) < rooms.MAX_ROOM_LIST_LIMIT:
+            break
+    if getattr(sibling, 'hosted_room_service', None) is None:
+        return rows
+    # authorize_room takes an owner claim through a write transaction. Listing must only read.
+    return [room for room in rows if (owner := store.hosted_rooms.owner(room['room_id'])) is not None
+            and same_owner(owner, subject)]
+
+
+def _list_all_groups(authority, actor, params, *, host_scope=False):
+    """Merge the hosted room inventory of the local profiles this gateway serves (host scope only)."""
+    if not host_scope:
+        raise AuthorityRefusal('permission_denied')
+    from gateway import hosted_rooms as rooms
+    from gateway.session_authorities import local_bots, served_profile_name
+
+    limit = rooms._bounded_limit(params.get('limit', rooms.MAX_ROOM_LIST_LIMIT), rooms.MAX_ROOM_LIST_LIMIT)
+    offset = rooms._non_negative(params.get('offset', 0), 'offset')
+    include_disbanded = params.get('include_disbanded', False)
+    runner = getattr(authority, 'runner', None)
+    if getattr(runner, 'session_authorities', None) is None:
+        profiles = [(served_profile_name(authority.profile_id), authority)]
+    else:
+        profiles = [(bot.name, bot.authority) for bot in local_bots(runner)
+                    if not bot.problem and not bot.retiring]
+
+    newest: dict[str, dict[str, Any]] = {}
+    unread: list[str] = []
+    for profile, sibling in profiles:
+        store = getattr(sibling, 'persistence', None)
+        if store is None:
+            continue
+        try:
+            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+        except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
+            logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
+            unread.append(profile)
+            continue
+        for room in result:
+            room_id = room['room_id']
+            previous = newest.get(room_id)
+            if previous is None or room['updated_at'] > previous['updated_at']:
+                newest[room_id] = {**room, 'profile': profile}
+    ordered = sorted(newest.values(), key=lambda room: (-room['updated_at'], room['room_id']))
+    end = offset + limit
+    return {'rooms': ordered[offset:end], 'next_offset': end if end < len(ordered) else None,
+            'unread_profiles': unread}
 
 
 def _group(authority, actor, method, params, *, host_scope=False):
@@ -165,6 +230,16 @@ def _group(authority, actor, method, params, *, host_scope=False):
         if not params.get('room_id'):
             raise AuthorityRefusal('invalid_params')
         return _execution_control(service, method, params)
+    if method == 'groups.members.update':
+        if service is None or not params.get('room_id'):
+            raise AuthorityRefusal('runtime_coordination_required')
+        from gateway.hosted_room_discussion import DiscussionValidationError
+        from gateway.session_hosted_members import member_roster
+        homes, refused = member_roster(authority, siblings=host_scope)
+        try:
+            return {'room': service.replace_members(**params, eligible_profiles=homes, refused_profiles=refused)}
+        except DiscussionValidationError as exc:
+            raise AuthorityRefusal('invalid_params', field='members', detail=str(exc)) from exc
     if method == 'groups.peer.register':
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')

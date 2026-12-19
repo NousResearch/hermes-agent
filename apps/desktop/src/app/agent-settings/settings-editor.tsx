@@ -37,12 +37,15 @@ import {
   type AgentSettingsSection,
   resolveAgentSettingsSection
 } from './settings-routes'
+import { AgentUserDeviceSetting } from './user-device-setting'
 
 interface AgentSettingsEditorProps extends SettingsPageProps {
   owner: AgentRouteOwner
   onProfileRenamed: (name: string) => Promise<void>
   /** Counts from data the agent page already holds; absent ones stay blank. */
   counts?: AgentCapabilityCounts
+  /** False for a page the new header already names: no vertical settings list and no second H2. */
+  chrome?: boolean
 }
 
 /** Mounted only by the redesign's owner gate. All embedded controls share that immutable owner. */
@@ -72,7 +75,9 @@ export function useOpenAgentSettingsSection() {
     navigate({ pathname: location.pathname, search: agentSettingsSearch(location.search, next) }, { replace: true })
 }
 
+// health: allow CC -- HADESK-380: the editor's section switch is the page table; the chrome flag adds one guarded wrapper, not a second renderer
 function AgentSettingsEditorContent({
+  chrome = true,
   owner,
   counts,
   onClose,
@@ -117,23 +122,27 @@ function AgentSettingsEditorContent({
 
     const next = new URLSearchParams(location.search)
     next.set(key, value)
-    navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
+    void navigate({ pathname: location.pathname, search: `?${next}` }, { replace: true })
   }
 
   const { capability, config: configSection } = section ? AGENT_SETTINGS_PAGES[section] : {}
 
   return (
-    <div className="agent-settings-editor">
-      <AgentSettingsNavigation
-        ariaLabel={t.commandCenter.settings}
-        counts={counts?.nav}
-        labels={labels}
-        onOpen={open}
-        section={section}
-      />
-      <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+    <div className="agent-settings-editor" data-chrome={chrome ? undefined : 'page'}>
+      {chrome && (
+        <>
+          <AgentSettingsNavigation
+            ariaLabel={t.commandCenter.settings}
+            counts={counts?.nav}
+            labels={labels}
+            onOpen={open}
+            section={section}
+          />
+          <AgentSettingsSectionPicker counts={counts?.nav} labels={labels} onOpen={open} section={section} />
+        </>
+      )}
       <section aria-label={t.commandCenter.settings} className="agent-settings-body" ref={bodyRef}>
-        <AgentSettingsHeading counts={counts} labels={labels} section={section} />
+        {chrome && <AgentSettingsHeading counts={counts} labels={labels} section={section} />}
         {section === 'general' && <AgentGeneralSettings onProfileRenamed={onProfileRenamed} owner={owner} />}
         {section === 'instructions' && <AgentInstructionsSettings owner={owner} />}
         {configSection && (
@@ -168,6 +177,7 @@ function AgentSettingsEditorContent({
             )}
           </AgentCapabilitiesSettings>
         )}
+        {section === 'safety' && <AgentUserDeviceSetting owner={owner} />}
         {section === 'messaging' && <MessagingView className="agent-settings-messaging" />}
         {section === 'schedules' && <AgentRoutines owner={owner} />}
         {section === 'browser' && (
@@ -258,6 +268,10 @@ function AgentCapabilitiesSettings({
   const layout = useAgentSettingsLayoutCopy()
   const tools = capability === 'toolsets'
 
+  if (section === 'plugins' && (params.get('agent') || params.get('plugin'))) {
+    return <AgentPluginSettings />
+  }
+
   return (
     <>
       <CapabilitiesView
@@ -280,13 +294,12 @@ function AgentCapabilitiesSettings({
           {children}
         </SettingsDisclosure>
       )}
-      {section === 'plugins' && (params.get('plugin') || params.get('agent')) && <AgentPluginSettings />}
     </>
   )
 }
 
 /** The tool API keys, grouped by the toolset that calls each (895:23456). */
-function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
+export function AgentToolKeys({ owner }: { owner: AgentSettingsOwner }) {
   const copy = useAgentCapabilityCopy()
   const { data: toolsets } = useToolsetsQuery(owner)
 

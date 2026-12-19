@@ -90,6 +90,28 @@ describe('attachRendererConsoleCapture', () => {
     }
   })
 
+  it('keeps the Voice Chat timing and spoken-reply failure warnings', () => {
+    const log = vi.fn()
+    const capture = createWindowHarness()
+
+    attachRendererConsoleCapture(capture.win, 'main', log)
+    capture.getHandler()?.({
+      level: 'warning',
+      message: '[voice-timing] turn=t1 submit=0ms',
+      sourceId: 's',
+      lineNumber: 1
+    })
+    capture.getHandler()?.({
+      level: 'warning',
+      message: '[voice-tts] spoken reply failed',
+      sourceId: 's',
+      lineNumber: 2
+    })
+    capture.getHandler()?.({ level: 'info', message: '[voice-timing] quiet', sourceId: 's', lineNumber: 3 })
+
+    expect(log.mock.calls.map(([line]) => String(line).split('] ')[1])).toEqual(['[voice-timing', '[voice-tts'])
+  })
+
   it('registers a single-argument listener, logs errors, and skips the rest', () => {
     const log = vi.fn()
     const capture = createWindowHarness()

@@ -9,7 +9,8 @@ import logging
 import subprocess
 from typing import Any, Dict, Optional
 
-from agent.secret_scope import serves_routed_profile
+from agent.secret_scope import get_secret, serves_routed_profile
+from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
 from terminal_backends.managed_modal import ManagedModalEnvironment as _ManagedModalEnvironment
@@ -54,7 +55,9 @@ _SUPPORTED_VERCEL_RUNTIMES = ("node24", "node22", "python3.13")
 # Config -> kwargs shapers, driven by (out_key, config_key, default) tables. The container table's
 # (key, default) literal is intentionally greppable; tools/terminal_tool.py keeps its own for the AST test.
 _SSH_KEYS = (("host", "ssh_host", ""), ("user", "ssh_user", ""), ("port", "ssh_port", 22),
-             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True))
+             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True),
+             ("sync_files", "ssh_sync_files", True), ("passthrough_env", "ssh_passthrough_env", True),
+             ("allow_empty_user", "ssh_allow_empty_user", False))
 _RESOURCE_KEYS = (("cpu", "container_cpu", 1), ("memory", "container_memory", 5120),
                   ("disk", "container_disk", 51200), ("persistent_filesystem", "container_persistent", True))
 _CONTAINER_KEYS = (
@@ -207,11 +210,14 @@ _build_vercel_env = functools.partial(_build_sandbox_env, "vercel_sandbox")
 
 
 def _build_ssh_env(*, cwd, timeout, ssh_config, probe_only=False, **_):
-    if not ssh_config or not ssh_config.get("host") or not ssh_config.get("user"):
+    if not ssh_config or not ssh_config.get("host") or (
+            not ssh_config.get("user") and not ssh_config.get("allow_empty_user")):
         raise ValueError("SSH environment requires ssh_host and ssh_user to be configured")
-    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config["user"], port=ssh_config.get("port", 22),
+    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config.get("user", ""), port=ssh_config.get("port", 22),
                            key_path=ssh_config.get("key", ""), cwd=cwd, timeout=timeout, probe_only=probe_only,
-                           persistent=ssh_config.get("persistent", True))
+                           sync_files=ssh_config.get("sync_files", True),
+                           persistent=ssh_config.get("persistent", True),
+                           passthrough_env=ssh_config.get("passthrough_env", True))
 
 
 def _stamp_sandbox_home(env_obj, provider, cwd) -> None:
@@ -277,10 +283,34 @@ def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
     raise ValueError(f"Unknown environment type: {env_type}. Use {known}{terminal_backend_install_hint(env_type)}")
 
 
+def _build_device_env(*, cwd, timeout, task_id, **_):
+    return build_device_environment(cwd=cwd, timeout=timeout, task_id=task_id)
+
+
 # Built-in backend -> builder. Anything else is looked up in the plugin registry.
 _ENV_BUILDERS = {"local": _build_local_env, "docker": _build_docker_env, "modal": _build_modal_env,
                  "daytona": _build_daytona_env, "vercel_sandbox": _build_vercel_env,
-                 "ssh": _build_ssh_env}
+                 "ssh": _build_ssh_env, "device": _build_device_env}
+
+# Backends a task is BOUND to by its ``env_type`` override, never chosen by ``terminal.backend``:
+# ``device`` (the user's computer, ``tools.user_device``). Its task must never fall back to the
+# configured backend, which would run a command meant for the user's computer on this machine.
+_BOUND_ENV_TYPES = frozenset({"device"})
+
+
+def bound_env_type(overrides: dict[str, Any]) -> Optional[str]:
+    """The bound backend a task's overrides name (``device``, or ``ssh`` with a bound host), else None."""
+    bound = overrides.get("env_type")
+    if bound in _BOUND_ENV_TYPES:
+        return bound
+    if bound == "ssh" and overrides.get("ssh_host"):
+        return "ssh"
+    return None
+
+
+def task_env_type(config: dict[str, Any], overrides: dict[str, Any]) -> str:
+    """The backend a task runs on: its bound backend override, else the configured one."""
+    return bound_env_type(overrides) or config["env_type"]
 
 
 def _build_hosted_env(*, env_type, image, cwd, timeout, cc, **_):
@@ -329,7 +359,9 @@ def _create_environment(env_type: str, image: str, cwd: str, timeout: int,
 #   binary=(finder, version_arg, missing_log_or_None) runs ``<binary> <arg>``, ok iff rc == 0;
 #   module=(find_spec name, log message when absent);  post(config) -> bool.
 def _check_vercel(config: dict[str, Any]) -> bool:
-    """Runtime -> disk -> SDK -> auth (OIDC token, else the full TOKEN/PROJECT_ID/TEAM_ID tuple)."""
+    """Runtime -> disk -> SDK -> auth. A routed profile needs its own full TOKEN/PROJECT_ID/TEAM_ID
+    triple, checked by the backend constructor's own rule; a single-profile Hermes accepts an OIDC
+    token, else the full triple."""
     runtime = (config.get("vercel_runtime") or "").strip()
     disk = config.get("container_disk", 51200)
     if not _is_supported_vercel_runtime(runtime):
@@ -341,7 +373,14 @@ def _check_vercel(config: dict[str, Any]) -> bool:
     if importlib.util.find_spec("vercel") is None:
 
         return _reject("vercel is required for the Vercel Sandbox terminal backend. Run hermes setup terminal and select Vercel Sandbox.")
-    from agent.secret_scope import get_secret
+    if serves_routed_profile():
+        # health: allow PLC0415 -- the Vercel backend module loads only when Vercel is the selected backend
+        from terminal_backends.vercel_sandbox import _routed_credentials
+        try:
+            _routed_credentials()
+        except ValueError as exc:
+            return _reject(str(exc))
+        return True
     if get_secret("VERCEL_OIDC_TOKEN"):
         return True
     present = [bool(get_secret(k)) for k in ("VERCEL_TOKEN", "VERCEL_PROJECT_ID", "VERCEL_TEAM_ID")]

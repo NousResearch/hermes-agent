@@ -70,10 +70,10 @@ def test_boot_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, case):
     assert _stamp(home) == _LATEST
 
 
-@pytest.mark.parametrize("case", ["missing", "unstamped"])
-def test_a_save_before_any_migration_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, case):
-    """The first save stamps the current version, so no config step will ever see this home."""
-    home = _home(tmp_path, monkeypatch, _CONFIGS[case])
+@pytest.mark.parametrize("config_text", [None, "{}\n", "browser: {engine: auto}\n"], ids=["missing", "unstamped", "old-auto"])
+def test_a_save_before_any_migration_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, config_text):
+    """An unrelated first save must adopt legacy settings even over an old materialised default."""
+    home = _home(tmp_path, monkeypatch, config_text)
     _first_save()
     assert _stamp(home) == _LATEST
     _boot()

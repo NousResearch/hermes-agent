@@ -70,6 +70,42 @@ def test_migrate_config_noop_when_current(monkeypatch):
     assert result == {"ok": True, "skipped": "up-to-date"}
 
 
+def test_migrate_config_retries_on_unreadable_config_without_restoring_backup(tmp_path, monkeypatch):
+    """A transient FailedConfigRead leaves the file untouched and reports failed_step so boot retries."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config_path = tmp_path / "config.yaml"
+    original = "_config_version: 40\ncustom_setting: preserved\n"
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    outcome = step_migrate_config()
+    assert outcome["ok"] is False
+    assert outcome["failed_step"] > 40
+    assert "could not be read" in outcome["failed_warning"]
+    assert config_path.read_text(encoding="utf-8") == original
+
+
+def test_migrate_config_restores_env_and_raises_when_commit_write_fails(tmp_path, monkeypatch):
+    """If the single commit write raises (e.g. ENOSPC), boot restores .env (undoing v49) and re-raises."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("_config_version: 30\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("TERMINAL_VERCEL_RUNTIME=node24\n", encoding="utf-8")
+
+    def disk_full(_config):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+    with pytest.raises(OSError, match="No space left on device"):
+        step_migrate_config()
+    assert env_path.read_text(encoding="utf-8") == "TERMINAL_VERCEL_RUNTIME=node24\n"
+
+
 def test_migrate_config_restores_backup_when_version_does_not_advance(
     tmp_path, monkeypatch
 ):

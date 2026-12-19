@@ -1,16 +1,19 @@
 import type { Translations } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
+import { $connection } from '@/store/session'
 import { $portalShell, PORTAL_SHELL_RELEASE_ENABLED } from '@/store/shell-variant'
 import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 
 import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
 import type { AppearanceSubpageId } from './appearance-subpages'
+import { appearanceThemeCopy } from './appearance-theme-copy'
 import { nativeHostOnly } from './other-subpages'
 import type { SettingsView } from './types'
 
@@ -44,6 +47,10 @@ export const NATIVE_CONTROL_OFFERED = {
   /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
   themeMarketplace: nativeControl(() => !isBrowserHostedDesktop())
 }
+
+// Same gate as the row itself (`useGatewayAutostartShown`): a remote window never gets a hit for it.
+const gatewayAutostartSearchable = () =>
+  Boolean(window.hermesDesktop?.gatewayService) && isLocalGatewayTarget($connection.get())
 
 type AppearanceCopy = Translations['settings']['appearance']
 type TitledKey = { [K in keyof AppearanceCopy]: K extends `${infer Base}Title` ? Base : never }[keyof AppearanceCopy]
@@ -177,7 +184,30 @@ export const SETTINGS_MANIFEST = {
     },
     interfaceMode: {
       subpage: 'window-layout',
-      keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus'],
+      keywords: [
+        'simple',
+        'advanced',
+        'mode',
+        'interface',
+        'interface mode',
+        'simple mode',
+        'advanced mode',
+        'switch to simple mode',
+        'switch to advanced mode',
+        'turn on simple mode',
+        'turn off simple mode',
+        'chrome',
+        'minimal',
+        'focus',
+        'layout'
+      ],
+      extraKeywords: t => [
+        t.interfaceMode.title,
+        t.interfaceMode.simple.label,
+        t.interfaceMode.advanced.label,
+        t.interfaceMode.actions.switchToSimple,
+        t.interfaceMode.actions.switchToAdvanced
+      ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },
     // One id, two rows: classic's session list density, the redesign's Spacing.
@@ -195,7 +225,11 @@ export const SETTINGS_MANIFEST = {
         return { label, description }
       }
     },
-    tabStrip: appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
+    tabStrip: {
+      ...appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
+      // Portal decides its built-in zone strips itself; only classic exposes this global default.
+      available: portal => !portal
+    },
     appActions: {
       ...appearanceSetting(
         'window-layout',
@@ -220,6 +254,56 @@ export const SETTINGS_MANIFEST = {
       'window-layout',
       ['file browser', 'files', 'file tree', 'explorer', 'right sidebar', 'panel', 'startup'],
       'fileBrowser'
+    ),
+    edgeHoverReveal: {
+      subpage: 'window-layout',
+      keywords: [
+        'edge',
+        'hover',
+        'reveal',
+        'sidebar',
+        'sidebars',
+        'hidden',
+        'pane',
+        'panes',
+        'overlay',
+        'files',
+        'file browser',
+        'mouse',
+        'pointer'
+      ],
+      copy: t => ({
+        label: t.settings.appearance.edgeHoverRevealTitle,
+        description: t.settings.appearance.edgeHoverRevealDesc
+      })
+    },
+    composerAutopredict: appearanceSetting(
+      'chat-display',
+      [
+        'autopredict',
+        'auto predict',
+        'autocomplete',
+        'auto complete',
+        'autosuggest',
+        'auto suggest',
+        'ghost',
+        'ghost text',
+        'predict',
+        'prediction',
+        'suggest',
+        'suggestion',
+        'suggestions',
+        'history',
+        'prompt history',
+        'composer',
+        'inline',
+        'typeahead',
+        'prompt',
+        'next message',
+        'tab',
+        'right arrow'
+      ],
+      'composerAutopredict'
     ),
     composerPopout: appearanceSetting(
       'window-layout',
@@ -290,6 +374,16 @@ export const SETTINGS_MANIFEST = {
       keywords: ['reading', 'width', 'comfortable', 'wide', 'full', 'column', 'chat', 'layout', 'measure'],
       available: portal => portal,
       copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
+    },
+    sidebarStyle: {
+      subpage: 'general',
+      keywords: ['sidebar', 'view', 'default', 'compact', 'extra compact', 'dense', 'agents', 'cramped', 'layout'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => {
+        const theme = appearanceThemeCopy(locale)
+
+        return { label: theme.sidebarView, description: theme.sidebarViews.cards[1] }
+      }
     },
     artwork: {
       subpage: 'general',
@@ -405,6 +499,14 @@ export const SETTINGS_MANIFEST = {
         label: t.settings.notifications.completionSoundTitle,
         description: t.settings.notifications.completionSoundDesc
       })
+    },
+    completionSoundVolume: {
+      subpage: 'sounds',
+      keywords: ['volume', 'loudness', 'quiet', 'sound', 'audio', 'chime', 'notification'],
+      copy: t => ({
+        label: t.settings.notifications.completionSoundVolumeTitle,
+        description: t.settings.notifications.completionSoundVolumeDesc
+      })
     }
   },
   sessions: {
@@ -448,6 +550,19 @@ export const SETTINGS_MANIFEST = {
       subpage: 'connection',
       keywords: ['diagnostics', 'logs', 'debug', 'report', 'troubleshoot'],
       copy: t => ({ label: t.settings.gateway.diagnostics, description: t.settings.gateway.diagnosticsDesc })
+    },
+    gatewayAutostart: {
+      available: portal => !portal && gatewayAutostartSearchable(),
+      subpage: 'connection',
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
+    }
+  },
+  system: {
+    gatewayAutostart: {
+      available: portal => portal && gatewayAutostartSearchable(),
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
     }
   },
   about: {

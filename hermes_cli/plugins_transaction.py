@@ -28,9 +28,9 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
 
     if require_consent and not assume_consent:
         from hermes_cli import plugins_cmd
-        from pm.workspace import enabled_plugin_dirs
+        from pm.workspace import staged_plugin_active
 
-        if target.resolve() in enabled_plugin_dirs(installing=target):
+        if staged_plugin_active(staged, target):
             consented, reason = plugins_cmd._install_plugin_python_deps(
                 plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
             if not consented:
@@ -49,6 +49,37 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
     }))
 
 
+def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+    """An update that turns the inactive installed plugin *target* on (*staged* declares
+    ``kind: model-provider``, which loads without a ``plugins.enabled`` entry) asks first in a terminal,
+    like ``hermes plugins enable``; with nobody to ask it is refused. A *staged* declaring Python
+    requirements gets this answer from the dependency question instead, which covers every requirement
+    of a plugin turning on."""
+    from hermes_cli import plugins_cmd as pc
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+    from pm.workspace import staged_plugin_active
+
+    if not staged_plugin_active(staged, target) or staged_plugin_active(target, target):
+        return
+    try:
+        if needs_workspace_member(read_python_declaration(staged)) and interactive:
+            return
+    except Exception as exc:
+        raise pc.PluginOperationError(
+            f"Invalid Python dependency declaration: {exc}", failure_class="manifest_invalid"
+        ) from exc
+    name = str(manifest.get("name") or target.name)
+    if not (interactive and pc._is_tty()):
+        raise pc.PluginOperationError(
+            f"The new version of '{name}' declares kind: model-provider, which turns the plugin on; "
+            f"run `hermes plugins update {target.name}` in a terminal to review it.")
+    pc._console().print(f"\n[bold]{name}[/bold] is not enabled. Its new version declares kind: model-provider, "
+                        "so it would load without an entry in plugins.enabled.")
+    if not pc._ask_yes("  Update it and turn it on? [y/N]: "):
+        raise pc.PluginOperationError(
+            f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
+
+
 def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
@@ -62,7 +93,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
     from pm.plugin_declarations import needs_workspace_member, read_python_declaration, unsatisfied_requirements
-    from pm.workspace import enabled_plugin_dirs, install_node_sidecar
+    from pm.workspace import install_node_sidecar, staged_plugin_active
 
     if (target / "node_modules").is_dir() and (staged / "package.json").is_file() and (
             not (staged / "node_modules").is_dir()
@@ -72,20 +103,26 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
             raise pc.PluginOperationError(
                 f"Node dependencies could not be refreshed: {reason}. "
                 "The installed plugin and active environment are unchanged.")
-    if target.resolve() not in enabled_plugin_dirs(installing=target):
+    if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)
     if not after_needs:
+        consent_turning_on(target, staged, manifest, interactive=interactive)
         return
-    before_needs = needs_workspace_member(before)
-    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in before.install_requirements)
+    # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
+    # admitted: every one of them is new to the shared environment, however unchanged the manifest is.
+    was_active = staged_plugin_active(target, target)
+    before_needs = was_active and needs_workspace_member(before)
+    admitted = before.install_requirements if was_active else ()
+    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
         return
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
-            f"run `hermes plugins update {target.name}` in a terminal to review them.")
+            f"run `hermes plugins update {target.name}` in a terminal to review them.",
+            failure_class="deps_declined")
     consented, reason = pc._consent_python_deps(manifest.get("name", target.name), added, pc._console())
     if not consented:
         raise pc.PluginOperationError(
@@ -154,7 +191,7 @@ def update_plugin(
         try:
             if catalog_entry:
                 git_url, subdir = pc._resolve_git_url(source)
-                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha)
+                revision = pc._clone_plugin_repo(staged, git_url, catalog_entry.sha, subdir)
                 staged = pc._resolve_subdir_within(staged, subdir) if subdir else staged
                 output = f"Updated to catalog pin {revision}"
                 catalog_record = {

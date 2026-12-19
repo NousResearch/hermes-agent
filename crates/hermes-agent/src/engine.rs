@@ -177,6 +177,43 @@ struct TurnCheckpointState<'a> {
     checkpoint: &'a mut Option<CheckpointInfo>,
 }
 
+struct TurnAnchor {
+    current_turn_user_idx: Option<usize>,
+    storage_offset: usize,
+    had_tool_activity: bool,
+    resolved_notice: Option<&'static str>,
+}
+
+fn capture_failed_turn_notice(messages: &[Message], anchor: &mut TurnAnchor) {
+    anchor.resolved_notice = Some(
+        if anchor.current_turn_user_idx.is_none() && anchor.had_tool_activity {
+            crate::turn_policy::VERIFY_EFFECTS_NOTICE
+        } else {
+            crate::turn_policy::failed_turn_notice(
+                messages,
+                anchor.current_turn_user_idx,
+                anchor.storage_offset,
+            )
+        },
+    );
+}
+
+fn captured_turn_failed_notice(turn_anchor: Option<&TurnAnchor>) -> Option<&'static str> {
+    let anchor = turn_anchor?;
+    match anchor.resolved_notice {
+        Some(notice) => Some(notice),
+        None if anchor.had_tool_activity => Some(crate::turn_policy::VERIFY_EFFECTS_NOTICE),
+        None => None,
+    }
+}
+
+fn format_turn_failed_error(redacted: String, notice: Option<&str>) -> String {
+    match notice {
+        Some(notice) => format!("{redacted}\n{notice}"),
+        None => redacted,
+    }
+}
+
 /// Tracks active turns and in-flight checkpoint rollbacks keyed by session ID.
 #[derive(Default)]
 struct SessionActivity {
@@ -1734,6 +1771,7 @@ impl AIAgent {
             trace.worker_start();
             trace.agent_ready();
         }
+        let mut turn_anchor = None;
         let result = self
             .run_turn_inner(
                 session_id,
@@ -1744,10 +1782,13 @@ impl AIAgent {
                 max_delegation_depth,
                 trace,
                 entry_gate,
+                &mut turn_anchor,
             )
             .await;
         if let Err(error) = &result {
-            let message = Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+            let redacted = Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+            let notice = captured_turn_failed_notice(turn_anchor.as_ref());
+            let message = format_turn_failed_error(redacted, notice);
             self.emit_for_session(
                 session_id,
                 AgentEvent::TurnFailed {
@@ -1776,6 +1817,7 @@ impl AIAgent {
         max_delegation_depth: usize,
         trace: Option<TurnTrace>,
         entry_gate: Option<TurnEntryGate>,
+        turn_anchor: &mut Option<TurnAnchor>,
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
         let lineage = self.session_lineage(session_id, delegation_depth > 0)?;
@@ -1800,27 +1842,37 @@ impl AIAgent {
             .get_session(session_id)?
             .ok_or_else(|| HermesError::NotFound(format!("session {session_id}")))?;
         let mut messages = self.load_or_init_messages(session_id)?;
-        let completed_history = messages
-            .iter()
-            .rposition(|message| message.role == Role::Assistant && message.tool_calls.is_empty())
-            .map(|completed_through| messages[..=completed_through].to_vec());
-        turn_guard.record_completed_history(session_id, completed_history);
-        if let Some(trace) = &trace {
-            trace.session_loaded(session_load_started, messages.len());
-        }
+        let result = async {
+            let completed_history = messages
+                .iter()
+                .rposition(|message| {
+                    message.role == Role::Assistant && message.tool_calls.is_empty()
+                })
+                .map(|completed_through| messages[..=completed_through].to_vec());
+            turn_guard.record_completed_history(session_id, completed_history);
+            if let Some(trace) = &trace {
+                trace.session_loaded(session_load_started, messages.len());
+            }
 
-        let turn_number = messages
-            .iter()
-            .filter(|message| message.role == Role::User)
-            .count()
-            .saturating_add(1);
+            let turn_number = messages
+                .iter()
+                .filter(|message| message.role == Role::User)
+                .count()
+                .saturating_add(1);
 
-        let prompt_started = Instant::now();
-        if let Some(trace) = &trace {
-            trace.prompt_start();
-        }
-        let rendered_user = self.render_user_input(session_id, user_input)?;
-        self.append_user_message(session_id, &mut messages, rendered_user, None)?;
+            let prompt_started = Instant::now();
+            if let Some(trace) = &trace {
+                trace.prompt_start();
+            }
+            let rendered_user = self.render_user_input(session_id, user_input)?;
+            let storage_offset = messages.len();
+            self.append_user_message(session_id, &mut messages, rendered_user, None)?;
+            *turn_anchor = Some(TurnAnchor {
+                current_turn_user_idx: messages.len().checked_sub(1),
+                storage_offset,
+                had_tool_activity: false,
+                resolved_notice: None,
+            });
         if let Some(trace) = &trace {
             trace.prompt_built(prompt_started);
         }
@@ -1847,8 +1899,21 @@ impl AIAgent {
         while iterations < max_iterations {
             Self::ensure_not_cancelled(&cancel)?;
             iterations = iterations.saturating_add(1);
+            let current_turn_user_created_at = turn_anchor
+                .as_ref()
+                .and_then(|anchor| anchor.current_turn_user_idx)
+                .and_then(|index| messages.get(index))
+                .map(|message| message.created_at);
             self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
                 .await?;
+            if let Some(anchor) = turn_anchor.as_mut() {
+                anchor.current_turn_user_idx =
+                    current_turn_user_created_at.and_then(|created_at| {
+                        messages.iter().position(|message| {
+                            message.role == Role::User && message.created_at == created_at
+                        })
+                    });
+            }
 
             let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
@@ -1870,6 +1935,11 @@ impl AIAgent {
                 .map(reject_oversized_delegate_schema)
                 .collect::<Vec<_>>();
             let calls = assistant.tool_calls.clone();
+            if !calls.is_empty()
+                && let Some(anchor) = turn_anchor.as_mut()
+            {
+                anchor.had_tool_activity = true;
+            }
             self.store.append_message(session_id, &assistant)?;
             messages.push(assistant.clone());
 
@@ -1968,8 +2038,21 @@ impl AIAgent {
 
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
+            let current_turn_user_created_at = turn_anchor
+                .as_ref()
+                .and_then(|anchor| anchor.current_turn_user_idx)
+                .and_then(|index| messages.get(index))
+                .map(|message| message.created_at);
             self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
                 .await?;
+            if let Some(anchor) = turn_anchor.as_mut() {
+                anchor.current_turn_user_idx =
+                    current_turn_user_created_at.and_then(|created_at| {
+                        messages.iter().position(|message| {
+                            message.role == Role::User && message.created_at == created_at
+                        })
+                    });
+            }
             let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
                 &mut cancel,
@@ -2048,6 +2131,14 @@ impl AIAgent {
             compressed,
             checkpoint: turn_checkpoint,
         })
+        }
+        .await;
+        if result.is_err()
+            && let Some(anchor) = turn_anchor.as_mut()
+        {
+            capture_failed_turn_notice(&messages, anchor);
+        }
+        result
     }
 
     /// Build and persist a session, optionally linked to a parent.
@@ -3388,7 +3479,7 @@ mod tests {
 
     use hermes_core::{
         ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult, Message, Role,
-        SecretScope, SessionId, TokenUsage,
+        STEER_DISPLAY_KIND, SecretScope, SessionId, TokenUsage,
     };
     use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
     use hermes_skills::SkillManager;
@@ -3405,9 +3496,76 @@ mod tests {
         AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalDecision, ApprovalHandler,
         BoundedSessionMap, MAX_APPROVED_TOOLS_PER_SESSION, MAX_STEERING_BYTES,
         MAX_STEERING_PER_SESSION, MAX_STEERING_SESSIONS, MAX_TOOL_CALLS_PER_RESPONSE,
-        MAX_TRACKED_APPROVAL_SESSIONS, NullTerminal, SteerOrigin, ToolCall,
-        approval_pattern_for_call,
+        MAX_TRACKED_APPROVAL_SESSIONS, NullTerminal, SteerOrigin, ToolCall, TurnAnchor,
+        approval_pattern_for_call, capture_failed_turn_notice, format_turn_failed_error,
     };
+
+    #[test]
+    fn lost_compaction_anchor_with_tool_activity_captures_verify_notice() {
+        let mut steer = Message::user("steer");
+        steer.display_kind = Some(STEER_DISPLAY_KIND.to_owned());
+        let messages = vec![
+            Message::system("summary"),
+            Message::assistant(
+                "",
+                None,
+                vec![ToolCall {
+                    id: "call-1".to_owned(),
+                    name: "example".to_owned(),
+                    arguments: serde_json::json!({}),
+                }],
+            ),
+            Message::tool_result("call-1", "example", "completed"),
+            steer,
+        ];
+        let mut anchor = TurnAnchor {
+            current_turn_user_idx: None,
+            storage_offset: messages.len().saturating_add(1),
+            had_tool_activity: true,
+            resolved_notice: None,
+        };
+
+        assert_eq!(
+            crate::turn_policy::failed_turn_notice(
+                &messages,
+                anchor.current_turn_user_idx,
+                anchor.storage_offset,
+            ),
+            "The Hermes turn failed safely; please retry."
+        );
+        capture_failed_turn_notice(&messages, &mut anchor);
+        assert_eq!(
+            anchor.resolved_notice,
+            Some(crate::turn_policy::VERIFY_EFFECTS_NOTICE)
+        );
+    }
+
+    #[test]
+    fn failed_turn_error_formats_absent_retry_and_verify_notices() {
+        let retry_notice =
+            crate::turn_policy::failed_turn_notice(&[Message::user("current")], Some(0), 0);
+        let verify_notice = crate::turn_policy::failed_turn_notice(
+            &[
+                Message::user("current"),
+                Message::tool_result("call-1", "example", "completed"),
+            ],
+            Some(0),
+            0,
+        );
+
+        assert_eq!(
+            format_turn_failed_error("redacted".to_owned(), None),
+            "redacted"
+        );
+        assert_eq!(
+            format_turn_failed_error("redacted".to_owned(), Some(retry_notice)),
+            "redacted\nThe Hermes turn failed safely; please retry."
+        );
+        assert_eq!(
+            format_turn_failed_error("redacted".to_owned(), Some(verify_notice)),
+            "redacted\nThis turn did not complete. Some actions may already have run; verify their effects before resending."
+        );
+    }
 
     struct CountingTool {
         calls: Arc<AtomicUsize>,

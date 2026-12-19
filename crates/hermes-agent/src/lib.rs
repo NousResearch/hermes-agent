@@ -441,6 +441,34 @@ mod tests {
         events
     }
 
+    async fn failed_turn_event_error(responses: Vec<ChatResponse>) -> (String, String) {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            responses,
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Failed turn", "cli").unwrap();
+        let mut receiver = harness.agent.subscribe();
+        let returned = harness
+            .agent
+            .run_turn(&session.id, "start", watch::channel(false).1)
+            .await
+            .unwrap_err()
+            .to_string();
+        let emitted = drain_events(&mut receiver)
+            .into_iter()
+            .find_map(|event| match event {
+                AgentEvent::TurnFailed { session_id, error } if session_id == session.id => {
+                    Some(error)
+                }
+                _ => None,
+            })
+            .unwrap();
+        (returned, emitted)
+    }
+
     fn assert_alternation(messages: &[Message]) {
         assert_eq!(messages.first().unwrap().role, Role::System);
         for (index, message) in messages.iter().enumerate().skip(1) {
@@ -498,6 +526,65 @@ mod tests {
     fn crate_version_is_exposed() {
         assert_ne!(CRATE_VERSION, "");
         assert_eq!(CRATE_VERSION, env!("CARGO_PKG_VERSION"));
+    }
+
+    #[tokio::test]
+    async fn turn_failed_events_append_scoped_notices() {
+        let (returned, emitted) = failed_turn_event_error(Vec::new()).await;
+        assert_eq!(
+            emitted,
+            format!("{returned}\nThe Hermes turn failed safely; please retry.")
+        );
+
+        let (returned, emitted) = failed_turn_event_error(vec![tool_response(tool_call(
+            "call-1",
+            "missing_tool",
+            serde_json::json!({}),
+        ))])
+        .await;
+        assert_eq!(
+            emitted,
+            format!(
+                "{returned}\nThis turn did not complete. Some actions may already have run; verify their effects before resending."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_append_turn_failed_event_redacts_without_notice() {
+        const SECRET: &str = "pre-append-scoped-secret-123456";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("PRE_APPEND_SECRET", SECRET).unwrap();
+        let harness = TestHarness::with_secrets(
+            base_config(),
+            128_000,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+            secrets,
+        );
+        let session_id = SessionId(format!("missing-{SECRET}"));
+        let mut receiver = harness.agent.subscribe();
+
+        let returned = harness
+            .agent
+            .run_turn(&session_id, "start", watch::channel(false).1)
+            .await
+            .unwrap_err()
+            .to_string();
+        let emitted = drain_events(&mut receiver)
+            .into_iter()
+            .find_map(|event| match event {
+                AgentEvent::TurnFailed {
+                    session_id: id,
+                    error,
+                } if id == session_id => Some(error),
+                _ => None,
+            })
+            .unwrap();
+
+        assert!(returned.contains(SECRET));
+        assert_eq!(emitted, returned.replace(SECRET, "[REDACTED]"));
     }
 
     // ------------------------------------------------------------- sessions

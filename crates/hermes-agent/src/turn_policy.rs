@@ -1,13 +1,11 @@
 //! Pure policy helpers for failed-turn retry guidance.
-//!
-//! Wiring the gateway call site to these helpers is a separate follow-up.
 
 #![forbid(unsafe_code)]
 
 use hermes_core::{Message, Role, STEER_DISPLAY_KIND};
 
 const RETRY_NOTICE: &str = "The Hermes turn failed safely; please retry.";
-const VERIFY_EFFECTS_NOTICE: &str = "This turn did not complete. Some actions may already have run; verify their effects before resending.";
+pub(crate) const VERIFY_EFFECTS_NOTICE: &str = "This turn did not complete. Some actions may already have run; verify their effects before resending.";
 
 /// Select the message suffix relevant to failed-turn retry guidance.
 ///

@@ -1736,6 +1736,10 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # Rewrite in place so persistence/return value/DB flush see the repaired sequence.
         messages[:] = current
+        if agent is None:  # a store read or replay: the constituent layout is live-turn bookkeeping only
+            for msg in messages:
+                if isinstance(msg, dict):
+                    msg.pop(MERGED_TURN_SPANS, None)
     return repairs
 
 

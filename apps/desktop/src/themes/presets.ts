@@ -21,6 +21,7 @@
 import { THEME_PRESET_PALETTES } from '@hermes/shared'
 
 import { EMOJI_FALLBACK, THAI_SANS_FALLBACK } from './font-stacks'
+import { irisTheme } from './iris'
 import { portalTheme } from './portal'
 import { skinToDesktopTheme } from './skin'
 import type { DesktopTheme, DesktopThemeTypography } from './types'
@@ -526,7 +527,8 @@ export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
   mono: monoTheme,
   noir: noirTheme,
   slate: slateTheme,
-  cyberpunk: cyberpunkTheme
+  cyberpunk: cyberpunkTheme,
+  iris: irisTheme
 }
 
 export const BUILTIN_THEME_LIST = Object.values(BUILTIN_THEMES)

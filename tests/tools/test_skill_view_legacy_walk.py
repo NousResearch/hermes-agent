@@ -40,6 +40,8 @@ def test_legacy_lookup_does_not_list_skill_package_internals(tmp_path, monkeypat
 
     monkeypatch.setattr(os, "scandir", counting)
     assert list(_iter_legacy_flat_md(root, "flat.md")) == [root / "cat" / "flat.md"]
+    if sys.version_info >= (3, 13):
+        assert str(root) in [os.fspath(p) for p in listed if isinstance(p, (str, os.PathLike))], listed
     pkg = os.path.join(str(root), "cat", "pkg")
     inside = [p for p in listed if isinstance(p, (str, os.PathLike))
               and (os.fspath(p) + os.sep).startswith(pkg + os.sep)]
@@ -53,13 +55,11 @@ def _rel(paths, root):
 
 
 def _assert_matches_rglob(root, names):
-    """Accepted legacy hits equal rglob's, ordered on 3.13+ (where CPython walks the same way)."""
+    """Accepted legacy hits equal rglob's in exact order on every supported Python version."""
     for n in names:
         want = _rel([p for p in root.rglob(f"{n}.md") if not _is_package_owned_markdown(p, root)], root)
         got = _rel([p for p in _iter_legacy_flat_md(root, f"{n}.md")
                     if not _is_package_owned_markdown(p, root)], root)
-        if sys.version_info < (3, 13):
-            want, got = sorted(want), sorted(got)
         assert got == want, n
 
 

@@ -621,15 +621,17 @@ def _iter_legacy_flat_md(search_root: Path, filename: str):
     """``search_root.rglob(filename)`` that never enters a directory skill below the root.
 
     Every match at or under a directory holding ``SKILL.md`` is package-owned
-    (``_is_package_owned_markdown``) and rejected anyway. Otherwise this is CPython's
-    ``rglob`` walk for a literal name: per directory an ``lexists`` probe (the filesystem's
+    (``_is_package_owned_markdown``) and rejected anyway. On Python 3.13+, this matches CPython
+    3.13+'s ``rglob`` walk for a literal name: per directory an ``lexists`` probe (the filesystem's
     own case rule, so case-insensitive on Windows/macOS; directories and dangling links
-    match), a LIFO stack in scandir order, directory symlinks never entered. Anything but a
-    plain single-component name (glob metacharacters, ``/`` or ``\\`` separators, drive
-    colons, NUL, dot components) falls back to ``rglob`` itself, so its matches, order,
-    duplicates and errors stay exactly rglob's. Read fresh on every call.
+    match), a LIFO stack in scandir order, directory symlinks never entered. On Python <3.13, or
+    for anything other than a plain single-component name (glob metacharacters, ``/`` or ``\\``
+    separators, drive colons, NUL, a leading dot), this delegates to ``rglob`` itself, so matches,
+    order, duplicates, case rules and errors stay exactly ``rglob``'s on every supported Python
+    version. Read fresh on every call.
     """
-    if not filename or filename.startswith(".") or any(ch in filename for ch in "*?[/\\:\0"):
+    if (sys.version_info < (3, 13) or not filename or filename.startswith(".")
+            or any(ch in filename for ch in "*?[/\\:\0")):
         yield from search_root.rglob(filename)
         return
     root = str(search_root)

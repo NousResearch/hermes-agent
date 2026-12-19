@@ -1473,6 +1473,22 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+@dataclass(frozen=True)
+class _PlannedEnv:
+    """The planned cwd the pre-exec guards read while the sandbox is not provisioned yet."""
+    cwd: str
+    host_cwd: Optional[str]
+
+
+def _provision_after_consent(plan: _ExecPlan, task_id: Optional[str]) -> bool:
+    """True for a non-local backend with no live env: creating it (a container, a remote session)
+    waits for the command's approval. The local backend stays eager; its guards read the live env."""
+    if plan.env_type == "local":
+        return False
+    with _env_lock:
+        return _lookup_active_env(plan.effective_task_id, task_id, plan.backends) is None
+
+
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """Cached env for the task, else create it under the per-task creation lock.
 
@@ -1723,7 +1739,9 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
-        env = _acquire_env(plan, task_id)
+        # A sandbox not yet running is provisioned only once the command is admitted: a refused
+        # or still-pending command must not start a container or open a remote session.
+        env = None if _provision_after_consent(plan, task_id) else _acquire_env(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
@@ -1750,9 +1768,10 @@ def terminal_tool(
             guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
             _acting_token = acting_for_tid.set(threading.current_thread().ident)
             try:
+                guard_env = env if env is not None else _PlannedEnv(plan.cwd, plan.host_cwd)
                 bounded_guard = run_bounded_sync(
                     lambda: _pre_exec_block(
-                        command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
+                        command, env=guard_env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
                     ),
                     guard_timeout,
                     label="terminal.pre-exec-guard",
@@ -1768,6 +1787,8 @@ def terminal_tool(
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            if env is None:
+                env = _acquire_env(plan, task_id)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:

@@ -412,6 +412,9 @@ def _(rid, params: dict) -> dict:
     home_key = hermes_home_key()
     target_id = str(params.get("target_id") or "").strip() or None
     reason = str(params.get("reason") or "")
+    with _browser_ids_lock:
+        if state.closed:
+            return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
     already_closed = False

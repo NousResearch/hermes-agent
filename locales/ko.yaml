@@ -2943,6 +2943,9 @@ cli:
       resumed_empty: "↻ 세션 {session_id}{title}을(를) 재개했어요 — 메시지가 없어 새로 시작해요."
       not_found: "세션을 찾을 수 없어요: {target}"
       not_found_hint: "사용 가능한 세션을 보려면 /resume 또는 `hermes sessions list`를 사용하세요."
+      pr_not_found: "이 프로필에는 풀 리퀘스트 {ref}를 언급한 채팅이 없습니다."
+      pr_ambiguous: "{ref}와 일치하는 풀 리퀘스트를 다룬 채팅이 둘 이상입니다. 전체 URL로 하나를 재개하세요:"
+      pr_pick_title: "어느 풀 리퀘스트 {ref}인가요?"
       compressed_redirect: "세션 {session_id}은(는) {resolved_id}(으)로 압축됐어요; 대화 기록과 함께 후속 세션을 재개해요."
     sessions:
       none_yet: "(._.) 아직 이전 세션이 없어요."

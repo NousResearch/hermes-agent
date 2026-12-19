@@ -3216,6 +3216,9 @@ cli:
       resumed_empty: "↻ Session {session_id}{title} reprise — aucun message, nouveau départ."
       not_found: "Session introuvable : {target}"
       not_found_hint: "Utilisez /resume ou `hermes sessions list` pour voir les sessions disponibles."
+      pr_not_found: "Aucune conversation de ce profil ne mentionne la pull request {ref}."
+      pr_ambiguous: "Plusieurs conversations ont travaillé sur une pull request correspondant à {ref}. Reprenez-en une avec son URL complète :"
+      pr_pick_title: "Quelle pull request {ref} ?"
       compressed_redirect: "La session {session_id} a été compressée dans {resolved_id} ; reprise de la session descendante avec votre transcription."
     sessions:
       none_yet: "(._.) Aucune session précédente pour le moment."

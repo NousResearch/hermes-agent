@@ -2960,6 +2960,9 @@ cli:
       resumed_empty: "↻ Munkamenet folytatva: {session_id}{title} — nincs üzenet, tiszta lappal indulunk."
       not_found: "A munkamenet nem található: {target}"
       not_found_hint: "Az elérhető munkameneteket a /resume vagy a `hermes sessions list` paranccsal listázhatod."
+      pr_not_found: "Ebben a profilban egyetlen csevegés sem említi a(z) {ref} pull requestet."
+      pr_ambiguous: "Több csevegés is dolgozott a(z) {ref} mintára illő pull requesten. Folytass egyet a teljes URL-jével:"
+      pr_pick_title: "Melyik pull request: {ref}?"
       compressed_redirect: "A(z) {session_id} munkamenet ebbe lett tömörítve: {resolved_id}; a leszármazottat folytatjuk az átiratoddal."
     sessions:
       none_yet: "(._.) Még nincs korábbi munkamenet."

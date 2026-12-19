@@ -2943,6 +2943,9 @@ cli:
       resumed_empty: "↻ 已恢复会话 {session_id}{title} — 没有消息，重新开始。"
       not_found: "未找到会话：{target}"
       not_found_hint: "使用 /resume 或 `hermes sessions list` 查看可用会话。"
+      pr_not_found: "此配置文件中没有聊天提到拉取请求 {ref}。"
+      pr_ambiguous: "有多个聊天处理过与 {ref} 匹配的拉取请求。请使用完整 URL 恢复其中一个："
+      pr_pick_title: "哪个拉取请求 {ref}？"
       compressed_redirect: "会话 {session_id} 已被压缩为 {resolved_id}；正在带着你的转录恢复其后继会话。"
     sessions:
       none_yet: "(._.) 还没有历史会话。"

@@ -2943,6 +2943,9 @@ cli:
       resumed_empty: "↻ Seisiún {session_id}{title} atosaithe — gan teachtaireachtaí, ag tosú as an nua."
       not_found: "Seisiún gan a aimsiú: {target}"
       not_found_hint: "Úsáid /resume nó `hermes sessions list` chun na seisiúin atá ar fáil a fheiceáil."
+      pr_not_found: "Níl aon chomhrá sa phróifíl seo a luann an t-iarratas tarraingthe {ref}."
+      pr_ambiguous: "D'oibrigh níos mó ná comhrá amháin ar iarratas tarraingthe a mheaitseálann {ref}. Atosaigh ceann acu lena URL iomlán:"
+      pr_pick_title: "Cén t-iarratas tarraingthe {ref}?"
       compressed_redirect: "Dlúthaíodh seisiún {session_id} isteach i {resolved_id}; ag atosú an tsliochtaigh le do thraschríbhinn."
     sessions:
       none_yet: "(._.) Níl aon seisiún roimhe seo ann fós."

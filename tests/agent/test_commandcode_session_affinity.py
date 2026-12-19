@@ -43,13 +43,29 @@ def test_main_turn_sends_a_stable_session_id_on_every_commandcode_transport(prov
         assert _HDR not in (build_api_kwargs(other, _MSGS).get("extra_headers") or {})
 
 
-def test_auxiliary_and_stateless_calls_carry_a_valid_session_id():
+def test_auxiliary_and_stateless_calls_carry_a_valid_session_id(monkeypatch):
     token = aux.set_runtime_main("commandcode", "deepseek/deepseek-v4-flash", base_url=_CC, session_id="sess-cc-1")
     try:
         kwargs = aux._build_call_kwargs("commandcode", "deepseek/deepseek-v4-flash", _MSGS, base_url=_CC)
         assert kwargs["extra_headers"][_HDR] == "sess-cc-1"
     finally:
         aux.reset_runtime_main(token)
+    # The public call_llm path: a caller's own headers ride beside the session id, never replace it.
+    from types import SimpleNamespace
+    captured: dict = {}
+
+    def create(**kw):
+        captured.update(kw)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))], model="m")
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)), base_url=_CC)
+    monkeypatch.setattr(aux, "_resolve_task_provider_model",
+                        lambda *_a, **_k: ("commandcode", "deepseek/deepseek-v4-flash", _CC, "test-key", None))
+    monkeypatch.setattr(aux, "_get_cached_client", lambda *_a, **_k: (client, "deepseek/deepseek-v4-flash"))
+    aux.call_llm(task="title_generation", messages=_MSGS, extra_headers={"X-Request-Id": "trace-1"},
+                 main_runtime={"provider": "commandcode", "model": "deepseek/deepseek-v4-flash", "base_url": _CC,
+                               "api_key": "test-key", "session_id": "sess-cc-1"})
+    assert captured["extra_headers"] == {_HDR: "sess-cc-1", "X-Request-Id": "trace-1"}
     # No conversation (commit message, one-shot summary): an ephemeral id, never a missing header.
     from agent import portal_tags
     tokens = (aux._RUNTIME_MAIN_CONTEXT.set(None), portal_tags.set_conversation_context(None),

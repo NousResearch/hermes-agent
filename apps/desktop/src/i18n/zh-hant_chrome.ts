@@ -296,6 +296,8 @@ export const zhHantChrome = {
       editModels: '編輯模型…',
       followDefault: '使用設定中的預設模型',
       refreshModels: '重新整理模型',
+      refreshModelsComplete: '模型清單重新整理完成。',
+      refreshModelsFailed: '無法重新整理模型清單。',
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',
       removeFavorite: '從我的最愛移除',

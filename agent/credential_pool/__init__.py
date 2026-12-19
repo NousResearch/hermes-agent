@@ -51,11 +51,14 @@ from agent.credential_pool.pool import (
     persist_pool_entries,
 )
 from agent.credential_pool.providers import (
+    _declared_alias_owner,
     _get_custom_provider_config,
     _load_config_safe,
     _norm_url,
     _normalize_custom_pool_name,
     _pool_keys_for_custom_entry,
+    _runtime_owner,
+    account_spelling,
     credential_pool_entry_serves_endpoint,
     credential_pool_matches_provider,
     custom_provider_pool_key_candidates,
@@ -63,6 +66,7 @@ from agent.credential_pool.providers import (
     get_pool_strategy,
     list_custom_pool_providers,
     resolve_runtime_pool_key,
+    runtime_pool_owner,
 )
 from agent.credential_pool.seeding import (
     _normalize_pool_priorities,
@@ -108,6 +112,7 @@ __all__ = [
     "PooledCredential",
     "_borrowed_single_use_pool_root",
     "_codex_principal_identity",
+    "_declared_alias_owner",
     "_exhausted_ttl",
     "_exhausted_until",
     "_get_custom_provider_config",
@@ -123,7 +128,9 @@ __all__ = [
     "_pool_keys_for_custom_entry",
     "_pool_owner_lock",
     "_profile_owns_pool_provider",
+    "_runtime_owner",
     "_singleton_target_for_entry",
+    "account_spelling",
     "credential_pool_entry_serves_endpoint",
     "credential_pool_matches_provider",
     "custom_provider_pool_key_candidates",
@@ -138,5 +145,6 @@ __all__ = [
     "persist_pool_entries",
     "read_credential_pool",
     "resolve_runtime_pool_key",
+    "runtime_pool_owner",
     "write_credential_pool",
 ]

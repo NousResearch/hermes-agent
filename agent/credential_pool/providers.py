@@ -6,11 +6,21 @@ from typing import Any, Optional
 
 from agent.credential_pool.entries import (
     CUSTOM_POOL_PREFIX,
+    SOURCE_MANUAL,
     STRATEGY_FILL_FIRST,
     SUPPORTED_POOL_STRATEGIES,
+    _is_manual_source,
 )
-from agent.custom_entry_pool import bare_custom_owns_keyed_pool
-from hermes_cli.auth import read_credential_pool
+from agent.custom_entry_pool import bare_custom_owns_keyed_pool, custom_entry_for_identity
+from hermes_cli.auth import (
+    BUILTIN_PROVIDER_IDS, PROVIDER_REGISTRY, _load_auth_store, read_credential_pool, uses_single_use_refresh_grants,
+)
+from providers import get_provider_profile, list_providers
+
+# Providers with an API-key registry row whose runtimes a branch of their own builds (Azure Foundry: an Entra
+# ID bearer, a GPT-5 deployment's Responses API, a per-resource URL), apart from the registry API-key rungs
+# that pick a separate account's key: an alias of one is no separate account.
+_OWN_RUNTIME_PROVIDERS = frozenset({"azure-foundry"})
 
 
 def _load_config_safe() -> Optional[dict]:
@@ -252,18 +262,98 @@ def credential_pool_matches_provider(
     return _legacy_custom_pool_matches(pool_provider, provider_norm, runtime_url)
 
 
+def _is_provider_id(name: str) -> bool:
+    """Whether ``name`` is a provider's own id: a core registry id or a registered profile's name (bundled or a
+    user plugin's, like the Labs Copilot plugin's ``copilot``). A user plugin that lists it among its aliases
+    never takes it over."""
+    return name in BUILTIN_PROVIDER_IDS or any(profile.name == name for profile in list_providers())
+
+
+def _declared_alias_owner(name: str) -> str:
+    """The profile a declared alias ``name`` names (``opencode`` -> ``opencode-zen``); "" for a provider's own id
+    (``_is_provider_id``) and for a name no other profile declares."""
+    owner = str(getattr(get_provider_profile(name), "name", "") or "").strip().lower()
+    return "" if not owner or owner == name or _is_provider_id(name) else owner
+
+
+def _spelling_owner(name: str) -> tuple[str, bool]:
+    """``(pool key, separate account)`` of the spelling ``name`` (see ``registered_pool_owner``)."""
+    owner = _declared_alias_owner(name) if name and not name.startswith(CUSTOM_POOL_PREFIX) else ""
+    if not owner or owner == "custom" or uses_single_use_refresh_grants(name) or uses_single_use_refresh_grants(owner):
+        return name, False
+    config = _load_config_safe() or {}
+    if custom_entry_for_identity(name, config) is not None or custom_entry_for_identity(owner, config) is not None:
+        return name, False
+    if getattr(PROVIDER_REGISTRY.get(owner), "auth_type", None) != "api_key" or owner in _OWN_RUNTIME_PROVIDERS:
+        return owner, False  # its own login or runtime branch resolves whatever the spelling: one owner
+    try:  # this profile's own store: rows the root profile entered are the root's accounts
+        own = _load_auth_store().get("credential_pool")
+    except OSError:  # binding checks run inside 401/429 recovery: an unreadable store keeps the spelling
+        return name, False
+    rows = own.get(name) if isinstance(own, dict) else None
+    entered = any(isinstance(row, dict) and _is_manual_source(str(row.get("source", SOURCE_MANUAL)))
+                  for row in (rows if isinstance(rows, list) else ()))
+    return (name, True) if entered else (owner, False)
+
+
+def registered_pool_owner(provider: Optional[str]) -> str:
+    """The pool key holding the credentials of ``provider`` as a session spells it. A declared alias owns its
+    profile's pool (``/model`` and fallbacks carry the models.dev id). For a profile whose runtimes the registry
+    API-key rungs build, rows the user entered under the alias in this profile's store (``manual`` source, any
+    status; ``hermes auth add <alias>`` saves under the canonical name, ``load_pool`` seeds none there) make it a
+    separate account that owns its own pool (``_runtime_owner``). Every other name keeps its own pool: a
+    provider's own id, the generic ``custom`` profile's aliases, a name a custom endpoint claims or a single-use
+    refresh provider's on either side, and any alias while the store is unreadable."""
+    return _spelling_owner(str(provider or "").strip().lower())[0]
+
+
+def _runtime_owner(provider: Optional[str], requested_provider: Optional[str] = None,
+                   base_url: Optional[str] = None) -> tuple[str, bool]:
+    """``(pool key, separate account)`` of a runtime, from one evaluation of the spelling its session entered:
+    the alias the resolver keeps in ``requested_provider`` while it is a separate account of this very provider,
+    else the provider, keyed as ``resolve_runtime_pool_key`` keys it."""
+    prov = str(provider or "").strip().lower()
+    requested = str(requested_provider or "").strip().lower()
+    profile = get_provider_profile(requested) if requested and requested != prov else None
+    alias, separate = _spelling_owner(requested) if profile is not None and profile.name == prov else ("", False)
+    spelling = requested if separate else prov
+    custom = _custom_runtime_pool_key(spelling, base_url) if spelling else ""
+    if custom:
+        return custom, _spelling_owner(custom)[1]
+    return (alias, separate) if separate else _spelling_owner(spelling)
+
+
+def runtime_pool_owner(provider: Optional[str], requested_provider: Optional[str] = None,
+                       base_url: Optional[str] = None) -> str:
+    """The pool key holding a runtime's credentials (``_runtime_owner``)."""
+    return _runtime_owner(provider, requested_provider, base_url)[0]
+
+
+def account_spelling(provider: Optional[str], requested_provider: Optional[str]) -> Optional[str]:
+    """``requested_provider`` while it names a separate account of ``provider`` (``_runtime_owner``), else None (the
+    caller keeps its own identity). A delegated child carries it as its ``requested_provider`` beside the canonical
+    ``provider``, so it leases that account's rows."""
+    key, separate = _runtime_owner(provider, requested_provider)
+    return key if separate else None
+
+
 def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -> str:
     """Resolve the credential-pool key for a runtime provider identity.
 
     Named custom runtimes retain their configured alias while their pool may
     be stored under the durable ``providers.<key>`` slug or legacy
     ``custom:<name>``. Return that scoped key only when the canonical
-    provider/endpoint boundary accepts it; otherwise preserve the normalized
-    runtime identity so callers fail closed.
+    provider/endpoint boundary accepts it; otherwise the key the runtime's
+    spelling owns (``registered_pool_owner``), so callers fail closed.
     """
     provider_norm = str(provider or "").strip().lower()
     if not provider_norm:
         return ""
+    return _custom_runtime_pool_key(provider_norm, base_url) or registered_pool_owner(provider_norm)
+
+
+def _custom_runtime_pool_key(provider_norm: str, base_url: Optional[str]) -> str:
+    """The scoped key ``resolve_runtime_pool_key`` returns for a named custom runtime, else ""."""
 
     def _accepts(candidate: str) -> bool:
         return credential_pool_matches_provider(candidate, provider_norm, base_url=base_url)
@@ -281,6 +371,6 @@ def resolve_runtime_pool_key(provider: Optional[str], base_url: Optional[str]) -
                 for candidate in _pool_keys_for_custom_entry(normalized_name, entry):
                     if _accepts(candidate):
                         return candidate
-    except Exception:
+    except Exception:  # health: allow BLE001 S110 -- main's resolve_runtime_pool_key boundary: no scoped key then
         pass
-    return provider_norm
+    return ""

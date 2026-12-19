@@ -1805,11 +1805,11 @@ def _fallback_api_mode_resolved(agent, fb_provider: str, fb_model: str, fb_base_
 
 
 def _rebind_fallback_credential_pool(agent, fb_provider: str, fb_model: str, prefetched_pool=None) -> None:
-    """Rebind the credential pool when the provider changes (else rate_limit/billing/auth recovery
-    mutates the wrong credentials and overwrites the fallback's base_url); a same-provider pool is
-    kept. ``prefetched_pool``, the pool the fallback's key came from, is always the one bound."""
+    """Keep the bound pool only when the fallback's spelling owns it (else 429/401 recovery mutates the wrong
+    credentials and overwrites the fallback's base_url); ``prefetched_pool``, the key's own pool, is always bound."""
+    from agent.credential_pool import runtime_pool_owner
     pool_provider = (getattr(getattr(agent, "_credential_pool", None), "provider", "") or "").strip().lower()
-    if prefetched_pool is not None or pool_provider not in ("", fb_provider):
+    if prefetched_pool is not None or pool_provider not in ("", runtime_pool_owner(fb_provider)):
         if prefetched_pool is None:
             logger.info(
                 "Fallback to %s/%s: clearing primary credential pool (pool_provider=%s) to prevent cross-provider contamination",
@@ -1848,12 +1848,12 @@ def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
     than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
     turn the same way the primary just did (#89401). A short throttle still gets its chance."""
     pool = getattr(agent, "_credential_pool", None)
-    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
-        try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(fb_provider)
-        except Exception:
-            return False
+    try:
+        from agent.credential_pool import load_pool, runtime_pool_owner
+        owner = runtime_pool_owner(fb_provider)
+        pool = pool if pool is not None and (getattr(pool, "provider", "") or "").strip().lower() == owner else load_pool(owner)
+    except Exception:
+        return False
     if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
         return False
     until = pool.next_available_at(model=fb_model)

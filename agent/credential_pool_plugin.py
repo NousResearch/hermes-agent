@@ -118,22 +118,25 @@ def main_login_entry(provider: str, main_runtime: Optional[Mapping[str, Any]], p
     return runtime_row(pool or load_pool(provider), login)
 
 
-def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool]
-                  ) -> Optional[PooledCredential]:
+def main_pool_row(provider: str, main_runtime: Optional[Mapping[str, Any]], pool: Optional[CredentialPool],
+                  model: Optional[str] = None) -> Optional[PooledCredential]:
     """The row of *pool* a side task sends: the main runtime's pooled login (main_login_entry), else the row whose
-    key the main runtime sends. A fresh read of the pool names another row under ``round_robin`` (main's pick moved
-    the saved order) or ``random``, so the side task would bill another key than its conversation."""
+    key the main runtime sends, while it may serve *model* (see ``runtime_row``). A fresh read of the pool names
+    another row under ``round_robin`` (main's pick moved the saved order) or ``random``, so the side task would bill
+    another key than its conversation."""
     if pool is None:
         return None
-    return main_login_entry(provider, main_runtime, pool) or runtime_row(pool, (main_runtime or {}).get("api_key"))
+    return main_login_entry(provider, main_runtime, pool) or runtime_row(
+        pool, (main_runtime or {}).get("api_key"), model)
 
 
-def runtime_row(pool: CredentialPool, api_key: Any) -> Optional[PooledCredential]:
-    """The row of *pool* still in rotation that sends *api_key* (the main runtime's key), else None."""
+def runtime_row(pool: CredentialPool, api_key: Any, model: Optional[str] = None) -> Optional[PooledCredential]:
+    """The row of *pool* still in rotation that sends *api_key* (the main runtime's key), else None. With *model*, a
+    cooldown for another model leaves the row in rotation; without one, any active rate window takes it out."""
     if not isinstance(api_key, str) or not api_key.strip():
         return None
     with pool._lock:
-        available, _pending = pool._available_entries()
+        available, _pending = pool._available_entries(model=model)
     return next((entry for entry in available if entry.runtime_api_key == api_key), None)
 
 

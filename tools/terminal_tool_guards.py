@@ -718,13 +718,10 @@ _FIND_OPERAND_PRIMARIES = frozenset((
     "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
     "-files0-from -fprintf -D"
 ).split())
-# Pass-through runners followed to the find they start, with their options that take a value as
-# the next word (a short-option cluster ending in one of these letters, `-0I {}`, takes it too).
-_FIND_RUNNER_VALUE_OPTIONS = {
-    "xargs": frozenset("-I -L -n -P -s -d -E -a --arg-file --delimiter --max-args --max-procs --max-lines "
-                       "--max-chars --eof".split()),
-    "doas": frozenset({"-u", "-C"}),
-}
+# Pass-through runners: after one, the first word named find starts the expression, whatever
+# options come before it (`xargs -0I {} find {}`, `doas -u bob find`). Reading option grammars
+# instead kept missing clusters and glued values; this rule can only refuse more, never less.
+_FIND_RUNNER_NAMES = frozenset({"xargs", "doas"})
 # Past this many find/runner words the command is left to the approval layer (bounds nested work).
 _FIND_MAX_STARTS = 64
 _SHELL_OP_CHARS = frozenset(";&|<>()`")
@@ -775,11 +772,18 @@ def _shell_words(text: str, i: int = 0):
         yield "".join(word), False
 
 
-def _find_expression_words(tokens):
+def _inside_backticks(text: str, end: int) -> bool:
+    """Whether offset *end* sits inside a backtick substitution (an odd count of operator
+    backticks before it)."""
+    return sum(tok.count("`") for tok, is_op in _shell_words(text[:end]) if is_op) % 2 == 1
+
+
+def _find_expression_words(tokens, in_backticks: bool = False):
     """The words of one find expression, read from *tokens* (find's arguments onward) until the
-    shell command ends: a top-level `;`/`&`/`|`/newline, or a `)` closing the substitution or
-    subshell find sits in. Redirect targets and anything inside `$(…)`, `<(…)`, `>(…)` or a
-    backtick pair (an -exec payload's `-f <(…)` included) are left out."""
+    shell command ends: a top-level `;`/`&`/`|`/newline, a `)` closing the substitution or
+    subshell find sits in, or the backtick closing find's own backtick substitution. A nested
+    `$(…)`, `<(…)`, `>(…)` or backtick pair counts as ONE placeholder word (it can be an operand:
+    a backticked `basename x` after -name), and redirect targets are left out."""
     depth, ticks, skip_target = 0, 0, False
     for text, is_op in tokens:
         if not is_op:
@@ -787,11 +791,15 @@ def _find_expression_words(tokens):
                 yield text
             skip_target = skip_target and (depth != 0 or ticks % 2 == 1)
             continue
+        nested = depth > 0 or ticks % 2 == 1
         ticks += text.count("`")
         depth += text.count("(") - text.count(")")
         redirect = "<" in text or ">" in text
-        if depth < 0 or (depth == 0 and ticks % 2 == 0 and not redirect and text.strip("()`")):
+        if depth < 0 or (in_backticks and ticks) or (
+                depth == 0 and ticks % 2 == 0 and not redirect and text.strip("()`")):
             return
+        if nested and depth == 0 and ticks % 2 == 0:
+            yield "$(...)"
         skip_target = depth == 0 and redirect and "(" not in text
 
 
@@ -817,33 +825,20 @@ def _find_prunes_and_deletes(words) -> bool:
     return False
 
 
-def _takes_value(option: str, value_options: frozenset) -> bool:
-    if option in value_options:
-        return True
-    return not option.startswith("--") and len(option) > 2 and f"-{option[-1]}" in value_options
-
-
 def _runs_find_with_prune_and_delete(text: str, end: int, name: str) -> bool:
-    """For a command word *name* ending at *end*: find itself, or a runner (`xargs [opts] find`,
-    `doas [-u x] find`) whose first command word is find; then read that find's expression."""
-    tokens = _shell_words(text, end)
-    value_options = _FIND_RUNNER_VALUE_OPTIONS.get(name)
-    if value_options is None:
-        return _find_prunes_and_deletes(_find_expression_words(tokens))
-    words = _find_expression_words(tokens)
-    for word in words:
-        if not word.startswith("-"):
-            return word.rsplit("/", 1)[-1] in _FIND_NAMES and _find_prunes_and_deletes(words)
-        if _takes_value(word, value_options):
-            next(words, None)
-    return False
+    """For a command word *name* ending at *end*: find itself, or a runner (`xargs`, `doas`) with
+    a find among its words; then read that find's expression."""
+    words = _find_expression_words(_shell_words(text, end), _inside_backticks(text, end))
+    if name in _FIND_RUNNER_NAMES and not any(word.rsplit("/", 1)[-1] in _FIND_NAMES for word in words):
+        return False
+    return _find_prunes_and_deletes(words)
 
 
 def _command_runs_prune_delete(text: str) -> bool:
     starts = 0
     for _, end, word in _iter_shell_command_word_spans(text):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word))
-        if name not in _FIND_NAMES and name not in _FIND_RUNNER_VALUE_OPTIONS:
+        if name not in _FIND_NAMES and name not in _FIND_RUNNER_NAMES:
             continue
         starts += 1
         if starts > _FIND_MAX_STARTS:

@@ -120,8 +120,27 @@ def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None)
     return note_first_stamp(home, {}, config, pinned_out=pinned_out)
 
 
+def _validate_lsp_edit(key: str, value: str, force: bool) -> None:
+    """Do not commit a migration for a refused edit. Check again under the normal write lock."""
+    from copy import deepcopy
+    from hermes_cli.config import (
+        _coerce_config_set_value, _exit_invalid, _refuse_container_type_mismatch, _set_nested,
+        read_raw_config_readonly,
+    )
+    from hermes_cli.config_section_guard import _guard_section_overwrite
+
+    doc = deepcopy(read_raw_config_readonly())
+    parsed = _coerce_config_set_value(key, value)
+    _guard_section_overwrite(key, parsed, doc, force)
+    parsed = _refuse_container_type_mismatch(key, parsed, doc, force)
+    try:
+        _set_nested(doc, key, parsed)
+    except ValueError as exc:
+        _exit_invalid(f"✗ {exc}")
+
+
 @contextmanager
-def edit_for_config_set(path, key: str):
+def edit_for_config_set(path, key: str, value: str, force: bool):
     """Apply the old defaults reset before an explicit choice, never on top of it.
 
     An absent file already reads as current: stamp it in the setter's first write.
@@ -134,6 +153,7 @@ def edit_for_config_set(path, key: str):
     if lsp_choice:
         stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
         if stamp is None or stamp < 60:
+            _validate_lsp_edit(key, value, force)
             migrate_config(interactive=False, quiet=True)
     with user_config_edit(path) as doc:
         if lsp_choice and not doc:

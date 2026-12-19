@@ -3010,7 +3010,7 @@ def set_config_value(key: str, value: str, force: bool = False):
 
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()
-    with edit_for_config_set(config_path, key) as user_config:
+    with edit_for_config_set(config_path, key, value, force) as user_config:
         key, value, _route_notice = _set_user_key(config_path, user_config, key, value, legacy_key, force)
 
     # Keep .env in sync: terminal_tool reads TERMINAL_ENV etc. directly from env vars.

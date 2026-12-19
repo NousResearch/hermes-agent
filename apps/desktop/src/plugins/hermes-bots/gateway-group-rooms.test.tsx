@@ -30,7 +30,11 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
   return {
     ...sdk,
-    host: { ...sdk.host, requestProfile, state: { ...sdk.host.state, connectionId, gateway: state, profile: atom('default') } },
+    host: {
+      ...sdk.host,
+      requestProfile,
+      state: { ...sdk.host.state, connectionId, gateway: state, profile: atom('default') }
+    },
     usePluginI18n: () => translateBotsIn('en')
   }
 })
@@ -69,10 +73,14 @@ afterEach(() => {
 
 it('lists rooms once the socket opens, with no Refresh button and no error text', async () => {
   renderGatewayRooms()
-  await act(async () => { await Promise.resolve() })
+  await act(async () => {
+    await Promise.resolve()
+  })
   expect(requestProfile).not.toHaveBeenCalled()
 
-  await act(async () => { gatewayState().set('open') })
+  await act(async () => {
+    gatewayState().set('open')
+  })
 
   expect(await screen.findByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull()
@@ -86,7 +94,9 @@ it('opens a host-listed room through its owning profile, not the active profile'
       return { rooms: [{ ...room, profile: ' writer ' }], next_offset: null, unread_profiles: ['ops'] }
     }
 
-    if (method === 'groups.state') {return { room }}
+    if (method === 'groups.state') {
+      return { room }
+    }
 
     return { rooms: [], next_offset: null }
   })
@@ -101,7 +111,11 @@ it('opens a host-listed room through its owning profile, not the active profile'
   expect(onOpen).toHaveBeenCalledWith('canonical:local:writer:room-1', 'key')
   expect(screen.getByRole('status', { name: 'unread profiles' }).dataset.unread).toBe('ops')
   expect(requestProfile.mock.calls).toEqual([
-    [expect.objectContaining({ targetProfile: 'default' }), 'groups.list_all', { profile: 'default', limit: 100, offset: 0 }],
+    [
+      expect.objectContaining({ targetProfile: 'default' }),
+      'groups.list_all',
+      { profile: 'default', limit: 100, offset: 0 }
+    ],
     [expect.objectContaining({ targetProfile: 'writer' }), 'groups.state', { profile: 'writer', room_id: 'room-1' }]
   ])
 })
@@ -131,20 +145,28 @@ it('keeps the last good list when a re-read fails', async () => {
   await screen.findByRole('button', { name: 'Launch crew' })
 
   requestProfile.mockRejectedValue(Object.assign(new Error('permission_denied'), { code: 4001 }))
-  await act(async () => { refreshGatewayGroupRooms() })
+  await act(async () => {
+    refreshGatewayGroupRooms()
+  })
   await waitFor(() => expect(requestProfile.mock.calls.length).toBe(3))
 
   expect(screen.getByRole('button', { name: 'Launch crew' })).toBeTruthy()
   expect(screen.queryByText('permission_denied')).toBeNull()
   // The re-read tried the host-wide list, then the active profile's; both failed, so the list stays.
-  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual(['groups.list_all', 'groups.list_all', 'groups.list'])
+  expect(requestProfile.mock.calls.map(([, method]) => method)).toEqual([
+    'groups.list_all',
+    'groups.list_all',
+    'groups.list'
+  ])
 })
 
 it("falls back to the active profile's list when the gateway refuses the host-wide read", async () => {
   gatewayState().set('open')
   requestProfile.mockImplementation(async (_route, method) => {
     // A profile-scoped connection: groups.list_all is host scope only.
-    if (method === 'groups.list_all') {throw Object.assign(new Error('permission_denied'), { code: 4001 })}
+    if (method === 'groups.list_all') {
+      throw Object.assign(new Error('permission_denied'), { code: 4001 })
+    }
 
     return { rooms: [room], next_offset: null }
   })
@@ -161,7 +183,9 @@ it('lists nothing, and says nothing, on a connection with no registry id or no g
   gatewayState().set('open')
   connectionId().set(null)
   const view = renderGatewayRooms()
-  await act(async () => { await Promise.resolve() })
+  await act(async () => {
+    await Promise.resolve()
+  })
 
   expect(requestProfile).not.toHaveBeenCalled()
   expect(view.container.textContent).toBe('')
@@ -183,7 +207,9 @@ it('a disbanded room never comes back: not from a slow read, a failed re-read or
   // The gateway still answers with the room (a read issued before the disband), then fails.
   forgetCanonicalGroup({ connectionId: 'local', profile: 'default', roomId: 'room-1', roomName: 'Launch crew' })
   requestProfile.mockResolvedValueOnce({ rooms: [room], next_offset: null }).mockRejectedValue(new Error('offline'))
-  await act(async () => { refreshGatewayGroupRooms() })
+  await act(async () => {
+    refreshGatewayGroupRooms()
+  })
 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Launch crew' })).toBeNull())
   expect($canonicalGroupBindings.get()).toEqual({})

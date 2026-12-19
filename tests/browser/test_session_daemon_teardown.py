@@ -105,7 +105,8 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     import json
     import sys
     import threading
-    import time
+
+    from tests.waiting import wait_until
 
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:47001")
     monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
@@ -132,8 +133,7 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
         with bu_cli._driven_daemons_lock:
             return any(d[-1] == "busy" for d in bu_cli._driven_daemons)
 
-    while not busy_registered():
-        time.sleep(0.01)
+    assert wait_until(busy_registered, timeout=30)
     isolated_sessions[bu_cli._backend_cache_key("t-idle", "kept")] = {"features": {}, "home_key": "h"}
     try:
         lifecycle.cleanup_inactive_sessions()

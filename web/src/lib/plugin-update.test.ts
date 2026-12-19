@@ -27,6 +27,33 @@ describe("runDashboardPluginUpdate", () => {
     expect(update).toHaveBeenLastCalledWith("tern", { acceptCapabilities: false, force: true });
   });
 
+  it("asks before a pin that widens the plugin, and applies nothing when the answer is no", async () => {
+    const update = vi.spyOn(api, "updateAgentPlugin").mockResolvedValueOnce({
+      ok: false,
+      consent_required: true,
+      sha: "abcdef1234567890",
+      delta_lines: ["hooks: pre_api_request, pre_verify"],
+    });
+    const ask = vi.fn().mockReturnValue(false);
+
+    expect(await runDashboardPluginUpdate("tern", copy, ask)).toBe(false);
+    // One question, whose text carries the surfaces the pin adds; no retry, so nothing was applied.
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][0]).toContain("consent tern abcdef12");
+    expect(ask.mock.calls[0][0]).toContain("hooks: pre_api_request, pre_verify");
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies once the widened surfaces are confirmed", async () => {
+    const update = vi
+      .spyOn(api, "updateAgentPlugin")
+      .mockResolvedValueOnce({ ok: false, consent_required: true, sha: "abcdef1234567890", delta_lines: ["tools: run"] })
+      .mockResolvedValueOnce({ ok: true });
+
+    expect(await runDashboardPluginUpdate("tern", copy, () => true)).toBe(true);
+    expect(update).toHaveBeenLastCalledWith("tern", { acceptCapabilities: true, force: false });
+  });
+
   it("cancel applies nothing, and a dangerous verdict throws without asking", async () => {
     const update = vi.spyOn(api, "updateAgentPlugin").mockResolvedValue(caution);
     expect(await runDashboardPluginUpdate("tern", copy, () => false)).toBe(false);

@@ -1105,11 +1105,42 @@ All of these are gated by the same dashboard plugin auth as the rest of the kanb
 
 ```bash
 hermes kanban swarm "Design a multi-region failover plan" \
-  --workers researcher,architect,sre \
+  --worker researcher:"Survey failover options" \
+  --worker architect:"Draft the topology" \
+  --worker sre:"Write the runbook" \
   --verifier reviewer --synthesizer writer
 ```
 
 The resulting graph is committed atomically: dispatchers and dashboard readers see either no new swarm or the complete topology, never a partially linked root/worker/verifier graph. It then dispatches normally — workers run in parallel, the verifier wakes after they all finish, and the synthesizer wakes after the verifier marks the work clean.
+
+#### Start a swarm from an outcome
+
+Leave out `--worker` and give the outcome plus the test that proves it. The `kanban_decomposer` auxiliary model (the same one `hermes kanban decompose` uses) splits it into workers routed over your installed profiles, and Hermes prints a preview before anything is written:
+
+```bash
+hermes kanban swarm "Ship a CSV export for the reports page" \
+  --acceptance "pytest tests/test_export.py passes"
+```
+
+The preview lists every worker with its profile, whether that profile is installed, the tools the dispatcher will give it and the paths it owns; the verifier and synthesizer (shown as `MISSING` when no installed profile fits); the number of cards; and anything that blocks dispatch (missing reviewer, unknown profile, ownership conflict). The plan is saved as JSON under `~/.hermes/kanban/swarm-plans/`; edit it (change a profile, add the reviewer, split a worker) and preview it again with `hermes kanban swarm --plan <file>`. `--verifier`, `--synthesizer` and `--shared-write` override the plan.
+
+Cards are created only after you answer `y` at the prompt (or pass `--yes`); `n`, a non-interactive run without `--yes`, or any blocker leaves the board untouched. The graph is keyed by the plan's content, so confirming the same plan twice returns the same cards instead of a second swarm.
+
+#### Ownership contracts
+
+A worker in a plan file (or a `SwarmWorkerSpec`) may declare `owns` (paths it writes), `reads` (paths it only reads), `done_when` (its definition of done), `after` (titles of workers that must finish first) and `group` (a name for addressed posts). Before any card is created, two workers that may write the same file, the same path or one nested inside the other, are refused. Reads never conflict; an overlap is allowed when one worker runs `after` the other, or when the path is listed in `shared_writes` (`--shared-write PATH`). The resulting scope map is published on the root blackboard (`scope_map`) and each worker card ends with its contract. It is a coordination check before launch, not OS isolation: nothing stops a worker process from writing elsewhere.
+
+#### Addressed posts on the blackboard
+
+```bash
+hermes kanban swarm-post <root> --to @workers --id schema-1 "Dates are ISO-8601 in the CSV"
+hermes kanban swarm-inbox <root> --task <card> --ack
+hermes kanban swarm-wait <root> --task <card>
+```
+
+A post goes to card ids or groups: `@workers`, `@verifier`, `@synthesizer`, `@all`, or a worker `group`. Recipients come only from `--to`; an `@name` inside the text (a quoted diff, say) addresses nobody. Posts are numbered per swarm, and each card reads its inbox from its own acknowledged position. Inside a worker, `--task` defaults to `$HERMES_KANBAN_TASK`.
+
+A worker that can only continue after an answer runs `swarm-wait` and ends its turn. Its card parks as `scheduled` (optionally with `--until`) and no model runs while it waits. A post addressed to it puts the card back on the board for the dispatcher; running, done and unaddressed cards are never touched. Replaying a post with the same `--id` is a no-op, so each recipient gets it once. If the inbox already has unread posts, `swarm-wait` refuses to park and tells the worker to read them.
 
 ## `/kanban` slash command [#kanban-slash-command]
 

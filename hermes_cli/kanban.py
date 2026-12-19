@@ -22,6 +22,8 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
+from hermes_cli.swarm_board import outcome as swarm_outcome
+from hermes_cli.swarm_board import posts as swarm_posts
 from hermes_cli import kanban_workflow
 from hermes_cli.kanban_output import (
     _ATTACHMENT_FIELDS, _RUNS_RUN_FIELDS, _SHOW_RUN_FIELDS, _bulk_apply, _err,
@@ -211,7 +213,7 @@ _DELEGATED_CHILD_DENIED_ACTIONS: frozenset[str] = frozenset({
     "schedule", "unblock", "promote", "archive", "dispatch", "daemon", "repair",
     "heartbeat", "notify-subscribe", "notify-unsubscribe", "specify", "decompose",
     "request-review", "request-changes", "reopen-review",
-    "gc",
+    "gc", "swarm-post", "swarm-wait",
 })
 
 _DELEGATED_CHILD_DENIED_BOARD_ACTIONS: frozenset[str] = frozenset({
@@ -393,19 +395,159 @@ def _cmd_create(args: argparse.Namespace) -> int:
 
 
 def _cmd_swarm(args: argparse.Namespace) -> int:
+    if not args.worker:
+        return _cmd_swarm_plan(args)
     try:
         workers = [ks.parse_worker_arg(raw) for raw in (args.worker or [])]
     except ValueError as exc:
         return _err(f"kanban swarm: {exc}", 2)
-    if not workers:
-        return _err("kanban swarm: at least one --worker is required", 2)
+    if not args.goal or not args.verifier or not args.synthesizer:
+        return _err("kanban swarm: --worker needs a goal, --verifier and --synthesizer", 2)
+    try:
+        with kbc.connect_closing() as conn:
+            created = ks.create_swarm(
+                conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
+                synthesizer_assignee=args.synthesizer, tenant=args.tenant,
+                created_by=args.created_by or _profile_author(), priority=args.priority,
+                idempotency_key=getattr(args, "idempotency_key", None),
+                shared_writes=args.shared_write or (),
+            )
+    except ValueError as exc:
+        return _err(f"kanban swarm: {exc}", 2)
+    return _print_swarm_created(args, created)
+
+
+def _swarm_plan_from_args(args: argparse.Namespace):
+    """``(plan, plan_path, error)`` for planning mode: an edited plan file or a
+    fresh draft from the outcome."""
+    if args.plan:
+        path = Path(args.plan).expanduser()
+        try:
+            plan = swarm_outcome.load_plan(path)
+        except ValueError as exc:
+            return None, None, str(exc)
+        if args.goal and args.goal.strip() != plan.goal:
+            return None, None, "pass either an outcome or --plan, not both"
+    else:
+        if not (args.goal or "").strip():
+            return None, None, "give an outcome, --plan FILE, or --worker cards"
+        print("Planning workers for this outcome…", file=sys.stderr)
+        plan, reason = swarm_outcome.draft_plan(args.goal, args.acceptance or "")
+        if plan is None:
+            return None, None, f"could not plan the swarm: {reason}"
+        path = None
+    plan = swarm_outcome.with_overrides(
+        plan, verifier=args.verifier, synthesizer=args.synthesizer,
+        shared_writes=tuple(args.shared_write or ()),
+    )
+    return plan, swarm_outcome.save_plan(plan, path), ""
+
+
+def _cmd_swarm_plan(args: argparse.Namespace) -> int:
+    """Preview a planned swarm; create it only after confirmation."""
+    plan, path, error = _swarm_plan_from_args(args)
+    if plan is None:
+        return _err(f"kanban swarm: {error}", 2)
+    preview = swarm_outcome.preview_plan(plan, installed=swarm_outcome.installed_profiles())
+    as_json = getattr(args, "json", False)
+    if as_json and not args.yes:
+        _print_json({"plan": plan.as_dict(), "plan_file": str(path), "ready": preview.ready,
+                     "blockers": list(preview.blockers), "card_count": preview.card_count})
+        return 0 if preview.ready else 3
+    if not as_json:
+        print(swarm_outcome.render_preview(preview, path))
+    if not preview.ready:
+        print("\nNothing was created.", file=sys.stderr)
+        return 3
+    if not args.yes:
+        # ``/kanban`` (run_slash) captures stdout into a buffer: never block a
+        # chat or gateway turn on a prompt nobody can see.
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print("\nNothing was created. Re-run with --yes to create these cards.")
+            return 0
+        answer = input(f"\nCreate these {preview.card_count} cards? [y/N] ").strip().lower()
+        if answer not in ("y", "yes"):
+            print("Cancelled. Nothing was created.")
+            return 0
     with kbc.connect_closing() as conn:
         created = ks.create_swarm(
-            conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
-            synthesizer_assignee=args.synthesizer, tenant=args.tenant,
+            conn, goal=plan.goal, workers=plan.worker_specs(), verifier_assignee=plan.verifier,
+            synthesizer_assignee=plan.synthesizer, tenant=args.tenant,
             created_by=args.created_by or _profile_author(), priority=args.priority,
-            idempotency_key=getattr(args, "idempotency_key", None),
+            idempotency_key=getattr(args, "idempotency_key", None) or f"swarm-plan:{plan.key()}",
+            acceptance=plan.acceptance, shared_writes=plan.shared_writes,
         )
+    return _print_swarm_created(args, created)
+
+
+def _swarm_task_arg(args: argparse.Namespace) -> Optional[str]:
+    return (getattr(args, "task", None) or os.environ.get("HERMES_KANBAN_TASK") or "").strip() or None
+
+
+def _cmd_swarm_post(args: argparse.Namespace) -> int:
+    try:
+        with kbc.connect_closing() as conn:
+            result = swarm_posts.post_message(
+                conn, args.root_id, author=_profile_author(), to=args.to,
+                text=" ".join(args.text), kind=args.kind, post_id=args.post_id,
+            )
+    except ValueError as exc:
+        return _err(f"kanban swarm-post: {exc}", 2)
+    if getattr(args, "json", False):
+        _print_json({"post": result.post.as_dict(), "duplicate": result.duplicate, "woken": list(result.woken)})
+        return 0
+    if result.duplicate:
+        print(f"Post {result.post.post_id} already exists (#{result.post.seq}); nobody was woken again.")
+        return 0
+    print(f"Posted #{result.post.seq} ({result.post.post_id}) to {', '.join(result.post.recipients)}")
+    if result.woken:
+        print(f"Woke waiting card(s): {', '.join(result.woken)}")
+    return 0
+
+
+def _cmd_swarm_inbox(args: argparse.Namespace) -> int:
+    task_id = _swarm_task_arg(args)
+    if not task_id:
+        return _err("kanban swarm-inbox: pass --task or run inside a Kanban worker", 2)
+    try:
+        with kbc.connect_closing() as conn:
+            unread = swarm_posts.inbox(conn, args.root_id, task_id)
+            if args.ack and unread:
+                swarm_posts.ack(conn, args.root_id, task_id, seq=unread[-1].seq, author=_profile_author())
+    except ValueError as exc:
+        return _err(f"kanban swarm-inbox: {exc}", 2)
+    if getattr(args, "json", False):
+        _print_json([p.as_dict() for p in unread])
+        return 0
+    if not unread:
+        print("No new posts.")
+    for p in unread:
+        print(f"#{p.seq} [{p.kind}] from {p.author} to {', '.join(p.to)}:\n  {p.text}")
+    return 0
+
+
+def _cmd_swarm_wait(args: argparse.Namespace) -> int:
+    task_id = _swarm_task_arg(args)
+    if not task_id:
+        return _err("kanban swarm-wait: pass --task or run inside a Kanban worker", 2)
+    try:
+        with kbc.connect_closing() as conn:
+            state = swarm_posts.wait_for_posts(
+                conn, args.root_id, task_id, author=_profile_author(), until=args.until,
+                expected_run_id=_worker_run_id_for(task_id),
+            )
+    except ValueError as exc:
+        return _err(f"kanban swarm-wait: {exc}", 2)
+    messages = {
+        "unread": "You have unread posts; read them with swarm-inbox instead of waiting.",
+        "waiting": f"{task_id} is parked until a post addressed to it arrives. End your turn now.",
+        "refused": f"{task_id} cannot be parked from its current state.",
+    }
+    print(messages[state])
+    return 1 if state == "refused" else 0
+
+
+def _print_swarm_created(args: argparse.Namespace, created) -> int:
     if getattr(args, "json", False):
         _print_json(created.as_dict())
     else:
@@ -1365,7 +1507,8 @@ _HANDLERS = {
     "assignees": _cmd_assignees, "notify-subscribe": _cmd_notify_subscribe,
     "notify-list": _cmd_notify_list, "notify-unsubscribe": _cmd_notify_unsubscribe,
     "context": _cmd_context, "specify": _cmd_specify, "decompose": _cmd_decompose,
-    "gc": _cmd_gc,
+    "gc": _cmd_gc, "swarm-post": _cmd_swarm_post, "swarm-inbox": _cmd_swarm_inbox,
+    "swarm-wait": _cmd_swarm_wait,
 }
 
 

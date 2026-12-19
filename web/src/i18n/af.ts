@@ -812,4 +812,12 @@ export const af: Translations = {
     installed: (title: string) => `${title} geïnstalleer. Voer sy geloofsbriewe in om dit te koppel.`,
     installFailed: (title: string) => `Kon nie ${title} installeer nie`,
   },
+
+  // TODO: translate
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

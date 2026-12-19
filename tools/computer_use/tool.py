@@ -24,7 +24,9 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
+from agent.control_lease import control_moved
 from agent.image_eviction_policy import image_dimensions_from_bytes
+from browser import screen_lease as _bs_lease
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_parse import _positive_int
 
@@ -408,7 +410,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     if not action:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
-    # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
+    # Bot Desktop + browser-screen leases: while a human drives either on this profile, refuse actions and captures.
     from bots.desktop import lease as _bd_lease
     from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
@@ -419,7 +421,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     device_task = device_task_for(kwargs.get("task_id"))
     try:
         admitted = None if device_task else _bd_lease.assert_agent_may_act()
-    except _bd_lease.HumanHasControl as e:
+        browser_admitted = None if device_task else _bs_lease.assert_agent_may_act()
+    except (_bd_lease.HumanHasControl, _bs_lease.HumanHasControl) as e:
         return _refused(e)
     if admitted is not None:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
@@ -449,22 +452,28 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             try:
                 if admitted is not None:
                     _bd_lease.assert_agent_may_act()
-            except _bd_lease.HumanHasControl as e:
+                if browser_admitted is not None:
+                    _bs_lease.assert_agent_may_act()
+            except (_bd_lease.HumanHasControl, _bs_lease.HumanHasControl) as e:
                 return _refused(e)
 
             def _fence() -> None:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if admitted is not None and _bd_lease.get().epoch != admitted.epoch:
+                if admitted is not None and control_moved(admitted, _bd_lease.get()):
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
+                if browser_admitted is not None and control_moved(browser_admitted, _bs_lease.get()):
+                    raise _bs_lease.HumanHasControl(
+                        "A human took control of the browser while the action ran; its result was discarded. "
+                        "Wait for them to hand back and re-capture.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
             return result
-    except _bd_lease.HumanHasControl as e:
+    except (_bd_lease.HumanHasControl, _bs_lease.HumanHasControl) as e:
         return _refused(e)
     except Exception as e:
         logger.exception("computer_use %s failed", action)

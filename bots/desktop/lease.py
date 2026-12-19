@@ -10,39 +10,38 @@ tools consult it; a process the agent starts by hand against the published ``DIS
 (the ``terminal`` tool, a script) is inside the documented same-user boundary and is not stopped by it
 (bot-screen.md, "Threat model"; #110040).
 
-Authority lives ON DISK, ``<HERMES_HOME>/bot-desktop/lease.json`` under an fcntl lock, because the
-processes that must agree do not share memory: ``hermes serve`` (viewer bridge), the messaging
-gateway, a CLI turn and isolated workers all drive the same display. Every read goes to the file;
-the in-process Condition only wakes local waiters early. ``epoch`` increments on every transition so
-an action admitted under one lease can tell that control changed underneath it.
+Authority lives ON DISK, ``<HERMES_HOME>/bot-desktop/lease.json`` under a cross-process file lock
+(``agent.control_lease.FileLock``), because the processes that must agree do not share memory:
+``hermes serve`` (viewer bridge), the messaging gateway, a CLI turn and isolated workers all drive
+the same display. ``epoch`` increments on every transition so an action admitted under one lease
+can tell that control changed underneath it.
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Optional
 
-from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
-
-try:
-    import fcntl
-except ImportError:  # Windows/macOS without fcntl: computer_use imports this module on every call, and no
-    fcntl = None     # multi-process Bot Desktop exists there, so the cross-process lock degrades to a no-op.
+from agent.control_lease import (
+    _MISSING,
+    AGENT,
+    HUMAN,
+    UNREADABLE_VIEWER_ID,
+    FileLock as _locked,
+    HumanHasControl,
+    LeaseListeners,
+    clear_corrupt_warning,
+    read_json_lease,
+    viewer_hash,
+    warn_corrupt_lease,
+    write_json_private,
+)
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
-
-AGENT = "agent"
-HUMAN = "human"
-
-
-class HumanHasControl(RuntimeError):
-    """Raised by screen-driving tools while a human holds the lease."""
 
 
 @dataclass
@@ -61,15 +60,15 @@ def public_view(lease: Lease) -> dict[str, object]:
     """The lease as anything outside the gateway may see it (RPC results, the ``display.lease`` broadcast,
     the CLI): the holder's viewer id is a capability — whoever presents it co-drives or releases the lease —
     so it is replaced by a short hash the holder can match against its own id to know it is in control."""
-    import hashlib
     d = lease.as_dict()
     d["viewer_id"] = None
-    d["viewer_hash"] = hashlib.sha256(lease.viewer_id.encode()).hexdigest()[:12] if lease.viewer_id else None
+    d["viewer_hash"] = viewer_hash(lease.viewer_id)
     return d
 
 
-_lock = threading.Condition()
-_listeners: list[Callable[[str, Lease], None]] = []
+_listener_registry: LeaseListeners[Lease] = LeaseListeners("bot-desktop lease")
+_lock = _listener_registry._lock
+_listeners = _listener_registry._listeners
 
 
 def _path(profile_key: Optional[str]) -> Path:
@@ -83,64 +82,26 @@ def _read(path: Path) -> Lease:
     """No file = fresh profile, agent holds. A file that exists but cannot be parsed is a torn write
     or tampering: fail CLOSED (human holds) — an unreadable lease must never let the agent act on a
     screen a human may be using; the next successful write repairs it."""
-    try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
+    data, error = read_json_lease(path)
+    if error is not None:
+        return Lease(holder=HUMAN, viewer_id=UNREADABLE_VIEWER_ID, reason=error)
+    if data is _MISSING:
         return Lease()
-    except OSError:
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file unreadable")
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
     if not isinstance(data, dict) or data.get("holder") not in (AGENT, HUMAN):
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
+        warn_corrupt_lease(path, "lease file corrupt")
+        return Lease(holder=HUMAN, viewer_id=UNREADABLE_VIEWER_ID, reason="lease file corrupt")
     try:
-        return Lease(**{k: v for k, v in data.items() if k in Lease.__dataclass_fields__})
+        lease = Lease(**{k: v for k, v in data.items() if k in Lease.__dataclass_fields__})
     except TypeError:
-        return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file corrupt")
-
-
-def _private_dir(path: Path) -> None:
-    """``bot-desktop/`` owner-only even when the lease is the first thing written there (a takeover can be
-    recorded before start() ever ran, and the umask would otherwise leave it 0755)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    secure_parent_dir(path)
-
-
-def _open_private(path: str | bytes | os.PathLike, flags: int) -> int:
-    """``open(..., opener=_open_private)``: the file is created 0600 regardless of the umask."""
-    return os.open(path, flags, 0o600)
+        warn_corrupt_lease(path, "lease file corrupt")
+        return Lease(holder=HUMAN, viewer_id=UNREADABLE_VIEWER_ID, reason="lease file corrupt")
+    clear_corrupt_warning(path)
+    return lease
 
 
 def _write(path: Path, lease: Lease) -> None:
-    _private_dir(path)
-    tmp = path.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8", opener=_open_private) as fh:
-        fh.write(json.dumps(lease.as_dict()))
-    os.replace(tmp, path)
-
-
-class _locked:
-    """Cross-process critical section over the lease file (fcntl on a sibling lock file)."""
-
-    def __init__(self, path: Path):
-        self._lockfile = path.with_suffix(".lock")
-        self._fh = None
-
-    def __enter__(self):
-        if fcntl is None:
-            return self
-        _private_dir(self._lockfile)
-        self._fh = open(self._lockfile, "a+", encoding="utf-8", opener=_open_private)
-        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX)
-        return self
-
-    def __exit__(self, *exc):
-        if self._fh is None:
-            return
-        fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
-        self._fh.close()
+    write_json_private(path, lease.as_dict())
+    clear_corrupt_warning(path)
 
 
 def get(profile_key: Optional[str] = None) -> Lease:
@@ -150,40 +111,19 @@ def get(profile_key: Optional[str] = None) -> Lease:
 def on_change(listener: Callable[[str, Lease], None]) -> Callable[[], None]:
     """Subscribe to lease transitions made IN THIS PROCESS (the gateway broadcasts them to Desktop
     clients). Transitions made by another process are observed by reading, not by callback."""
-    with _lock:
-        _listeners.append(listener)
-
-    def _off() -> None:
-        with _lock:
-            if listener in _listeners:
-                _listeners.remove(listener)
-    return _off
-
-
-def _notify(key: str, lease: Lease) -> None:
-    # Snapshot under the lock: a viewer disconnecting on another thread runs unsubscribe()
-    # concurrently with this loop; removing an entry from the live list mid-iteration skips
-    # the next listener, and a still-connected viewer misses the lease transition.
-    with _lock:
-        listeners = list(_listeners)
-    for cb in listeners:
-        try:
-            cb(key, lease)
-        except Exception:  # a broken subscriber must not wedge the handoff
-            pass
+    return _listener_registry.subscribe(listener)
 
 
 def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool]) -> Lease:
-    key, path = hermes_home_key(profile_key) if profile_key else hermes_home_key(), _path(profile_key)
+    key = hermes_home_key(profile_key) if profile_key else hermes_home_key()
+    path = _path(profile_key)
     with _locked(path):
         lease = _read(path)
         if not mutate(lease):
             return lease
         lease.epoch += 1
         _write(path, lease)
-    with _lock:
-        _lock.notify_all()
-    _notify(key, lease)
+    _listener_registry.notify(key, lease)
     return lease
 
 

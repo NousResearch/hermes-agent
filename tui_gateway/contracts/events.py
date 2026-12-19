@@ -80,6 +80,10 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This gateway exposes the cross-platform CDP browser screen RPCs (``browser.tabs``,
+    #: ``browser.observe``, ``browser.control.*``, ``browser.input``, ``browser.action``) and
+    #: ``/api/browser/ws``.
+    browser_screen: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,

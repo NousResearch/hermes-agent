@@ -4,7 +4,6 @@ drift detection and repair."""
 
 from __future__ import annotations
 
-import contextlib
 import contextvars
 import logging
 import sqlite3
@@ -21,11 +20,11 @@ from .._backend import translated
 from .._holder import StoreHolder
 from .._schema import (
     _FTS_TRASH_PREFIX, _db_has_legacy_inline_fts, _db_needs_fts_storage_upgrade, _delete_meta, _drop_fts_triggers,
-    _ensure_fts_schema, _fts_external_index_empty_with_messages, _has_fts_trash, _meta_row, _present_fts_tables,
+    _ensure_fts_schema, _has_fts_trash, _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
     FTS_SQL, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL, SCHEMA_VERSION, fts_layout_current,
-    fts_layout_drift,
+    _stored_vtables, fts_layout_drift, fts_projection_counts,
 )
 from ..conversation._store.search import (
     _BASE_BOUNDARY_SWEEP_SQL, _CHUNK_INSERT_SQL, _HOLDER_SCAN_INTERVAL_S, _OPTIMIZE_CHUNK_ATTEMPTS,
@@ -37,6 +36,14 @@ from ._base import AdminFile
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
+
+
+def _incomplete_projection(conn: sqlite3.Connection) -> bool:
+    """Older layouts need demotion first. A newer layout is never ours to rebuild."""
+    cursor = conn.cursor()
+    return fts_layout_current(cursor) and any(
+        indexed != expected for indexed, expected in fts_projection_counts(cursor).values()
+    )
 
 
 def _optimize_fts(holder: StoreHolder) -> int:
@@ -352,9 +359,9 @@ class _FtsStorageOptimizer:
     def _reset_fts_index_to_empty(conn) -> None:
         """Truncate the v23 external-content tables via FTS5 ``'delete-all'`` (O(1); a plain DELETE is
         O(rows) and corrupts the index when indexed rows diverged from ``messages``)."""
-        for tbl in ("messages_fts", "messages_fts_trigram"):
-            with contextlib.suppress(sqlite3.OperationalError):  # table absent: already an empty surface
-                conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('delete-all')")
+        # Trigram is optional. For a present index a failed reset must roll back the claim.
+        for tbl in _stored_vtables(conn.cursor()):
+            conn.execute(f"INSERT INTO {tbl}({tbl}) VALUES('delete-all')")
 
     def _seed_fts_rebuild_markers(self, conn, *, force: bool = False) -> int:
         """Write ``fts_rebuild_high_water`` / ``fts_rebuild_progress`` for a full backfill; returns
@@ -371,26 +378,25 @@ class _FtsStorageOptimizer:
 
     def _repair_optimize_bookkeeping(self) -> None:
         """Heal interrupted demote/backfill bookkeeping before optimize runs: orphan high_water
-        gets progress re-seeded; an empty external index with messages and no markers gets
+        gets progress re-seeded; an incomplete external index with no markers gets
         a full backfill claim. Never invents markers on a still-legacy inline DB: optimize
         would then skip demote and INSERT against the inline table forever."""
-        holder = self._holder
-
         def _do(conn):
             if _meta_row(conn, "fts_rebuild_high_water") is not None:
                 self._reseed_missing_progress(conn)
                 return
-            if _db_has_legacy_inline_fts(conn):
-                return  # demote owns marker creation
-            if _fts_external_index_empty_with_messages(holder, conn):
+            if _incomplete_projection(conn):
                 _delete_meta(conn, "fts_storage_version")
+                # UPDATE and DELETE skip the claimed range until backfill reaches it. Leaving
+                # either index populated would keep old text searchable across a redaction.
+                self._reset_fts_index_to_empty(conn)
                 self._seed_fts_rebuild_markers(conn, force=True)
-        holder._execute_write(_do)
+        self._holder._execute_write(_do)
 
     def fts_optimize_available(self) -> bool:
         """True when `optimize_fts_storage()` has work: legacy inline FTS or a v23 trigram still
         carrying ``tool_calls`` (``_db_needs_fts_storage_upgrade``), an interrupted optimize
-        (markers/trash), or an empty external index without markers. False when FTS5 is unavailable."""
+        (markers/trash), or an incomplete external index. False when FTS5 is unavailable."""
         holder = self._holder
         if not holder._fts_enabled or holder.read_only:
             return False
@@ -399,7 +405,7 @@ class _FtsStorageOptimizer:
                 _db_needs_fts_storage_upgrade(conn.cursor())
                 or _meta_row(conn, "fts_rebuild_high_water") is not None  # interrupted optimize
                 or _has_fts_trash(holder, conn)
-                or _fts_external_index_empty_with_messages(holder, conn)
+                or _incomplete_projection(conn)
             )
 
     def _demote_legacy_fts_to_trash(self) -> int:
@@ -542,14 +548,13 @@ class _FtsStorageOptimizer:
         """Phase 4 (inside the write transaction, so a concurrent writer cannot race a stamp past
         incomplete work): stamp the FTS layout (source of truth for "optimized"), clear the
         "available" flag, advance a lagging schema_version. Returns a refusal reason or None.
-        Refuses while optimize work remains; an empty base index against non-empty messages
-        also refuses (settling there meant permanent search-index loss)."""
+        Both current indexes must cover their respective source rows before we can settle."""
         holder = self._holder
         if _meta_row(conn, "fts_rebuild_high_water") is not None:
             return "backfill_incomplete"
         if _has_fts_trash(holder, conn):
             return "teardown_incomplete"
-        if _fts_external_index_empty_with_messages(holder, conn):
+        if _incomplete_projection(conn):
             return "backfill_incomplete"
         current = fts_layout_current(conn)
         if not current and fts_layout_drift(conn):
@@ -608,11 +613,11 @@ class _FtsStorageOptimizer:
         with holder._read_ctx() as conn:
             still_pending = _meta_row(conn, "fts_rebuild_high_water") is not None
             still_trash = _has_fts_trash(holder, conn)
-            empty_index = _fts_external_index_empty_with_messages(holder, conn)
-        if still_pending or still_trash or empty_index:
-            reason = "backfill_incomplete" if still_pending or empty_index else "teardown_incomplete"
-            logger.warning("FTS storage optimization did not settle (%s): pending=%s trash=%s empty_index=%s",
-                           reason, still_pending, still_trash, empty_index)
+            incomplete = _incomplete_projection(conn)
+        if still_pending or still_trash or incomplete:
+            reason = "backfill_incomplete" if still_pending or incomplete else "teardown_incomplete"
+            logger.warning("FTS storage optimization did not settle (%s): pending=%s trash=%s incomplete=%s",
+                           reason, still_pending, still_trash, incomplete)
             return {"ok": False, "reason": reason, "vacuumed": None}
 
         vacuum_ok, vacuum_skipped = None, False

@@ -483,6 +483,9 @@ def test_partial_recovery_keeps_messages_when_sessions_are_unsalvageable(
             "SELECT id, source, title, message_count FROM sessions ORDER BY id"
         ).fetchall()
         messages = verify.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        assert verify.execute(
+            "SELECT COUNT(*) FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'irreplaceable'"
+        ).fetchone()[0] == 120
     assert messages == 120, f"expected all 120 messages retained, got {messages}"
     assert len(recovered_sessions) == len(messages_per_session)
 

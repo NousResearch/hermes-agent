@@ -1460,6 +1460,50 @@ class ShellFileOperations(FileOperations):
         return ReadResult(content=raw_content, file_size=file_size,
                           _content_sha256=hashlib.sha256(data).hexdigest())
 
+    def _native_column_path(self, path: str) -> str | None:
+        if sys.platform != "win32":
+            return self._native_path(path) if self._native_read_enabled() else None
+        # Host reads arrive resolved. Never open a sandbox or ambiguous path on this machine.
+        if not self.shell.host_fs or os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower() in (
+            "0", "false", "no", "off",
+        ):
+            return None
+        full = msys_drive_to_windows(path)
+        if not re.match(r"^[A-Za-z]:[\\/]", full) or os.path.isreserved(full):
+            return None
+        return full
+
+    def read_text_for_continuation(self, path: str, max_bytes: int) -> tuple[bytes | None, str | None]:
+        """Read a bounded regular text file through the same backend as normal reads."""
+        path = self._expand_path(path)
+        too_large = f"Column pagination supports files up to {max_bytes:,} bytes."
+        full = self._native_column_path(path)
+        if full is not None:
+            try:
+                fd = _native_io._open_regular(full)
+                if fd is None:
+                    return None, "File not found for column pagination."
+                with os.fdopen(fd, "rb") as stream:
+                    data = stream.read(max_bytes + 1)
+            except OSError:
+                return None, "Could not read a regular file for column pagination."
+            if len(data) > max_bytes:
+                return None, too_large
+        else:
+            size, status = self._probe_regular_file(path)
+            if status != "ok":
+                return None, "Could not open the file as regular text for column pagination."
+            if size > max_bytes:
+                return None, too_large
+            data, failure = self._read_exact_bytes(path, max_bytes)
+            if data is None:
+                if isinstance(failure, _TooLarge):
+                    return None, too_large
+                return None, "The backend could not return a complete column-pagination snapshot."
+        if b"\x00" in data or data.startswith(tuple(prefix for prefix, _ in _MAGIC_SIGNATURES)):
+            return None, "Column pagination requires a plain-text UTF-8 file."
+        return data, None
+
     def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
         """Read binary-safe bytes (as base64) from any shell-backed environment."""
         path = self._expand_path(path)

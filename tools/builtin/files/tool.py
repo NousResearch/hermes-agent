@@ -9,18 +9,24 @@ staleness state).
 import base64
 import binascii
 import errno
+import hashlib
+import hmac
+import io
 import json
 import logging
 import os
 import re
+import secrets
 import stat
 import threading
 import time
 from contextlib import ExitStack
+from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from tools import results as _results
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
@@ -28,12 +34,16 @@ from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import (
-    DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
+    DEFAULT_READ_LIMIT, ReadResult, _strip_terminal_fence_leaks, cell_read_fields,
+    count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
+from agent import redact
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from hermes_constants import hermes_home_key
+from terminal_backends.hosted_scope import current_sandbox_key
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
@@ -673,7 +683,171 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+# Bound the work of redacting the whole UTF-8 file before slicing it.
+_COLUMN_READ_MAX_BYTES = 1024 * 1024
+_COLUMN_CURSOR_KEY = secrets.token_bytes(32)
+
+
+def _column_view(
+    data: bytes, text: str, path: str, task_id: str, version: str | None,
+) -> tuple[str, str]:
+    """Reuse a verified no-op scan without retaining any file text between calls."""
+    secret_file = _is_secret_file_arg(path)
+    visible, scan = redact.prepare_redaction(text)
+    scope = (task_id, hermes_home_key(), current_sandbox_key(), path, secret_file, scan, len(data), len(visible))
+    mac = hmac.new(_COLUMN_CURSOR_KEY, digestmod="sha256")
+    mac.update(json.dumps(scope).encode())
+    mac.update(data)
+    mac.update(visible.encode("utf-8"))
+    unchanged = mac.hexdigest()
+    if not scan or (version is not None and hmac.compare_digest(version, unchanged)):
+        return visible, unchanged
+
+    masked = redact.redact_credential_shapes(visible, file_read=True, secret_file=secret_file)
+    if masked == visible:
+        return visible, unchanged
+    # A version for masked output must never authorize returning the pre-scan text.
+    mac.update(b"\0")
+    mac.update(masked.encode("utf-8"))
+    return masked, mac.hexdigest()
+
+
+def _column_page(
+    file_ops: ShellFileOperations, target: str, resolved_path: str,
+    offset: int, limit: int, task_id: str, snapshot: tuple | None = None, version: str | None = None,
+) -> tuple[list[str], str]:
+    """Return complete redacted lines and a version covering the original and visible text."""
+    data, error = file_ops.read_text_for_continuation(target, _COLUMN_READ_MAX_BYTES)
+    if data is None:
+        return [], error or "Could not read file for column pagination."
+    if snapshot and hashlib.sha256(data).digest() != snapshot[-1]:
+        return [], "The file changed during the read."
+    try:
+        source = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return [], "Column pagination requires a plain-text UTF-8 file."
+    clean = source
+    if "\x1b" in source or "\x07" in source or "__HERMES_FENCE_" in source:
+        clean = _strip_terminal_fence_leaks(source)
+    if version is not None and (not isinstance(version, str) or len(version) != 64 or not version.isascii()):
+        return [], "Invalid column version. Restart at column_offset=1."
+    redacted, digest = _column_view(data, clean, resolved_path, task_id, version)
+    if redacted.count("\n") != source.count("\n"):
+        return [], "Column pagination cannot preserve line numbers for this redacted file."
+    if version is not None and not hmac.compare_digest(version, digest):
+        return [], "The file or redaction context changed between column reads. Restart at column_offset=1."
+    rows = islice(io.StringIO(redacted), offset - 1, offset - 1 + limit)
+    lines = [row.removesuffix("\n").removesuffix("\r") for row in rows]
+    if not lines:
+        return [], "Line offset is beyond the end of the file."
+    return lines, digest
+
+
+def _column_cursor(path: str, line: int, column: int, version: str) -> dict:
+    return {
+        "path": path, "offset": line, "limit": 1,
+        "column_offset": column, "file_version": version,
+    }
+
+
+def _column_preview(
+    file_ops: ShellFileOperations, target: str, path: str, resolved_path: str,
+    offset: int, limit: int, result: ReadResult, fields: dict, max_chars: int, task_id: str,
+) -> bool:
+    """Only offer a cursor for text actually shown, including a mid-line budget cut."""
+    lines, version = _column_page(file_ops, target, resolved_path, offset, limit, task_id, result._snapshot)
+    if not lines:
+        return False
+    width = _results.get_max_line_length()
+    content, _ = file_ops._number_lines(lines.copy(), offset)
+    if len(content) > max_chars and not is_programmatic_read():
+        content = _apply_char_budget(fields, content, offset, result.total_lines, max_chars)
+    result.content = fields["content"] = content
+    fields.pop("truncated_lines", None)
+    for i, row in enumerate(content.split("\n")):
+        shown = min(width, len(row.partition("|")[2]))
+        if shown < len(lines[i]):
+            fields["truncated_lines"] = True
+            if shown:
+                fields["next_read"] = _column_cursor(path, offset + i, shown + 1, version)
+                fields["line_continuation"] = "Pass next_read unchanged to continue the clipped line."
+            break
+    return True
+
+
+def _read_file_columns(
+    file_ops: ShellFileOperations, target: str, path: str, resolved_path: str,
+    line: int, column: int, version: str | None, task_id: str,
+) -> str:
+    lines, digest = _column_page(file_ops, target, resolved_path, line, 1, task_id, version=version)
+    if not lines:
+        return tool_error(digest)
+    content = lines[0]
+    if column > len(content) + 1:
+        return tool_error("Column offset is beyond the end of this line.")
+    width = min(_results.get_max_line_length(), max(1, _get_max_read_chars() // 8))
+    after = column + width
+    piece = content[column - 1:after - 1]
+    fragment: dict[str, object] = {
+        "content": f"{line}|{piece}",
+        "line": line, "column_offset": column, "file_version": digest,
+    }
+    if is_programmatic_read():
+        fragment["text"] = piece
+    if after <= len(content):
+        fragment["next_read"] = _column_cursor(path, line, after, digest)
+    return json.dumps(fragment, ensure_ascii=False)
+
+
+def _format_read_page(
+    file_ops: ShellFileOperations, read_path: str, path: str, resolved_str: str,
+    offset: int, limit: int, result: ReadResult, result_dict: dict, task_id: str,
+) -> bool:
+    """Render the page and return whether it is ineligible for whole-file write authority."""
+    file_size = result.file_size
+    max_chars = _get_max_read_chars()
+    content = result.content or ""
+    over_budget = len(content) > max_chars and not is_programmatic_read()
+    clipped = result_dict.get("truncated_lines") or (over_budget and "\n" not in content[:max_chars + 1])
+    # A cursor and its preview must use exactly the same redacted character positions.
+    if clipped and 0 < file_size <= _COLUMN_READ_MAX_BYTES and _column_preview(
+        file_ops, read_path, path, resolved_str, offset, limit, result, result_dict, max_chars, task_id,
+    ):
+        redacted = True  # Never grant whole-file write authority from a clipped preview.
+    else:
+        if over_budget:
+            content = _apply_char_budget(result_dict, content, offset, result.total_lines, max_chars)
+        result.content = redact_sensitive_text(
+            content, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
+        redacted = result.content != content
+        result_dict["content"] = result.content
+    result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
+                                       offset=offset, limit=limit, total_lines=result.total_lines))
+    return redacted
+
+
+def _read_page_hints(result: ReadResult, result_dict: dict, limit: int) -> None:
+    file_size = result.file_size
+    if result.content:
+        conflicts = count_conflict_blocks(result.content)
+        if conflicts:
+            result_dict["conflict_blocks"] = conflicts
+            result_dict["_hint"] = (
+                f"{conflicts} unresolved git merge-conflict block(s) (<<<<<<< / ======= / >>>>>>>) in this "
+                "range. Resolve them (keep one side or combine, delete the markers) before editing around them.")
+
+    if (file_size and file_size > _LARGE_FILE_HINT_BYTES
+            and limit > 200 and result_dict.get("truncated")):
+        result_dict.setdefault("_hint", (
+            f"This file is large ({file_size:,} bytes). "
+            "Consider reading only the section you need with offset and limit "
+            "to keep context usage efficient."))
+
+
+def read_file_tool(
+    path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
+    *, column_offset: int | None = None, file_version: str | None = None,
+) -> str:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
@@ -686,6 +860,13 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
 
+        if column_offset is not None and (
+            tail or type(column_offset) is not int or column_offset < 1 or limit != 1
+        ):
+            return tool_error("Use a positive column_offset with limit=1.")
+        if (file_version is not None and column_offset is None
+                or column_offset is not None and column_offset > 1 and file_version is None):
+            return tool_error("Use column_offset=1 to start a line, then pass the returned next_read unchanged.")
         # On the RAW model-supplied string, before any expanduser()/resolve():
         # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
         # leak); on POSIX the task-base join would anchor the prefix as a
@@ -725,6 +906,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
         if extracted is not None:
+            if column_offset is not None:
+                return tool_error("Extracted documents use line pagination. Omit column_offset.")
             return extracted
 
         # The extension is a claim, so this message names only the extension;
@@ -735,6 +918,11 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 "Use vision_analyze for images, or terminal to inspect binary files.")
 
         resolved_str = str(_resolved)
+        if column_offset is not None:
+            file_ops = _get_file_ops(task_id)
+            target = resolved_str if _file_ops_uses_host_paths(file_ops) else path
+            return _read_file_columns(file_ops, target, path, resolved_str, offset, column_offset, file_version, task_id)
+
         cached_not_found = _check_not_found_cache("read", resolved_str, task_id)
         if cached_not_found is not None:
             return cached_not_found
@@ -767,40 +955,10 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if _err or result_dict.get("is_binary"):
             return json.dumps(result_dict, ensure_ascii=False)
 
-        # Char budget on the FORMATTED content (what enters context), BEFORE
-        # redaction (skip the regex pass on huge content); truncate gracefully
-        # with a next_offset instead of rejecting.
-        file_size = result_dict.get("file_size", 0)
-        max_chars = _get_max_read_chars()
-        # A cell's read is consumed by code (only what it prints enters context): no char budget.
-        if len(result.content or "") > max_chars and not is_programmatic_read():
-            result.content = _apply_char_budget(
-                result_dict, result.content or "", offset,
-                result_dict.get("total_lines", "unknown"), max_chars)
-        redacted = False
-        if result.content:
-            unredacted = result.content
-            result.content = redact_sensitive_text(
-                unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
-            redacted = result.content != unredacted
-            result_dict["content"] = result.content
-        result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
-                                           offset=offset, limit=limit, total_lines=result.total_lines))
-
-        if result.content:
-            conflicts = count_conflict_blocks(result.content)
-            if conflicts:
-                result_dict["conflict_blocks"] = conflicts
-                result_dict["_hint"] = (
-                    f"{conflicts} unresolved git merge-conflict block(s) (<<<<<<< / ======= / >>>>>>>) in this "
-                    "range. Resolve them (keep one side or combine, delete the markers) before editing around them.")
-
-        if (file_size and file_size > _LARGE_FILE_HINT_BYTES
-                and limit > 200 and result_dict.get("truncated")):
-            result_dict.setdefault("_hint", (
-                f"This file is large ({file_size:,} bytes). "
-                "Consider reading only the section you need with offset and limit "
-                "to keep context usage efficient."))
+        redacted = _format_read_page(
+            file_ops, read_path, path, resolved_str, offset, limit, result, result_dict, task_id,
+        )
+        _read_page_hints(result, result_dict, limit)
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":
@@ -1382,7 +1540,9 @@ READ_FILE_SCHEMA = {
         "properties": {
             "path": {"type": "string", "description": "File to read, or a directory to list with each entry's type and size (absolute, relative, or ~/path)"},
             "offset": {"type": "integer", "description": "Line number to start reading from (1-indexed); negative reads the last N lines", "default": 1},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000}
+            "limit": {"type": "integer", "description": "Maximum number of lines to read. Reads are additionally capped at a ~100K-character budget with a next_offset continuation.", "default": DEFAULT_READ_LIMIT, "maximum": 2000},
+            "column_offset": {"type": "integer", "minimum": 1, "description": "Pass next_read unchanged to resume a clipped line. Use 1 with limit=1 to restart a line."},
+            "file_version": {"type": "string", "description": "Version from next_read, required when continuing a line."}
         },
         "required": ["path"]
     }
@@ -1518,7 +1678,11 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    return read_file_tool(
+        path=args.get("path", ""), offset=args.get("offset", 1),
+        limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid,
+        column_offset=args.get("column_offset"), file_version=args.get("file_version"),
+    )
 
 
 def _handle_write_file(args, **kw):

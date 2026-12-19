@@ -1480,6 +1480,11 @@ def _redact_phone(m):
     return phone[:keep] + "****" + phone[-keep:]
 
 
+def prepare_redaction(text: str, *, force: bool = False) -> tuple[str, bool]:
+    """Always scrub current vault and secret-source values before any optional pattern scan."""
+    return redact_secret_source_values(redact_registered_vault_values(text)), force or _redact_enabled()
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
                           redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1525,9 +1530,8 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     text = text if isinstance(text, str) else str(text)
     if not text:
         return text
-    # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = redact_secret_source_values(redact_registered_vault_values(text))
-    if not (force or _redact_enabled()):
+    text, scan = prepare_redaction(text, force=force)
+    if not scan:
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
                                     secret_file=secret_file, redact_url_credentials=redact_url_credentials,

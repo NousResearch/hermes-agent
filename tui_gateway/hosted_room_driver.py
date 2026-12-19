@@ -259,7 +259,8 @@ class HostedRoomRuntime:
             direct = before["status"] in {"queued", "deferred"}
             if before["status"] == "deferred" and self.confirm_deferred_stop is not None and (
                     not acknowledge or not self.confirm_deferred_stop(identity.room_id, before)):
-                return before
+                # Confirming can settle the turn (a captured answer was published): report that.
+                return state.get_task(self.store, identity, placement=self.placement) if acknowledge else before
             try:
                 result = (state.cancel_task if direct else state.begin_task_cancel)(
                     self.store, identity, placement=self.placement, cancel_id=cancel_id,
@@ -346,7 +347,9 @@ class HostedRoomRuntime:
         """Retry a deferred turn without minting a new generation a peer may already have run."""
         room_id = task["identity"].room_id
         if not self._remote(task):
-            return self._requeue(state.requeue_deferred_task, task, lease, room_id)
+            if (settled := self._settle_lost_head_for_retry(binding, task, lease)) is not None:
+                return settled
+            return self._requeue(state.requeue_deferred_task, task, self._ensure_lease(binding), room_id)
         # Resolving the peer transport replays this generation under its own idempotency key and
         # raises, leaving the turn deferred, while the peer is unreachable. Once it succeeds the
         # peer owns this generation (the replay may have just started it), so the turn is reopened
@@ -408,15 +411,53 @@ class HostedRoomRuntime:
                 # This process: no session, nothing runs. Another daemon: it answered the same.
                 return transport is not None
             outcome = self._stop_outcome(binding, task)
-        except Exception as exc:  # health: allow BLE001 -- an unreachable daemon keeps the turn deferred
+            if outcome is False and not elsewhere:
+                # Nothing here runs a deferred turn, so Stop may cancel it once its exact attempt
+                # no longer heads the member session; while it does, it blocks the bot's later turns.
+                outcome = not self._attempt_heads_session(binding, task)
+        except Exception as exc:  # health: allow BLE001 -- unresolved: the turn stays deferred and Stop retries
             self._record_error(f"stop of deferred task {task['identity'].task_id} is unconfirmed: {exc}")
-            return not elsewhere
+            return False
         if isinstance(outcome, _TerminalReceipt):
             lease = self._ensure_lease(binding)
             self._resolve_indeterminate(
                 binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, outcome)
             return False
-        return outcome is True or not elsewhere
+        return outcome is True
+
+    def _attempt_heads_session(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
+        """Whether *task*'s exact attempt still heads its member session, lost or running."""
+        transport, profile, session_id = self._open_session(binding, task)
+        if transport is None or profile is None or session_id is None:
+            return False
+        info = transport.info(**_session_kw(profile, session_id))
+        generation = info.get("execution_generation")
+        return (info.get("task_id") == task["identity"].task_id and type(generation) is int
+                and generation == int(task["execution_generation"])
+                and (info.get("status") == "unknown" or _info_active(info)))
+
+    def _settle_lost_head_for_retry(
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease
+    ) -> dict[str, Any] | None:
+        """Before a local deferred turn runs again, resolve its exact lost attempt if it still heads
+        the member session: a captured answer settles the turn (returned) instead of a second run.
+        Raises while that attempt cannot be resolved, so Retry never runs a turn twice."""
+        # Only an owner that can discard holds admissions a restart can lose; ask nothing of others.
+        if not callable(getattr(self._transport_for(binding, task), "discard", None)):
+            return None
+        transport, profile, session_id = self._open_session(binding, task)
+        if transport is None or profile is None or session_id is None:
+            return None
+        info = transport.info(**_session_kw(profile, session_id))
+        if info.get("status") != "unknown":
+            return None
+        lost = self._discard_unknown_stop(transport, profile, session_id, task, info)
+        if isinstance(lost, _TerminalReceipt):
+            return self._resolve_indeterminate(
+                binding, self._fenced(state.reopen_deferred_task, None, task, lease), lease, lost)
+        if lost is not True and self._attempt_heads_session(binding, task):
+            raise InvalidTaskTransitionError("the lost attempt is still being resolved; retry shortly")
+        return None
 
     def _served_elsewhere(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> bool:
         """Whether another process serves this member, which can go away without taking this one."""

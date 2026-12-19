@@ -116,3 +116,33 @@ def test_deferring_a_lost_turn_frees_its_bot_and_keeps_retry(mux, member):
     assert [row['status'] for row in _admissions(target, sid)] == ['terminal']
     retried = service.retry_room_task('room', member_id=member, task_id=identity.task_id, execution_generation=1)
     assert retried['status'] == 'queued'  # its next start runs it under a new generation
+
+
+@pytest.mark.platforms('linux')
+def test_stop_keeps_a_deferred_lost_turn_until_its_attempt_is_resolved(mux, monkeypatch):
+    """A Discard that fails must not count as resolved: cancelling then would leave the unknown
+    admission heading the bot's session, and Delete would pass while every later turn waits."""
+    from gateway import hosted_room_driver as tasks
+    from persistence.gateway.hosted_rooms import RoomStopPendingError
+
+    service, binding, identity, rpc, target, sid, profile = _seed_lost_turn(mux, 'host')
+    tasks.defer_indeterminate_task(service.store, identity, service.runtime._ensure_lease(binding),
+        placement=service.placement, expected_execution_generation=1, expected_cancel_generation=0,
+        reason='member_unavailable', clock=time.time)
+    transport = type(service._resolve_member_transport(binding, tasks.get_task(
+        service.store, identity, placement=service.placement)))
+    real_discard = transport.discard
+
+    def failing_discard(self, **kwargs):
+        raise OSError('member socket closed mid-discard')
+
+    monkeypatch.setattr(transport, 'discard', failing_discard)
+    with pytest.raises(RoomStopPendingError):
+        service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True)
+    assert tasks.get_task(service.store, identity, placement=service.placement)['status'] == 'deferred'
+    assert _admissions(target, sid)[0]['status'] == 'unknown'
+
+    monkeypatch.setattr(transport, 'discard', real_discard)
+    assert service.stop_room('room', cancel_id='room-disbanded', require_acknowledged=True) == 1
+    assert [row['status'] for row in _admissions(target, sid)] == ['terminal']
+    _admits_next_turn(service, binding, rpc, profile, sid)

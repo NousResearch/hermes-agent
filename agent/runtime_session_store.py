@@ -599,6 +599,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                             # answers with the stored receipt. ONE fresh replay window, fixed now as an
                             # absolute deadline for this entry and never renewed by a later replay.
                             replay_end = min(time.monotonic(), flight_end) + RECEIPT_RECOVERY_S
+                            if time.monotonic() >= replay_end:
+                                raise  # resumed past the deadline (a late status reply): no replay starts
                             slowest = None
                             continue
                         replay_end = started + RECEIPT_RECOVERY_S  # no flight wait: the usual window

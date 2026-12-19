@@ -138,7 +138,7 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
     assert _page_keys(persistence) == []  # ...without repopulating a terminal execution's page cache
 
 
-@pytest.mark.parametrize('shape', ['slow_commit', 'slow_replays'])
+@pytest.mark.parametrize('shape', ['slow_commit', 'slow_replays', 'late_status'])
 def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_sticky(worker, tmp_path, monkeypatch, shape):
     """``slow_commit``: a long write still committing outlasts the worker's RPC wait (the owner's write
     lock holds every resend too). Through the real WorkerRPC and a slow owner, the worker asks
@@ -147,7 +147,10 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
     append works. Before, the resend window ran out and the store went sticky.
     ``slow_replays``: every send of the entry is slower than the RPC wait. The entry has ONE absolute
     deadline (its initial flight plus a single fresh replay window), never renewed per replay, so the
-    worker stops after a bounded number of sends instead of holding the store lock indefinitely."""
+    worker stops after a bounded number of sends instead of holding the store lock indefinitely.
+    ``late_status``: the not-in-flight answer reaches the worker only after the entry's deadline (a
+    delayed status reply, or a process resumed late): the remaining replay time is checked before
+    the first replay, so none starts."""
     import threading
     import time
     from websockets.sync.client import connect
@@ -169,7 +172,8 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
     monkeypatch.setattr(rss, '_IN_FLIGHT_POLL_S', 0.1, raising=False)
     monkeypatch.setattr(rss, '_IN_FLIGHT_COMMIT_BYTES_PER_S', 500, raising=False)  # this ~2 KB write: a ~5 s deadline
     write_lock = threading.Lock()
-    slow = {'left': 1, 's': 2.5} if shape == 'slow_commit' else {'left': 8, 's': 0.6}
+    slow = {'slow_commit': {'left': 1, 's': 2.5}, 'slow_replays': {'left': 8, 's': 0.6},
+            'late_status': {'left': 1, 's': 0.6}}[shape]
     sends = []
 
     class SlowOwner:  # the owner's write lock: a resend waits behind the commit in flight
@@ -216,7 +220,22 @@ def test_a_write_still_committing_when_the_rpc_wait_runs_out_is_waited_for_not_s
                 return self.link
         rpc = Local(tmp_path)
         store = RuntimeSessionStore(rpc, scope, tmp_path / 'rpc-outbox')
+        if shape == 'late_status':
+            monkeypatch.setattr(rss, '_IN_FLIGHT_COMMIT_BYTES_PER_S', 10 ** 9, raising=False)  # flight: the 1 s window
+            waited = store._wait_while_in_flight
+
+            def late(entry, deadline):  # the "done" answer arrives 1.5 s late, past flight + replay window
+                done = waited(entry, deadline)
+                time.sleep(1.5)  # health: allow HX013 -- the late status reply IS the behaviour under test
+                return done
+            monkeypatch.setattr(store, '_wait_while_in_flight', late)
         try:
+            if shape == 'late_status':
+                from agent.runtime_session_store import WorkerPersistenceError, WorkerReceiptTimeout
+                with pytest.raises((WorkerPersistenceError, WorkerReceiptTimeout)):
+                    store.append_messages_batch('owned', [{'role': 'user', 'content': f'r{n}'} for n in range(50)])
+                assert len(sends) == 1, sends  # no replay started past the deadline
+                return
             if shape == 'slow_replays':
                 from agent.runtime_session_store import WorkerPersistenceError, WorkerReceiptTimeout
                 begun = time.monotonic()

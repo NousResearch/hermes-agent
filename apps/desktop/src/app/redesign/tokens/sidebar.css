@@ -57,9 +57,8 @@
   --portal-sidebar-label-size: var(--portal-type-ui-size);
   --portal-sidebar-label-line: 1rem;
   --portal-sidebar-label-glyph: 1rem;
-  /* Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when
-     open (HADESK-332). */
-  --portal-sidebar-row-weight: 500;
+  /* Row titles: Nous/Compact at 20px line (16292:15538) — regular at rest, semibold when open. */
+  --portal-sidebar-row-weight: 400;
   --portal-sidebar-row-line: 1.25rem;
   --portal-sidebar-hover: var(--portal-raw-ink-4);
   --portal-sidebar-press: color-mix(in srgb, var(--ui-base) 7%, transparent);
@@ -90,7 +89,7 @@
   --portal-sidebar-action-rim: var(--portal-raw-ink-10);
   --portal-sidebar-action-pad: 0.75rem;
   --portal-sidebar-action-gap: 0.625rem;
-  --portal-sidebar-action-weight: 500;
+  --portal-sidebar-action-weight: 400;
   --portal-sidebar-key-font: var(--portal-font-signal);
   --portal-sidebar-key-ink: var(--ui-text-tertiary);
   --portal-sidebar-search-button: var(--portal-row-chrome);

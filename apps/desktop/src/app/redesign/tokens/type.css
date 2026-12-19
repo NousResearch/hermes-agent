@@ -19,13 +19,51 @@
   src: url('../../../fonts/MonaSans.ttf') format('truetype');
 }
 
+/* HADESK-332 raises Mona Sans one step for contrast on dark surfaces. Apply that adjustment to the
+   bundled face alone so a fallback glyph in the same line still gets the requested weight.
+   Keep the original family available to themes and the user's font picker. */
+@font-face {
+  font-family: 'Portal Mona Sans';
+  font-weight: 200 300;
+  font-stretch: 75% 125%;
+  font-display: swap;
+  src: url('../../../fonts/MonaSans.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Portal Mona Sans';
+  font-weight: 400;
+  font-variation-settings: 'wght' 500;
+  font-stretch: 75% 125%;
+  font-display: swap;
+  src: url('../../../fonts/MonaSans.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Portal Mona Sans';
+  font-weight: 500;
+  font-variation-settings: 'wght' 600;
+  font-stretch: 75% 125%;
+  font-display: swap;
+  src: url('../../../fonts/MonaSans.ttf') format('truetype');
+}
+
+@font-face {
+  font-family: 'Portal Mona Sans';
+  font-weight: 600 900;
+  font-stretch: 75% 125%;
+  font-display: swap;
+  src: url('../../../fonts/MonaSans.ttf') format('truetype');
+}
+
 :root[data-shell='portal'] {
-  /* A font the person chose in Appearance (`--dt-font-chosen`, themes/context.tsx) leads both faces:
-     it is there for readability, so it is not left to the theme's stack behind the brand's. */
+  /* Regional CJK faces follow the chosen or bundled face and precede the theme stack. */
+  --portal-font-fallback: var(--dt-font-sans);
+  /* A font chosen in Appearance leads both display and body text for readability. */
   /* H1, panel, dialog and drawer titles, the wordmark. */
-  --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans);
+  --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--portal-font-fallback);
   /* Every other line of UI. */
-  --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans);
+  --portal-font-body: var(--dt-font-chosen, 'Portal Mona Sans'), var(--portal-font-fallback);
   /* Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry
      meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. */
   --portal-font-mono: var(--dt-font-mono);
@@ -83,15 +121,15 @@
   --portal-settings-section-line: 1.25rem;
   --portal-settings-meta-font: var(--portal-font-body);
 
-  /* Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step
-     (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. */
+  /* Keep normal and medium at or below 500 for CJK families with only regular and bold faces.
+     Portal Mona Sans maps those requests to 500 and 600 for contrast (HADESK-332). */
   --portal-weight-display: 400;
   --portal-weight-light: 300;
-  --portal-weight-regular: 500;
-  --portal-weight-medium: 600;
+  --portal-weight-regular: 400;
+  --portal-weight-medium: 500;
   --portal-weight-semibold: 600;
-  --font-weight-normal: 500;
-  --font-weight-medium: 600;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
 
   /* Tracking per role: display headers take -1px (HADESK-332), small UI opens up,
      captions and chips open most. */
@@ -101,4 +139,23 @@
   --portal-tracking-ui: 0.01em;
   --portal-tracking-chip: 0.04em;
   --portal-tracking-caption: 0.06em;
+}
+
+/* Shared Han characters need the regional face for the UI language. In other locales
+   leave that choice to the system. The theme supplies the rest of the stack at runtime. */
+:root[data-shell='portal']:lang(ja) {
+  --portal-font-fallback:
+    'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP', var(--dt-font-sans);
+}
+
+:root[data-shell='portal']:lang(zh) {
+  --portal-font-fallback: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', var(--dt-font-sans);
+}
+
+:root[data-shell='portal']:lang(zh-hant) {
+  --portal-font-fallback: 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans CJK TC', var(--dt-font-sans);
+}
+
+:root[data-shell='portal']:lang(ko) {
+  --portal-font-fallback: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans CJK KR', var(--dt-font-sans);
 }

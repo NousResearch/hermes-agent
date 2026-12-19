@@ -312,10 +312,7 @@ export default function PluginsPage() {
   }, [showToast, t.common.loading]);
 
   const loadCatalog = useCallback(() => {
-    return api
-      .getPluginsCatalog()
-      .then(setCatalog)
-      .catch(() => setCatalog(null));
+    return api.getPluginsCatalog().then(setCatalog).catch(() => setCatalog(null));
   }, []);
 
   useEffect(() => {

@@ -40,13 +40,14 @@ class RefillWatch:
         self.tripped = self.warned = False
         self._armed = False
         self._marginal = False
+        self._large_step = False
         self._calls = 0
         self._last_reading = 0
         self.floor = self.calls_at_trip = 0
 
     def note_cleared(self, tokens: int, threshold: int) -> None:
         """First real reading after a completed compaction, under the threshold."""
-        self._armed, self._calls, self._last_reading = True, 0, tokens
+        self._armed, self._calls, self._last_reading, self._large_step = True, 0, tokens, False
         self._marginal = threshold > 0 and (threshold - tokens) < threshold * MARGINAL_HEADROOM_FRACTION
         if not self._marginal:
             # A compaction with real headroom proves summaries help again.
@@ -58,25 +59,34 @@ class RefillWatch:
         """A compaction that failed to clear is the ineffective breaker's verdict, not ours."""
         self._armed = False
 
-    def note_reading(self, tokens: int) -> None:
+    def note_reading(self, tokens: int, threshold: int = 0) -> None:
         """A later provider response: one more useful call since the last compaction."""
         if self._armed:
+            if threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION:
+                self._large_step = True
             self._calls += 1
             self._last_reading = tokens
 
     def note_over_threshold(self, tokens: int, threshold: int) -> None:
-        """An elective compaction is due at ``tokens``; score the compaction it would replace (once)."""
+        """A threshold crossing at ``tokens``; score the compaction it would replace (once)."""
         if not self._armed:
             return
         self._armed = False
-        if threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION:
-            return  # one large new input refilled it: neutral
+        if self._large_step or (threshold > 0 and tokens - self._last_reading >= threshold * LARGE_INPUT_FRACTION):
+            return
         if not (self._marginal and self._calls <= RAPID_REFILL_CALLS):
             self.strikes = 0
             return
         self.strikes += 1
         if self.strikes >= RAPID_REFILL_STRIKES and not self.tripped:
             self.tripped, self.calls_at_trip = True, self._calls
+
+    def take_warning(self, threshold: int) -> str | None:
+        """Return the formatted warning once per trip, else None."""
+        if self.warned:
+            return None
+        self.warned = True
+        return self.warning(threshold)
 
     def warning(self, threshold: int) -> str:
         return RAPID_REFILL_WARNING_TEMPLATE.format(

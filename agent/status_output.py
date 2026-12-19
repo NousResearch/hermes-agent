@@ -176,9 +176,9 @@ class StatusOutputMixin:
         _refill = getattr(getattr(self, "context_compressor", None), "_refill_watch", None)
         if _warn_kind == RAPID_REFILL_REASON and _refill is not None:
             # Once per trip, not per blocked turn: overflow recovery re-arms the generic dedup.
-            if not getattr(_refill, "warned", True):
-                _refill.warned = True
-                self._emit_warning(_refill.warning(threshold_tokens))
+            if (msg := _refill.take_warning(threshold_tokens)) is not None:
+                self._touch_activity()
+                self._emit_warning(msg)
             return
         _warn_key = ("ctx_overflow_blocked", _warn_kind)
         if getattr(self, "_last_ctx_overflow_warn", None) == _warn_key:

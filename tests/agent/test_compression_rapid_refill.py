@@ -116,3 +116,29 @@ def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     )
     assert out.action == "continue"
     assert len(calls) == 1 and calls[0].get("bypass_cooldown") is True
+
+
+def test_response_first_large_input_stays_neutral_and_preserves_strikes():
+    cc = _compressor()
+    _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    # Provider reports the 4K jump before should_compress_info runs: must stay neutral (not trip, not reset).
+    cc.record_completed_compaction()
+    cc.update_from_response({"prompt_tokens": 9_600})
+    cc.update_from_response({"prompt_tokens": 13_600})
+    assert cc.should_compress_info(13_600) == (True, None)
+    # Next marginal refill is the 3rd real strike -> trips.
+    assert _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050) == (False, "rapid_refill")
+
+
+def test_rapid_refill_warning_is_hidden_outside_dm():
+    from gateway.run_status_filter import hidden_outside_dm
+
+    cc = _compressor()
+    host = _Host(cc)
+    for _ in range(3):
+        _cycle(cc, cleared_at=9_600, calls=1, due_at=10_050)
+    host._warn_context_overflow_blocked("rapid_refill", 10_200, THRESHOLD)
+    assert len(host.warnings) == 1
+    assert hidden_outside_dm("group", host.warnings[0]) is True
+    assert hidden_outside_dm("dm", host.warnings[0]) is False

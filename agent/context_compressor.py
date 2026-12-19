@@ -2675,7 +2675,7 @@ class ContextCompressor(
             # and the rough one can dip below the threshold and reset the strike every turn, re-opening the
             # loop. Keying on real usage compares like with like and fires exactly once per compaction.
             if not self._verify_compaction_cleared_threshold:
-                self._refill_watch.note_reading(self.last_prompt_tokens)
+                self._refill_watch.note_reading(self.last_prompt_tokens, self.threshold_tokens)
             elif self.last_prompt_tokens >= self.threshold_tokens:
                 self._refill_watch.note_not_cleared()
                 self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
@@ -2751,8 +2751,8 @@ class ContextCompressor(
 
     def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
-        ``reason`` is None unless compression is needed but blocked: ``"cooldown:<seconds>"`` or
-        ``"ineffective"``. Callers should surface a warning when it is non-None."""
+        ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
+        ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None

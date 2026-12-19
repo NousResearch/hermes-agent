@@ -904,20 +904,24 @@ def _read_agent_projects(source: Path, keep_ids: bool):
         with connect_closing(shared, profile=owner) as src:
             return list_projects(src, include_archived=True, profile=owner), get_active_id(src, profile=owner)
     import tempfile
+
+    from hermes_cli.backup import _snapshot_db
+
+    def snapshot_of(db: Path, target: Path) -> None:  # ``hermes backup``'s deadline-bounded copy
+        if not _snapshot_db(db, target):
+            raise OSError(f"Could not take a consistent copy of {db}")
+
+    legacy = source / "projects.db"
     with tempfile.TemporaryDirectory() as scratch:
-        snapshot = Path(scratch) / "projects.db"
+        snapshot, legacy_copy = Path(scratch) / "projects.db", Path(scratch) / "legacy.db"
         if shared.is_file():
-            src = sqlite3.connect(f"{shared.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
-            dst = sqlite3.connect(snapshot)
-            try:
-                src.backup(dst)
-            finally:
-                dst.close()
-                src.close()
-        legacy = source / "projects.db"
+            snapshot_of(shared, snapshot)
+        signature = _migration_signature(legacy) if owner != "default" and legacy.is_file() else None
+        if signature:
+            snapshot_of(legacy, legacy_copy)
         with connect_closing(snapshot, profile=owner, migrate=False) as conn:
-            if owner != "default" and legacy.is_file() and (signature := _migration_signature(legacy)):
-                _import_legacy_profile(conn, legacy, owner, signature)
+            if signature:
+                _import_legacy_profile(conn, legacy_copy, owner, signature)
             return list_projects(conn, include_archived=True, profile=owner), get_active_id(conn, profile=owner)
 
 

@@ -828,3 +828,23 @@ def test_a_windows_computers_media_paths_land_whole_on_the_cloud(tmp_path):
     db.close()
     new = published.parent.resolve() / published.name / "images"
     assert text == f"{new / 'My Family Pics' / 'cat.png'} {new / 'a.png'} D:\\work\\x.txt"
+
+
+def test_a_project_store_that_stays_locked_fails_the_pack(homes, tmp_path):
+    """An agent's projects are never silently left out: a store the pack cannot copy in time fails it."""
+    import sqlite3
+
+    from hermes_cli import profiles, projects_db
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    legacy = profiles.get_profile_dir("alpha") / "projects.db"
+    with projects_db.connect_closing(legacy) as conn:
+        projects_db.create_project(conn, name="alpha-legacy", folders=[str(tmp_path / "old")])
+        conn.execute("pragma journal_mode=delete")
+    holder = sqlite3.connect(legacy, isolation_level=None)
+    holder.execute("begin exclusive")
+    try:
+        with pytest.raises(OSError, match="consistent copy"):
+            pack_profiles(["alpha"], tmp_path / "pack.tar")
+    finally:
+        holder.close()

@@ -10,6 +10,7 @@ from .projection import (
 )
 
 class FailoverReason(StrEnum):
+    """Canonical recovery classification returned by ``model.classify_error``."""
     auth = "auth"
     auth_permanent = "auth_permanent"
     billing = "billing"
@@ -47,47 +48,65 @@ class FailoverReason(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class ToolBlock:
+    """Block a proposed tool call with a required nonempty message."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class RequestApproval:
+    """Require interactive user approval before executing a tool call."""
+
     message: str | None = None
     rule_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class ModifyArgs:
+    """Shallow-merge a nonempty mapping of replacements into a proposed tool call's arguments."""
+
     patch: Mapping[str, InputJson]
 
 
 @dataclass(frozen=True, slots=True)
 class ReplaceOutput:
+    """Replace captured terminal command output before length truncation."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class ReplaceResult:
+    """Replace a tool result before it enters model context."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class BlockTurn:
+    """Veto a turn in ``turn.before_start`` with an explanation message."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class AddContext:
+    """Append context text alongside the user message for the current turn."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class ContinueTurn:
+    """Keep a turn running in ``turn.before_verify`` with a continuation message."""
+
     message: str
 
 
 @dataclass(frozen=True, slots=True)
 class Classification:
+    """Recovery classification and optional retry/fallback hints for a failed model API call."""
+
     reason: FailoverReason
     retryable: bool | None = None
     should_compress: bool | None = None
@@ -99,31 +118,40 @@ class Classification:
 
 @dataclass(frozen=True, slots=True)
 class Notice:
+    """Display a non-vetoing notice when a session reaches finalization."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class Skip:
+    """Skip dispatching an inbound gateway message, with an optional reason."""
+
     reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class RewriteText:
+    """Replace the text of an inbound gateway message before dispatch."""
+
     text: str
 
 
 @dataclass(frozen=True, slots=True)
 class Allow:
-    pass
+    """Explicitly allow an inbound gateway message and stop further gateway selection."""
 
 
 @dataclass(frozen=True, slots=True)
 class Handled:
+    """Consume an admitted gateway message, optionally sending a reply."""
+
     reply: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class TranscriptionOverrides:
+    """Override model, language, or prompt for a selected speech transcription provider."""
     model: str | None = None
     language: str | None = None
     prompt: str | None = None

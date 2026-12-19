@@ -1,4 +1,4 @@
-"""Text delivery for a gateway platform. Plugin clients stay beside the callbacks."""
+"""Outbound-text delivery for a gateway platform. Plugin clients stay beside the callbacks."""
 
 from collections.abc import Awaitable, Callable
 from typing import Literal
@@ -18,6 +18,10 @@ __all__ = [
     "SendResult",
 ]
 
+_EXPERIMENTAL_EXPORTS: frozenset[str] = frozenset(
+    {"DirectMessage", "GraphNotification", "PlatformHandler"}
+)
+
 
 class _Payload(BaseModel):
     model_config = ConfigDict(
@@ -30,7 +34,11 @@ class _Payload(BaseModel):
 
 
 class DirectMessage(_Payload):
-    """Authorized human Discord DM text, without client, attachments or raw event."""
+    """Authorized human Discord DM text, without client, attachments or raw event.
+
+    Experimental: subject to replacement by generic ingress in a follow-up and
+    not covered by the SDK no-removal ratchet.
+    """
 
     chat_id: str
     sender_id: str
@@ -39,7 +47,11 @@ class DirectMessage(_Payload):
 
 
 class GraphNotification(_Payload):
-    """Verified Graph change, without client state, routing config or the raw webhook body."""
+    """Verified Graph change, without client state, routing config or the raw webhook body.
+
+    Experimental: subject to replacement by generic ingress in a follow-up and
+    not covered by the SDK no-removal ratchet.
+    """
 
     resource: str
     notification_id: str | None = None
@@ -62,7 +74,11 @@ GraphHandler = Callable[[GraphNotification], Awaitable[None]]
 
 @dataclass(frozen=True, slots=True)
 class PlatformHandler:
-    """One typed listener bound by the gateway when the adapter connects."""
+    """One typed listener bound by the gateway when the adapter connects.
+
+    Experimental: subject to replacement by generic ingress in a follow-up and
+    not covered by the SDK no-removal ratchet.
+    """
 
     action: Literal["discord.dm", "msgraph_webhook"]
     callback: Callable[..., Awaitable[None]]
@@ -98,12 +114,14 @@ class ChatInfo(_Payload):
     config=ConfigDict(strict=True, extra="forbid"),
 )
 class Platform:
-    """Declare a text transport for one profile. Supply functions or bound methods.
+    """Declare an outbound-text-only transport for one profile. Supply functions or bound methods.
 
-    `available` checks dependencies with zero arguments or the plugin's services.
-    `connect` receives a reconnect flag
-    and returns whether the connection succeeded. The gateway calls `disconnect`
-    when it stops the adapter. Use plugin setup for activation-wide resources.
+    `Platform` currently supports outbound text delivery only (no generic
+    inbound message or media attachment contract). `available` checks
+    dependencies with zero arguments or the plugin's services. `connect`
+    receives a reconnect flag and returns whether the connection succeeded. The
+    gateway calls `disconnect` when it stops the adapter. Use plugin setup for
+    activation-wide resources.
     """
 
     name: str

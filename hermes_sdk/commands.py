@@ -56,7 +56,7 @@ class CliArgument:
     A flag is `False` unless supplied. A `negatable` flag also accepts
     `--no-<name>` and is `None` unless supplied. `kind` converts each value.
     `choices` and `default` use converted values. `optional` applies only to a
-    positional. `repeat` collects every option occurrence into a list.
+    positional. `repeat` collects every option occurrence into a tuple.
     """
 
     name: str
@@ -87,15 +87,25 @@ class CliArgument:
             self.choices or self.default is not None or self.kind is not str
         ):
             raise ValueError("Flags cannot declare values")
+        if self.flag and self.repeat:
+            raise ValueError("Flags cannot be repeated")
         if self.optional and self.name.startswith("--"):
             raise ValueError("Use optional only on a positional")
         if self.repeat and not self.name.startswith("--"):
             raise ValueError("Repeat an option, not a positional")
+        if isinstance(self.default, tuple) and not self.repeat:
+            raise ValueError("Tuple defaults require repeat=True")
         values = self.default if isinstance(self.default, tuple) else (self.default,)
         if any(value is not None and type(value) is not self.kind for value in values):
             raise TypeError("CLI defaults must match kind")
         if any(type(value) is not self.kind for value in self.choices):
             raise TypeError("CLI choices must match kind")
+        if self.choices and self.default is not None:
+            if self.repeat and isinstance(self.default, tuple):
+                if any(value not in self.choices for value in self.default):
+                    raise ValueError("CLI default values must be in choices")
+            elif self.default not in self.choices:
+                raise ValueError("CLI default must be in choices")
 
 
 @dataclass(frozen=True, slots=True)

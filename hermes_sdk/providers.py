@@ -1,4 +1,11 @@
-"""Provider contracts. Use the same base classes that the native registries and host proxies accept."""
+"""Provider contracts lazily re-exported from Hermes core via PEP 562.
+
+These symbols are host-owned base classes and helpers from ``agent.*`` and
+``providers.base``, matching what native registries and host proxies accept.
+Importing the module itself stays lightweight, while resolving any exported
+name requires the Hermes Agent host at runtime. Ownership inversion into pure
+SDK-owned ABCs is planned as a follow-up.
+"""
 
 import importlib
 import sys

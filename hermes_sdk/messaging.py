@@ -22,6 +22,8 @@ from .projection import (
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Inbound(Event):
+    """Inbound gateway message snapshot passed to ``gateway.before_dispatch``."""
+
     ingress_variant: Literal["messaging", "producer", "unknown"]
     source_view: Arguments
     message_id: str | int | None = None
@@ -33,6 +35,8 @@ class Inbound(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Admitted(Event):
+    """Snapshot of a gateway message admitted to a profile."""
+
     session_key: SessionKey
     platform: str
     source_view: Arguments
@@ -42,6 +46,8 @@ class Admitted(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class LoopStopped(Event):
+    """Snapshot emitted when the gateway interrupts a running agent loop."""
+
     session_key: SessionKey
     platform: str
     reason: str
@@ -50,6 +56,8 @@ class LoopStopped(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Approval(Event):
+    """Common fields for approval request and resolution snapshots."""
+
     session_key: SessionKey | None = None
     surface: str
     command: str
@@ -65,11 +73,13 @@ class Approval(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalRequested(Approval):
-    pass
+    """Snapshot emitted when an approval check is being evaluated."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ApprovalReported(Approval):
+    """Snapshot emitted when an approval outcome is reported."""
+
     choice: str
     decided_by: str | None = None
     cancelled: Json = None
@@ -77,6 +87,8 @@ class ApprovalReported(Approval):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Wait(Event):
+    """Common fields for human-input wait lifecycle snapshots."""
+
     request_id: RequestId
     kind: str
     session_id: SessionId | None = None
@@ -87,16 +99,20 @@ class Wait(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HumanWaitStarted(Wait):
-    pass
+    """Snapshot emitted when Hermes begins waiting for human input."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class HumanWaitEnded(Wait):
+    """Snapshot emitted when a human-input wait ends with an outcome."""
+
     outcome: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Prompt(Event):
+    """Common fields for gateway viewer prompt lifecycle snapshots."""
+
     session_id: SessionId
     kind: str
     prompt_id: str | int
@@ -105,16 +121,22 @@ class Prompt(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptOpened(Prompt):
+    """Snapshot emitted when a session owner opens a viewer prompt with redacted parameters."""
+
     redacted_params: Arguments
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PromptSettled(Prompt):
+    """Snapshot emitted when a session owner settles or removes a viewer prompt."""
+
     reason: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RoomActivity(Event):
+    """Live runtime activity snapshot from a hosted room member."""
+
     room_id: RoomId
     thread_id: ThreadId
     member_id: MemberId
@@ -128,6 +150,8 @@ class RoomActivity(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Transcribing(Event):
+    """Speech transcription configuration snapshot passed before the provider runs."""
+
     provider: str
     model: str | None = None
     language: str | None = None
@@ -137,6 +161,8 @@ class Transcribing(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PlatformEvent(Event):
+    """Normalized, authorized event envelope emitted by a gateway platform."""
+
     platform: str
     event_type: str
     payload_view: Arguments
@@ -144,6 +170,7 @@ class PlatformEvent(Event):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CommandSeen(Event):
+    """Observed slash command snapshot emitted before canonical dispatch."""
     surface: str
     command: str
     alias_used: str

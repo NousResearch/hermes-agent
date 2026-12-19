@@ -494,35 +494,48 @@ class Plugin:
 
         return declare
 
+    @staticmethod
+    def _owns_tool(item: Tool, callback: Callable[..., object]) -> bool:
+        return (
+            item.function is callback
+            or item.available is callback
+            or getattr(item.available, "__wrapped__", None) is callback
+        )
+
+    @staticmethod
+    def _owns_surface(item: surface.Surface, callback: Callable[..., object]) -> bool:
+        return (
+            (isinstance(item, surface.ApprovalTransport) and item.present is callback)
+            or (
+                isinstance(item, surface.SystemPromptSection)
+                and item.content is callback
+            )
+            or (isinstance(item, surface.SessionEnv) and item.resolver is callback)
+        )
+
     def owns(self, callback: Callable[..., object]) -> bool:
         """Whether this callback is already part of the declaration."""
-        return (
-            self._setup is callback
-            or self._memory is callback
-            or any(factory is callback for factory in self._speech)
-            or any(p._owns(callback) for p in self._platforms.values())
-            or any(h.callback is callback for h in self._platform_handlers)
-            or any(
-                isinstance(item, (SlashCommand, CliCommand, Rpc))
-                and item.callback is callback
-                for item in self.extensions
-            )
-            or any(t.function is callback for t in self._tools.values())
-            or any(item.callback is callback for item in self._subscriptions)
-            or any(item.callback is callback for item in self._wrappers)
-            or any(
-                (
-                    isinstance(item, surface.ApprovalTransport)
-                    and item.present is callback
-                )
-                or (
-                    isinstance(item, surface.SystemPromptSection)
-                    and item.content is callback
-                )
-                or (isinstance(item, surface.SessionEnv) and item.resolver is callback)
-                for item in self._surfaces
-            )
-        )
+        if self._setup is callback or self._memory is callback:
+            return True
+        if any(factory is callback for factory in (*self._models, *self._speech)):
+            return True
+        if any(p._owns(callback) for p in self._platforms.values()):
+            return True
+        if any(h.callback is callback for h in self._platform_handlers):
+            return True
+        if any(
+            isinstance(item, (SlashCommand, CliCommand, Rpc))
+            and item.callback is callback
+            for item in self.extensions
+        ):
+            return True
+        if any(self._owns_tool(item, callback) for item in self._tools.values()):
+            return True
+        if any(
+            item.callback is callback for item in (*self._subscriptions, *self._wrappers)
+        ):
+            return True
+        return any(self._owns_surface(item, callback) for item in self._surfaces)
 
     def declarations(self) -> dict[str, list[str]]:
         """Names to publish with the package, independent of current availability."""

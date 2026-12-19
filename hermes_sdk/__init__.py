@@ -1,4 +1,9 @@
-"""Public Python declarations for Hermes plugins."""
+"""Public Python declarations for Hermes plugins.
+
+Note: `input` is a hook namespace export (retained for compatibility) that
+shadows Python's builtin `input` when imported directly. Prefer
+`from hermes_sdk import hooks` (`hooks.input`) or `from hermes_sdk import input as human_input`.
+"""
 
 from .commands import CliArgument, CliContext, CliResult
 from .invocation import CommandContext, HookContext, ToolCall

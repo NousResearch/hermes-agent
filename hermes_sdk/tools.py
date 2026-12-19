@@ -2,19 +2,39 @@
 
 import json
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
+from functools import wraps
 from inspect import (
     Parameter,
+    Signature,
+    currentframe,
     getdoc,
     isasyncgenfunction,
     iscoroutinefunction,
     isgeneratorfunction,
-    Signature,
 )
-from types import FunctionType, MappingProxyType, MethodType, SimpleNamespace
-from typing import Any, get_type_hints
+from types import (
+    FunctionType,
+    MappingProxyType,
+    MethodType,
+    NoneType,
+    SimpleNamespace,
+    UnionType,
+)
+from typing import (
+    Annotated,
+    Any,
+    NewType,
+    TypeGuard,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, create_model
+from pydantic.fields import FieldInfo
 from .invocation import ToolCall
 from .services import Services
 
@@ -65,6 +85,224 @@ def declaration(fn: Callable[..., object]) -> Signature:
     return Signature.from_callable(fn)
 
 
+def _caller_locals(function: FunctionType) -> dict[str, object]:
+    """Collect enclosing local bindings from the same module globals and closure."""
+    scopes: list[dict[str, object]] = []
+    frame = currentframe()
+    try:
+        if frame is not None:
+            frame = frame.f_back
+        steps = 0
+        while frame is not None and steps < 16:
+            if (
+                frame.f_globals is function.__globals__
+                and frame.f_locals is not frame.f_globals
+            ):
+                scopes.append(dict(frame.f_locals))
+            frame = frame.f_back
+            steps += 1
+    finally:
+        del frame
+    merged: dict[str, object] = {}
+    for scope in reversed(scopes):
+        merged.update(scope)
+    if function.__closure__:
+        for var, cell in zip(function.__code__.co_freevars, function.__closure__):
+            try:
+                merged[var] = cell.cell_contents
+            except ValueError:
+                continue
+    return merged
+
+
+def _field_key(name: str, field: FieldInfo) -> str:
+    if isinstance(field.validation_alias, str):
+        return field.validation_alias
+    return field.alias or name
+
+
+def _unwrap_annotation(annotation: object) -> object:
+    while True:
+        if isinstance(annotation, NewType):
+            annotation = annotation.__supertype__
+            continue
+        if get_origin(annotation) is Annotated:
+            args = get_args(annotation)
+            if args:
+                annotation = args[0]
+                continue
+        return annotation
+
+
+def _needs_coercion(annotation: object, seen: frozenset[int] = frozenset()) -> bool:
+    unwrapped = _unwrap_annotation(annotation)
+    if isinstance(unwrapped, type):
+        if issubclass(unwrapped, Enum) or unwrapped in (tuple, set, frozenset):
+            return True
+        if issubclass(unwrapped, BaseModel):
+            model_id = id(unwrapped)
+            if model_id in seen:
+                return False
+            next_seen = seen | {model_id}
+            return any(
+                _needs_coercion(field.rebuild_annotation(), next_seen)
+                for field in unwrapped.model_fields.values()
+            )
+    origin = get_origin(unwrapped)
+    if origin in (tuple, set, frozenset):
+        return True
+    if origin in (Union, UnionType, list, Sequence, dict, Mapping):
+        return any(
+            arg is not Ellipsis and _needs_coercion(arg, seen)
+            for arg in get_args(unwrapped)
+        )
+    return False
+
+
+def _is_list_or_tuple(value: object) -> TypeGuard[list[object] | tuple[object, ...]]:
+    return type(value) in (list, tuple)
+
+
+def _is_collection_literal(
+    value: object,
+) -> TypeGuard[list[object] | tuple[object, ...] | set[object] | frozenset[object]]:
+    return type(value) in (list, tuple, set, frozenset)
+
+
+def _make_params(name: str, field_defs: Mapping[str, Any]) -> type[ToolParams]:
+    return create_model(name, __base__=ToolParams, **field_defs)
+
+
+def _validates_strict(annotation: object, value: object) -> bool:
+    probe = _make_params("_Probe", {"value": (annotation, ...)})
+    try:
+        probe.model_validate({"value": value})
+        return True
+    except ValidationError:
+        return False
+
+
+def _coerce_enum(enum_cls: type[Enum], value: object) -> object:
+    if isinstance(value, enum_cls):
+        return value
+    for member in enum_cls:
+        if type(member.value) is type(value) and member.value == value:
+            return member
+    return value
+
+
+def _coerce_tuple(value: object, args: tuple[object, ...], depth: int) -> object:
+    if not _is_list_or_tuple(value):
+        return value
+    if not args:
+        return tuple(value)
+    if len(args) == 2 and args[1] is Ellipsis:
+        return tuple(_coerce_value(item, args[0], depth + 1) for item in value)
+    if args == ((),):
+        return () if not value else value
+    return tuple(
+        _coerce_value(item, args[idx], depth + 1) if idx < len(args) else item
+        for idx, item in enumerate(value)
+    )
+
+
+def _coerce_set(
+    value: object,
+    target: type[set[object]] | type[frozenset[object]],
+    args: tuple[object, ...],
+    depth: int,
+) -> object:
+    if not _is_collection_literal(value):
+        return value
+    elem_type = _unwrap_annotation(args[0]) if args else object
+    items = [_coerce_value(item, args[0] if args else object, depth + 1) for item in value]
+    seen: dict[object, type] = {}
+    for item in items:
+        try:
+            prev = seen.get(item)
+        except TypeError:
+            return value
+        if prev is None:
+            seen[item] = type(item)
+        elif prev is not type(item):
+            if (prev is bool or type(item) is bool) or not (
+                elem_type is float and {prev, type(item)} == {int, float}
+            ):
+                return value
+    return target(items)
+
+
+def _coerce_union(value: object, args: tuple[object, ...], depth: int) -> object:
+    if value is None and NoneType in args:
+        return None
+    for branch in args:
+        if branch is NoneType:
+            continue
+        candidate = _coerce_value(value, branch, depth + 1)
+        if candidate is not value and _validates_strict(branch, candidate):
+            return candidate
+        if candidate is value and _validates_strict(branch, value):
+            return value
+    return value
+
+
+def _coerce_mapping(value: object, args: tuple[object, ...], depth: int) -> object:
+    if not isinstance(value, Mapping) or len(args) != 2:
+        return value
+    key_type, val_type = args
+    result: dict[object, object] = {}
+    for key, item in value.items():
+        new_key = _coerce_value(key, key_type, depth + 1)
+        if not isinstance(new_key, Hashable):
+            new_key = key
+        result[new_key] = _coerce_value(item, val_type, depth + 1)
+    return result
+
+
+def _coerce_model(
+    model: type[BaseModel], arguments: Mapping[str, object], depth: int
+) -> dict[str, object]:
+    if depth > 64:
+        return dict(arguments)
+    updated = dict(arguments)
+    for name, field in model.model_fields.items():
+        key = _field_key(name, field)
+        if key not in updated:
+            continue
+        annotation = field.rebuild_annotation()
+        if _needs_coercion(annotation):
+            updated[key] = _coerce_value(updated[key], annotation, depth + 1)
+    return updated
+
+
+def _coerce_value(value: object, annotation: object, depth: int) -> object:
+    if depth > 64:
+        return value
+    unwrapped = _unwrap_annotation(annotation)
+    if isinstance(unwrapped, type):
+        if issubclass(unwrapped, Enum):
+            return _coerce_enum(unwrapped, value)
+        if issubclass(unwrapped, BaseModel):
+            return (
+                _coerce_model(unwrapped, value, depth + 1)
+                if isinstance(value, Mapping)
+                else value
+            )
+    origin, args = get_origin(unwrapped), get_args(unwrapped)
+    if origin in (Union, UnionType):
+        return _coerce_union(value, args, depth)
+    if origin is tuple or unwrapped is tuple:
+        return _coerce_tuple(value, args, depth)
+    if origin in (set, frozenset) or unwrapped in (set, frozenset):
+        target = frozenset if (origin is frozenset or unwrapped is frozenset) else set
+        return _coerce_set(value, target, args, depth)
+    if origin in (list, Sequence) and isinstance(value, list) and args:
+        return [_coerce_value(item, args[0], depth + 1) for item in value]
+    if origin in (dict, Mapping):
+        return _coerce_mapping(value, args, depth)
+    return value
+
+
 def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
     function = fn.__func__ if isinstance(fn, MethodType) else fn
     if not isinstance(function, FunctionType):
@@ -79,14 +317,17 @@ def parameters(fn: Callable[..., object]) -> tuple[str, list[Parameter]]:
         if p.annotation is not Parameter.empty
     }
     # The return type may be imported under TYPE_CHECKING and never exists at runtime.
+    target = SimpleNamespace(__annotations__=inputs)
     try:
-        hints = get_type_hints(
-            SimpleNamespace(__annotations__=inputs),
-            function.__globals__,
-            include_extras=True,
-        )
-    except NameError as exc:
-        raise TypeError(f"{name}: cannot resolve input annotation: {exc}") from exc
+        hints = get_type_hints(target, function.__globals__, include_extras=True)
+    except NameError:
+        localns = _caller_locals(function)
+        try:
+            hints = get_type_hints(
+                target, function.__globals__, localns, include_extras=True
+            )
+        except NameError as exc:
+            raise TypeError(f"{name}: cannot resolve input annotation: {exc}") from exc
     return name, [
         p.replace(annotation=hints.get(p.name, Parameter.empty))
         for p in sig.parameters.values()
@@ -104,10 +345,15 @@ def _validate_fields(name: str, params: type[ToolParams]) -> None:
         names.add(alias)
         if field.is_required() or field.default_factory is not None:
             continue
-        adapter = TypeAdapter(field.rebuild_annotation())
+        adapter: TypeAdapter[object] = TypeAdapter(field.rebuild_annotation())
         try:
-            adapter.validate_python(field.default, strict=True)
-            json.dumps(field.default, allow_nan=False)
+            validated = adapter.validate_python(field.default, strict=True)
+            serialized = (
+                validated.model_dump(mode="json")
+                if isinstance(validated, BaseModel)
+                else adapter.dump_python(validated, mode="json")
+            )
+            json.dumps(serialized, allow_nan=False)
         except (ValidationError, ValueError, TypeError) as exc:
             raise TypeError(f"{name}: invalid default for {key}") from exc
 
@@ -134,15 +380,27 @@ class Tool:
             field.pop("title", None)
         return {"description": self.description, "parameters": schema}
 
-    def parse(self, arguments: dict[str, object]) -> ToolParams:
+    def parse(self, arguments: Mapping[str, object]) -> ToolParams:
         """Validate the model's arguments. Field descriptions explain each refusal."""
+        if not isinstance(arguments, Mapping):
+            raise ArgumentError(
+                self.name,
+                (
+                    f"arguments: Input should be a valid dictionary; got {_received(arguments)}",
+                ),
+            )
         if "ctx" in arguments:
             raise ArgumentError(self.name, ("ctx: supplied by Hermes",))
+        payload = (
+            _coerce_model(self.params, arguments, 0)
+            if _needs_coercion(self.params)
+            else arguments
+        )
         try:
-            return self.params.model_validate(arguments)
+            return self.params.model_validate(payload)
         except ValidationError as exc:
             hints = {
-                field.alias or name: field.description
+                _field_key(name, field): field.description
                 for name, field in self.params.model_fields.items()
                 if field.description
             }
@@ -158,7 +416,7 @@ class Tool:
                 problems.append(text)
             raise ArgumentError(self.name, tuple(problems)) from exc
 
-    def validate(self, arguments: dict[str, object]) -> None:
+    def validate(self, arguments: Mapping[str, object]) -> None:
         self.parse(arguments)
 
     def run(self, call: ToolCall, values: ToolParams) -> object:
@@ -181,7 +439,7 @@ def declare_tool(
         Parameter.POSITIONAL_OR_KEYWORD,
     ):
         raise TypeError(f"{name}: ToolCall must be the first positional parameter")
-    inputs: dict[str, Any] = {}
+    inputs: dict[str, tuple[object, object]] = {}
     grouped = None
     for field in fields:
         kind = field.annotation
@@ -212,7 +470,11 @@ def declare_tool(
             ... if field.default is Parameter.empty else field.default,
         )
     else:
-        params = create_model(name, __base__=ToolParams, **inputs)
+        params = _make_params(name, inputs)
+    if not params.__pydantic_complete__:
+        function = fn.__func__ if isinstance(fn, MethodType) else fn
+        if isinstance(function, FunctionType):
+            params.model_rebuild(_types_namespace=_caller_locals(function))
     _validate_fields(name, params)
     return Tool(
         name,
@@ -236,10 +498,27 @@ def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], b
         or isasyncgenfunction(predicate)
     ):
         raise TypeError("available must be a synchronous predicate")
-    required = [p for p in declaration(predicate).parameters.values()
-                if p.default is Parameter.empty and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)]
-    if not required:
-        return lambda services: predicate()
-    if len(required) != 1 or required[0].kind is Parameter.KEYWORD_ONLY:
+    params = list(declaration(predicate).parameters.values())
+    required = [
+        p
+        for p in params
+        if p.default is Parameter.empty
+        and p.kind not in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    ]
+    if len(required) > 1 or (required and required[0].kind is Parameter.KEYWORD_ONLY):
         raise TypeError("available expects () or (services)")
-    return predicate
+    positional = [
+        p
+        for p in params
+        if p.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind is Parameter.VAR_POSITIONAL for p in params)
+    if required or positional or has_varargs:
+        return predicate
+
+    @wraps(predicate)
+    def zero_arg(services: Services) -> bool:
+        del services
+        return predicate()
+
+    return zero_arg

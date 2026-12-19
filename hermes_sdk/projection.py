@@ -50,42 +50,151 @@ class UnrepresentableValue(ValueError):
     """An optional edit cannot represent this native value on the hook wire."""
 
 
-def freeze(value: object, depth: int = 0) -> Json:
-    """Validate and detach values before a hook observes them."""
-    if depth > 64:
+_MAX_DEPTH = 64
+_MAX_NODES = 65_536
+
+
+def _freeze(
+    value: object,
+    depth: int,
+    active: set[int],
+    memo: dict[int, tuple[Json, int, int]],
+    keepalive: list[object],
+    budget: list[int],
+) -> tuple[Json, int, int]:
+    if depth > _MAX_DEPTH:
         raise UnrepresentableValue("hook payload exceeds nesting bound")
     if type(value) is float and not isfinite(value):
         raise UnrepresentableValue("not finite JSON data")
     if _scalar(value):
-        return value
-    if isinstance(value, Mapping):
-        data: dict[str, Json] = {}
-        for key, item in value.items():
-            if type(key) is not str:
-                raise TypeError("expected a JSON string key")
-            data[key] = freeze(item, depth + 1)
-        return MappingProxyType(data)
-    if _sequence(value):
-        return tuple(freeze(item, depth + 1) for item in value)
-    raise TypeError("not finite JSON data")
+        if budget[0] <= 0:
+            raise UnrepresentableValue("hook payload exceeds size bound")
+        budget[0] -= 1
+        return value, 0, 1
+    if not isinstance(value, Mapping) and not _sequence(value):
+        raise TypeError("not finite JSON data")
+    obj_id = id(value)
+    if obj_id in active:
+        raise UnrepresentableValue("hook payload contains a cycle")
+    cached = memo.get(obj_id)
+    if cached is not None:
+        frozen, height, weight = cached
+        if depth + height > _MAX_DEPTH:
+            raise UnrepresentableValue("hook payload exceeds nesting bound")
+        if weight > budget[0]:
+            raise UnrepresentableValue("hook payload exceeds size bound")
+        budget[0] -= weight
+        return frozen, height, weight
+    if budget[0] <= 0:
+        raise UnrepresentableValue("hook payload exceeds size bound")
+    budget[0] -= 1
+    active.add(obj_id)
+    try:
+        height = 0
+        weight = 1
+        if isinstance(value, Mapping):
+            data: dict[str, Json] = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise TypeError("expected a JSON string key")
+                child, child_height, child_weight = _freeze(
+                    item, depth + 1, active, memo, keepalive, budget
+                )
+                data[key] = child
+                height = max(height, child_height + 1)
+                weight += child_weight
+            result: Json = MappingProxyType(data)
+        else:
+            items: list[Json] = []
+            for item in value:
+                child, child_height, child_weight = _freeze(
+                    item, depth + 1, active, memo, keepalive, budget
+                )
+                items.append(child)
+                height = max(height, child_height + 1)
+                weight += child_weight
+            result = tuple(items)
+    finally:
+        active.remove(obj_id)
+    keepalive.append(value)
+    memo[obj_id] = (result, height, weight)
+    return result, height, weight
+
+
+def freeze(value: object, depth: int = 0) -> Json:
+    """Validate and detach values before a hook observes them."""
+    result, _, _ = _freeze(value, depth, set(), {}, [], [_MAX_NODES])
+    return result
+
+
+def _thaw(
+    value: object,
+    depth: int,
+    active: set[int],
+    sizes: dict[int, tuple[int, int]],
+    keepalive: list[object],
+    budget: list[int],
+) -> tuple[InputJson, int, int]:
+    if depth > _MAX_DEPTH:
+        raise ValueError("hook payload exceeds nesting bound")
+    if not isinstance(value, Mapping) and not _sequence(value):
+        if _scalar(value):
+            if budget[0] <= 0:
+                raise ValueError("hook payload exceeds size bound")
+            budget[0] -= 1
+            return value, 0, 1
+        raise TypeError("not finite JSON data")
+    obj_id = id(value)
+    if obj_id in active:
+        raise ValueError("hook payload contains a cycle")
+    measured = sizes.get(obj_id)
+    if measured is not None:
+        height, weight = measured
+        if depth + height > _MAX_DEPTH:
+            raise ValueError("hook payload exceeds nesting bound")
+        if weight > budget[0]:
+            raise ValueError("hook payload exceeds size bound")
+    if budget[0] <= 0:
+        raise ValueError("hook payload exceeds size bound")
+    budget[0] -= 1
+    active.add(obj_id)
+    try:
+        height = 0
+        weight = 1
+        if isinstance(value, Mapping):
+            data: dict[str, InputJson] = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise TypeError("expected a JSON string key")
+                child, child_height, child_weight = _thaw(
+                    item, depth + 1, active, sizes, keepalive, budget
+                )
+                data[key] = child
+                height = max(height, child_height + 1)
+                weight += child_weight
+            result: InputJson = data
+        else:
+            items: list[InputJson] = []
+            for item in value:
+                child, child_height, child_weight = _thaw(
+                    item, depth + 1, active, sizes, keepalive, budget
+                )
+                items.append(child)
+                height = max(height, child_height + 1)
+                weight += child_weight
+            result = items
+    finally:
+        active.remove(obj_id)
+    if measured is None:
+        keepalive.append(value)
+        sizes[obj_id] = (height, weight)
+    return result, height, weight
 
 
 def thaw(value: object, depth: int = 0) -> InputJson:
     """Return writable native containers without retaining a plugin-owned reference."""
-    if depth > 64:
-        raise ValueError("hook payload exceeds nesting bound")
-    if isinstance(value, Mapping):
-        data: dict[str, InputJson] = {}
-        for key, item in value.items():
-            if type(key) is not str:
-                raise TypeError("expected a JSON string key")
-            data[key] = thaw(item, depth + 1)
-        return data
-    if _sequence(value):
-        return [thaw(item, depth + 1) for item in value]
-    if _scalar(value):
-        return value
-    raise TypeError("not finite JSON data")
+    result, _, _ = _thaw(value, depth, set(), {}, [], [_MAX_NODES])
+    return result
 
 
 def _matches(t: object, value: Json) -> bool:

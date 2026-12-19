@@ -818,6 +818,9 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 return tool_error(f"MCP server '{server_name}' is not connected")
             if required and not args.get(required):
                 return tool_error(f"Missing required parameter '{required}'")
+            # The same server, reached with model-chosen arguments: trust: untrusted asks here too.
+            if error := _trust_gate_check(server_name, log_label, args=args):
+                return error
 
             statuses: dict = {}
 

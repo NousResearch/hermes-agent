@@ -267,16 +267,18 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
     # carrying neither runs llama.cpp defaults.
     for k, v in header.sampling_defaults.items():
         keys.setdefault(k, v)
+    if entry is not None:
+        for k, v in (entry.sampling or {}).items():
+            keys.setdefault(k, v)
     # Companions attach whether or not the catalog knows the model: a sideloaded GGUF's projector
-    # and MTP head come from sideload.py.
+    # and MTP head come from sideload.py. Emitted after the sampling keys so a catalog model's
+    # presets.ini section stays exactly what it was.
     if companions.mmproj is not None:
         keys["mmproj"] = str(companions.mmproj)
     if companions.mtp_head is not None and dflash is None:
         # The model carries no MTP layers: draft-mtp drafts from the shipped head instead.
         keys["model-draft"] = str(companions.mtp_head)
     if entry is not None:
-        for k, v in (entry.sampling or {}).items():
-            keys.setdefault(k, v)
         if dflash is not None:
             keys["model-draft"] = str(_runs_dflash(entry))
             keys["spec-type"] = "draft-dflash"

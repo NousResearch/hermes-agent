@@ -182,19 +182,26 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
     assert sideload.pick_repo_companions(["A-Q4_K_M.gguf", "mmproj-B-F16.gguf"], "A-Q4_K_M.gguf") == {}
     assert sideload.pick_repo_companions(["sub/A-Q4_K_M.gguf", "mmproj-F16.gguf", "sub/mmproj-BF16.gguf"],
                                          "sub/A-Q4_K_M.gguf") == {"mmproj": "sub/mmproj-BF16.gguf"}
+    # ggml-org's repos ship llama.cpp's default projector name, which names no model.
+    assert sideload.pick_repo_companions(["gemma-3-4b-it-Q4_K_M.gguf", "mmproj-model-f16.gguf"],
+                                         "gemma-3-4b-it-Q4_K_M.gguf") == {"mmproj": "mmproj-model-f16.gguf"}
 
 
 def test_deleting_a_model_takes_only_the_companions_hermes_fetched_for_it(sideloaded, tmp_path):
     fetched = _touch(bootstrap.assets_dir() / "a.mmproj-F16.gguf")
-    shared = _touch(bootstrap.assets_dir() / "shared.gguf")
+    shared = _touch(bootstrap.assets_dir() / "a.mtp-Q8_0.gguf")
+    # A catalog model's projector in assets/, declared by hand for a finetune of it.
+    catalogs = _touch(bootstrap.assets_dir() / "mmproj-Qwen3.8-27B-BF16.gguf")
     users_own = _touch(tmp_path / "keep" / "mmproj.gguf")
     sideload.declare("a", "mmproj", fetched.name)
     sideload.declare("a", "mtp_head", shared.name)
     sideload.declare("b", "mtp_head", shared.name)
     sideload.declare("c", "mmproj", users_own)
+    sideload.declare("d", "mmproj", catalogs.name)
 
     assert sideload.forget("a") == [fetched]
     assert sideload.forget("c") == []
+    assert sideload.forget("d") == []
     assert set(sideload.load_declared()) == {"b"}
 
 

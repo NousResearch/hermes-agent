@@ -2317,10 +2317,10 @@ def _build_document_context_note(
     if agent_path is None:
         inline = " Its content has been included below." if content_inlined else ""
         return f"[The user sent a document: '{display_name}'. File unavailable in this sandbox.{inline}]"
-    if mtype.startswith("text/") and content_inlined:
-        return (
-            f"[The user sent a text document: '{display_name}'. Its content has been included below. "
-            f"The file is also saved at: {agent_path}]")
+    if content_inlined:
+        kind, what = ("text document", "content") if mtype.startswith("text/") else ("document", "text content")
+        return (f"[The user sent a {kind}: '{display_name}'. Its {what} has been included below. "
+                f"The file is also saved at: {agent_path}]")
     if mtype.startswith("text/"):
         return (
             f"[The user sent a text document: '{display_name}'. It is saved at: {agent_path}. "

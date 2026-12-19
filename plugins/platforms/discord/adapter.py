@@ -310,7 +310,7 @@ from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
     cache_image_from_url, cache_image_from_bytes_async, cache_audio_from_url, cache_audio_from_bytes_async,
-    cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
+    cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, TEXT_INJECT_EXTENSIONS,
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
@@ -5377,7 +5377,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     # extension/MIME, NOT a blind UTF-8 decode (PDF/zip/docx have ASCII headers); other
                     # types rely on ``gateway/run.py`` emitting a (sandbox-translated) path note.
                     MAX_TEXT_INJECT_BYTES = 100 * 1024
-                    _is_text = ext in _TEXT_INJECT_EXTENSIONS or (content_type or "").startswith("text/")
+                    _is_text = ext in TEXT_INJECT_EXTENSIONS or (content_type or "").startswith("text/")
                     if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES and not any(att is f for f in files_only):
                         try:
                             text_content = raw_bytes.decode("utf-8")

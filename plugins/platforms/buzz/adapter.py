@@ -23,7 +23,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
 # Profile-scoped read (adapter startup, Slack pattern #59739): a scoped read honors the profile's own
@@ -65,10 +65,12 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult, cache_media_bytes_async,
 )
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, inline_document_text
 from gateway.platforms.event import MessageEvent, MessageType
+from hermes_constants import get_hermes_home, profile_name_for_home
 from gateway.config import Platform
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
+from plugins.platforms.buzz.document_text import documents_text
 
 
 _CHAT_KIND = 9  # ``messages get`` also returns housekeeping kinds, never dispatched
@@ -1475,7 +1477,11 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if self._allowed_pubkeys and pubkey not in self._allowed_pubkeys:
             if pubkey in self._reaction_only_pubkeys and _p_tagged(event, self._self_pubkey) and self._is_mentioned(content):
                 await self.send_reaction(channel_id, event_id, "👀")
-            logger.debug("Buzz: ignoring message from unauthorized pubkey %s…", pubkey[:8])
+            logger.info(
+                "Buzz[%s]: dropped addressed message from %s… in channel %s: not in BUZZ_ALLOWED_USERS",
+                self._owner_profile or profile_name_for_home(get_hermes_home()) or "default",  # launch profile, pre-identity
+                pubkey[:8], channel_id[:8],
+            )
             return
         # Strip a leading @mention (DMs often open with one too) so "@Chip /whoami" is recognized as a command.
         dispatch_text = self._strip_mention(content)
@@ -1487,6 +1493,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         chat_type = "dm" if is_dm else "group"
         fetch_allowed = bool(attachment_metadata) and self._is_sender_authorized(pubkey, chat_type, channel_id) is True
         attachments = await self._cache_inbound_attachments(attachment_metadata) if fetch_allowed else []
+        document_text, text_inlined = await documents_text(attachments)
         if rejected_attachments:
             dispatch_text = f"{dispatch_text}\n{self._attachment_rejection_note(rejected_attachments)}".strip()
         if fetch_allowed and (failed := len(attachment_metadata) - len(attachments)):
@@ -1503,6 +1510,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             reply_to_text=reply_meta[1] if reply_meta else None, reply_to_author_id=reply_meta[0] if reply_meta else None,
             reply_to_is_own_message=reply_to_is_own, media_urls=[attachment.path for attachment in attachments],
             media_types=[attachment.media_type for attachment in attachments], message_type=message_type, raw_message=event,
+            document_text=document_text, media_text_inlined=text_inlined,
         )
 
     # ── DM classification: DMs leak in via ``channels list`` as "group"; a real channel's p-tag is only addressing ──
@@ -1723,6 +1731,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         reply_to_author_id: Optional[str] = None, reply_to_is_own_message: bool = False,
         media_urls: Optional[list[str]] = None, media_types: Optional[list[str]] = None,
         message_type: MessageType = MessageType.TEXT, raw_message: Any = None,
+        document_text: str = "", media_text_inlined: Optional[Sequence[bool | None]] = None,
     ) -> None:
         """Build a MessageEvent and hand it to the base class handler."""
         if not self._message_handler:
@@ -1736,18 +1745,22 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             if path not in media_urls:
                 media_urls.append(path)
                 media_types.append(mime)
+        # After localization: file content is never scanned for media URLs nor reformatted. Under a command
+        # caption the helper leaves the text out and clears the flags.
+        text, inlined = inline_document_text(text, document_text, list(media_text_inlined or []))
         if message_type == MessageType.TEXT:
             message_type = localized_type
         elif localized_urls and localized_type not in (message_type, MessageType.TEXT):
             # Mixed sources use document semantics so audio isn't routed to STT.
             message_type = MessageType.DOCUMENT
+        inlined = [*inlined, *[False] * len(media_urls)][:len(media_urls)]
         source = self.build_source(
             chat_id=chat_id, chat_name=self._channel_names.get(chat_id, chat_id), chat_type=chat_type,
             user_id=user_id, user_name=user_name, thread_id=thread_id, message_id=message_id,
         )
         event = MessageEvent(
             text=text, message_type=message_type, source=source, raw_message=raw_message, message_id=message_id,
-            media_urls=list(media_urls), media_types=list(media_types), media_text_inlined=[False] * len(media_urls),
+            media_urls=list(media_urls), media_types=list(media_types), media_text_inlined=inlined,
             timestamp=datetime.fromtimestamp(created_at) if created_at else datetime.now(),
             reply_to_message_id=reply_to_message_id, reply_to_text=reply_to_text,
             reply_to_author_id=reply_to_author_id, reply_to_is_own_message=reply_to_is_own_message,
@@ -1768,7 +1781,6 @@ def _profile_buzz_extra() -> dict:
         return {}
     try:
         from gateway.config_loader import platform_section
-        from hermes_constants import get_hermes_home
         from hermes_cli.config import read_user_config_raw
         cfg = read_user_config_raw(Path(get_hermes_home()) / "config.yaml")
     except Exception:

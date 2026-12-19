@@ -371,13 +371,18 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-        await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
-        await self._batcher.flush_all()
-        if self._runner:
-            await self._runner.cleanup()
-            self._runner = None
-        self._mark_disconnected()
-        logger.info("[webhook] Disconnected")
+        runner = self._runner
+        self._runner = None
+        try:
+            # Stop accepting new HTTP ingress and release the listening port first so disconnect
+            # cannot time out and leak the socket while flushes run.
+            if runner:
+                await runner.cleanup()
+        finally:
+            await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
+            await self._batcher.flush_all()
+            self._mark_disconnected()
+            logger.info("[webhook] Disconnected")
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:

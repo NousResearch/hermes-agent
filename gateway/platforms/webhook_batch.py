@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -41,7 +42,12 @@ def validate_batch_config(route_name: str, route: dict) -> None:
                          f"for one cron job run; agent routes use coalesce instead.")
     for name in ("window_seconds", "max_wait_seconds"):
         value = batch.get(name)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
             raise ValueError(f"[webhook] Route '{route_name}' batch.{name} must be a positive number, got {value!r}.")
     max_events = batch.get("max_events")
     if max_events is not None and (isinstance(max_events, bool) or not isinstance(max_events, int)
@@ -92,9 +98,10 @@ class CronEventBatcher:
         batch = self._pending.get(key)
         if batch is None:
             batch = self._pending[key] = _Batch(first_at=self._clock())
-        if any(e.delivery_id == event.delivery_id for e in batch.events):
+        if any((e.route_name, e.delivery_id) == (event.route_name, event.delivery_id) for e in batch.events):
             return {**self.status(key), "queued": False}
-        max_events = int(settings.get("max_events", DEFAULT_MAX_EVENTS))
+        raw_max_events = settings.get("max_events")
+        max_events = int(DEFAULT_MAX_EVENTS if raw_max_events is None else raw_max_events)
         if len(batch.events) >= max_events:
             # Full and waiting on the running batch: refuse instead of growing without bound.
             return {**self.status(key), "queued": False, "full": True}
@@ -102,8 +109,10 @@ class CronEventBatcher:
         if len(batch.events) >= max_events:
             self._settle(key, batch)
         else:
-            window = float(settings.get("window_seconds", DEFAULT_WINDOW_SECONDS))
-            max_wait = float(settings.get("max_wait_seconds", DEFAULT_MAX_WAIT_SECONDS))
+            raw_window = settings.get("window_seconds")
+            raw_max_wait = settings.get("max_wait_seconds")
+            window = float(DEFAULT_WINDOW_SECONDS if raw_window is None else raw_window)
+            max_wait = float(DEFAULT_MAX_WAIT_SECONDS if raw_max_wait is None else raw_max_wait)
             delay = min(window, max(0.0, batch.first_at + max_wait - self._clock()))
             if batch.timer is not None and not batch.timer.done():
                 batch.timer.cancel()
@@ -157,13 +166,11 @@ class CronEventBatcher:
                 self._settle(key, nxt)
 
     async def flush_all(self) -> None:
-        """Start every pending batch and wait for the runs, so a disconnect drops nothing queued."""
+        """Start every pending batch without blocking shutdown on long-running cron jobs."""
         for key in list(self._pending):
             batch = self._pending[key]
             batch.ready = True
             self._settle(key, batch)
-        while self._running:
-            await asyncio.gather(*list(self._running.values()), return_exceptions=True)
 
 
 def batch_context(events: list[QueuedEvent]) -> str:

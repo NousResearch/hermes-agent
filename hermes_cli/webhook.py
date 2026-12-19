@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import shlex
@@ -364,7 +365,9 @@ def _route_batch(args) -> tuple[dict, str | None]:
         return {}, None
     if not (getattr(args, "cron_job", "") or "").strip():
         return {}, "Error: --batch-window/--batch-max queue events for one cron job run; they need --cron-job."
-    if (window is not None and window <= 0) or (max_events is not None and not 1 <= max_events <= 200):
+    if (window is not None and (not math.isfinite(window) or window <= 0)) or (
+        max_events is not None and not 1 <= max_events <= 200
+    ):
         return {}, "Error: --batch-window must be positive and --batch-max between 1 and 200."
     return {"batch": {k: v for k, v in (("window_seconds", window), ("max_events", max_events))
                       if v is not None}}, None

@@ -694,6 +694,20 @@ describe('toChatMessages', () => {
     expect(first.id).not.toBe(second.id)
   })
 
+  it('gives two uid-only copies of one message distinct, re-read-stable ids', () => {
+    // Compaction can leave two visible rows with one logical uid and no physical row.
+    const reply = { role: 'assistant', content: 'answer', message_uid: 'agent:main-7' } as const
+    const prompt = { role: 'user', content: 'go on', message_uid: 'agent:main-8' } as const
+    const read = () => toChatMessages([reply, prompt, reply]).map(message => message.id)
+
+    const ids = read()
+
+    expect(new Set(ids).size).toBe(3)
+    expect(ids[2]).toBe(`${ids[0]}-dup-1`)
+    expect(ids[2]).toContain('-synthetic-')
+    expect(read()).toEqual(ids)
+  })
+
   it('redraws the failed turn error card kept on the boundary row', () => {
     const messages = toChatMessages([
       { role: 'user', content: 'do the thing', timestamp: 1 },

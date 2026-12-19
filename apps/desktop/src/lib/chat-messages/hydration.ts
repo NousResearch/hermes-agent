@@ -26,7 +26,7 @@ import {
   textPart
 } from './parts'
 import { parsePluginCard } from './plugin-card'
-import { storedRendererId, storedRowId } from './stored-ids'
+import { storedRendererId, storedRowId, withUniqueMessageIds } from './stored-ids'
 import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
@@ -998,14 +998,16 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       : message
   )
 
-  return withUniqueToolCallIds(
-    withoutGeneratedImageEchoes.filter(
-      m =>
-        chatMessageText(m).trim() ||
-        m.parts.some(part => part.type !== 'text') ||
-        m.attachmentRefs?.length ||
-        m.error ||
-        m.contentRefused
+  return withUniqueMessageIds(
+    withUniqueToolCallIds(
+      withoutGeneratedImageEchoes.filter(
+        m =>
+          chatMessageText(m).trim() ||
+          m.parts.some(part => part.type !== 'text') ||
+          m.attachmentRefs?.length ||
+          m.error ||
+          m.contentRefused
+      )
     )
   )
 }

@@ -511,6 +511,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     haptic: () => undefined,
     isEditableTarget: combo.isEditableTarget,
     isImeComposing: ime.isImeComposing,
+    isSubmitEnter: ime.isSubmitEnter,
     OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
     DictationStrip: PortalDictationStrip,
     useActiveComposerClaim,

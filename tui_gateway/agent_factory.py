@@ -112,6 +112,127 @@ def _parse_model_config(raw, *, quiet: bool = False) -> dict:
     return {}
 
 
+# Explicit session-override legs stamped into a row's ``model_config``. Each leg is cleared
+# independently: going global (or ``/model reset``) on one leg must not leave a stale marker
+# pinning that leg on resume, and must not drop the other leg's deliberate pin.
+_SESSION_OVERRIDE_LEGS = ("model", "reasoning")
+
+
+def _explicit_override_legs(model_config: dict) -> set:
+    """Legs carrying an explicit session-scoped pick. The marker is ``{"model": true,
+    "reasoning": true}`` (either leg alone); the legacy ``true`` form means both."""
+    marker = (model_config or {}).get("session_override")
+    if marker is True:
+        return set(_SESSION_OVERRIDE_LEGS)
+    if isinstance(marker, dict):
+        return {leg for leg in _SESSION_OVERRIDE_LEGS if marker.get(leg)}
+    return set()
+
+
+def _row_has_explicit_override(row: dict | None) -> bool:
+    """True when the row carries an EXPLICIT session-scoped model/reasoning pick (written by
+    ``config.set model|reasoning --session`` or the slash mirror). Bot Mode plumbing and
+    canonical sessions normally always follow the profile's current config; an explicit leg
+    is the one sanctioned exception: a deliberate per-session pin that must survive idle
+    reaping and apply on resume."""
+    if not row:
+        return False
+    return bool(_explicit_override_legs(_parse_model_config(row.get("model_config"), quiet=True)))
+
+
+def _rewrite_session_row_config(session: dict | None, mutate) -> bool:
+    """Read-modify-write the live session row's ``model_config`` through the profile-owning
+    store. ``mutate(config)`` returns the model column to write (or None to keep it), or
+    False to leave the row untouched. Best-effort: a write failure must never break the
+    in-memory switch that already happened."""
+    session_key = str((session or {}).get("session_key") or "").strip()
+    if not session_key:
+        return False
+    try:
+        from persistence.conversation.sessions import ReplaceSessionConfig
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
+                return False
+            row = persistence.sessions.get(session_key)
+            if row is None:
+                return False
+            config = _parse_model_config(row.model_config, quiet=True)
+            model = mutate(config)
+            if model is False:
+                return False
+            persistence.sessions.replace_session_config(
+                session_key, ReplaceSessionConfig(config, model or None))
+            return True
+    except Exception:
+        logger.debug("failed to rewrite session row override", exc_info=True)
+        return False
+
+
+def _persist_session_row_override(session: dict | None, patch: dict, model: str = "") -> bool:
+    """Persist an explicit session-scoped model/reasoning pick into the session row's
+    ``model_config``, stamped with the leg(s) the patch carries so
+    ``_stored_session_runtime_overrides`` honors them on resume even for Bot Mode
+    plumbing/canonical sessions."""
+    legs = {leg for leg, keys in (("model", ("model", "provider")),
+                                  ("reasoning", ("reasoning_config",)))
+            if any(key in patch for key in keys)}
+    if not legs:
+        return False
+
+    def mutate(config):
+        # Merge only what the patch actually knows: a blank provider/reasoning must not
+        # clobber the fuller runtime ``_persist_live_session_runtime`` writes.
+        config.update({k: v for k, v in patch.items() if v})
+        config["session_override"] = {
+            leg: True for leg in _SESSION_OVERRIDE_LEGS
+            if leg in legs or leg in _explicit_override_legs(config)}
+        return model or None
+
+    return _rewrite_session_row_config(session, mutate)
+
+
+def _clear_session_row_override(session: dict | None, *legs: str) -> bool:
+    """Drop explicit-override leg(s) from the session row (a global pick or ``/model
+    reset``): the leg follows the profile again on resume. The other leg's pin, and the
+    stored runtime values themselves, stay: a non-exempt row still resumes its runtime."""
+    drop = {leg for leg in legs if leg in _SESSION_OVERRIDE_LEGS}
+    if not drop:
+        return False
+
+    def mutate(config):
+        remaining = _explicit_override_legs(config) - drop
+        if remaining == _explicit_override_legs(config):
+            return False
+        if remaining:
+            config["session_override"] = {
+                leg: True for leg in _SESSION_OVERRIDE_LEGS if leg in remaining}
+        else:
+            config.pop("session_override", None)
+        return None
+
+    return _rewrite_session_row_config(session, mutate)
+
+
+def _record_model_pick_scope(session: dict | None, result: dict, parsed) -> None:
+    """Stamp or clear the row marker for an applied user ``/model`` pick, by its scope:
+    session stamps the model leg (and the reasoning leg when ``--reasoning`` rode along),
+    global/reset clears them, ``--once`` and an unconfirmed pick touch nothing."""
+    if not isinstance(session, dict) or result.get("confirm_required"):
+        return
+    legs = ("model", "reasoning") if getattr(parsed, "reasoning_effort", "") else ("model",)
+    if getattr(parsed, "is_reset", False) or result.get("scope") == "global":
+        _clear_session_row_override(session, *legs)
+    elif result.get("scope") == "session":
+        patch = {"model": result.get("value") or "",
+                 "provider": str(getattr(parsed, "explicit_provider", "") or "")
+                 or str(getattr(session.get("agent"), "provider", "") or "")}
+        if "reasoning" in legs:
+            from hermes_constants import parse_reasoning_effort
+            if parsed_reasoning := parse_reasoning_effort(parsed.reasoning_effort):
+                patch["reasoning_config"] = parsed_reasoning
+        _persist_session_row_override(session, patch, model=result.get("value") or "")
+
+
 def _row_follows_profile(row: dict | None) -> bool:
     """Whether a stored row is a canonical Bot Chat whose runtime follows the member profile's config.
     Identity is the persisted ``follow_profile_config`` marker; the bare title compare stays ONLY here as
@@ -127,7 +248,9 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
     resume restores the model/provider/reasoning THAT chat used, not the global pick. Plugin-owned Bot-Mode
     sessions normally rebuild from the member profile's CURRENT config (a stale provider pin left room bots
     "out of Nous credits" after a profile switch). A canonical Bot Chat may instead restore an explicit
-    composer pick while the profile model it diverged from remains unchanged."""
+    composer pick while the profile model it diverged from remains unchanged. An EXPLICIT
+    per-session pick (``session_override`` legs, written by ``config.set model|reasoning
+    --session``) beats every exemption, leg by leg: only the picked leg(s) restore."""
     if not row:
         return {}
     model_config = _parse_model_config(row.get("model_config"), quiet=True)
@@ -138,7 +261,9 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
         str(composer_profile.get("model") or "").strip(),
         str(composer_profile.get("provider") or "").strip(),
     ) == _config_model_target()
-    if room_plumbing or (_row_follows_profile(row) and not composer_profile_matches):
+    exempt = bool(room_plumbing or (_row_follows_profile(row) and not composer_profile_matches))
+    explicit_legs = _explicit_override_legs(model_config)
+    if exempt and not explicit_legs:
         return {}
     overrides: dict = {}
     # Canonical model + route readers shared with CLI --resume: the pick, not a fallback that rewrote the
@@ -182,6 +307,12 @@ def _stored_session_runtime_overrides(row: dict | None) -> dict:
         overrides["reasoning_config_override"] = reasoning_config
     if service_tier:  # None = "inherit the profile" at _make_agent; "" = real override "no priority tier"
         overrides["service_tier_override"] = "" if service_tier.lower() == "normal" else service_tier
+    if exempt:
+        # Only the explicitly picked leg(s) beat the exemption; the rest of the stored
+        # runtime (incl. tier) still follows the profile.
+        keep = ({"model_override", "provider_override"} if "model" in explicit_legs else set()) | (
+            {"reasoning_config_override"} if "reasoning" in explicit_legs else set())
+        overrides = {k: v for k, v in overrides.items() if k in keep}
     return overrides
 
 

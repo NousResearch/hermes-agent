@@ -526,9 +526,17 @@ def _mirror_autoprune(sid, session, agent, arg) -> str:
     return ""
 
 
+def _mirror_model(sid, session, agent, arg) -> str:
+    if not arg or not agent:
+        return ""
+    from hermes_cli.model_switch import parse_model_switch_args
+    result = _apply_model_switch(sid, session, arg)
+    _record_model_pick_scope(session, result, parse_model_switch_args(arg))
+    return result.get("warning", "")
+
+
 _SLASH_MIRRORS = {
-    "model": lambda sid, session, agent, arg: (
-        _apply_model_switch(sid, session, arg).get("warning", "") if arg and agent else ""),
+    "model": _mirror_model,
     "approvals": _mirror_approvals, "personality": _mirror_personality,
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),

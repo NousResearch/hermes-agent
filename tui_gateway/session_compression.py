@@ -204,7 +204,12 @@ def _apply_pending_model_switch(sid: str, session: dict) -> None:
         # Honour the expensive-model confirm: drop the switch rather than spend on a model the user
         # never confirmed.
         if not result.get("confirm_required"):
+            from hermes_cli.model_switch import parse_model_switch_args
+            _record_model_pick_scope(session, result, parse_model_switch_args(pending["raw"]))
             return
+        # Dropped unconfirmed: the queued pick was stamped at stash time so a reap could not
+        # lose it; clear that stamp so resume does not adopt a pick the user never confirmed.
+        _clear_session_row_override(session, "model", "reasoning")
         detail = result.get("confirm_message") or result.get("warning") or ""
         logger.warning("Queued model switch to %s dropped for session %s: %s", model, sid, detail.split("\n", 1)[0])
         current = getattr(session["agent"], "model", "") or "the current model"

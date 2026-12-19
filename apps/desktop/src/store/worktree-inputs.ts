@@ -37,13 +37,24 @@ export function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
   const items = includes ?? []
   const paths = (match: (item: HermesWorktreeInclude) => boolean) => items.filter(match).map(item => item.path)
 
-  for (const [key, list] of [
-    ['sidebar.projects.worktreeInputsMissing', paths(item => item.action === 'missing')],
-    ['sidebar.projects.worktreeInputsReview', paths(item => item.action === 'review')],
-    ['sidebar.projects.worktreeInputsFailed', paths(item => item.action === 'skip' && item.reason === 'failed')]
-  ] as const) {
-    if (list.length) {
-      notify({ kind: 'warning', message: translateNow(key, list.join(', ')), persistent: true })
-    }
+  // One card: the toast stack shows only its newest card, so separate toasts hid
+  // all but one of these lines behind a "+N more".
+  const lines = (
+    [
+      ['sidebar.projects.worktreeInputsMissing', paths(item => item.action === 'missing')],
+      ['sidebar.projects.worktreeInputsReview', paths(item => item.action === 'review')],
+      ['sidebar.projects.worktreeInputsFailed', paths(item => item.action === 'skip' && item.reason === 'failed')]
+    ] as const
+  )
+    .filter(([, list]) => list.length)
+    .map(([key, list]) => translateNow(key, list.join(', ')))
+
+  if (lines.length) {
+    notify({
+      kind: 'warning',
+      title: translateNow('sidebar.projects.worktreeInputsHeading'),
+      message: lines.map(line => `${line}.`).join(' '),
+      persistent: true
+    })
   }
 }

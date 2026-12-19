@@ -26,6 +26,8 @@ import { atom } from 'nanostores'
 import {
   artifactIdentity,
   type ArtifactLoadFailure,
+  artifactOrigin,
+  type ArtifactOriginFilter,
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
@@ -41,7 +43,7 @@ import {
   type ItemIndexSnapshot,
   mergeChatItems,
   mergeSnapshots,
-  sessionMarker
+  sessionMarker as transcriptMarker
 } from '@/app/artifacts/item-index-snapshot'
 import { getSessionMessages, listAllProfileSessions } from '@/hermes'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
@@ -106,12 +108,19 @@ export function peekOwnerIndex(owner: string): OwnerIndex {
   lastStored.set(owner, stored)
 
   const read: OwnerIndex = {
-    snapshot: decodeSnapshot(stored),
+    snapshot: permittedSnapshot(decodeSnapshot(stored)),
     refreshing: false,
     error: null,
     failures: []
   }
 
+  // The Library would otherwise skip a recently checked, outputs-only snapshot on mount.
+  if (
+    $indexUploads.get() &&
+    Object.values(read.snapshot.chats).some(chat => !chat.marker?.startsWith(markerPrefix()))
+  ) {
+    read.snapshot = { ...read.snapshot, checkedAt: null }
+  }
   hydrated.set(owner, read)
 
   return read
@@ -136,7 +145,7 @@ export function ownerIndex(owner: string): OwnerIndex {
 }
 
 function setSnapshot(owner: string, update: (snapshot: ItemIndexSnapshot) => ItemIndexSnapshot): void {
-  const snapshot = update(ownerIndex(owner).snapshot)
+  const snapshot = permittedSnapshot(update(ownerIndex(owner).snapshot))
 
   setOwner(owner, { snapshot })
   schedulePersist(owner)
@@ -184,6 +193,11 @@ function flushPersists(): void {
 /** Write the owner's snapshot now, merged with whatever another window stored meanwhile. */
 export function persistOwner(owner: string): void {
   cancelPersist(owner)
+  // A pending flush can beat another window's storage event.
+  if ($indexUploads.get() && !uploadsAllowed()) {
+    $indexUploads.set(false)
+    return // the opt-out listener flushes all loaded owners
+  }
 
   const held = $itemIndex.get()[owner]
 
@@ -194,7 +208,7 @@ export function persistOwner(owner: string): void {
   const key = storageKey(owner)
   const stored = readKey(key)
   const theirs = stored === lastStored.get(owner) ? emptySnapshot() : decodeSnapshot(stored)
-  const merged = mergeSnapshots(theirs, held.snapshot, Date.now())
+  const merged = permittedSnapshot(mergeSnapshots(theirs, held.snapshot, Date.now()))
   const encoded = encodeSnapshot(merged)
 
   if (encoded !== stored) {
@@ -286,7 +300,9 @@ function installListeners(): void {
     }
 
     if (owner && held) {
-      setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
+      setOwner(owner, {
+        snapshot: permittedSnapshot(mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()))
+      })
     }
   })
 
@@ -300,9 +316,97 @@ function installListeners(): void {
   })
 }
 
+// ── Uploads (opt-in) ───────────────────────────────────────────────────────
+
+/** Whether files the user attached to their own turns are indexed at all. Off by default: until the
+ *  user opts in, uploads are never kept in memory or written to a stored snapshot. */
+const UPLOADS_KEY = 'hermes.desktop.library.indexUploads'
+const uploadsAllowed = () => readKey(UPLOADS_KEY) === 'true'
+export const $indexUploads = atom(uploadsAllowed())
+const markerPrefix = () => ($indexUploads.get() ? 'uploads:' : 'outputs:')
+const sessionMarker = (row: SessionInfo) => markerPrefix() + transcriptMarker(row)
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === UPLOADS_KEY || event.key === null) {
+      // Events queue; adopt current local consent without echoing an older event back to disk.
+      $indexUploads.set(uploadsAllowed())
+    }
+  })
+}
+
+/** What of a transcript's records the index may keep: agent output always, uploads only opted in. */
+const indexable = (items: ArtifactRecord[]) =>
+  $indexUploads.get() ? items : items.filter(item => artifactOrigin(item) === 'generated')
+
+/** Apply consent after merging too: another window may have kept an older snapshot. */
+function permittedSnapshot(snapshot: ItemIndexSnapshot): ItemIndexSnapshot {
+  if ($indexUploads.get()) {
+    return snapshot
+  }
+
+  let chats = snapshot.chats
+  for (const [key, chat] of Object.entries(snapshot.chats)) {
+    if (chat.items.some(item => artifactOrigin(item) !== 'generated')) {
+      if (chats === snapshot.chats) {
+        chats = { ...chats }
+      }
+      chats[key] = { ...chat, items: indexable(chat.items), marker: null }
+    }
+  }
+
+  return chats === snapshot.chats ? snapshot : { ...snapshot, chats }
+}
+
+// Apply changes from other windows as well as the local switch.
+$indexUploads.listen(on => {
+  hydrated.clear()
+  if (!on) {
+    const owners = readJson<unknown>(OWNERS_KEY)
+    for (const owner of Array.isArray(owners) ? owners : []) {
+      if (typeof owner !== 'string' || $itemIndex.get()[owner]) {
+        continue
+      }
+      const stored = readKey(storageKey(owner))
+      const snapshot = decodeSnapshot(stored)
+      const clean = permittedSnapshot(snapshot)
+      if (clean !== snapshot) {
+        writeKey(storageKey(owner), encodeSnapshot(clean))
+      }
+    }
+  }
+
+  for (const owner of Object.keys($itemIndex.get())) {
+    setSnapshot(owner, current => ({
+      ...current,
+      checkedAt: null,
+      chats: Object.fromEntries(Object.entries(current.chats).map(([key, chat]) => [key, { ...chat, marker: null }]))
+    }))
+    if (!on) {
+      persistOwner(owner)
+    }
+  }
+  if (on) {
+    const owner = activeItemIndexOwner()
+    if (inFlight.has(owner)) {
+      refreshAgain.add(owner)
+    } else if ($itemIndex.get()[owner]) {
+      void refreshItemIndex()
+    }
+  }
+})
+
+export function setIndexUploads(on: boolean): void {
+  if (!writeKey(UPLOADS_KEY, String(on)) && !on) {
+    writeKey(UPLOADS_KEY, null)
+  }
+  $indexUploads.set(on && uploadsAllowed())
+}
+
 // ── Refresh ────────────────────────────────────────────────────────────────
 
 const inFlight = new Map<string, Promise<void>>()
+const refreshAgain = new Set<string>()
 
 function chatFromRow(owner: string, row: SessionInfo): Pick<IndexedChat, 'connectionId' | 'key' | 'profile'> {
   const connectionId = ownerKeyOf(row.connection_id ?? owner)
@@ -317,9 +421,13 @@ async function readChat(row: SessionInfo) {
   const profile = row.profile || 'default'
   const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
 
-  return loadArtifactsForSessions([row], (session, page) =>
-    getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' })
+  const result = await loadArtifactsForSessions(
+    [row],
+    (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
+    { occurrence: 'latest' }
   )
+
+  return { ...result, artifacts: indexable(result.artifacts) }
 }
 
 const lastActiveMs = (row: SessionInfo) => (row.last_active ?? 0) * 1000
@@ -436,7 +544,12 @@ export function refreshItemIndex(): Promise<void> {
     return running
   }
 
-  const run = runRefresh(owner).finally(() => inFlight.delete(owner))
+  const run = runRefresh(owner).finally(() => {
+    inFlight.delete(owner)
+    if (refreshAgain.delete(owner) && $indexUploads.get() && activeItemIndexOwner() === owner) {
+      return refreshItemIndex()
+    }
+  })
 
   inFlight.set(owner, run)
 
@@ -496,7 +609,7 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
     started_at: nowSeconds
   } as SessionInfo
 
-  const items = collectArtifactsForSession(session, messages)
+  const items = indexable(collectArtifactsForSession(session, messages, 'latest'))
 
   if (!items.length) {
     return
@@ -526,19 +639,22 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 // ── Reads ──────────────────────────────────────────────────────────────────
 
-/** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
- *  made in one chat and named again in another lists once, at its newest mention. */
-export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
+/** The owner's indexed items of `origin`, newest first, one row per file or link: a file the agent
+ *  made in one chat and named again in another lists once, at its newest mention. Rows collapse only
+ *  after the origin is picked, so an upload never hides agent output written to the same path. */
+export function ownerItems(snapshot: ItemIndexSnapshot, origin: ArtifactOriginFilter = 'any'): ArtifactRecord[] {
   const seen = new Set<string>()
 
   return Object.values(snapshot.chats)
     .flatMap(chat =>
-      chat.items.map(item => {
-        const identity = artifactIdentity(item.value)
+      chat.items
+        .filter(item => origin === 'any' || artifactOrigin(item) === origin)
+        .map(item => {
+          const identity = artifactIdentity(item.value)
 
-        // The same path on two machines is two files; a web address is one page everywhere.
-        return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
-      })
+          // The same path on two machines is two files; a web address is one page everywhere.
+          return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
+        })
     )
     .sort((left, right) => right.item.timestamp - left.item.timestamp)
     .filter(({ key }) => {
@@ -558,6 +674,7 @@ export function _resetItemIndexForTests(): void {
 
   lastStored.clear()
   inFlight.clear()
+  refreshAgain.clear()
   hydrated.clear()
   $itemIndex.set({})
 }

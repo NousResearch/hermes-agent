@@ -151,3 +151,13 @@ def test_trial_pick_rejects_shadowed_vendor_and_paid_auto(tmp_path, monkeypatch)
     monkeypatch.setattr(runtime_provider, "choose_pool_key", lambda *a, **kw: SimpleNamespace(entry=paid))
     for params in (pick, {**pick, "provider": "auto"}):
         assert trial_pick_provider(params, {}) is None
+
+
+def test_auto_is_an_omitted_provider_when_resolving_an_alias(home):
+    from gateway.session_local_route import resolve_launch_route
+    alias = {"model": "openai/gpt-4o", "provider": "kilo"}
+    cfg = {"model_aliases": {"myalias": alias}}
+    for params in ({"model": "myalias"}, {"model": "myalias", "provider": "auto"}):
+        assert resolve_launch_route(params, cfg) == alias
+    override = resolve_launch_route({"model": "myalias", "provider": "openrouter"}, cfg)
+    assert override == {**alias, "provider": "openrouter"}

@@ -1,0 +1,1561 @@
+//! Anthropic Messages API transport.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::StreamExt;
+use hermes_core::{HermesResult, Message, Role, TokenUsage, ToolCall};
+use reqwest::{Client, StatusCode};
+use serde_json::{Map, Value, json};
+use tokio::sync::watch;
+
+use crate::credential_reload::{
+    CredentialReload, ensure_not_cancelled, reload_rotated_credential, sleep_or_cancel,
+};
+use crate::diagnostics::{ApiAttemptTiming, FirstOutputKind};
+use crate::pool::{
+    CredentialPool, LIVE_RETRY_WAIT_CAP, RetryConfig, compute_backoff, is_retryable_status,
+    retry_after_delay,
+};
+use crate::types::{
+    ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk, ToolChoice,
+};
+use crate::{
+    MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES, StreamBudget,
+    build_hardened_client, exhausted_pool_error, protocol_error, read_bounded_json,
+    read_error_body, resolve_and_pin_provider_client, transport_error, validate_provider_base_url,
+};
+
+/// A provider implementing Anthropic's `/messages` JSON and SSE protocols.
+#[derive(Debug, Clone)]
+pub struct AnthropicProvider {
+    endpoint: String,
+    allow_private: bool,
+    client: Client,
+    pool: Arc<CredentialPool>,
+    retry: RetryConfig,
+    credential_reload: Option<Arc<dyn CredentialReload>>,
+}
+
+impl AnthropicProvider {
+    /// Construct a provider after validating `base_url` against the SSRF policy.
+    pub fn new(
+        base_url: &str,
+        allow_private: bool,
+        pool: CredentialPool,
+        retry: RetryConfig,
+    ) -> HermesResult<Self> {
+        let validated = validate_provider_base_url(base_url, allow_private, !pool.is_empty())?;
+        let base = validated.as_str().trim_end_matches('/');
+        let endpoint = if base.ends_with("/messages") {
+            base.to_owned()
+        } else {
+            format!("{base}/messages")
+        };
+        Ok(Self {
+            endpoint,
+            allow_private,
+            client: build_hardened_client()?,
+            pool: Arc::new(pool),
+            retry,
+            credential_reload: None,
+        })
+    }
+
+    /// Fully resolved Messages endpoint.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Enable live credential lookup without permitting route changes.
+    pub fn with_credential_reload(mut self, reload: Arc<dyn CredentialReload>) -> Self {
+        self.credential_reload = Some(reload);
+        self
+    }
+
+    async fn send_once(
+        &self,
+        model: &str,
+        body: &Value,
+        credential: Option<&str>,
+        stream_tx: Option<ChunkSender>,
+        auth_after_rotation: bool,
+    ) -> Result<ChatResponse, ProviderError> {
+        let timing = ApiAttemptTiming::new(
+            "anthropic",
+            model,
+            body.get("stream").and_then(Value::as_bool) == Some(true),
+        );
+        let result = self
+            .send_once_inner(model, body, credential, stream_tx, &timing)
+            .await;
+        match &result {
+            Ok(_) => timing.record_refusal_if_present(),
+            Err(error) => {
+                if auth_after_rotation && provider_status(error) == Some(StatusCode::UNAUTHORIZED) {
+                    timing.failure_as(
+                        error,
+                        crate::diagnostics::ProviderFailureClass::AuthPermanent,
+                    );
+                } else {
+                    timing.failure(error);
+                }
+            }
+        }
+        drop(timing);
+        result
+    }
+
+    async fn send_once_inner(
+        &self,
+        model: &str,
+        body: &Value,
+        credential: Option<&str>,
+        stream_tx: Option<ChunkSender>,
+        timing: &ApiAttemptTiming,
+    ) -> Result<ChatResponse, ProviderError> {
+        let active_credential = credential.filter(|value| !value.is_empty());
+        let (validated_url, client) = resolve_and_pin_provider_client(
+            &self.endpoint,
+            self.allow_private,
+            active_credential.is_some(),
+            &self.client,
+            active_credential,
+        )
+        .await?;
+        let mut request = client
+            .post(validated_url)
+            .header("anthropic-version", "2023-06-01")
+            .json(body);
+        if let Some(credential) = active_credential {
+            request = request.header("x-api-key", credential);
+        }
+        let response = request.send().await.map_err(|error| {
+            transport_error(
+                &format!("Anthropic request failed: {}", error.without_url()),
+                active_credential,
+            )
+        })?;
+        timing.headers();
+        let status = response.status();
+        if !status.is_success() {
+            if matches!(status.as_u16(), 429 | 503 | 529) {
+                timing.advertised_reset(response.headers());
+            }
+            let retry_after = if status == StatusCode::TOO_MANY_REQUESTS {
+                retry_after_delay(response.headers())
+            } else {
+                None
+            };
+            let err_body = read_error_body(response, active_credential, timing).await;
+            return Err(status_error(status, &err_body, retry_after));
+        }
+        if body.get("stream").and_then(Value::as_bool) == Some(true) {
+            parse_stream(model, response, stream_tx, active_credential, timing).await
+        } else {
+            let value = read_bounded_json(response, "Anthropic", active_credential, timing).await?;
+            let parsed = parse_response(model, &value);
+            if let Ok(response) = &parsed {
+                timing.response_output(response);
+            }
+            parsed
+        }
+    }
+
+    async fn chat_inner(
+        &self,
+        request: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<ChatResponse, ProviderError> {
+        let body = request_body(request)?;
+        let mut attempt = 0_usize;
+        let mut immediate_401_retry_used = false;
+        let mut rotated_credential = None;
+        let mut slept_for_429_cooldown = false;
+        loop {
+            ensure_not_cancelled(cancel.as_ref())?;
+            let mut credential = rotated_credential
+                .take()
+                .or_else(|| self.pool.next_key_for_endpoint(&self.endpoint));
+            if credential.is_none()
+                && slept_for_429_cooldown
+                && let Some(remaining) = self.pool.next_cooldown_remaining(&self.endpoint)
+                && remaining <= Duration::from_millis(5)
+            {
+                sleep_or_cancel(
+                    remaining.saturating_add(Duration::from_millis(1)),
+                    cancel.as_ref(),
+                )
+                .await?;
+                credential = self.pool.next_key_for_endpoint(&self.endpoint);
+            }
+            slept_for_429_cooldown = false;
+            if credential.is_none() && !self.pool.is_empty() {
+                return Err(exhausted_pool_error(&self.pool, &self.endpoint));
+            }
+            let result = if let Some(cancel) = cancel.as_ref() {
+                let mut rx = cancel.clone();
+                tokio::select! {
+                    biased;
+                    Ok(_) = rx.wait_for(|cancelled| *cancelled) => {
+                        return Err(ProviderError::Cancelled(
+                            "provider turn cancelled during request".to_owned(),
+                        ));
+                    }
+                    result = self.send_once(
+                        &request.model,
+                        &body,
+                        credential.as_deref().map(String::as_str),
+                        stream_tx.clone(),
+                        immediate_401_retry_used,
+                    ) => result,
+                }
+            } else {
+                self.send_once(
+                    &request.model,
+                    &body,
+                    credential.as_deref().map(String::as_str),
+                    stream_tx.clone(),
+                    immediate_401_retry_used,
+                )
+                .await
+            };
+            let Err(error) = result else {
+                return result;
+            };
+            let Some(status) = provider_status(&error) else {
+                return Err(error);
+            };
+            if status == StatusCode::UNAUTHORIZED && !immediate_401_retry_used {
+                immediate_401_retry_used = true;
+                if let Some(fresh) = reload_rotated_credential(
+                    self.credential_reload.as_ref(),
+                    credential.as_ref(),
+                    cancel.as_ref(),
+                )
+                .await?
+                {
+                    tracing::info!(
+                        provider = "anthropic",
+                        "retrying HTTP 401 immediately with a rotated credential"
+                    );
+                    rotated_credential = Some(fresh);
+                    continue;
+                }
+            }
+            if !is_retryable_status(status.as_u16()) || attempt >= self.retry.max_retries {
+                if self.credential_reload.is_none()
+                    && matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                    && let Some(key) = credential.as_deref()
+                {
+                    let reason =
+                        format!("provider rejected credential with HTTP {}", status.as_u16());
+                    let relogin_required = status == StatusCode::UNAUTHORIZED;
+                    let _ = self.pool.mark_dead_by_key(key, &reason, relogin_required);
+                }
+                return Err(error);
+            }
+            let delay = compute_backoff(&self.retry, attempt);
+            if status == StatusCode::TOO_MANY_REQUESTS
+                && let Some(key) = credential.as_deref()
+            {
+                let long_first_429 = attempt == 0
+                    && error
+                        .retry_after()
+                        .is_some_and(|reset| reset > LIVE_RETRY_WAIT_CAP);
+                if long_first_429 {
+                    if self
+                        .pool
+                        .should_rotate_first_429(key, &self.endpoint, error.retry_after())
+                    {
+                        self.pool
+                            .mark_rate_limited(key, error.retry_after().unwrap_or(delay));
+                    } else {
+                        rotated_credential = credential.clone();
+                    }
+                } else {
+                    self.pool.mark_rate_limited(key, delay);
+                    slept_for_429_cooldown = true;
+                }
+            }
+            tracing::warn!(
+                provider = "anthropic",
+                status = status.as_u16(),
+                attempt,
+                delay_ms = delay.as_millis(),
+                "retrying provider request"
+            );
+            sleep_or_cancel(delay, cancel.as_ref()).await?;
+            attempt = attempt.saturating_add(1);
+        }
+    }
+}
+
+#[async_trait]
+impl LlmProvider for AnthropicProvider {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "anthropic"
+    }
+
+    async fn complete(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+    ) -> HermesResult<ChatResponse> {
+        self.chat_inner(req, stream_tx, None)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn complete_with_cancellation(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+        cancel: watch::Receiver<bool>,
+    ) -> HermesResult<ChatResponse> {
+        self.chat_inner(req, stream_tx, Some(cancel))
+            .await
+            .map_err(Into::into)
+    }
+}
+
+pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
+    let mut system_parts = Vec::new();
+    let mut messages = Vec::<WireMessage>::new();
+    for message in &request.messages {
+        if message.role == Role::System {
+            system_parts.push(message.content.as_str());
+        } else {
+            push_coalesced(&mut messages, message_body(message));
+        }
+    }
+    let mut messages = messages
+        .into_iter()
+        .map(WireMessage::into_json)
+        .collect::<Vec<_>>();
+    cache_last_message(messages.last_mut());
+
+    let thinking_budget = request.thinking_budget.filter(|budget| *budget > 0);
+    let max_tokens = match thinking_budget {
+        Some(budget) => thinking_max_tokens(request.max_tokens, budget)?,
+        None => request.max_tokens.unwrap_or(4_096),
+    };
+    if thinking_budget.is_some()
+        && matches!(
+            request.tool_choice,
+            Some(ToolChoice::Required | ToolChoice::Tool { .. })
+        )
+    {
+        return Err(ProviderError::Http(
+            "Anthropic extended thinking only supports auto or none tool_choice".to_owned(),
+        ));
+    }
+    let mut body = Map::new();
+    body.insert("model".to_owned(), json!(request.model));
+    body.insert("messages".to_owned(), Value::Array(messages));
+    body.insert("stream".to_owned(), Value::Bool(request.stream));
+    body.insert("max_tokens".to_owned(), json!(max_tokens));
+    if thinking_budget.is_none()
+        && let Some(temperature) = request.temperature
+    {
+        body.insert("temperature".to_owned(), json!(temperature));
+    }
+    if let Some(budget) = thinking_budget {
+        body.insert(
+            "thinking".to_owned(),
+            json!({"type": "enabled", "budget_tokens": budget}),
+        );
+    }
+    if !system_parts.is_empty() {
+        body.insert(
+            "system".to_owned(),
+            json!([{
+                "type": "text",
+                "text": system_parts.join("\n\n"),
+                "cache_control": {"type": "ephemeral"},
+            }]),
+        );
+    }
+    if !request.tools.is_empty() {
+        let mut tools = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "input_schema": tool.parameters,
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Some(tool) = tools.last_mut() {
+            mark_ephemeral(tool);
+        }
+        body.insert("tools".to_owned(), Value::Array(tools));
+        if let Some(choice) = request.tool_choice.as_ref() {
+            body.insert("tool_choice".to_owned(), tool_choice_body(choice));
+        }
+    }
+    Ok(Value::Object(body))
+}
+
+fn thinking_max_tokens(configured: Option<u32>, budget: u32) -> Result<u32, ProviderError> {
+    if budget < 1_024 {
+        return Err(ProviderError::Http(
+            "Anthropic thinking_budget must be at least 1024 tokens".to_owned(),
+        ));
+    }
+    match configured {
+        Some(max_tokens) if max_tokens <= budget => Err(ProviderError::Http(
+            "Anthropic max_tokens must be greater than thinking_budget".to_owned(),
+        )),
+        Some(max_tokens) => Ok(max_tokens),
+        None => {
+            let minimum = budget.checked_add(1).ok_or_else(|| {
+                ProviderError::Http(
+                    "Anthropic thinking_budget is too large for an implicit max_tokens".to_owned(),
+                )
+            })?;
+            Ok(minimum.max(4_096))
+        }
+    }
+}
+
+fn tool_choice_body(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!({"type": "auto"}),
+        ToolChoice::None => json!({"type": "none"}),
+        ToolChoice::Required => json!({"type": "any"}),
+        ToolChoice::Tool { name } => json!({"type": "tool", "name": name}),
+    }
+}
+
+fn cache_last_message(message: Option<&mut Value>) {
+    let Some(content) = message
+        .and_then(Value::as_object_mut)
+        .and_then(|message| message.get_mut("content"))
+    else {
+        return;
+    };
+    match content {
+        Value::String(text) if !text.trim().is_empty() => {
+            *content = json!([{
+                "type": "text",
+                "text": text.as_str(),
+                "cache_control": {"type": "ephemeral"},
+            }]);
+        }
+        Value::Array(blocks) => {
+            if let Some(block) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| is_cacheable_block(block))
+            {
+                mark_ephemeral(block);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_cacheable_block(block: &Value) -> bool {
+    let Some(object) = block.as_object() else {
+        return false;
+    };
+    if object.get("type").and_then(Value::as_str) == Some("text") {
+        object
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    } else {
+        true
+    }
+}
+
+fn mark_ephemeral(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
+    }
+}
+
+/// One Anthropic wire message whose content can be a string or block array.
+#[derive(Debug)]
+struct WireMessage {
+    role: &'static str,
+    content: WireContent,
+}
+
+/// Anthropic accepts either plain text content or an array of content blocks.
+#[derive(Debug)]
+enum WireContent {
+    Text(String),
+    Blocks(Vec<Value>),
+}
+
+impl WireMessage {
+    fn into_json(self) -> Value {
+        let content = match self.content {
+            WireContent::Text(text) => Value::String(text),
+            WireContent::Blocks(blocks) => Value::Array(blocks),
+        };
+        json!({"role": self.role, "content": content})
+    }
+}
+
+/// Append a message, merging it into the previous message when the wire roles
+/// match so Anthropic's strict user/assistant alternation is preserved.
+fn push_coalesced(messages: &mut Vec<WireMessage>, next: WireMessage) {
+    if let Some(last) = messages.last_mut()
+        && last.role == next.role
+    {
+        merge_content(&mut last.content, next.content);
+        return;
+    }
+    messages.push(next);
+}
+
+fn merge_content(target: &mut WireContent, incoming: WireContent) {
+    let existing = std::mem::replace(target, WireContent::Text(String::new()));
+    *target = match (existing, incoming) {
+        (WireContent::Blocks(mut blocks), WireContent::Blocks(more)) => {
+            blocks.extend(more);
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Blocks(mut blocks), WireContent::Text(text)) => {
+            if !text.is_empty() {
+                blocks.push(text_block(&text));
+            }
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Text(text), WireContent::Blocks(more)) => {
+            let mut blocks = Vec::with_capacity(more.len() + 1);
+            if !text.is_empty() {
+                blocks.push(text_block(&text));
+            }
+            blocks.extend(more);
+            WireContent::Blocks(blocks)
+        }
+        (WireContent::Text(text), WireContent::Text(more)) => {
+            if text.is_empty() {
+                WireContent::Text(more)
+            } else if more.is_empty() {
+                WireContent::Text(text)
+            } else {
+                WireContent::Blocks(vec![text_block(&text), text_block(&more)])
+            }
+        }
+    };
+}
+
+fn text_block(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn message_body(message: &Message) -> WireMessage {
+    match message.role {
+        Role::User | Role::System => WireMessage {
+            role: "user",
+            content: WireContent::Text(message.content.clone()),
+        },
+        Role::Tool => {
+            let mut result = Map::new();
+            result.insert("type".to_owned(), json!("tool_result"));
+            result.insert(
+                "tool_use_id".to_owned(),
+                json!(message.tool_call_id.clone().unwrap_or_default()),
+            );
+            result.insert("content".to_owned(), json!(message.content));
+            WireMessage {
+                role: "user",
+                content: WireContent::Blocks(vec![Value::Object(result)]),
+            }
+        }
+        Role::Assistant if message.tool_calls.is_empty() => WireMessage {
+            role: "assistant",
+            content: WireContent::Text(message.content.clone()),
+        },
+        Role::Assistant => {
+            let mut content = Vec::new();
+            if !message.content.is_empty() {
+                content.push(text_block(&message.content));
+            }
+            content.extend(message.tool_calls.iter().map(|call| {
+                json!({
+                    "type": "tool_use",
+                    "id": call.id,
+                    "name": call.name,
+                    "input": call.arguments,
+                })
+            }));
+            WireMessage {
+                role: "assistant",
+                content: WireContent::Blocks(content),
+            }
+        }
+    }
+}
+
+fn parse_response(default_model: &str, value: &Value) -> Result<ChatResponse, ProviderError> {
+    let content = value
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(|| protocol_error("Anthropic response has no content array", None))?;
+    let mut text = String::new();
+    let mut reasoning = String::new();
+    let mut tool_calls = Vec::new();
+    for block in content {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                if let Some(delta) = block.get("text").and_then(Value::as_str) {
+                    text.push_str(delta);
+                }
+            }
+            Some("thinking" | "redacted_thinking") => {
+                if let Some(delta) = block.get("thinking").and_then(Value::as_str) {
+                    reasoning.push_str(delta);
+                }
+            }
+            Some("tool_use") => {
+                if tool_calls.len() >= MAX_PENDING_TOOL_CALLS {
+                    return Err(ProviderError::Protocol(format!(
+                        "Anthropic response exceeded maximum of {MAX_PENDING_TOOL_CALLS} tool calls"
+                    )));
+                }
+                tool_calls.push(ToolCall {
+                    id: block
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    name: block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
+                });
+            }
+            _ => {}
+        }
+    }
+    let reasoning_opt = if reasoning.is_empty() {
+        None
+    } else {
+        Some(reasoning)
+    };
+    let finish_reason = value
+        .get("stop_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("end_turn")
+        .to_owned();
+    let model = value
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(default_model)
+        .to_owned();
+    Ok(ChatResponse {
+        message: Message::assistant(text, reasoning_opt, tool_calls),
+        usage: parse_anthropic_usage(value.get("usage")),
+        finish_reason,
+        model,
+    })
+}
+
+fn parse_anthropic_usage(usage: Option<&Value>) -> TokenUsage {
+    let Some(usage) = usage else {
+        return TokenUsage::default();
+    };
+    TokenUsage {
+        input_tokens: usage
+            .get("input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        output_tokens: usage
+            .get("output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_read_tokens: usage
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_write_tokens: usage
+            .get("cache_creation_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        reasoning_tokens: 0,
+    }
+}
+
+#[derive(Debug, Default)]
+struct PendingToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[allow(clippy::too_many_lines, clippy::assigning_clones)]
+async fn parse_stream(
+    default_model: &str,
+    response: reqwest::Response,
+    stream_tx: Option<ChunkSender>,
+    credential: Option<&str>,
+    timing: &ApiAttemptTiming,
+) -> Result<ChatResponse, ProviderError> {
+    let mut bytes = response.bytes_stream();
+    let mut buffer = Vec::<u8>::new();
+    let mut cursor = 0_usize;
+    let mut content = String::new();
+    let mut reasoning = String::new();
+    let mut pending = BTreeMap::<u64, PendingToolCall>::new();
+    let mut budget = StreamBudget::new(MAX_SSE_ACCUMULATED_BYTES, MAX_PENDING_TOOL_CALLS);
+    let mut usage = TokenUsage::default();
+    let mut stopped = false;
+    let mut saw_terminal_event = false;
+
+    while let Some(item) = bytes.next().await {
+        let incoming = item.map_err(|error| {
+            transport_error(
+                &format!("Anthropic stream failed: {}", error.without_url()),
+                credential,
+            )
+        })?;
+        if !incoming.is_empty() {
+            timing.first_chunk();
+        }
+        if buffer
+            .len()
+            .saturating_sub(cursor)
+            .saturating_add(incoming.len())
+            > MAX_SSE_BUFFER_BYTES
+        {
+            return Err(sse_buffer_limit_error());
+        }
+        buffer.extend_from_slice(&incoming);
+        while let Some(rel_newline) = buffer[cursor..].iter().position(|byte| *byte == b'\n') {
+            let line_end = cursor + rel_newline;
+            let mut slice = &buffer[cursor..line_end];
+            cursor = line_end + 1;
+            if slice.last() == Some(&b'\r') {
+                slice = &slice[..slice.len() - 1];
+            }
+            let line = std::str::from_utf8(slice).map_err(|error| {
+                protocol_error(
+                    format!("Anthropic stream was not UTF-8: {error}"),
+                    credential,
+                )
+            })?;
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+            if data.is_empty() {
+                continue;
+            }
+            if data == "[DONE]" {
+                stopped = true;
+                break;
+            }
+            let event: Value = serde_json::from_str(data).map_err(|error| {
+                protocol_error(format!("invalid Anthropic SSE JSON: {error}"), credential)
+            })?;
+            match event.get("type").and_then(Value::as_str) {
+                Some("message_start") => {
+                    if let Some(initial) = event.pointer("/message/usage") {
+                        usage = merge_usage(usage, parse_anthropic_usage(Some(initial)));
+                    }
+                    if let Some(reason) = event
+                        .pointer("/message/stop_reason")
+                        .and_then(Value::as_str)
+                    {
+                        timing.refusal_finish(reason);
+                    }
+                }
+                Some("content_block_start") => {
+                    let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    if let Some(block) = event.get("content_block") {
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("tool_use") => {
+                                timing.first_output(FirstOutputKind::Tool);
+                                budget.check_tool_call_count(
+                                    pending.len(),
+                                    !pending.contains_key(&index),
+                                )?;
+                                let new_id = block
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                let new_name = block
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_owned();
+                                let new_args = block
+                                    .get("input")
+                                    .filter(|input| *input != &json!({}))
+                                    .map(Value::to_string);
+                                let call = pending.entry(index).or_default();
+                                budget.replace(call.id.len(), new_id.len())?;
+                                call.id = new_id;
+                                budget.replace(call.name.len(), new_name.len())?;
+                                call.name = new_name;
+                                if let Some(args) = new_args {
+                                    budget.replace(call.arguments.len(), args.len())?;
+                                    call.arguments = args;
+                                }
+                            }
+                            Some("text") => {
+                                if let Some(text) = block.get("text").and_then(Value::as_str)
+                                    && !text.is_empty()
+                                {
+                                    budget.charge(text.len())?;
+                                    content.push_str(text);
+                                    emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
+                                }
+                            }
+                            Some("thinking") => {
+                                if let Some(text) = block.get("thinking").and_then(Value::as_str)
+                                    && !text.is_empty()
+                                {
+                                    budget.charge(text.len())?;
+                                    reasoning.push_str(text);
+                                    emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false)
+                                        .await;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some("content_block_delta") => {
+                    let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+                    let Some(delta) = event.get("delta") else {
+                        continue;
+                    };
+                    match delta.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                budget.charge(text.len())?;
+                                content.push_str(text);
+                                emit_chunk(stream_tx.as_ref(), timing, text, None, false).await;
+                            }
+                        }
+                        Some("thinking_delta") => {
+                            if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
+                                budget.charge(text.len())?;
+                                reasoning.push_str(text);
+                                emit_chunk(stream_tx.as_ref(), timing, "", Some(text), false).await;
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(fragment) =
+                                delta.get("partial_json").and_then(Value::as_str)
+                            {
+                                if !fragment.is_empty() {
+                                    timing.first_output(FirstOutputKind::Tool);
+                                }
+                                budget.check_tool_call_count(
+                                    pending.len(),
+                                    !pending.contains_key(&index),
+                                )?;
+                                budget.charge(fragment.len())?;
+                                pending
+                                    .entry(index)
+                                    .or_default()
+                                    .arguments
+                                    .push_str(fragment);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some("message_delta") => {
+                    if let Some(update) = event.get("usage") {
+                        usage = merge_usage(usage, parse_anthropic_usage(Some(update)));
+                    }
+                    if let Some(reason) =
+                        event.pointer("/delta/stop_reason").and_then(Value::as_str)
+                    {
+                        saw_terminal_event = true;
+                        timing.refusal_finish(reason);
+                    }
+                }
+                Some("message_stop") => {
+                    saw_terminal_event = true;
+                    stopped = true;
+                    break;
+                }
+                Some("error") => {
+                    let detail = event.get("error").unwrap_or(&event);
+                    return Err(protocol_error(detail.to_string(), credential));
+                }
+                _ => {}
+            }
+        }
+        if cursor > 0 {
+            if cursor == buffer.len() {
+                buffer.clear();
+            } else {
+                buffer.drain(..cursor);
+            }
+            cursor = 0;
+        }
+        if stopped {
+            break;
+        }
+    }
+
+    let trailing_bytes = &buffer[cursor..];
+    if !stopped && !trailing_bytes.is_empty() {
+        let trailing = std::str::from_utf8(trailing_bytes).map_err(|error| {
+            protocol_error(
+                format!("Anthropic stream was not UTF-8: {error}"),
+                credential,
+            )
+        })?;
+        if !trailing.trim().is_empty() && trailing.trim() != "data: [DONE]" {
+            return Err(protocol_error(
+                "Anthropic stream ended with a truncated event",
+                credential,
+            ));
+        }
+    }
+
+    if !saw_terminal_event {
+        return Err(ProviderError::Protocol(
+            "provider SSE stream ended unexpectedly before terminal event".to_owned(),
+        ));
+    }
+
+    emit_chunk(stream_tx.as_ref(), timing, "", None, true).await;
+    let tool_calls = pending
+        .into_iter()
+        .map(|(index, call)| ToolCall {
+            id: if call.id.is_empty() {
+                format!("call_{index}")
+            } else {
+                call.id
+            },
+            name: call.name,
+            arguments: if call.arguments.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&call.arguments).unwrap_or(Value::String(call.arguments))
+            },
+        })
+        .collect();
+    let reasoning_opt = if reasoning.is_empty() {
+        None
+    } else {
+        Some(reasoning)
+    };
+    Ok(ChatResponse {
+        message: Message::assistant(content, reasoning_opt, tool_calls),
+        usage,
+        finish_reason: timing
+            .refusal_reason()
+            .unwrap_or_else(|| "end_turn".to_owned()),
+        model: default_model.to_owned(),
+    })
+}
+
+fn merge_usage(mut current: TokenUsage, update: TokenUsage) -> TokenUsage {
+    if update.input_tokens != 0 {
+        current.input_tokens = update.input_tokens;
+    }
+    if update.output_tokens != 0 {
+        current.output_tokens = update.output_tokens;
+    }
+    if update.cache_read_tokens != 0 {
+        current.cache_read_tokens = update.cache_read_tokens;
+    }
+    if update.cache_write_tokens != 0 {
+        current.cache_write_tokens = update.cache_write_tokens;
+    }
+    current
+}
+
+async fn emit_chunk(
+    sender: Option<&ChunkSender>,
+    timing: &ApiAttemptTiming,
+    delta: &str,
+    reasoning: Option<&str>,
+    done: bool,
+) {
+    if !delta.is_empty() {
+        timing.first_output(FirstOutputKind::Text);
+    }
+    if reasoning.is_some_and(|text| !text.is_empty()) {
+        timing.first_output(FirstOutputKind::Reasoning);
+    }
+    if let Some(sender) = sender {
+        if !delta.is_empty() {
+            let _ = sender.send(StreamChunk::TextDelta(delta.to_owned())).await;
+        }
+        if let Some(text) = reasoning
+            && !text.is_empty()
+        {
+            let _ = sender
+                .send(StreamChunk::ReasoningDelta(text.to_owned()))
+                .await;
+        }
+        if done {
+            let _ = sender
+                .send(StreamChunk::Done {
+                    finish_reason: timing
+                        .refusal_reason()
+                        .unwrap_or_else(|| "end_turn".to_owned()),
+                })
+                .await;
+        }
+    }
+}
+
+fn status_error(
+    status: StatusCode,
+    body: &str,
+    retry_after: Option<std::time::Duration>,
+) -> ProviderError {
+    let code = status.as_u16();
+    let msg = format!("HTTP {code}: {body}");
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        ProviderError::RateLimited {
+            message: msg,
+            retry_after,
+        }
+    } else if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+        ProviderError::Auth(msg)
+    } else {
+        ProviderError::Http(msg)
+    }
+}
+
+fn provider_status(error: &ProviderError) -> Option<StatusCode> {
+    let msg = match error {
+        ProviderError::Http(msg) | ProviderError::Auth(msg) => msg,
+        ProviderError::RateLimited { message, .. } => message,
+        _ => return None,
+    };
+    let rest = msg.strip_prefix("HTTP ")?;
+    let code_str = rest.split(':').next()?.trim();
+    let code = code_str.parse::<u16>().ok()?;
+    StatusCode::from_u16(code).ok()
+}
+
+fn sse_buffer_limit_error() -> ProviderError {
+    ProviderError::Protocol("SSE stream frame exceeded maximum buffer size".to_owned())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
+    use tokio::sync::Notify;
+    use zeroize::Zeroizing;
+
+    use crate::credential_reload::FileCredentialReload;
+
+    use super::*;
+
+    const MESSAGE_BODY: &str = concat!(
+        "{\"model\":\"test-model\",\"content\":[",
+        "{\"type\":\"text\",\"text\":\"ok\"}],",
+        "\"stop_reason\":\"end_turn\"}"
+    );
+
+    #[derive(Clone)]
+    struct MockPool {
+        replies: Arc<Mutex<VecDeque<StatusCode>>>,
+        requests: Arc<AtomicUsize>,
+        keys: Arc<Mutex<Vec<String>>>,
+    }
+
+    async fn pool_handler(State(mock): State<MockPool>, headers: HeaderMap) -> impl IntoResponse {
+        mock.requests.fetch_add(1, Ordering::SeqCst);
+        let key = headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        mock.keys.lock().unwrap().push(key);
+        let status = mock
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let body = if status == StatusCode::OK {
+            MESSAGE_BODY
+        } else {
+            "rejected"
+        };
+        (status, [("content-type", "application/json")], body)
+    }
+
+    async fn mock_pool(replies: Vec<StatusCode>) -> (MockPool, String) {
+        let mock = MockPool {
+            replies: Arc::new(Mutex::new(replies.into())),
+            requests: Arc::new(AtomicUsize::new(0)),
+            keys: Arc::new(Mutex::new(Vec::new())),
+        };
+        let app = Router::new()
+            .route("/v1/messages", post(pool_handler))
+            .with_state(mock.clone());
+        (mock, spawn_server(app).await)
+    }
+
+    fn pool_provider(base_url: &str, keys: &[&str]) -> AnthropicProvider {
+        let pool = CredentialPool::new(
+            keys.iter()
+                .map(|key| Zeroizing::new((*key).to_owned()))
+                .collect(),
+        );
+        let retry = RetryConfig {
+            max_retries: 0,
+            base_delay_ms: 1,
+            max_delay_ms: 1,
+        };
+        AnthropicProvider::new(base_url, true, pool, retry).unwrap()
+    }
+
+    async fn chat(provider: &AnthropicProvider) -> Result<ChatResponse, ProviderError> {
+        provider.chat_inner(&request(false), None, None).await
+    }
+
+    fn request(stream: bool) -> ChatRequest {
+        ChatRequest {
+            model: "test-model".to_owned(),
+            messages: vec![Message::user("hello")],
+            tools: Vec::new(),
+            max_tokens: Some(16),
+            temperature: None,
+            stream,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
+        }
+    }
+
+    fn provider(base_url: &str) -> AnthropicProvider {
+        AnthropicProvider::new(
+            base_url,
+            true,
+            CredentialPool::new(Vec::new()),
+            RetryConfig {
+                max_retries: 0,
+                base_delay_ms: 1,
+                max_delay_ms: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    async fn spawn_server(app: Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{address}/v1")
+    }
+
+    #[tokio::test]
+    async fn parse_stream_rejects_abrupt_eof_after_partial_delta() {
+        let body = concat!(
+            "data: {\"type\":\"content_block_delta\",\"index\":0,",
+            "\"delta\":{\"type\":\"text_delta\",\"text\":\"truncated\"}}\n\n"
+        );
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move || async move { ([("content-type", "text/event-stream")], body) }),
+        );
+        let provider = provider(&spawn_server(app).await);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        drop(cancel_tx);
+
+        let error = provider
+            .chat_inner(&request(true), None, Some(cancel_rx))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, ProviderError::Protocol(message) if message.contains(
+                "provider SSE stream ended unexpectedly before terminal event"
+            )),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_inner_cancels_in_flight_request_promptly() {
+        let started = Arc::new(Notify::new());
+        let request_started = Arc::clone(&started);
+        let app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let started = Arc::clone(&request_started);
+                async move {
+                    started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            }),
+        );
+        let provider = provider(&spawn_server(app).await);
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let task = tokio::spawn(async move {
+            provider
+                .chat_inner(&request(false), None, Some(cancel_rx))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+
+        cancel_tx.send(true).unwrap();
+        let result = tokio::time::timeout(Duration::from_millis(500), task)
+            .await
+            .expect("in-flight request was not cancelled promptly")
+            .unwrap();
+
+        assert!(
+            matches!(&result, Err(ProviderError::Cancelled(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn request_body_uses_only_three_cache_breakpoints() {
+        use crate::types::ToolDefinition;
+
+        fn cache_control_count(value: &Value) -> usize {
+            let own = usize::from(value.get("cache_control").is_some());
+            own + match value {
+                Value::Array(values) => values.iter().map(cache_control_count).sum(),
+                Value::Object(values) => values.values().map(cache_control_count).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut req = request(false);
+        req.messages = vec![
+            Message::system("stable instructions"),
+            Message::user("hello"),
+        ];
+        req.tools = vec![
+            ToolDefinition {
+                name: "first".to_owned(),
+                description: "First tool".to_owned(),
+                parameters: json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "last".to_owned(),
+                description: "Last tool".to_owned(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        let text = &body["messages"][0]["content"][0];
+        assert_eq!(text["text"], "hello");
+        assert_eq!(text["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(cache_control_count(&body), 3);
+
+        req.messages.push(Message::assistant(
+            "checking",
+            None,
+            vec![ToolCall {
+                id: "toolu_1".to_owned(),
+                name: "last".to_owned(),
+                arguments: json!({}),
+            }],
+        ));
+        let body = request_body(&req).unwrap();
+        let messages = body["messages"].as_array().unwrap();
+        let blocks = messages[1]["content"].as_array().unwrap();
+        assert!(blocks[0].get("cache_control").is_none());
+        assert_eq!(blocks[1]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(cache_control_count(&body), 3);
+    }
+
+    #[test]
+    fn request_body_skips_cache_control_for_empty_or_whitespace_final_message() {
+        for empty in ["", "   \n\t "] {
+            let mut req = request(false);
+            req.messages = vec![Message::user(empty)];
+            let body = request_body(&req).unwrap();
+            assert_eq!(body["messages"][0]["content"], json!(empty));
+        }
+
+        // Trailing whitespace text block in a coalesced message leaves cache_control on the prior non-empty block.
+        let mut req = request(false);
+        req.messages = vec![Message::user("hello"), Message::user("   ")];
+        let body = request_body(&req).unwrap();
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["cache_control"], json!({"type": "ephemeral"}));
+        assert!(blocks[1].get("cache_control").is_none());
+
+        // All-whitespace text blocks receive no cache_control at all.
+        let mut req = request(false);
+        req.messages = vec![Message::user("   "), Message::user("\t")];
+        let body = request_body(&req).unwrap();
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].get("cache_control").is_none());
+        assert!(blocks[1].get("cache_control").is_none());
+
+        // Non-text block objects (such as tool_result) remain cacheable when followed by whitespace text.
+        let mut message = json!({
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": ""},
+                {"type": "text", "text": "  "},
+            ],
+        });
+        cache_last_message(Some(&mut message));
+        assert_eq!(
+            message["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(message["content"][1].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn parse_response_enforces_max_pending_tool_calls() {
+        let make_response = |count: usize| {
+            let mut content = vec![json!({"type": "text", "text": "calling tools"})];
+            content.extend((0..count).map(|idx| {
+                json!({
+                    "type": "tool_use",
+                    "id": format!("toolu_{idx}"),
+                    "name": "lookup",
+                    "input": {},
+                })
+            }));
+            json!({
+                "model": "test-model",
+                "content": content,
+                "stop_reason": "tool_use",
+            })
+        };
+
+        let ok = parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS)).unwrap();
+        assert_eq!(ok.message.tool_calls.len(), MAX_PENDING_TOOL_CALLS);
+
+        let err =
+            parse_response("test-model", &make_response(MAX_PENDING_TOOL_CALLS + 1)).unwrap_err();
+        assert!(
+            matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn request_body_enables_thinking_and_omits_temperature() {
+        let mut req = request(false);
+        req.max_tokens = Some(4_096);
+        req.temperature = Some(0.25);
+        req.thinking_budget = Some(1_024);
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "enabled", "budget_tokens": 1_024})
+        );
+        assert_eq!(body["max_tokens"], 4_096);
+        assert!(body.get("temperature").is_none());
+
+        req.max_tokens = None;
+        req.thinking_budget = Some(5_000);
+        let body = request_body(&req).unwrap();
+        assert_eq!(body["max_tokens"], 5_001);
+
+        req.thinking_budget = Some(0);
+        let body = request_body(&req).unwrap();
+        assert!(body.get("thinking").is_none());
+        assert_eq!(body["temperature"], 0.25);
+    }
+
+    #[test]
+    fn request_body_rejects_invalid_thinking_limits() {
+        let mut req = request(false);
+        for (max_tokens, budget) in [
+            (Some(16), 1_024),
+            (Some(1_024), 1_024),
+            (None, 1_023),
+            (None, u32::MAX),
+        ] {
+            req.max_tokens = max_tokens;
+            req.thinking_budget = Some(budget);
+            let error = request_body(&req).unwrap_err();
+            assert!(matches!(error, ProviderError::Http(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn request_body_serializes_every_tool_choice_only_with_tools() {
+        let mut req = request(false);
+        req.tools.push(crate::types::ToolDefinition {
+            name: "lookup".to_owned(),
+            description: "Look up a value".to_owned(),
+            parameters: json!({"type": "object"}),
+        });
+        let cases = [
+            (ToolChoice::Auto, json!({"type": "auto"})),
+            (ToolChoice::None, json!({"type": "none"})),
+            (ToolChoice::Required, json!({"type": "any"})),
+            (
+                ToolChoice::Tool {
+                    name: "lookup".to_owned(),
+                },
+                json!({"type": "tool", "name": "lookup"}),
+            ),
+        ];
+        for (choice, expected) in cases {
+            req.tool_choice = Some(choice);
+            let body = request_body(&req).unwrap();
+            assert_eq!(body["tool_choice"], expected);
+        }
+
+        req.tools.clear();
+        req.tool_choice = Some(ToolChoice::Required);
+        let body = request_body(&req).unwrap();
+        assert!(body.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn request_body_rejects_forced_tool_choice_with_extended_thinking() {
+        let mut req = request(false);
+        req.max_tokens = Some(4_096);
+        req.thinking_budget = Some(1_024);
+        for forced in [
+            ToolChoice::Required,
+            ToolChoice::Tool {
+                name: "lookup".to_owned(),
+            },
+        ] {
+            req.tool_choice = Some(forced);
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(error, ProviderError::Http(ref message) if message.contains("tool_choice")),
+                "{error}"
+            );
+        }
+        for allowed in [ToolChoice::Auto, ToolChoice::None] {
+            req.tool_choice = Some(allowed);
+            assert!(request_body(&req).is_ok());
+        }
+        req.thinking_budget = Some(0);
+        req.tool_choice = Some(ToolChoice::Required);
+        assert!(request_body(&req).is_ok());
+    }
+
+    #[tokio::test]
+    async fn static_pool_marks_rejected_keys_dead_and_skips_them() {
+        const FIRST_KEY: &str = "key-1";
+        const SECOND_KEY: &str = "key-2";
+
+        let (server, base_url) = mock_pool(vec![
+            StatusCode::UNAUTHORIZED,
+            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
+        ])
+        .await;
+        let provider = pool_provider(&base_url, &[FIRST_KEY, SECOND_KEY]);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 1);
+        assert_eq!(summary.active, 1);
+        assert!(!summary.relogin_required);
+        assert!(
+            provider
+                .pool
+                .last_auth_error_of(0)
+                .unwrap()
+                .relogin_required
+        );
+
+        assert_eq!(chat(&provider).await.unwrap().message.content, "ok");
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 2);
+        assert!(summary.relogin_required);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Auth(message) if message.contains("re-login")),
+            "{error}"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+        let keys = server.keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], FIRST_KEY);
+        assert_eq!(keys[1], SECOND_KEY);
+        assert_eq!(keys[2], SECOND_KEY);
+    }
+
+    #[tokio::test]
+    async fn forbidden_static_credential_is_dead_without_relogin() {
+        let (server, base_url) = mock_pool(vec![StatusCode::FORBIDDEN]).await;
+        let provider = pool_provider(&base_url, &["key-1"]);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 1);
+        assert!(!summary.relogin_required);
+        assert!(
+            !provider
+                .pool
+                .last_auth_error_of(0)
+                .unwrap()
+                .relogin_required
+        );
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProviderError::Auth(message) if message.contains("disabled or revoked")
+            ),
+            "{error}"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reloadable_pool_keeps_rejected_key_selectable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("anthropic-key");
+        std::fs::write(&path, "key-1").unwrap();
+        let (server, base_url) = mock_pool(vec![StatusCode::UNAUTHORIZED]).await;
+        let provider = pool_provider(&base_url, &["key-1"]).with_credential_reload(Arc::new(
+            FileCredentialReload::new(&path, "ANTHROPIC_API_KEY").unwrap(),
+        ));
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        assert_eq!(provider.pool.summary().dead, 0);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+}

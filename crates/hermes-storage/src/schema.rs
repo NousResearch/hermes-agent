@@ -1,0 +1,325 @@
+//! Idempotent SQLite schema initialization and forward migrations.
+//!
+//! The schema version is tracked in a dedicated `schema_version` table rather
+//! than `PRAGMA user_version`, keeping migration history inspectable and
+//! allowing transactional DDL upgrades.
+
+use hermes_core::{HermesError, HermesResult};
+use rusqlite::{Connection, TransactionBehavior, params};
+
+/// Current on-disk SQLite schema version.
+pub const SCHEMA_VERSION: i64 = 9;
+
+const PRAGMAS: &str = "
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
+";
+
+const MIGRATION_V1: &str = "
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    parent_session_id TEXT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    reasoning TEXT NULL,
+    tool_calls_json TEXT NULL,
+    tool_call_id TEXT NULL,
+    tool_name TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    session_id UNINDEXED,
+    content,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS session_compressions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    before_count INTEGER NOT NULL,
+    after_count INTEGER NOT NULL,
+    summary_note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_stops (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    stopped_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    key TEXT NOT NULL,
+    content TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(scope, key)
+);
+
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    target TEXT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT NULL,
+    last_run_at TEXT NULL,
+    last_status TEXT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cron_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL REFERENCES cron_jobs(id) ON DELETE CASCADE,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
+    ON sessions(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_parent
+    ON sessions(parent_session_id);
+CREATE INDEX IF NOT EXISTS idx_messages_session_seq
+    ON messages(session_id, seq, id);
+CREATE INDEX IF NOT EXISTS idx_compressions_session
+    ON session_compressions(session_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_scope_updated
+    ON memories(scope, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_cron_runs_job_started
+    ON cron_runs(job_id, started_at DESC, id DESC);
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_after_insert
+AFTER INSERT ON messages
+BEGIN
+    INSERT INTO messages_fts(rowid, session_id, content)
+    VALUES (new.id, new.session_id, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_after_delete
+AFTER DELETE ON messages
+BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS messages_fts_after_update
+AFTER UPDATE OF session_id, content ON messages
+BEGIN
+    DELETE FROM messages_fts WHERE rowid = old.id;
+    INSERT INTO messages_fts(rowid, session_id, content)
+    VALUES (new.id, new.session_id, new.content);
+END;
+";
+
+const MIGRATION_V2: &str = "
+DROP INDEX IF EXISTS idx_sessions_updated_at;
+CREATE INDEX idx_sessions_updated_at
+    ON sessions(updated_at DESC, id DESC);
+";
+
+const MIGRATION_V3: &str = "
+ALTER TABLE cron_jobs ADD COLUMN schedule_generation INTEGER NOT NULL DEFAULT 0;
+";
+
+const MIGRATION_V4: &str = "
+CREATE TABLE IF NOT EXISTS session_stops (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    stopped_at TEXT NOT NULL
+);
+";
+
+const MIGRATION_V5: &str = "
+CREATE TABLE IF NOT EXISTS webhook_events (
+    platform TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (platform, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at
+    ON webhook_events(created_at);
+";
+
+const MIGRATION_V6: &str = "
+CREATE INDEX IF NOT EXISTS idx_webhook_events_status_created_at
+    ON webhook_events(status, created_at);
+";
+
+const MIGRATION_V7: &str = "
+ALTER TABLE cron_jobs ADD COLUMN in_flight_until TEXT NULL;
+";
+
+const MIGRATION_V8: &str = "
+CREATE TABLE IF NOT EXISTS responses (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_responses_session_created
+    ON responses(session_id, created_at DESC);
+";
+
+const MIGRATION_V9: &str = "
+CREATE TABLE IF NOT EXISTS detached_results (
+    result_key TEXT PRIMARY KEY,
+    session_id TEXT NULL,
+    payload_sha256 TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_detached_results_recorded_at
+    ON detached_results(recorded_at);
+";
+
+/// Configure connection-local pragmas and apply pending schema migrations.
+///
+/// The schema-version check is repeated inside an immediate transaction so two
+/// processes opening the same database concurrently cannot both apply a migration.
+pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
+    conn.execute_batch(PRAGMAS)
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY);")
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    let current: i64 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_version",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+
+    if current > SCHEMA_VERSION {
+        return Err(HermesError::Storage(format!(
+            "database schema version {current} is newer than supported version {SCHEMA_VERSION}"
+        )));
+    }
+
+    if current < 1 {
+        tx.execute_batch(MIGRATION_V1)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![1],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 2 {
+        tx.execute_batch(MIGRATION_V2)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![2],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 3 {
+        tx.execute_batch(MIGRATION_V3)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![3],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 4 {
+        tx.execute_batch(MIGRATION_V4)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![4],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 5 {
+        tx.execute_batch(MIGRATION_V5)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![5],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 6 {
+        tx.execute_batch(MIGRATION_V6)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![6],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 7 {
+        tx.execute_batch(MIGRATION_V7)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![7],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 8 {
+        tx.execute_batch(MIGRATION_V8)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![8],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 9 {
+        tx.execute_batch(MIGRATION_V9)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![9],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    tx.commit()
+        .map_err(|error| HermesError::Storage(error.to_string()))
+}

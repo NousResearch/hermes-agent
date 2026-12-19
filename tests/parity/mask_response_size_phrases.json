@@ -1,0 +1,147 @@
+{
+  "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
+  "family": "mask_response_size_phrases",
+  "description": "Exact response-only size phrase masking boundaries.",
+  "cases": [
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    },
+    {
+      "name": "unchanged_request_size",
+      "input": "request payload too large",
+      "expected": "request payload too large"
+    },
+    {
+      "name": "unchanged_control_utf8",
+      "input": "\u0000🦀​",
+      "expected": "\u0000🦀​"
+    },
+    {
+      "name": "case_title_response",
+      "input": "Response payload too large",
+      "expected": "Response payload too large"
+    },
+    {
+      "name": "case_upper_response",
+      "input": "RESPONSE PAYLOAD TOO LARGE",
+      "expected": "RESPONSE PAYLOAD TOO LARGE"
+    },
+    {
+      "name": "exclude_history_prefix_01",
+      "input": "tool response size exceeds the limit",
+      "expected": "tool response size exceeds the limit"
+    },
+    {
+      "name": "exclude_history_prefix_02",
+      "input": "function response size exceeds the limit",
+      "expected": "function response size exceeds the limit"
+    },
+    {
+      "name": "exclude_history_prefix_03",
+      "input": "function_response.response payload exceeds the limit of 1048576 bytes",
+      "expected": "function_response.response payload exceeds the limit of 1048576 bytes"
+    },
+    {
+      "name": "exclude_shared_prefix_01",
+      "input": "request/response size exceeds the limit",
+      "expected": "request/response size exceeds the limit"
+    },
+    {
+      "name": "exclude_shared_prefix_02",
+      "input": "request and response size exceeds the limit",
+      "expected": "request and response size exceeds the limit"
+    },
+    {
+      "name": "exclude_shared_prefix_03",
+      "input": "request or response size exceeds the limit",
+      "expected": "request or response size exceeds the limit"
+    },
+    {
+      "name": "mask_body_utf8",
+      "input": "🦀 雪; response body too large; λ",
+      "expected": "🦀 雪;  ; λ"
+    },
+    {
+      "name": "mask_decoded_unicode_whitespace",
+      "input": "response decoded content length too large",
+      "expected": " "
+    },
+    {
+      "name": "mask_colon_size_count",
+      "input": "response:size 42 exceeds the limit",
+      "expected": " "
+    },
+    {
+      "name": "mask_too_big",
+      "input": "response payload too big",
+      "expected": " "
+    },
+    {
+      "name": "mask_plain_subject",
+      "input": "response size",
+      "expected": " "
+    },
+    {
+      "name": "preserve_unmatched_overflow",
+      "input": "response body is larger than the maximum allowed size",
+      "expected": "  is larger than the maximum allowed size"
+    },
+    {
+      "name": "word_prefix",
+      "input": "preresponse size too large",
+      "expected": "preresponse size too large"
+    },
+    {
+      "name": "word_subject_suffix",
+      "input": "response sizes too large",
+      "expected": "response sizes too large"
+    },
+    {
+      "name": "underscore_boundaries",
+      "input": "response_body too large",
+      "expected": "response_body too large"
+    },
+    {
+      "name": "mask_multiple",
+      "input": "response body too large; response payload exceeds the limit",
+      "expected": " ;  "
+    },
+    {
+      "name": "mask_content_length",
+      "input": "response content-length 50331649 exceeds 50331648 bytes",
+      "expected": "  50331648 bytes"
+    },
+    {
+      "name": "mask_content_length_spaced",
+      "input": "response content length exceeds the limit",
+      "expected": " "
+    },
+    {
+      "name": "mask_newlines",
+      "input": "before\nresponse\tbody\nexceeds the limit\nafter",
+      "expected": "before\n \nafter"
+    },
+    {
+      "name": "case_mixed_inside",
+      "input": "Response body too large; response payload too large",
+      "expected": "Response body too large;  "
+    },
+    {
+      "name": "unicode_word_prefix",
+      "input": "éresponse body too large",
+      "expected": "éresponse body too large"
+    },
+    {
+      "name": "utf8_before_match",
+      "input": "雪🦀response body too large",
+      "expected": "雪🦀 "
+    },
+    {
+      "name": "unicode_word_suffix",
+      "input": "response sizeé too large",
+      "expected": "response sizeé too large"
+    }
+  ]
+}

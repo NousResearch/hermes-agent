@@ -1,9 +1,0 @@
-{
-  "title": "Management",
-  "pages": [
-    "../web-dashboard",
-    "../extending-the-dashboard",
-    "../api-server",
-    "../subscription-proxy"
-  ]
-}

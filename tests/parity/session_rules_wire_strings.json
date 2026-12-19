@@ -1,0 +1,75 @@
+{
+  "upstream_sha": "41a682ef336b99a71e80a30ea09641415caa6876",
+  "family": "session_rules_wire_strings",
+  "description": "Ordered continuation reason wire identifiers.",
+  "cases": [
+    {
+      "name": "eligible",
+      "expected": "verified_post_tool_answer_only"
+    },
+    {
+      "name": "fence_unreadable",
+      "expected": "fence_unreadable"
+    },
+    {
+      "name": "unverified_worker_hold",
+      "expected": "unverified_worker_hold"
+    },
+    {
+      "name": "user_stopped",
+      "expected": "user_stopped"
+    },
+    {
+      "name": "pending_wait",
+      "expected": "pending_wait"
+    },
+    {
+      "name": "followup_already_started",
+      "expected": "followup_already_started"
+    },
+    {
+      "name": "missing_turn_anchor",
+      "expected": "missing_turn_anchor"
+    },
+    {
+      "name": "malformed_row",
+      "expected": "malformed_row"
+    },
+    {
+      "name": "unexpected_user_row",
+      "expected": "unexpected_user_row"
+    },
+    {
+      "name": "unexpected_message_role",
+      "expected": "unexpected_message_role"
+    },
+    {
+      "name": "already_answered",
+      "expected": "already_answered"
+    },
+    {
+      "name": "parallel_tool_round",
+      "expected": "parallel_tool_round"
+    },
+    {
+      "name": "unidentified_tool_call",
+      "expected": "unidentified_tool_call"
+    },
+    {
+      "name": "unanswered_tool_call",
+      "expected": "unanswered_tool_call"
+    },
+    {
+      "name": "unmatched_tool_result",
+      "expected": "unmatched_tool_result"
+    },
+    {
+      "name": "unverified_tool_result",
+      "expected": "unverified_tool_result"
+    },
+    {
+      "name": "no_verified_tool_result",
+      "expected": "no_verified_tool_result"
+    }
+  ]
+}

@@ -1,0 +1,142 @@
+@import "tailwindcss";
+@import "@madronis/tokens/css/tailwind.css";
+@source "../../node_modules/@madronis/react/dist";
+
+/* Madronis Obsidian-Violet tokens tuned to the Hermes Dashboard contract */
+:root,
+[data-ux-theme="light"],
+[data-theme="light"] {
+  --ux-canvas: #fafafb;
+  --ux-surface: #ffffff;
+  --ux-elevated: #ffffff;
+  --ux-inset: #f4f2fa;
+  --ux-deep: #e8e5f2;
+  --ux-text-primary: #111827;
+  --ux-text-secondary: #374151;
+  --ux-text-muted: #4b5563;
+  --ux-border-subtle: #e5e7eb;
+  --ux-border-control: #6b7280;
+  --ux-border-strong: #374151;
+  --ux-accent-purple-primary: #6d28d9;
+  --ux-accent-purple-hover: #5b21b6;
+  --ux-accent-purple-fg: #ffffff;
+  --ux-accent-purple-text: #6d28d9;
+  --ux-accent-purple-tint: #f3f0ff;
+  --ux-accent-purple-tint-strong: #e6e0ff;
+  --ux-accent-purple-border: #6d28d9;
+  --ux-accent-primary: #6d28d9;
+  --ux-accent-hover: #5b21b6;
+  --ux-accent-fg: #ffffff;
+  --ux-accent-text: #6d28d9;
+  --ux-accent-tint: #f3f0ff;
+  --ux-accent-tint-strong: #e6e0ff;
+  --ux-accent-border: #6d28d9;
+  --ux-focus-ring-color: #6d28d9;
+}
+
+[data-ux-theme="dark"],
+[data-theme="dark"],
+.dark {
+  --ux-canvas: #0d0a12;
+  --ux-surface: #15101e;
+  --ux-elevated: #1e172c;
+  --ux-inset: #100c18;
+  --ux-deep: #08060c;
+  --ux-text-primary: #f5f3ff;
+  --ux-text-secondary: #d4cdf0;
+  --ux-text-muted: #a69cc4;
+  --ux-border-subtle: #2a213d;
+  --ux-border-control: #524570;
+  --ux-border-strong: #8b5cf6;
+  --ux-accent-purple-primary: #8b5cf6;
+  --ux-accent-purple-hover: #a78bfa;
+  --ux-accent-purple-fg: #0d0a12;
+  --ux-accent-purple-text: #c4b5fd;
+  --ux-accent-purple-tint: #231938;
+  --ux-accent-purple-tint-strong: #332554;
+  --ux-accent-purple-border: #8b5cf6;
+  --ux-accent-primary: #8b5cf6;
+  --ux-accent-hover: #a78bfa;
+  --ux-accent-fg: #0d0a12;
+  --ux-accent-text: #c4b5fd;
+  --ux-accent-tint: #231938;
+  --ux-accent-tint-strong: #332554;
+  --ux-accent-border: #8b5cf6;
+  --ux-focus-ring-color: #a78bfa;
+}
+
+[data-ux-contrast="high"][data-ux-theme="dark"] {
+  --ux-border-subtle: #5c4b85;
+  --ux-border-control: #a78bfa;
+  --ux-text-muted: #d4cdf0;
+}
+
+[data-ux-contrast="high"][data-ux-theme="light"] {
+  --ux-border-subtle: #6b7280;
+  --ux-border-control: #111827;
+  --ux-text-muted: #1f2937;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background-color: var(--ux-canvas);
+    color: var(--ux-text-primary);
+    font-family: var(--ux-font-sans, ui-sans-serif, system-ui, -apple-system, sans-serif);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code,
+  pre,
+  kbd,
+  time {
+    font-family: var(--ux-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--ux-focus-ring-color);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.hermes-scroll {
+  scrollbar-color: var(--ux-border-control) transparent;
+  scrollbar-width: thin;
+}
+
+.hermes-code-block {
+  background-color: var(--ux-inset);
+  border: 1px solid var(--ux-border-subtle);
+  border-radius: var(--ux-radius-md, 8px);
+  overflow-x: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+}

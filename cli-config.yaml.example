@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 59
+_config_version: 58
 
 # =============================================================================
 # Database Configuration
@@ -44,14 +44,9 @@ database:
 # process (Linux/glibc only; child commands keep glibc's default). An explicit
 # MALLOC_ARENA_MAX (exported or in .env) wins. 0, false, or null = glibc default
 # (8 per CPU core). Default: 4.
-#
-# disk_reserve_mb is the size of the file Hermes keeps in its root directory and
-# deletes when the disk fills, so it can still start and clean up. 0, false, or
-# null = no reserve. Default: 16.
 runtime:
   nofile_soft_limit: 4096
   malloc_arena_max: 4
-  disk_reserve_mb: 16
 
 # =============================================================================
 # Attachments
@@ -76,10 +71,6 @@ plugins:
   # seconds. Subdirectory installs download only that folder.
   # Raise this for large repositories or slow connections. Maximum: 3600.
   clone_timeout_seconds: 300
-  # Plugin updates the gateway finds (every auto_update_check_hours, default 24) are applied
-  # unattended through the same scan and consent checks as `hermes plugins update`; updates that
-  # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
-  # auto_apply: false
 
 # =============================================================================
 # Model Configuration
@@ -1445,12 +1436,6 @@ gateway:
   # where slow storage blocks every platform. "warn" logs each call site once with
   # its stack; "raise" fails the call (CI / development). Off by default.
   # sessiondb_loop_guard: off
-
-  # Linux only: let a managed-worker turn (a Kanban task, a gateway.managed_workers
-  # session) keep running through a gateway stop or restart; the next gateway of
-  # this profile reattaches it. Under systemd it needs the user's session bus
-  # (`loginctl enable-linger <user>` for a system-level unit). Off by default.
-  # detached_workers: false
 
 # =============================================================================
 # Toolsets

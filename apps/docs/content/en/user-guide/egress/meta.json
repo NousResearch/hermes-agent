@@ -1,8 +1,0 @@
-{
-  "title": "Egress proxy",
-  "pages": [
-    "index",
-    "iron-proxy",
-    "network-isolation"
-  ]
-}

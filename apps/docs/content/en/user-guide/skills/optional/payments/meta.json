@@ -1,7 +1,0 @@
-{
-  "title": "payments",
-  "pages": [
-    "payments-stripe-link-cli",
-    "payments-stripe-projects"
-  ]
-}

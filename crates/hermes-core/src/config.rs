@@ -1,0 +1,1207 @@
+//! Typed `config.yaml` schema, dot-path getter/setter, and atomic persistence.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HermesError, HermesResult};
+use crate::types::ThemeName;
+
+/// Approval enforcement mode for shell commands, writes, and sensitive tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Prompt human approval for every mutating or elevated command.
+    #[default]
+    Ask,
+    /// Allow read-only operations automatically; refuse or ask for mutations.
+    Safe,
+    /// Auto-allow low-risk dev commands; prompt on destructive/network/privilege patterns.
+    Smart,
+    /// Auto-approve all non-forbidden tool calls (non-interactive automation).
+    Yolo,
+}
+
+/// Terminal execution backend kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBackendKind {
+    /// Direct local host subprocess with scoped environment.
+    #[default]
+    Local,
+    /// Isolated Docker / Podman container workspace.
+    Docker,
+    /// Remote SSH workspace.
+    Ssh,
+    /// Ephemeral Kubernetes sandbox Pod (gVisor / Kata / KUBSEM).
+    Kubernetes,
+    /// Modal serverless sandbox.
+    Modal,
+    /// Daytona workspace sandbox.
+    Daytona,
+    /// Vercel sandbox.
+    Vercel,
+}
+
+/// Root Hermes configuration loaded from `HERMES_CONFIG_PATH` or `<HERMES_HOME>/config.yaml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HermesConfig {
+    /// Primary LLM provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`).
+    pub provider: String,
+    /// Default model identifier.
+    pub model: String,
+    /// Ordered fallback providers tried after transient primary failures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<FallbackProviderConfig>,
+    /// Optional custom OpenAI-compatible base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// API wire dialect (`chat_completions`, `responses`, `anthropic_messages`).
+    pub api_mode: String,
+    /// Maximum agent tool-loop iterations per user turn.
+    pub max_iterations: usize,
+    /// Optional system personality name (`default`, `concise`, `architect`, etc.).
+    pub personality: String,
+    /// Maximum context file characters loaded from CWD `AGENTS.md` / `SOUL.md`.
+    pub context_file_max_chars: usize,
+    /// Save conversation trajectories for evaluation / replay.
+    pub save_trajectories: bool,
+    /// Display & `mad-core-ux` TUI settings.
+    pub display: DisplayConfig,
+    /// Approval & security settings.
+    pub approval: ApprovalConfig,
+    /// Transport and download security settings.
+    pub security: SecurityConfig,
+    /// Terminal execution backend settings.
+    pub terminal: TerminalConfig,
+    /// Context compression settings.
+    pub compression: CompressionConfig,
+    /// Curated persistent memory settings.
+    pub memory: MemoryConfig,
+    /// HTTP/WebSocket gateway and messaging platform settings.
+    pub gateway: GatewayConfig,
+    /// Enabled and disabled toolset overrides.
+    pub toolsets: ToolsetsConfig,
+    /// Auxiliary side-LLM route overrides (`compression`, `title`, `session_search`, `curator`).
+    pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
+    /// Configured MCP servers keyed by logical server name.
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+}
+
+impl Default for HermesConfig {
+    fn default() -> Self {
+        Self {
+            provider: "openai".to_owned(),
+            model: "gpt-4o".to_owned(),
+            fallbacks: Vec::new(),
+            base_url: None,
+            api_mode: "chat_completions".to_owned(),
+            max_iterations: 64,
+            personality: "default".to_owned(),
+            context_file_max_chars: 32_000,
+            save_trajectories: false,
+            display: DisplayConfig::default(),
+            approval: ApprovalConfig::default(),
+            security: SecurityConfig::default(),
+            terminal: TerminalConfig::default(),
+            compression: CompressionConfig::default(),
+            memory: MemoryConfig::default(),
+            gateway: GatewayConfig::default(),
+            toolsets: ToolsetsConfig::default(),
+            auxiliary: BTreeMap::new(),
+            mcp_servers: BTreeMap::new(),
+        }
+    }
+}
+
+/// Serde default helper for security-hardened boolean options.
+const fn default_true() -> bool {
+    true
+}
+
+/// Security controls for externally retrieved artifacts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Require HTTPS for remote downloads, while retaining HTTP loopback access
+    /// for local mirrors and test infrastructure. Enabled by default; set to
+    /// `false` only when explicitly opting into plaintext internal mirrors.
+    #[serde(default = "default_true")]
+    pub require_https_downloads: bool,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            require_https_downloads: true,
+        }
+    }
+}
+
+/// UI, theme, and localization configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// Active `mad-core-ux` TUI theme.
+    pub theme: ThemeName,
+    /// BCP-47 language code (`en`, `fr`, `es`, `zh-CN`, ...).
+    pub language: String,
+    /// Stream assistant tokens live as they arrive.
+    pub streaming: bool,
+    /// Render collapsible reasoning/thinking blocks.
+    pub show_thinking: bool,
+    /// Show token & cost telemetry in the status rail.
+    pub show_usage: bool,
+    /// Background process completion notification level (`off`, `summary`, `verbose`).
+    pub background_process_notifications: String,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeName::Dark,
+            language: "en".to_owned(),
+            streaming: true,
+            show_thinking: true,
+            show_usage: true,
+            background_process_notifications: "summary".to_owned(),
+        }
+    }
+}
+
+/// Approval gate configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApprovalConfig {
+    /// Active approval mode.
+    pub mode: ApprovalMode,
+    /// Additional regex patterns always allowed without prompt.
+    pub allow_patterns: Vec<String>,
+    /// Additional regex patterns always denied (fail-closed).
+    pub deny_patterns: Vec<String>,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            mode: ApprovalMode::Smart,
+            allow_patterns: Vec::new(),
+            deny_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Maximum permitted value for `terminal.max_output_bytes` (16 MiB).
+pub const MAX_TERMINAL_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Terminal backend configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Execution backend.
+    pub backend: TerminalBackendKind,
+    /// Default command timeout in seconds.
+    pub timeout_secs: u64,
+    /// Maximum stdout+stderr bytes captured per command.
+    pub max_output_bytes: usize,
+    /// Optional Docker image for `TerminalBackendKind::Docker`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_image: Option<String>,
+    /// Optional SSH destination (`user@host`) for `TerminalBackendKind::Ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_target: Option<String>,
+    /// Optional Kubernetes namespace for `TerminalBackendKind::Kubernetes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k8s_namespace: Option<String>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            backend: TerminalBackendKind::Local,
+            timeout_secs: 120,
+            max_output_bytes: 256 * 1024,
+            docker_image: None,
+            ssh_target: None,
+            k8s_namespace: None,
+        }
+    }
+}
+
+/// Context compression configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompressionConfig {
+    /// Enable automatic context compression when history crosses `threshold_pct`.
+    pub enabled: bool,
+    /// Context window utilization percentage triggering compaction (10..=95).
+    pub threshold_pct: u8,
+    /// Recent user/assistant turns preserved verbatim during compaction.
+    pub keep_recent_turns: usize,
+    /// Optional dedicated summary model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold_pct: 60,
+            keep_recent_turns: 4,
+            model: None,
+        }
+    }
+}
+
+/// Curated memory and learning-loop nudge settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    /// Enable agent-curated persistent memory.
+    pub enabled: bool,
+    /// Nudge frequency in turns for memory/skill curation.
+    pub nudge_every_turns: usize,
+    /// Maximum stored memory entries per profile.
+    pub max_entries: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            nudge_every_turns: 10,
+            max_entries: 250,
+        }
+    }
+}
+
+/// Gateway HTTP/WS control plane and messaging bridge configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GatewayConfig {
+    /// Bind address (loopback by default for safety).
+    pub bind: String,
+    /// TCP listening port.
+    pub port: u16,
+    /// Expose OpenAI-compatible `/v1/chat/completions` API.
+    pub enable_openai_api: bool,
+    /// Allowlisted `platform:sender_id` entries for multi-platform webhooks (bare IDs are ignored).
+    pub allow_from: Vec<String>,
+    /// Admin user IDs permitted to execute `/login` and `/config`.
+    pub allow_admin_from: Vec<String>,
+    /// Optional Meta WhatsApp Cloud API `metadata.phone_number_id` required on inbound webhooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whatsapp_phone_number_id: Option<String>,
+    /// Optional Microsoft Graph `tenantId` required on inbound webhooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub msgraph_tenant_id: Option<String>,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1".to_owned(),
+            port: 8787,
+            enable_openai_api: true,
+            allow_from: Vec::new(),
+            allow_admin_from: Vec::new(),
+            whatsapp_phone_number_id: None,
+            msgraph_tenant_id: None,
+        }
+    }
+}
+
+/// Enabled/disabled toolset lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolsetsConfig {
+    /// Enabled toolset names.
+    pub enabled: Vec<String>,
+    /// Explicitly disabled toolset names (overrides `enabled`).
+    pub disabled: Vec<String>,
+}
+
+impl Default for ToolsetsConfig {
+    fn default() -> Self {
+        Self {
+            // Must mirror the native toolset names registered across workspace crates.
+            enabled: vec![
+                "filesystem".to_owned(),
+                "terminal".to_owned(),
+                "web".to_owned(),
+                "planning".to_owned(),
+                "memory".to_owned(),
+                "skills".to_owned(),
+                "cron".to_owned(),
+                "core".to_owned(),
+                "delegation".to_owned(),
+                "mcp".to_owned(),
+                "browser".to_owned(),
+                "computer_use".to_owned(),
+                "speech".to_owned(),
+                "media".to_owned(),
+                "code_execution".to_owned(),
+                "kanban".to_owned(),
+            ],
+            disabled: Vec::new(),
+        }
+    }
+}
+
+impl ToolsetsConfig {
+    /// Whether the toolset named `name` is enabled.
+    ///
+    /// Matches names case-insensitively. The `disabled` list always wins; when
+    /// `enabled` is empty, every non-disabled toolset is enabled (matching
+    /// `ToolRegistry::filtered`).
+    pub fn is_enabled(&self, name: &str) -> bool {
+        if self
+            .disabled
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        self.enabled.is_empty()
+            || self
+                .enabled
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Per-task auxiliary LLM routing override.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuxiliaryRouteConfig {
+    /// Optional provider override.
+    pub provider: Option<String>,
+    /// Optional model override.
+    pub model: Option<String>,
+    /// Optional base URL override.
+    pub base_url: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`).
+    pub reasoning_effort: Option<String>,
+}
+
+/// One ordered fallback language-model provider route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FallbackProviderConfig {
+    /// Provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`, or `local`).
+    pub provider: String,
+    /// Optional model override applied only while this fallback serves a request.
+    pub model: Option<String>,
+    /// Optional provider base URL override; standard provider defaults apply when omitted.
+    pub base_url: Option<String>,
+    /// Optional scoped-secret name overriding the provider's standard API-key variable.
+    pub api_key_env: Option<String>,
+    /// Cooldown after a retryable failure, in seconds (`1..=86400`).
+    pub cooldown_secs: u64,
+}
+
+impl Default for FallbackProviderConfig {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            model: None,
+            base_url: None,
+            api_key_env: None,
+            cooldown_secs: 60,
+        }
+    }
+}
+
+/// Configured MCP server transport entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    /// Transport type (`stdio`, `http`, `https`, or `sse`).
+    pub transport: String,
+    /// Command binary for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Arguments for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Endpoint URL for HTTP, HTTPS, or SSE transports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Environment key whose scoped secret supplies the HTTP bearer or stdio credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_env: Option<String>,
+    /// Optional SHA-256 description pin per tool name to block MCP rug-pull attacks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned_tool_hashes: BTreeMap<String, String>,
+    /// Require every discovered tool to have a preconfigured pin, disabling trust-on-first-use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_pinned_tools: bool,
+    /// Remote tool names to expose; an empty list allows every discovered tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
+    /// Enable/disable switch.
+    pub enabled: bool,
+    /// Explicit opt-in for trusted private/loopback endpoints such as LAN MCP peers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_private: bool,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            transport: "stdio".to_owned(),
+            command: None,
+            args: Vec::new(),
+            url: None,
+            bearer_token_env: None,
+            pinned_tool_hashes: BTreeMap::new(),
+            require_pinned_tools: false,
+            allowed_tools: Vec::new(),
+            enabled: true,
+            allow_private: false,
+        }
+    }
+}
+
+fn is_valid_mcp_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && tool.len() <= 256
+        && !tool
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()> {
+    if name.is_empty()
+        || name.len() > 128
+        || !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(HermesError::Config(format!(
+            "invalid MCP server name '{name}'; expected 1..=128 characters from [A-Za-z0-9_.-]"
+        )));
+    }
+    if !server.enabled {
+        return Ok(());
+    }
+    let transport = server.transport.trim().to_ascii_lowercase();
+    let is_stdio = transport == "stdio";
+    match transport.as_str() {
+        "stdio" => {
+            if server
+                .command
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' uses stdio but has no command"
+                )));
+            }
+        }
+        "http" | "https" | "sse" => {
+            let Some(url) = server
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            else {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' requires an http(s) URL for {} transport",
+                    server.transport
+                )));
+            };
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(HermesError::Config(format!(
+                    "MCP server '{name}' endpoint must use http or https"
+                )));
+            }
+        }
+        _ => {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' has unsupported transport '{}'; expected stdio, http, https, or sse",
+                server.transport
+            )));
+        }
+    }
+    if let Some(key) = server.bearer_token_env.as_deref().map(str::trim) {
+        let valid = !key.is_empty()
+            && key.len() <= 128
+            && key
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && key
+                .bytes()
+                .skip(1)
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        if !valid {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' bearer_token_env must match [A-Za-z_][A-Za-z0-9_]*"
+            )));
+        }
+        if is_dangerous_bearer_token_env(key)
+            || (is_stdio && key.to_ascii_uppercase().starts_with("HERMES_"))
+        {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' bearer_token_env '{key}' is not allowed"
+            )));
+        }
+    }
+    for (tool, digest) in &server.pinned_tool_hashes {
+        if !is_valid_mcp_tool_name(tool) {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' has an invalid pinned_tool_hashes tool key; expected 1..=256 non-whitespace, non-control characters"
+            )));
+        }
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' pin for tool '{tool}' must be a lowercase 64-character SHA-256 hex digest"
+            )));
+        }
+    }
+    let mut seen_allowed = BTreeSet::new();
+    for tool in &server.allowed_tools {
+        if !is_valid_mcp_tool_name(tool) {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' has an invalid allowed_tools entry; expected 1..=256 non-whitespace, non-control characters"
+            )));
+        }
+        if !seen_allowed.insert(tool.as_str()) {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' allowed_tools contains duplicate entry '{tool}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_dangerous_bearer_token_env(key: &str) -> bool {
+    const EXACT: &[&str] = &[
+        "PATH",
+        "NODE_OPTIONS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "HERMES_EXTRA_CA_CERT",
+        "HERMES_HOME",
+        "JAVA_TOOL_OPTIONS",
+        "PROMPT_COMMAND",
+        "KUBECONFIG",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "RUSTFLAGS",
+        "IFS",
+        "ENV",
+        "BASH_ENV",
+        "HOME",
+        "SHELL",
+        "USER",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+    ];
+    const PREFIXES: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "BASH_FUNC_",
+        "PYTHON",
+        "PERL",
+        "RUBY",
+        "CARGO_",
+        "GIT_",
+        "SSH_",
+    ];
+    let normalized = key.to_ascii_uppercase();
+    EXACT.contains(&normalized.as_str())
+        || PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
+}
+
+/// Built-in LLM providers plus curated OpenAI-compatible preset IDs and aliases
+/// accepted in `fallbacks[].provider` (matched trimmed and ASCII case-insensitively).
+const KNOWN_FALLBACK_PROVIDERS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "openrouter",
+    "nous",
+    "compatible",
+    "local",
+    "deepseek",
+    "xai",
+    "grok",
+    "groq",
+    "fireworks",
+    "fireworks-ai",
+    "deepinfra",
+    "together",
+    "together-ai",
+    "huggingface",
+    "hf",
+    "alibaba",
+    "dashscope",
+    "qwen",
+    "minimax",
+    "zai",
+    "z.ai",
+    "zhipu",
+    "ollama-cloud",
+    "lmstudio",
+    "lm-studio",
+];
+
+/// Validate ordered fallback provider entries for bounds, identifier, URL scheme, and secret key safety.
+pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<()> {
+    if fallbacks.len() > 16 {
+        return Err(HermesError::Config(
+            "fallbacks must contain at most 16 providers".to_owned(),
+        ));
+    }
+    for (index, fallback) in fallbacks.iter().enumerate() {
+        let provider = fallback.provider.trim();
+        if provider.is_empty() || provider.len() > 64 {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] provider must contain 1..=64 characters"
+            )));
+        }
+        let normalized_provider = provider.to_ascii_lowercase();
+        if !KNOWN_FALLBACK_PROVIDERS.contains(&normalized_provider.as_str()) {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] provider '{provider}' is not supported"
+            )));
+        }
+        for (field, value, maximum) in [
+            ("model", fallback.model.as_deref(), 256_usize),
+            ("base_url", fallback.base_url.as_deref(), 2_048_usize),
+        ] {
+            if value.is_some_and(|value| value.trim().is_empty() || value.len() > maximum) {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] {field} must contain 1..={maximum} characters"
+                )));
+            }
+        }
+        if let Some(base_url) = fallback.base_url.as_deref() {
+            let lower = base_url.trim().to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] base_url must start with http:// or https://"
+                )));
+            }
+        }
+        if fallback.cooldown_secs == 0 || fallback.cooldown_secs > 86_400 {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] cooldown_secs must be within 1..=86400"
+            )));
+        }
+        if let Some(key) = fallback.api_key_env.as_deref() {
+            let valid = !key.is_empty()
+                && key.len() <= 128
+                && key
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                && key
+                    .bytes()
+                    .skip(1)
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            if !valid || is_dangerous_bearer_token_env(key) {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] api_key_env is empty, unsafe, or not [A-Za-z_][A-Za-z0-9_]*"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl HermesConfig {
+    /// Load configuration from `path`, returning [`HermesConfig::default`] if the file does not exist.
+    pub fn load(path: &Path) -> HermesResult<Self> {
+        let Some(raw) = crate::paths::read_regular_string_bounded(
+            path,
+            crate::paths::MAX_YAML_FILE_BYTES,
+            "config file",
+        )?
+        else {
+            return Ok(Self::default());
+        };
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        crate::yaml::reject_yaml_aliases(&raw)?;
+        let cfg: Self = serde_yaml_ng::from_str(&raw)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate structural bounds so invalid values fail closed early.
+    pub fn validate(&self) -> HermesResult<()> {
+        if self.max_iterations == 0 || self.max_iterations > 2000 {
+            return Err(HermesError::Config(
+                "max_iterations must be within 1..=2000".to_owned(),
+            ));
+        }
+        if self.context_file_max_chars > crate::context::MAX_CONTEXT_FILE_MAX_CHARS {
+            return Err(HermesError::Config(format!(
+                "context_file_max_chars must be within 0..={}",
+                crate::context::MAX_CONTEXT_FILE_MAX_CHARS
+            )));
+        }
+        if !(10..=95).contains(&self.compression.threshold_pct) {
+            return Err(HermesError::Config(
+                "compression.threshold_pct must be within 10..=95".to_owned(),
+            ));
+        }
+        if self.terminal.timeout_secs == 0 || self.terminal.timeout_secs > 86_400 {
+            return Err(HermesError::Config(
+                "terminal.timeout_secs must be within 1..=86400".to_owned(),
+            ));
+        }
+        if self.terminal.max_output_bytes == 0
+            || self.terminal.max_output_bytes > MAX_TERMINAL_OUTPUT_BYTES
+        {
+            return Err(HermesError::Config(format!(
+                "terminal.max_output_bytes must be within 1..={MAX_TERMINAL_OUTPUT_BYTES}"
+            )));
+        }
+        if self.gateway.port == 0 {
+            return Err(HermesError::Config(
+                "gateway.port must be non-zero".to_owned(),
+            ));
+        }
+        validate_fallbacks(&self.fallbacks)?;
+        for (name, server) in &self.mcp_servers {
+            validate_mcp_server(name, server)?;
+        }
+        Ok(())
+    }
+
+    /// Persist configuration atomically to `path` (`0600` permissions on Unix).
+    ///
+    /// The temporary file is created directly with owner-only `0600` permissions
+    /// (via [`std::fs::OpenOptions::create_new`] plus `mode(0o600)` on Unix) before
+    /// any bytes are written, eliminating the `0644 -> 0600` umask race of
+    /// create-then-chmod, and then renamed over `path`. On any write or rename error,
+    /// the temporary file is unlinked automatically.
+    pub fn save_atomic(&self, path: &Path) -> HermesResult<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            crate::paths::ensure_private_dir(parent)?;
+        }
+        let yaml = serde_yaml_ng::to_string(self)?;
+        let tmp = path.with_extension(format!("yaml.tmp.{}", uuid::Uuid::new_v4()));
+        crate::paths::write_private_new(&tmp, yaml.as_bytes())?;
+        let mut guard = crate::paths::TempFileGuard::new(&tmp);
+        std::fs::rename(&tmp, path)?;
+        guard.disarm();
+        Ok(())
+    }
+
+    /// Query any configuration value by dot-separated key path (e.g. `"display.theme"`).
+    pub fn get_dot_path(&self, key: &str) -> HermesResult<serde_json::Value> {
+        let root = serde_json::to_value(self)?;
+        let mut cur = &root;
+        for segment in key.split('.') {
+            cur = cur.get(segment).ok_or_else(|| {
+                HermesError::NotFound(format!("config key '{key}' (missing segment '{segment}')"))
+            })?;
+        }
+        Ok(cur.clone())
+    }
+
+    /// Mutate a configuration value by dot-separated key path and re-validate into `Self`.
+    pub fn set_dot_path(&mut self, key: &str, raw_value: &str) -> HermesResult<()> {
+        let mut root = serde_json::to_value(&*self)?;
+        let segments: Vec<&str> = key.split('.').collect();
+        if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+            return Err(HermesError::Validation(format!(
+                "invalid config key '{key}'"
+            )));
+        }
+
+        let mut cur = &mut root;
+        for segment in &segments[..segments.len() - 1] {
+            cur = cur.get_mut(*segment).ok_or_else(|| {
+                HermesError::NotFound(format!("config key '{key}' (missing segment '{segment}')"))
+            })?;
+        }
+        let leaf = segments[segments.len() - 1];
+        let obj = cur.as_object_mut().ok_or_else(|| {
+            HermesError::Validation(format!("parent of '{key}' is not an object"))
+        })?;
+        if !obj.contains_key(leaf) && !is_known_omitted_config_key(&segments) {
+            return Err(HermesError::NotFound(format!("unknown config key '{key}'")));
+        }
+
+        let parsed = parse_scalar_or_json(raw_value);
+        obj.insert(leaf.to_owned(), parsed);
+        let updated: Self = serde_json::from_value(root)
+            .map_err(|e| HermesError::Config(format!("invalid value for '{key}': {e}")))?;
+        updated.validate()?;
+        *self = updated;
+        Ok(())
+    }
+}
+
+fn is_known_omitted_config_key(segments: &[&str]) -> bool {
+    matches!(
+        segments,
+        ["base_url" | "fallbacks"]
+            | ["terminal", "docker_image" | "ssh_target" | "k8s_namespace"]
+            | ["compression", "model"]
+            | ["gateway", "whatsapp_phone_number_id" | "msgraph_tenant_id"]
+            | [
+                "mcp_servers",
+                _,
+                "command"
+                    | "args"
+                    | "url"
+                    | "bearer_token_env"
+                    | "pinned_tool_hashes"
+                    | "require_pinned_tools"
+                    | "allowed_tools"
+                    | "allow_private",
+            ]
+    )
+}
+
+fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed == "null" || trimmed == "none" {
+        return serde_json::Value::Null;
+    }
+    if trimmed == "true" {
+        return serde_json::Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return serde_json::Value::Bool(false);
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return serde_json::Value::Number(n.into());
+    }
+    let looks_json = (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('"') && trimmed.ends_with('"'));
+    if looks_json && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return val;
+    }
+    serde_json::Value::String(trimmed.to_owned())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn config_with_bearer_env(env_key: &str) -> HermesConfig {
+        let mut config = HermesConfig::default();
+        config.mcp_servers.insert(
+            "demo".to_owned(),
+            McpServerConfig {
+                transport: "https".to_owned(),
+                url: Some("https://mcp.example.invalid/mcp".to_owned()),
+                bearer_token_env: Some(env_key.to_owned()),
+                ..McpServerConfig::default()
+            },
+        );
+        config
+    }
+
+    #[test]
+    fn mcp_bearer_token_env_rejects_dangerous_keys_and_allows_hermes_tokens() {
+        for rejected in [
+            "PATH",
+            "path",
+            "LD_PRELOAD",
+            "ld_library_path",
+            "DYLD_INSERT_LIBRARIES",
+            "NODE_OPTIONS",
+            "SSL_CERT_FILE",
+            "SSL_CERT_DIR",
+            "CURL_CA_BUNDLE",
+            "NODE_EXTRA_CA_CERTS",
+            "HERMES_EXTRA_CA_CERT",
+            "HERMES_HOME",
+            "JAVA_TOOL_OPTIONS",
+            "PROMPT_COMMAND",
+            "KUBECONFIG",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "BASH_FUNC_foo",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "RUBYOPT",
+            "RUBYLIB",
+            "PERL5OPT",
+            "PERL_UNICODE",
+            "RUSTFLAGS",
+            "CARGO_HOME",
+            "GIT_SSH_COMMAND",
+            "SSH_AUTH_SOCK",
+            "IFS",
+            "ENV",
+            "BASH_ENV",
+            "HOME",
+            "SHELL",
+            "USER",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "NO_PROXY",
+        ] {
+            let err = config_with_bearer_env(rejected).validate().unwrap_err();
+            assert!(
+                matches!(err, HermesError::Config(_)),
+                "expected Config error for {rejected}, got {err}"
+            );
+        }
+
+        for allowed in ["HERMES_MCP_TOKEN", "HERMES_API_KEY", "RS_WORCH_TOKEN"] {
+            assert!(
+                config_with_bearer_env(allowed).validate().is_ok(),
+                "expected {allowed} to be accepted"
+            );
+        }
+
+        let mut stdio = HermesConfig::default();
+        stdio.mcp_servers.insert(
+            "local".to_owned(),
+            McpServerConfig {
+                transport: "stdio".to_owned(),
+                command: Some("/usr/bin/env".to_owned()),
+                bearer_token_env: Some("HERMES_MCP_TOKEN".to_owned()),
+                ..McpServerConfig::default()
+            },
+        );
+        assert!(matches!(stdio.validate(), Err(HermesError::Config(_))));
+    }
+
+    #[test]
+    fn terminal_max_output_bytes_validation_bounds() {
+        for rejected in [0, MAX_TERMINAL_OUTPUT_BYTES + 1] {
+            let mut cfg = HermesConfig::default();
+            cfg.terminal.max_output_bytes = rejected;
+            assert!(
+                matches!(cfg.validate(), Err(HermesError::Config(_))),
+                "expected Config error for terminal.max_output_bytes={rejected}"
+            );
+        }
+
+        for allowed in [
+            1,
+            TerminalConfig::default().max_output_bytes,
+            MAX_TERMINAL_OUTPUT_BYTES,
+        ] {
+            let mut cfg = HermesConfig::default();
+            cfg.terminal.max_output_bytes = allowed;
+            assert!(
+                cfg.validate().is_ok(),
+                "expected terminal.max_output_bytes={allowed} to be accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn context_cap_set_dot_path_optional_fields_and_save_atomic_cleanup() {
+        let mut cfg = HermesConfig {
+            context_file_max_chars: crate::context::MAX_CONTEXT_FILE_MAX_CHARS,
+            ..HermesConfig::default()
+        };
+        assert!(cfg.validate().is_ok());
+        cfg.context_file_max_chars = crate::context::MAX_CONTEXT_FILE_MAX_CHARS + 1;
+        assert!(matches!(cfg.validate(), Err(HermesError::Config(_))));
+
+        let mut cfg = HermesConfig::default();
+        assert_eq!(cfg.base_url, None);
+        cfg.set_dot_path("base_url", "https://api.example.invalid/v1")
+            .unwrap();
+        assert_eq!(
+            cfg.base_url.as_deref(),
+            Some("https://api.example.invalid/v1")
+        );
+        cfg.set_dot_path("base_url", "null").unwrap();
+        assert_eq!(cfg.base_url, None);
+        cfg.set_dot_path("gateway.whatsapp_phone_number_id", "\"12345\"")
+            .unwrap();
+        assert_eq!(
+            cfg.gateway.whatsapp_phone_number_id.as_deref(),
+            Some("12345")
+        );
+        assert!(matches!(
+            cfg.set_dot_path("unknown_top_level", "1"),
+            Err(HermesError::NotFound(_))
+        ));
+        assert!(matches!(
+            cfg.set_dot_path("terminal.unknown_nested", "1"),
+            Err(HermesError::NotFound(_))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        // Oversized config YAML rejected.
+        let oversized = dir.path().join("big.yaml");
+        let len = usize::try_from(crate::paths::MAX_YAML_FILE_BYTES).unwrap() + 1;
+        std::fs::write(&oversized, vec![b' '; len]).unwrap();
+        assert!(matches!(
+            HermesConfig::load(&oversized),
+            Err(HermesError::Security(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let real = dir.path().join("real.yaml");
+            std::fs::write(&real, "provider: openai\n").unwrap();
+            let link = dir.path().join("link.yaml");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(matches!(
+                HermesConfig::load(&link),
+                Err(HermesError::Security(_))
+            ));
+        }
+
+        // Failed rename (destination is a directory) unlinks temp file cleanly.
+        let dest_dir = dir.path().join("config-dir");
+        std::fs::create_dir(&dest_dir).unwrap();
+        assert!(cfg.save_atomic(&dest_dir).is_err());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".yaml.tmp."))
+            .collect();
+        assert_eq!(leftovers.len(), 0);
+    }
+
+    #[test]
+    fn fallback_config_is_backward_compatible_and_validated() {
+        let legacy: HermesConfig = serde_yaml_ng::from_str("model: gpt-4o\n").unwrap();
+        assert_eq!(legacy.fallbacks.len(), 0);
+        let encoded = serde_json::to_value(HermesConfig::default()).unwrap();
+        assert!(encoded.get("fallbacks").is_none());
+
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path(
+            "fallbacks",
+            r#"[{"provider":"openrouter","model":"small-model","cooldown_secs":5}]"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.fallbacks.len(), 1);
+        assert_eq!(cfg.fallbacks[0].provider, "openrouter");
+        assert_eq!(cfg.fallbacks[0].model.as_deref(), Some("small-model"));
+        assert_eq!(cfg.fallbacks[0].cooldown_secs, 5);
+
+        for cooldown in [0, 86_401] {
+            cfg.fallbacks[0].cooldown_secs = cooldown;
+            assert!(cfg.validate().is_err());
+        }
+        cfg.fallbacks[0].cooldown_secs = 60;
+        cfg.fallbacks[0].provider = String::new();
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].provider = "unsupported-provider".to_owned();
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].provider = "openrouter".to_owned();
+        cfg.fallbacks[0].base_url = Some("ftp://example.com/v1".to_owned());
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].base_url = Some("https://example.com/v1".to_owned());
+        assert!(cfg.validate().is_ok());
+        cfg.fallbacks[0].api_key_env = Some("PATH".to_owned());
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].api_key_env = Some("OPENROUTER_API_KEY".to_owned());
+        assert!(cfg.validate().is_ok());
+
+        cfg.fallbacks = vec![
+            FallbackProviderConfig {
+                provider: "openai".to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            17
+        ];
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn config_load_rejects_yaml_aliases_and_allows_quoted_punctuation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for bad in [
+            "provider: &p openai\nmodel: *p\n",
+            "base: &a\n  provider: openai\n<<: *a\n",
+            "items: [&a x, *a]\n",
+            "map: {k: &a x, v: *a}\n",
+            "extra: [a:\"]\nanchor: &x 1\nalias: *x\nz: [b:\"]\n",
+            "extra: [a:\"]\n<<: *x\nz: [b:\"]\n",
+            "explicit: {?:&x}\n",
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(
+                matches!(HermesConfig::load(&path), Err(HermesError::Security(_))),
+                "expected Security error for config YAML:\n{bad}"
+            );
+        }
+
+        let good = "# *not_an_alias &also_not\nprovider: openai\nmodel: \"gpt-4o\"\nbase_url: \"https://api.example.invalid/v1?a=1&b=2\"\npersonality: \"a * b and *.rs\"\n";
+        std::fs::write(&path, good).unwrap();
+        let loaded = HermesConfig::load(&path).unwrap();
+        assert_eq!(loaded.provider, "openai");
+        assert_eq!(loaded.model, "gpt-4o");
+        assert_eq!(
+            loaded.base_url.as_deref(),
+            Some("https://api.example.invalid/v1?a=1&b=2")
+        );
+        assert_eq!(loaded.personality, "a * b and *.rs");
+    }
+
+    #[test]
+    fn validate_fallbacks_accepts_preset_ids_and_aliases_case_insensitively() {
+        for provider in [
+            "deepseek",
+            "xai",
+            "GROK",
+            " groq ",
+            "fireworks",
+            "fireworks-ai",
+            "deepinfra",
+            "together",
+            "Together-AI",
+            "huggingface",
+            "HF",
+            "alibaba",
+            "dashscope",
+            "qwen",
+            "minimax",
+            "zai",
+            "Z.AI",
+            "zhipu",
+            "ollama-cloud",
+            "lmstudio",
+            "lm-studio",
+        ] {
+            let entry = FallbackProviderConfig {
+                provider: provider.to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            assert!(
+                validate_fallbacks(&[entry]).is_ok(),
+                "expected fallback provider '{provider}' to be accepted"
+            );
+        }
+
+        for bogus in ["", "   ", "unknown-provider", "gpt", "ollama", "xai/v1"] {
+            let entry = FallbackProviderConfig {
+                provider: bogus.to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            assert!(
+                validate_fallbacks(&[entry]).is_err(),
+                "expected fallback provider '{bogus}' to be rejected"
+            );
+        }
+    }
+}

@@ -28,7 +28,7 @@ _PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
     ("agent.delegation_provider", "DelegationProvider"): "register_delegation_provider",
     ("agent.web_search_provider", "WebSearchProvider"): "register_web_search_provider",
     ("agent.secret_sources.base", "SecretSource"): "register_secret_source",
-    ("agent.context_engine", "ContextEngine"): "register_context_engine",
+    ("agent.context_engine.contract", "ContextEngine"): "register_context_engine",
     ("agent.context_references", "ContextReferenceProvider"): "register_context_reference",
     ("agent.tts_provider", "TTSProvider"): "register_tts_provider",
     ("agent.transcription_provider", "TranscriptionProvider"): "register_transcription_provider",

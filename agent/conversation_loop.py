@@ -45,7 +45,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import build_api_request, refund_unsent_api_attempt
+from agent.turn_api_request import build_api_request, handle_refused_api_attempt
 from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
@@ -330,9 +330,7 @@ def _moa_reference_metrics_for_hook(agent: Any) -> list[dict[str, object]] | Non
         return None
     try:
         metrics = getter()
-        if not isinstance(metrics, list) or not all(isinstance(row, dict) for row in metrics):
-            return None
-        return metrics
+        return metrics if isinstance(metrics, list) and all(isinstance(row, dict) for row in metrics) else None
     except Exception:
         return None
 
@@ -1590,7 +1588,6 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
-
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
@@ -1607,13 +1604,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             if _rc.action == "break":
                 return None
         except (RequestBlocked, SdkMiddlewareError) as exc:
-            if isinstance(exc, RequestBlocked) and s.api_call_count <= 1 and s.retry_count == 0:
-                from agent.turn_context import _withhold_blocked_prompt
-                index = s.current_turn_user_idx
-                if 0 <= index < len(s.messages) and s.messages[index].get("role") == "user":
-                    _withhold_blocked_prompt(agent, s.messages[index], s.original_user_message)
-            refund_unsent_api_attempt(agent, s)
-            return _turn_without_loop(agent, s, str(exc))
+            return handle_refused_api_attempt(agent, s, exc)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None

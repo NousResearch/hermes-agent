@@ -229,6 +229,38 @@ Preflight guard for gateway `/compress`: False reports "nothing to compress yet"
 ContextEngine.has_content_to_compress(messages: list[dict[str, Any]]) -> bool
 ```
 
+### ContextEngine.bind_host [#context-engine-bind-host]
+
+Receive the owning agent's host handles once, after construction and before `on_session_start`.
+
+```python
+ContextEngine.bind_host(host: EngineHost) -> None
+```
+
+### ContextEngine.on_turn_snapshot [#context-engine-on-turn-snapshot]
+
+Observe a finalized turn without holding references into live history.
+
+```python
+ContextEngine.on_turn_snapshot(turn: TurnSnapshot) -> None
+```
+
+### ContextEngine.on_compaction_started [#context-engine-on-compaction-started]
+
+The host is about to call `compress()`; one `on_compaction_ended` follows for the same attempt.
+
+```python
+ContextEngine.on_compaction_started(event: CompactionStarted) -> None
+```
+
+### ContextEngine.on_compaction_ended [#context-engine-on-compaction-ended]
+
+The attempt's outcome. A manual `/compress` whose host commits its own transaction ends when that transaction commits or rolls back.
+
+```python
+ContextEngine.on_compaction_ended(event: CompactionEnded) -> None
+```
+
 ### ContextEngine.on_session_start [#context-engine-on-session-start]
 
 Session begins: load persisted state. kwargs may include hermes_home, platform, model.
@@ -602,6 +634,14 @@ Required in subclasses.
 
 ```python
 MemoryProvider.initialize(session_id: str, **kwargs) -> None
+```
+
+### MemoryProvider.bind_store [#memory-provider-bind-store]
+
+Receive the session reader before initialization. It follows session changes and expires at shutdown.
+
+```python
+MemoryProvider.bind_store(store: SessionMemory) -> None
 ```
 
 ### MemoryProvider.unavailable_reason [#memory-provider-unavailable-reason]
@@ -1057,19 +1097,19 @@ TerminalEnvironmentProvider.skip_container_guards: bool
 ### TerminalEnvironmentProvider.cache_path_base [#terminal-environment-provider-cache-path-base]
 
 ```python
-TerminalEnvironmentProvider.cache_path_base: Optional[str]
+TerminalEnvironmentProvider.cache_path_base: str | None
 ```
 
 ### TerminalEnvironmentProvider.default_cwd [#terminal-environment-provider-default-cwd]
 
 ```python
-TerminalEnvironmentProvider.default_cwd: Optional[str]
+TerminalEnvironmentProvider.default_cwd: str | None
 ```
 
 ### TerminalEnvironmentProvider.strip_env_keys [#terminal-environment-provider-strip-env-keys]
 
 ```python
-TerminalEnvironmentProvider.strip_env_keys: frozenset
+TerminalEnvironmentProvider.strip_env_keys: frozenset[str]
 ```
 
 ### TerminalEnvironmentProvider.env_description [#terminal-environment-provider-env-description]
@@ -1095,7 +1135,7 @@ TerminalEnvironmentProvider.is_available() -> bool
 Full requirements check with the merged terminal env config; log actionable errors before returning False.
 
 ```python
-TerminalEnvironmentProvider.check_requirements(config: dict[str, Any]) -> bool
+TerminalEnvironmentProvider.check_requirements(config: dict[str, object]) -> bool
 ```
 
 ### TerminalEnvironmentProvider.probe [#terminal-environment-provider-probe]
@@ -1132,12 +1172,12 @@ TerminalEnvironmentProvider.doctor_checks() -> list[tuple[bool, str, str]]
 
 ### TerminalEnvironmentProvider.create_environment [#terminal-environment-provider-create-environment]
 
-Create an execution environment (`BaseEnvironment` duck type). MUST accept `**kwargs` and ignore unknown keys so the factory can evolve without breaking older plugins. `task_id` keys reuse/persistence; `container_config` carries `container_cpu/memory/disk/persistent` when `is_container`. Inside a hosted scope (only for `serves_hosted_scopes`) it also receives `scope` and `sandbox`; the sandbox to create or resume is `sandbox` alone.
+Create a terminal session. MUST accept `**kwargs` and ignore unknown keys so the factory can evolve without breaking older plugins. `task_id` keys reuse/persistence; `container_config` carries `container_cpu/memory/disk/persistent` when `is_container`. Inside a hosted scope (only for `serves_hosted_scopes`) it also receives `scope` and `sandbox`; the sandbox to create or resume is `sandbox` alone.
 
 Required in subclasses.
 
 ```python
-TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_id: str = 'default', image: Optional[str] = None, container_config: Optional[dict[str, Any]] = None, **kwargs: Any)
+TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_id: str = 'default', image: str | None = None, container_config: dict[str, object] | None = None, **kwargs: object) -> TerminalEnvironment
 ```
 
 ## TranscriptionProvider [#transcription-provider]

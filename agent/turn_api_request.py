@@ -241,3 +241,17 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
     if agent.iteration_budget is not None:
         agent.iteration_budget.refund()
     state._iteration_budget_charged = False
+
+
+def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
+    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn."""
+    from agent.conversation_loop import _turn_without_loop
+    from hermes_cli.middleware import RequestBlocked
+
+    if isinstance(exc, RequestBlocked) and state.api_call_count <= 1 and state.retry_count == 0:
+        from agent.turn_context import _withhold_blocked_prompt
+        index = state.current_turn_user_idx
+        if 0 <= index < len(state.messages) and state.messages[index].get("role") == "user":
+            _withhold_blocked_prompt(agent, state.messages[index], state.original_user_message)
+    refund_unsent_api_attempt(agent, state)
+    return _turn_without_loop(agent, state, str(exc))

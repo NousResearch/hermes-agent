@@ -56,6 +56,7 @@ ProviderProfile(
     prompt_cache_markers_from_catalog: bool = False,
     prompt_cache_spec: str | None = None,
     login_args: tuple = (),
+    use_builtin_acp: bool = False,
     login_dir_env_var: str = '',
     serves_cli_logins: tuple = (),
     forwards_max_tokens: bool = False,

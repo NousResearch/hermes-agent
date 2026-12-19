@@ -143,7 +143,8 @@ _SITE = (
     # Inputs to apps/docs/scripts/generate-sdk-docs.py (public API index and re-exported provider contracts).
     "hermes_cli/data/plugin_api.json",
     "agent/browser_provider.py",
-    "agent/context_engine.py",
+    "agent/context_engine/__init__.py",
+    "agent/context_engine/contract.py",
     "agent/context_references.py",
     "agent/delegation_provider.py",
     "agent/image_gen_provider.py",

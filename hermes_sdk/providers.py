@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from agent.browser_provider import BrowserProvider
-    from agent.context_engine import ContextEngine
+    from agent.context_engine.contract import ContextEngine
     from agent.context_references import ContextCompletionItem, ContextReferenceProvider
     from agent.delegation_provider import DelegationProvider, DelegationRouteError
     from agent.image_gen_provider import ImageGenProvider, success_response as image_result
@@ -73,7 +73,7 @@ def _exports() -> dict[str, tuple[str, str]]:
     return {
         "BrowserProvider": ("agent.browser_provider", "BrowserProvider"),
         "ContextCompletionItem": ("agent.context_references", "ContextCompletionItem"),
-        "ContextEngine": ("agent.context_engine", "ContextEngine"),
+        "ContextEngine": ("agent.context_engine.contract", "ContextEngine"),
         "ContextReferenceProvider": ("agent.context_references", "ContextReferenceProvider"),
         "DelegationProvider": ("agent.delegation_provider", "DelegationProvider"),
         "DelegationRouteError": ("agent.delegation_provider", "DelegationRouteError"),
@@ -104,7 +104,7 @@ def _families() -> tuple[tuple[str, str], ...]:
         ("agent.transcription_provider", "TranscriptionProvider"),
         ("agent.video_gen_provider", "VideoGenProvider"),
         ("providers.base", "ProviderProfile"),
-        ("agent.context_engine", "ContextEngine"),
+        ("agent.context_engine.contract", "ContextEngine"),
         ("agent.context_references", "ContextReferenceProvider"),
         ("agent.delegation_provider", "DelegationProvider"),
         ("agent.web_search_provider", "WebSearchProvider"),

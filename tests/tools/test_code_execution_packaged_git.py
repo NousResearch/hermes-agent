@@ -59,6 +59,47 @@ def packaged_git(child_env, monkeypatch):
         yield entry, writable / entry.name
 
 
+@pytest.mark.platforms("windows")
+def test_terminal_git_and_ssh_resolve_outside_the_package(child_env, monkeypatch, tmp_path):
+    """The terminal ran the packaged login bash, whose /etc/profile put the packaged git and
+    ssh first for every program the terminal starts (#161495)."""
+    import shutil
+
+    from pm import user_facing
+    from terminal_backends import local
+
+    system_git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git"
+    if not (system_git / "usr/bin/ssh.exe").is_file():
+        pytest.skip("a Git for Windows installation is required")
+    package, target = Git(), current_target()
+    monkeypatch.setitem(registry._packages, "git", package)
+    lock, artifact = Lockfile(child_env / "lock.json"), "1" * 64
+    lock.set_pin("git", "test", {target: {"url": "https://test.invalid", "sha256": artifact}})
+    lock.save()
+    monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: child_env / "writable")
+    monkeypatch.setattr(install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(package, "verify", lambda entry, target: "")
+    monkeypatch.setattr(user_facing, "applies", lambda: True)  # this store is the sealed payload
+    monkeypatch.setattr(local, "_git_bash_bin_dirs_cache", None)
+    store = child_env / "WindowsApps/Hermes_1.0.0.0_x64__publisher/payload/tools"
+    shipped = store / package.store_entry("test", target)
+    shutil.copytree(system_git, shipped, ignore=shutil.ignore_patterns("doc", "man", "locale", "info", "*.html"))
+    (store.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    Facts(store / "facts.json").record("git", "test", shipped.name, package.env(shipped, target), store,
+                                       target=target, artifacts=[artifact], digest=tree_digest(shipped))
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    monkeypatch.setenv("PATH", install.store_first_path(os.environ["PATH"]))
+
+    result = local.LocalEnvironment(cwd=str(tmp_path), timeout=120).execute(
+        'for p in "$BASH" "$(type -P git)" "$(type -P ssh)"; do cygpath -w "$p"; done')
+
+    resolved = [Path(line.strip()).resolve() for line in result["output"].splitlines() if line.strip()]
+    assert len(resolved) == 3, result
+    assert not [p for p in resolved if p.is_relative_to(shipped.resolve())], resolved
+    assert all(p.is_relative_to((child_env / "writable").resolve()) for p in resolved), resolved
+
+
 @pytest.mark.platforms("posix")
 def test_external_python_inherits_runnable_git_without_system_git(project_python, packaged_git):
     shipped, copied = packaged_git

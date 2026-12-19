@@ -15,7 +15,9 @@ metadata:
       path: skills/unslop-godot
 ---
 
-# Godot static checks
+# Godot static checks — catalog guide
+
+Unlike a locally bundled guide, this page describes installation only. Hermes loads the [upstream instructions](https://github.com/DeadInternetStudios/unslop-godot/blob/HEAD/skills/unslop-godot/SKILL.md) instead of this text. Those instructions also cover engine-assisted checks for trusted projects.
 
 This catalog entry installs the current [upstream skill](https://github.com/DeadInternetStudios/unslop-godot/tree/HEAD/skills/unslop-godot), including its Node CLI, version tables and references. The hub scans the downloaded files at install time. No engine or editor is needed for a static scan.
 

@@ -16,7 +16,8 @@ from tools.terminal_tool_guards import find_prune_delete_block
     "timeout 60 find src -name vendor -prune -o -name '*.pyc' -delete | tee log",
     "find . -depth -path ./keep -prune \\\n  -o -type f -delete",
     "find . -path ./keep -prune -o -type f -exec test -s {} \\; -delete",
-    "printf '%s\\n' src | xargs -I{} gfind {} -path ./keep -prune -o -delete>log",
+    "{ nice -n 5 gfind . -path ./keep -prune -o -delete>log; }",
+    "cat <(find . -depth -name keep -prune -o -delete)",
 ])
 def test_prune_with_delete_is_refused(command):
     result = json.loads(find_prune_delete_block(command))
@@ -35,6 +36,8 @@ def test_prune_with_delete_is_refused(command):
     "find . -name vendor -prune -o -print # preview before -delete",
     "find . -path ./keep -prune -o -type f -exec grep -e -delete {} +",
     "find . -path ./keep -prune -o -print; find . -name '*.tmp' -delete",
+    "find $(find . -name keep -prune -o -type d -print) -type f -delete",
+    "sudo echo find . -prune -o -delete",
 ])
 def test_other_find_commands_run(command):
     assert find_prune_delete_block(command) is None

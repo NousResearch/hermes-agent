@@ -1,0 +1,19 @@
+name: letra
+title: Letra
+repo: https://github.com/letralayer/letra-mcp
+subdir: hermes
+sha: 3c9bc13f76f3975b5a032c5bc006d6aa19d74dc6
+version: "1.1.0"
+description: "Write posts, newsletters, threads and replies in your own writing voice through Letra's hosted MCP server (Streamable HTTP at https://letra.link/mcp, OAuth sign-in, no keys in config): new writing from a brief, your own text made to sound like you, one text written again for each place you write, a robotic-pattern check on any draft, and a Letra ID built from a few things you wrote or your website. Letra learns from your edits, and the rules it finds wait for you to keep or drop. Bundles the letra workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to Letra's hosted server (letra.link) and acts on the user's Letra ID; the tool set is served by that server at runtime and is not covered by the pinned sha. Letra publishes nothing anywhere: tools return text to the chat or change the Letra ID, and writing uses the plan's monthly Letra writes. Sign-in runs the pinned mcp-remote@0.1.49 through npx (Node.js and npm required), which opens a browser and a local callback port on first use and stores OAuth tokens under ~/.mcp-auth. The package marks the server untrusted, so Hermes asks before every call to it and refuses them in unattended runs."
+maintainer: Piik Labs
+tier: community
+category: tools
+docs_url: https://github.com/letralayer/letra-mcp/tree/main/hermes#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

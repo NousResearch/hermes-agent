@@ -136,7 +136,8 @@ def test_the_score_is_recorded_and_its_reason_rides_the_card(monkeypatch, tmp_pa
     result = _guards()
 
     assert result["approved"] is False
-    assert asks[0]["description"].startswith(f"recursive delete; {HIGH}")
+    assert asks[0]["description"] == "recursive delete"
+    assert asks[0]["model_reason"].startswith(HIGH)
     assert len(records) == 1
     assert records[0]["disposition"] == "high"
     assert records[0]["session_id"] == SESSION
@@ -156,7 +157,8 @@ def test_a_low_score_never_replaces_the_human_gate(monkeypatch, tmp_path):
 
     assert result["approved"] is False
     assert len(asks) == 1
-    assert LOW in asks[0]["description"]
+    assert asks[0]["description"] == "recursive delete"
+    assert asks[0]["model_reason"].startswith(LOW)
     assert records[0]["disposition"] == "low"
 
 

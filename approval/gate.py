@@ -1132,24 +1132,29 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
-def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
+def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str,
+                    model_reason: str = "", **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
     context, but nobody watches it, so its request is denied here, before any transport, notifier,
-    guardian LLM or panel could reach the user's chat on its behalf. Everyone else: :func:`_ask_human`."""
+    guardian LLM or panel could reach the user's chat on its behalf. Everyone else: :func:`_ask_human`.
+
+    ``model_reason`` is the log-only decision model's opinion of the command; it rides along to
+    :func:`_ask_human`, which shows it to the person it asks and nobody else."""
     from agent.turn_facade import detached_fork_origin
 
     if fork := detached_fork_origin():
         logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
                        description=description, outcome="blocked", noun=spec.noun)
-    return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
+    return _ask_human(spec, description=description, pattern_key=pattern_key,
+                     model_reason=model_reason, **ask)
 
 
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None, model_reason: str = "") -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
@@ -1159,6 +1164,13 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     A key in ``SMART_MANUAL_ONLY_DESCRIPTIONS`` (osascript that can discard the operator's unsaved
     work) skips the guardian: its APPROVE is not the consent of the person who owns that work
     (#141346). The human answer then covers this one command; session/always are not offered.
+
+    ``model_reason`` is the log-only decision model's opinion of *command*. It reaches the guardian
+    LLM never (its prompt is built from ``description`` alone, exactly as on a run without the model)
+    and the person asked always: it is appended to the text of every surface a person reads (the
+    selected transport's request, the gateway approval card, the CLI prompt and its approval
+    callback). Results the agent reads (BLOCKED/approved) keep ``description`` as it is without the
+    model, so turning the model on changes no outcome and no tool-facing message.
     """
     from agent.redact import redact_approval_display
 
@@ -1170,6 +1182,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         if result is not None:
             return result
     pending_body = pending_body() if pending_body else None
+    shown = f"{description}; {model_reason}" if model_reason else description
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
     # A manual-only class (an osascript program that can discard unsaved work) is one run too.
@@ -1207,7 +1220,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
 
     if spec.transport:
         attempt = _present_with_selected_transport(
-            command=command, description=description, pattern_key=pattern_key, pattern_keys=pattern_keys,
+            command=command, description=shown, pattern_key=pattern_key, pattern_keys=pattern_keys,
             session_key=session_key, allow_session=not one_shot, allow_permanent=allow_permanent,
             surface=approval_context.gateway_approval_surface() if (is_gateway or is_ask) else "cli",
         )
@@ -1226,7 +1239,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
         display_command = redact_approval_display(command)
-        display_description = redact_approval_display(description)
+        display_description = redact_approval_display(shown)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
             # Smart DENY overrides are one-operation decisions, so the UI must not offer a
@@ -1278,10 +1291,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             )
 
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
-    prompt_command, prompt_description = command, description
+    prompt_command, prompt_description = command, shown
     if spec.redact_cli:
         prompt_command = redact_approval_display(command)
-        prompt_description = redact_approval_display(description)
+        prompt_description = redact_approval_display(shown)
     hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
@@ -1645,8 +1658,11 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     model_reason = _decision_model_step(command, findings, pending, unread, session_key)
 
-    def ask(keys: list[str], description: str) -> dict:
-        """One combined prompt; a session/always answer persists every key in it."""
+    def ask(keys: list[str], description: str, *, model_reason: str = "") -> dict:
+        """One combined prompt; a session/always answer persists every key in it.
+
+        *model_reason* is the decision model's log-only opinion: it travels beside *description* so the
+        guardian LLM is prompted from the pattern description alone, as without the model."""
         from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
         if machine_id := current_machine_id():
             description = f"[machine: {machine_id}] {description}"
@@ -1659,13 +1675,15 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
             # hardline scan finished still reaches a human.
             is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
             smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+            model_reason=model_reason,
         )
 
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
-    # The model's opinion rides the card, in log-only mode too; it never decides instead of the person.
-    return ask(keys, f"{description}; {model_reason}" if model_reason else description)
+    # The model's opinion rides the card a person is shown, in log-only mode too; it never reaches the
+    # guardian LLM and never decides instead of the person.
+    return ask(keys, description, model_reason=model_reason)
 
 
 _EXECUTE_CODE_DESCRIPTION = (

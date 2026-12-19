@@ -1,0 +1,417 @@
+{
+  "family": "sandbox_config_contract",
+  "upstream_sha": "45b4acabd014fb2f57db0a4d14857d809522617e",
+  "description": "Fail-closed code-language parsing metadata plus Modal and Daytona endpoint and sandbox identifier validation.",
+  "cases": [
+    {
+      "name": "code_language_from_str_all_supported",
+      "input": {
+        "kind": "code_language_from_str",
+        "inputs": [
+          "python",
+          "javascript",
+          "bash",
+          "sh",
+          "rust_script"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "python",
+          "interpreter": "python3",
+          "file_extension": "py"
+        },
+        {
+          "accepted": true,
+          "value": "javascript",
+          "interpreter": "node",
+          "file_extension": "js"
+        },
+        {
+          "accepted": true,
+          "value": "bash",
+          "interpreter": "bash",
+          "file_extension": "sh"
+        },
+        {
+          "accepted": true,
+          "value": "sh",
+          "interpreter": "sh",
+          "file_extension": "sh"
+        },
+        {
+          "accepted": true,
+          "value": "rust_script",
+          "interpreter": "rust-script",
+          "file_extension": "rs"
+        }
+      ]
+    },
+    {
+      "name": "code_language_from_str_case_insensitive_and_trimmed",
+      "input": {
+        "kind": "code_language_from_str",
+        "inputs": [
+          " PyThOn ",
+          "JAVASCRIPT",
+          "  rust_script\t"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "python",
+          "interpreter": "python3",
+          "file_extension": "py"
+        },
+        {
+          "accepted": true,
+          "value": "javascript",
+          "interpreter": "node",
+          "file_extension": "js"
+        },
+        {
+          "accepted": true,
+          "value": "rust_script",
+          "interpreter": "rust-script",
+          "file_extension": "rs"
+        }
+      ]
+    },
+    {
+      "name": "code_language_from_str_rejects_unknown_names",
+      "input": {
+        "kind": "code_language_from_str",
+        "inputs": [
+          "fortran",
+          "python3",
+          "typescript"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "from_str"
+        },
+        {
+          "accepted": false,
+          "value": "from_str"
+        },
+        {
+          "accepted": false,
+          "value": "from_str"
+        }
+      ]
+    },
+    {
+      "name": "code_language_from_str_rejects_invalid_names",
+      "input": {
+        "kind": "code_language_from_str",
+        "inputs": [
+          "",
+          "   ",
+          "rust-script",
+          "python 3"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "from_str"
+        },
+        {
+          "accepted": false,
+          "value": "from_str"
+        },
+        {
+          "accepted": false,
+          "value": "from_str"
+        },
+        {
+          "accepted": false,
+          "value": "from_str"
+        }
+      ]
+    },
+    {
+      "name": "code_language_serde_accepts_canonical_wire_values",
+      "input": {
+        "kind": "code_language_serde",
+        "inputs": [
+          "python",
+          "javascript",
+          "bash",
+          "sh",
+          "rust_script"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true,
+          "value": "python",
+          "interpreter": "python3",
+          "file_extension": "py"
+        },
+        {
+          "accepted": true,
+          "value": "javascript",
+          "interpreter": "node",
+          "file_extension": "js"
+        },
+        {
+          "accepted": true,
+          "value": "bash",
+          "interpreter": "bash",
+          "file_extension": "sh"
+        },
+        {
+          "accepted": true,
+          "value": "sh",
+          "interpreter": "sh",
+          "file_extension": "sh"
+        },
+        {
+          "accepted": true,
+          "value": "rust_script",
+          "interpreter": "rust-script",
+          "file_extension": "rs"
+        }
+      ]
+    },
+    {
+      "name": "code_language_serde_rejects_noncanonical_names",
+      "input": {
+        "kind": "code_language_serde",
+        "inputs": [
+          "Python",
+          "javascript ",
+          "rust-script",
+          "python3"
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "serde"
+        },
+        {
+          "accepted": false,
+          "value": "serde"
+        },
+        {
+          "accepted": false,
+          "value": "serde"
+        },
+        {
+          "accepted": false,
+          "value": "serde"
+        }
+      ]
+    },
+    {
+      "name": "modal_accepts_https_invalid_endpoint",
+      "input": {
+        "kind": "modal_config",
+        "configs": [
+          {
+            "api_base_url": "https://api.modal.invalid",
+            "workspace": "workspace-main",
+            "app_name": "sandbox-app"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "name": "modal_rejects_cleartext_http",
+      "input": {
+        "kind": "modal_config",
+        "configs": [
+          {
+            "api_base_url": "http://api.modal.invalid",
+            "workspace": "workspace-main",
+            "app_name": "sandbox-app"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "modal_rejects_private_and_imds_ip_literals",
+      "input": {
+        "kind": "modal_config",
+        "configs": [
+          {
+            "api_base_url": "https://10.0.0.5",
+            "workspace": "workspace-main",
+            "app_name": "sandbox-app"
+          },
+          {
+            "api_base_url": "https://169.254.169.254/latest/meta-data",
+            "workspace": "workspace-main",
+            "app_name": "sandbox-app"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        },
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "modal_rejects_empty_app_and_endpoint",
+      "input": {
+        "kind": "modal_config",
+        "configs": [
+          {
+            "api_base_url": "https://api.modal.invalid",
+            "workspace": "workspace-main",
+            "app_name": ""
+          },
+          {
+            "api_base_url": "",
+            "workspace": "workspace-main",
+            "app_name": "sandbox-app"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "validation"
+        },
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "daytona_accepts_https_invalid_endpoint_and_safe_sandbox_id",
+      "input": {
+        "kind": "daytona_config",
+        "configs": [
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": "sandbox-01"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": true
+        }
+      ]
+    },
+    {
+      "name": "daytona_rejects_cleartext_http",
+      "input": {
+        "kind": "daytona_config",
+        "configs": [
+          {
+            "api_base_url": "http://api.daytona.invalid",
+            "sandbox_id": "sandbox-01"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    },
+    {
+      "name": "daytona_rejects_traversal_and_invalid_sandbox_ids",
+      "input": {
+        "kind": "daytona_config",
+        "configs": [
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": "../escape"
+          },
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": "a/b"
+          },
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": "."
+          },
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": "bad?query=1"
+          },
+          {
+            "api_base_url": "https://api.daytona.invalid",
+            "sandbox_id": ""
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "validation"
+        },
+        {
+          "accepted": false,
+          "value": "validation"
+        },
+        {
+          "accepted": false,
+          "value": "validation"
+        },
+        {
+          "accepted": false,
+          "value": "validation"
+        },
+        {
+          "accepted": false,
+          "value": "validation"
+        }
+      ]
+    },
+    {
+      "name": "daytona_rejects_private_and_imds_ip_literals",
+      "input": {
+        "kind": "daytona_config",
+        "configs": [
+          {
+            "api_base_url": "https://10.0.0.5",
+            "sandbox_id": "sandbox-01"
+          },
+          {
+            "api_base_url": "https://169.254.169.254/latest/meta-data",
+            "sandbox_id": "sandbox-01"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "accepted": false,
+          "value": "security"
+        },
+        {
+          "accepted": false,
+          "value": "security"
+        }
+      ]
+    }
+  ]
+}

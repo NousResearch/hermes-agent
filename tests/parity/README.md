@@ -9,7 +9,7 @@ Each fixture is a UTF-8 JSON object under `tests/parity/` consumed directly by a
 
 `storage_wal_quarantine_contract.json` also carries an integer `version` field, currently `1`.
 
-The 22 checked-in fixture families are:
+The 23 checked-in fixture families are:
 
 | Fixture | Golden test | Covered contract |
 |---|---|---|
@@ -24,6 +24,7 @@ The 22 checked-in fixture families are:
 | `outbound_safety_contract.json` | `crates/hermes-security/tests/parity_golden_outbound_safety.rs` | Fail-closed outbound path validation for broad roots, home credential locations, Hermes stores, invalid device forms, and benign absolute files. |
 | `platform_media_markers_contract.json` | `crates/hermes-platforms/tests/parity_golden_media_markers.rs` | Fail-closed MEDIA marker extraction with exact text stripping, first-seen deduplication, and policy filtering for remote, local, credential, traversal, and Hermes-store targets. |
 | `project_verify_contract.json` | `crates/hermes-terminal/tests/parity_golden_verify.rs` | Exact argv-only recipe, loopback readiness URL, and container service output parsing contracts. |
+| `sandbox_config_contract.json` | `crates/hermes-sandbox/tests/parity_golden_sandbox_config.rs` | Fail-closed code-language parsing metadata plus Modal and Daytona endpoint and sandbox identifier validation. |
 | `session_rules_wire_strings.json` | `crates/hermes-core/tests/parity_golden.rs` | Ordered continuation-reason wire identifiers. |
 | `skill_injection_contract.json` | `crates/hermes-skills/tests/parity_golden_skill_injection.rs` | Slash-skill name and argument parsing, whitespace trimming, permitted ASCII name characters, and fail-closed rejection of malformed invocations. |
 | `slack_socket_contract.json` | `crates/hermes-gateway/tests/parity_golden_slack.rs` | Socket Mode envelope parsing and fail-closed interactive clicker allowlist contracts. |

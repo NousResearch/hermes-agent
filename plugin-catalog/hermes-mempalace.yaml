@@ -1,0 +1,27 @@
+name: hermes-mempalace
+title: MemPalace (MCP)
+repo: https://github.com/freedom-kode/hermes-mempalace
+sha: 75683ac69b5560d4cb46c7b77004e5707dc2cb30
+version: "0.2.1"
+description: "Memory provider that recalls from and files into a MemPalace server over MCP (HTTP or stdio) instead of importing mempalace as a Python module, for palaces that live on another host or in another container. Recall goes through the gateway's own native MCP client (ctx._plugin_context().call_mcp) — same trust gates, circuit breaker and reconnect logic, never a second connection — and is default-deny until the server is named in plugins.entries.mempalace-mcp.mcp_allowlist. Because one mempalace_search costs about 600-800 ms on a CPU-embedding palace, recall runs in the background after a turn (queue_prefetch) and the next turn serves the cached result; a stale or missing cache falls back to one bounded synchronous search per session per 60 s, and the cache lives 900 s so minute-apart chat turns keep their recall. Settings: server name, wing/room, prefetch_limit, prefetch_max_distance (cosine cutoff, 0 = off), prefetch_wing, first_turn_sync/timeout, queue_prefetch_timeout, tool_timeout. write_mode is off by default: memory_only mirrors built-in MEMORY.md/USER.md edits as drawers (rooms memory-memory / memory-user), turns also files every completed turn through mempalace_checkpoint on a writer thread; off means the palace is read-only and the agent files notes with the palace_add_drawer tool. Cron and flush contexts are inert (no recall, no writes). Exposes four tools (palace_search, palace_add_drawer, palace_status, palace_kg_query) and leaves the server's other tools to a direct `hermes mcp add`. Disclosure — the plugin stores nothing locally: it sends the user's message (first 250 characters, as mempalace_search requires) to the configured MCP server for recall and the drawer text it files back to it; the Bearer token lives in ~/.hermes/.env as MCP_MEMPALACE_API_KEY and config.yaml holds only the ${MCP_MEMPALACE_API_KEY} template; the server is whatever the user registered, so what it keeps, and where, is that server's business. Needs in-process plugin isolation (plugins.isolation: in_process, the default): the plugin host exposes no call_mcp, so under plugins.isolation: host the provider loads, logs one warning and stays inert. Hermes >= 1.0 (it reads and writes settings through ctx.get_config / ctx.set_config and borrows the collector's real PluginContext for MCP calls)."
+maintainer: freedom-kode
+tier: community
+category: memory
+requires_hermes: ">=1.0"
+docs_url: https://github.com/freedom-kode/hermes-mempalace/blob/75683ac69b5560d4cb46c7b77004e5707dc2cb30/README.md
+readme: true
+known_issues:
+- "Recall is background-first: the first turn of a session pays one synchronous search (about 700 ms against a CPU-embedding palace); every later turn is served from the cache. A turn whose cached recall is older than 900 s pays one more, at most once per 60 s per session."
+- "Requires plugins.isolation: in_process (the default). Under plugins.isolation: host the provider loads but stays inert, because the plugin host exposes no call_mcp to plugins."
+- "prefetch_max_distance is a raw cosine cutoff and must be measured against the user's own palace: on the palace this was built against, 0.70 kept every relevant top-3 hit across five queries while 0.65 dropped the best hit on one and 0.75 admitted an off-topic drawer."
+- "wing (writes) and prefetch_wing (recall) must name the same wing, or Hermes files drawers it can never recall; both default to `hermes`."
+- "write_mode defaults to off, so nothing is filed automatically until the user turns it on; the palace is shared with whatever else writes to that MemPalace server."
+capabilities:
+  provides_tools:
+  - palace_search
+  - palace_add_drawer
+  - palace_status
+  - palace_kg_query
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

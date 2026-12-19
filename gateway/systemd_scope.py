@@ -104,12 +104,17 @@ def _systemd_scope_argv(binary: str, unit_name: str, *argv: str, memory_max: boo
     ``--collect`` self-cleans the scope after exit; ``--unit`` names it for systemctl.
     No ``OOMPolicy=``: transient scopes reject it on systemd <253 (#102486).
     ``--expand-environment=no`` keeps the command byte-identical (#132385).
+    ``ManagedOOMPreference=none`` is reasserted because a transient scope inherits
+    the spawning unit's ManagedOOMPreference: a gateway running with
+    ManagedOOMPreference=avoid (e.g. to shield it from oomd swap-kill) would
+    otherwise make every child scope invisible to oomd victim selection, silently
+    defeating memory-pressure shedding.
     ``memory_max=False`` keeps the separate cgroup but no worker cap (foreground commands)."""
     no_expand = ["--expand-environment=no"] if _SYSTEMD_RUN_NO_EXPAND else []
     limit = ["--property", f"MemoryMax={_worker_memory_max_bytes()}"] if memory_max else []
     return [
         binary, "--user", "--scope", "--quiet", *no_expand, "--unit", unit_name, "--collect",
-        "--property", "MemoryAccounting=yes", *limit,
+        "--property", "MemoryAccounting=yes", "--property", "ManagedOOMPreference=none", *limit,
         "--", *argv,
     ]
 

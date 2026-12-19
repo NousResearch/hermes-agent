@@ -9,6 +9,7 @@ import json
 import re
 from typing import Any, Dict, Optional
 
+from agent.errors import MalformedToolInputError
 from agent.redact import redact_sensitive_text
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
@@ -35,7 +36,9 @@ PROVIDER_STREAM_PARSE_MARKERS = (
 
 
 def is_provider_stream_parse_error(error: BaseException) -> bool:
-    """True for a provider stream-parse ``ValueError`` (see ``PROVIDER_STREAM_PARSE_MARKERS``)."""
+    """True for malformed tool input or a provider stream-parse ``ValueError``."""
+    if isinstance(error, MalformedToolInputError):
+        return True
     return (isinstance(error, ValueError) and not isinstance(error, (UnicodeEncodeError, json.JSONDecodeError))
             and any(marker in str(error).lower() for marker in PROVIDER_STREAM_PARSE_MARKERS))
 

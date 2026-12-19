@@ -28,8 +28,10 @@ from agent.anthropic_endpoints import (
 )
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
+    ANTHROPIC_LENGTH_STOP_REASONS,
+    parse_completed_tool_input,
 )
-from agent.errors import EmptyStreamError, RedirectRefusedError
+from agent.errors import EmptyStreamError, MalformedToolInputError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
 
 from hermes_cli.version_info import get_version_info
@@ -952,11 +954,11 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
             releaser.close = orig_close
 
 
-class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
-    and ends promptly at ``message_stop``: the message is complete there, so an endpoint that
-    holds the body open cannot stall a finished reply until a read/stale timeout fires, while a
-    brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
+class _AnthropicStreamGuard:
+    """Normalize usage, validate completed tool arguments, and finish at message_stop.
+
+    A brief EOF drain after message_stop preserves HTTP keep-alive reuse.
+    """
 
     def __init__(self, inner):
         self._inner = inner
@@ -968,6 +970,9 @@ class _UsageNormalizingStream:
         # Lazy: the SDK import is deliberately kept off module import (see _anthropic_sdk).
         from anthropic.types import MessageDeltaUsage, Usage
         output_tokens = 0
+        tool_input_json: dict[int, str] = {}
+        input_error: MalformedToolInputError | None = None
+        stop_reason = None
         it = iter(self._inner)
         for event in it:
             etype = getattr(event, "type", None)
@@ -978,10 +983,38 @@ class _UsageNormalizingStream:
                     message.usage = Usage(input_tokens=0, output_tokens=0)
                 elif usage is not None:
                     output_tokens = getattr(usage, "output_tokens", 0) or 0
-            elif etype == "message_delta" and getattr(event, "usage", None) is None:
-                # accumulate_event() assigns delta output_tokens unconditionally; carry
-                # message_start's count forward instead of clobbering it with 0.
-                event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+            elif etype == "message_delta":
+                stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None) or stop_reason
+                if getattr(event, "usage", None) is None:
+                    # accumulate_event() assigns delta output_tokens unconditionally; carry
+                    # message_start's count forward instead of clobbering it with 0.
+                    event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+
+            if etype == "content_block_delta":
+                delta = getattr(event, "delta", None)
+                if getattr(delta, "type", None) == "input_json_delta":
+                    index = getattr(event, "index", None)
+                    if isinstance(index, int):
+                        tool_input_json[index] = tool_input_json.get(index, "") + str(
+                            getattr(delta, "partial_json", None) or "")
+            elif etype == "content_block_stop":
+                index = getattr(event, "index", None)
+                if isinstance(index, int):
+                    raw_json = tool_input_json.pop(index, None)
+                    if raw_json and input_error is None:
+                        try:
+                            parse_completed_tool_input(raw_json, index=index)
+                        except MalformedToolInputError as exc:
+                            # The provider sends its truncation reason after the content blocks.
+                            input_error = exc
+            elif etype == "message_stop":
+                if stop_reason not in ANTHROPIC_LENGTH_STOP_REASONS:
+                    if input_error is not None:
+                        raise input_error
+                    for index, raw_json in sorted(tool_input_json.items()):
+                        if raw_json:
+                            parse_completed_tool_input(raw_json, index=index)
+                tool_input_json.clear()
             yield event
             if etype == "message_stop":
                 _drain_eof_briefly(self._inner, it)
@@ -989,16 +1022,15 @@ class _UsageNormalizingStream:
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
-    """Normalize ``usage: null`` events (#60683) and end promptly at ``message_stop``.
+    """Wrap the SDK raw stream to normalize usage and validate completed tool arguments.
 
-    Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
-    message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration. Also ends iteration after ``message_stop`` with a brief EOF drain for keep-alive
-    reuse (see ``_UsageNormalizingStream``). Wraps ``MessageStream._raw_stream`` in place."""
+    Some Anthropic-compatible providers send null usage before accumulation (#60683).
+    The proxy also ends promptly after message_stop.
+    """
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream
-    message_stream._raw_stream = _UsageNormalizingStream(raw)
+    message_stream._raw_stream = _AnthropicStreamGuard(raw)
     return message_stream
 
 

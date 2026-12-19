@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import threading
 import time
 import uuid
-from collections import OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from gateway.platforms._shared import coerce_port as _coerce_int
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
@@ -27,6 +30,8 @@ STATE_SUBMITTED, STATE_WORKING, STATE_INPUT_REQUIRED = "TASK_STATE_SUBMITTED", "
 STATE_COMPLETED, STATE_FAILED = "TASK_STATE_COMPLETED", "TASK_STATE_FAILED"
 STATE_CANCELED, STATE_REJECTED = "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"
 TERMINAL_STATES = frozenset({STATE_COMPLETED, STATE_FAILED, STATE_CANCELED, STATE_REJECTED})
+INTERRUPTED_STATES = frozenset({STATE_INPUT_REQUIRED, "TASK_STATE_AUTH_REQUIRED"})
+OBSERVABLE_OUTCOMES = TERMINAL_STATES | INTERRUPTED_STATES
 ROLE_USER, ROLE_AGENT = "ROLE_USER", "ROLE_AGENT"
 
 # A reply starting with this marker is a clarification request -> TASK_STATE_INPUT_REQUIRED (marker stripped).
@@ -36,6 +41,7 @@ INPUT_REQUIRED_MARKER = "[INPUT_REQUIRED]"
 # live at -32050..-32059 (implementation-defined space, clear of the A2A block).
 ERR_PARSE, ERR_INVALID_PARAMS, ERR_METHOD_NOT_FOUND = -32700, -32602, -32601
 ERR_TASK_NOT_FOUND, ERR_TASK_NOT_CANCELABLE = -32001, -32002  # A2A spec: TaskNotFoundError / TaskNotCancelableError
+ERR_UNSUPPORTED_OPERATION = -32004
 ERR_UNAUTHORIZED, ERR_RATE_LIMITED, ERR_UNTRUSTED_PEER = -32050, -32051, -32052
 
 # Anti-loop: max inbound turns per context. A2A_MAX_PINGPONG_TURNS env, capped at 20.
@@ -255,6 +261,18 @@ class TurnTracker:
         with self._lock:
             self._turns.pop(context_id, None)
 
+    def admit(self, context_id: str, limit: int, enqueue: Callable[[], None] | None = None) -> bool:
+        with self._lock:
+            now = time.time()
+            count, last_seen = self._turns.get(context_id, (0, now))
+            count = count if now - last_seen <= self._TTL else 0
+            if count >= limit:
+                return False
+            if enqueue is not None:
+                enqueue()
+            self._turns[context_id] = (count + 1, now)
+            return True
+
 
 class RateLimiter:
     """Sliding-window request limiter, one bucket per authenticated identity."""
@@ -280,6 +298,16 @@ class Metrics:
     """Counters for A2A operations (module singleton ``metrics`` shared by the inbound adapter
     and outbound tools; not persisted)."""
 
+    inbound_total: int
+    outbound_total: int
+    streams_started: int
+    push_sent: int
+    push_failed: int
+    tasks_completed: int
+    tasks_failed: int
+    anti_loop_triggers: int
+    rate_limit_triggers: int
+
     _COUNTERS = ("inbound_total", "outbound_total", "streams_started", "push_sent", "push_failed",
                  "tasks_completed", "tasks_failed", "anti_loop_triggers", "rate_limit_triggers")
 
@@ -303,31 +331,83 @@ class Metrics:
 metrics = Metrics()
 
 
+class AttemptOutcome(tuple[str, str]):
+    """An attempt's outcome remains available after the task is evicted."""
+
+    snapshot: dict[str, Any]
+
+    def __new__(cls, snapshot: dict[str, Any]) -> AttemptOutcome:
+        outcome = super().__new__(cls, (snapshot["state"], snapshot["reply"]))
+        outcome.snapshot = dict(snapshot)
+        return outcome
+
+
+class AttemptWatcher(Future[AttemptOutcome]):
+    def __init__(self) -> None:
+        super().__init__()
+        self.outcome: AttemptOutcome | None = None
+
+
+class TaskScope(NamedTuple):
+    agent_slug: str
+    tenant: str
+    owner: str
+
+
+class UnfinishedQuotaExceeded(Exception):
+    pass
+
+
 class TaskStore:
     """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug, tenant
     and owner (the creating client, ``A2ASecurityContext.owner_key``); readers pass a scope and get
     not-found outside it (spec 3.3.2/13.1: never reveal another client's task)."""
 
     _MAX_TERMINAL = 500
+    _MAX_OWNER_TERMINAL = 100
+    _MAX_UNFINISHED = 512
+    _MAX_OWNER_UNFINISHED = 32
+    _MAX_SUBSCRIPTIONS = 128
+    _MAX_OWNER_SUBSCRIPTIONS = 16
+    input_wait_timeout_seconds: float
+    task_retention_seconds: float
 
-    def __init__(self) -> None:
+    def __init__(self, *, input_wait_timeout_seconds=86400, task_retention_seconds=86400) -> None:
+        for name, value in (("input_wait_timeout_seconds", input_wait_timeout_seconds),
+                            ("task_retention_seconds", task_retention_seconds)):
+            try:
+                seconds = float(value)
+            except (ValueError, TypeError):
+                raise ValueError(f"A2A {name} must be positive finite seconds") from None
+            if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError(f"A2A {name} must be positive finite seconds")
+            setattr(self, name, seconds)
         self._tasks: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        self._watchers: dict[str, list[Future]] = {}
+        self._watchers: dict[str, list[AttemptWatcher]] = {}
+        self._continuations: dict[str, dict[str, tuple[dict[str, Any], AttemptWatcher]]] = {}
+        self._admitting: dict[str, str] = {}
+        self._subscriptions: Counter[str] = Counter()
         self._lock = threading.Lock()
 
     @staticmethod
-    def _in_scope(rec: dict, agent_slug: str = "", tenant: str = "", owner: str = "") -> bool:
-        return not ((agent_slug and rec.get("agent_slug", "") != agent_slug) or (tenant and rec.get("tenant", "") != tenant)
-                    or rec.get("owner", "") != owner)
+    def _in_scope(rec: dict, scope: TaskScope) -> bool:
+        return (rec["agent_slug"], rec["tenant"], rec["owner"]) == scope
 
-    def _scoped(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
+    def _scoped(self, task_id: str, scope: TaskScope) -> Optional[dict]:
         """Live record if visible in scope. Caller holds the lock."""
-        rec = self._tasks.get(task_id)
-        return rec if rec and self._in_scope(rec, agent_slug, tenant, owner) else None
+        rec = self._lookup_locked(task_id)
+        return rec if rec and self._in_scope(rec, scope) else None
 
-    def _push_rec(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
+    def _lookup_locked(self, task_id: str) -> Optional[dict]:
+        rec = self._tasks.get(task_id)
+        if rec and rec["state"] in TERMINAL_STATES and time.time() - rec["completed_at"] >= self.task_retention_seconds:
+            self._evict_locked(task_id)
+            return None
+        return rec
+
+    def _push_rec(self, task_id: str, config_id: str, scope: TaskScope) -> Optional[dict]:
         """Scoped record that has a push config (matching ``config_id`` if given). Caller holds the lock."""
-        rec = self._scoped(task_id, agent_slug, tenant, owner)
+        rec = self._scoped(task_id, scope)
         if rec and rec.get("push_url") and (not config_id or rec.get("push_config_id") == config_id):
             return rec
         return None
@@ -337,40 +417,109 @@ class TaskStore:
         return {"configId": rec.get("push_config_id") or "", "taskId": rec["task_id"],
                 "createdAt": rec.get("created_iso", ""), "pushNotificationConfig": {"url": rec.get("push_url") or ""}}
 
+    def _has_unfinished_room_locked(self, owner: str) -> bool:
+        owners = Counter(self._admitting.values())
+        owners.update(rec["owner"] for rec in self._tasks.values() if rec["state"] not in TERMINAL_STATES)
+        return (sum(owners.values()) < self._MAX_UNFINISHED
+                and (not owner or owners[owner] < self._MAX_OWNER_UNFINISHED))
+
+    @contextmanager
+    def reserve_initial(self, task_id: str, owner: str) -> Iterator[bool]:
+        """Hold capacity without exposing a task before its context ownership is checked."""
+        with self._lock:
+            allowed = self._has_unfinished_room_locked(owner)
+            if allowed:
+                self._admitting[task_id] = owner
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                with self._lock:
+                    self._admitting.pop(task_id, None)
+
+
     def create(self, task_id: str, context_id: str, peer: str, agent_slug: str = "", tenant: str = "",
-               input_id: str = "", owner: str = "") -> dict:
+               input_id: str = "", *, owner: str = "", observer: AttemptWatcher | None = None,
+               rejected: bool = False) -> dict:
         """``input_id``: the owner admission a forwarded task was sent as (empty for local tasks)."""
         rec = {"task_id": task_id, "context_id": context_id, "peer": peer, "agent_slug": agent_slug or "", "tenant": tenant or "",
                "owner": owner or "",
-               "input_id": input_id, "state": STATE_SUBMITTED, "reply": "", "created_at": time.time(), "created_iso": now_iso(), "push_url": "", "push_config_id": ""}
+               "input_id": input_id, "attempt_id": task_id, "state": STATE_SUBMITTED, "reply": "", "created_at": time.time(), "created_iso": now_iso(), "status_iso": now_iso(), "push_url": "", "push_config_id": ""}
         with self._lock:
+            if rejected:
+                rec.update(state=STATE_REJECTED, completed_at=time.time())
+            elif self._admitting.get(task_id) != rec["owner"] and not self._has_unfinished_room_locked(rec["owner"]):
+                raise UnfinishedQuotaExceeded
+            self._admitting.pop(task_id, None)
+            if observer is not None and not rejected:
+                self._watchers.setdefault(task_id, []).append(observer)
             self._tasks[task_id] = rec
+            if rejected:
+                self._trim_locked()
         return dict(rec)
 
     def set_state(self, task_id: str, state: str) -> None:
         with self._lock:
             if (rec := self._tasks.get(task_id)) and rec["state"] not in TERMINAL_STATES:
                 rec["state"] = state
+                rec["status_iso"] = now_iso()
 
-    def set_push_config(self, task_id: str, url: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
+    def resume(self, task_id: str, context_id: str | None, scope: TaskScope,
+               reserve: Callable[[str, str], int | None], message_id: str = "", *, forwarded: bool = False):
+        with self._lock:
+            rec = self._scoped(task_id, scope)
+            if rec is None:
+                return None, None, ERR_TASK_NOT_FOUND, False
+            if context_id is not None and context_id != rec["context_id"]:
+                return None, None, ERR_INVALID_PARAMS, False
+            if rec["state"] in TERMINAL_STATES:
+                return None, None, ERR_UNSUPPORTED_OPERATION, False
+            previous = self._continuations.get(task_id, {}).get(message_id) if message_id else None
+            if previous:
+                return dict(previous[0]), previous[1], None, True
+            if (rec["state"] not in INTERRUPTED_STATES or
+                    time.time() - rec["interrupted_at"] >= self.input_wait_timeout_seconds):
+                return None, None, ERR_UNSUPPORTED_OPERATION, False
+            attempt_id = "attempt-" + uuid.uuid4().hex
+            error = reserve(attempt_id, rec["context_id"])
+            if error is not None:
+                return None, None, error, False
+            history = rec.get("history", []) + [text_message(ROLE_AGENT, rec["reply"], rec["context_id"])]
+            rec.update(attempt_id=attempt_id, state=STATE_SUBMITTED if forwarded else STATE_WORKING, reply="", status_iso=now_iso(),
+                       attempt_started_at=time.time(), history=history)
+            future = AttemptWatcher()
+            snapshot = dict(rec)
+            self._watchers.setdefault(task_id, []).append(future)
+            if message_id:
+                self._continuations.setdefault(task_id, {})[message_id] = (snapshot, future)
+            return snapshot, future, None, False
+
+    def expired_waits(self):
+        with self._lock:
+            now = time.time()
+            return [(tid, rec["attempt_id"], rec["state"]) for tid, rec in self._tasks.items()
+                    if rec["state"] in INTERRUPTED_STATES
+                    and now - rec["interrupted_at"] >= self.input_wait_timeout_seconds]
+
+    def set_push_config(self, task_id: str, url: str, scope: TaskScope) -> Optional[dict]:
         """Attach a push notification config; returns the stored config or None."""
         with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
+            if not (rec := self._scoped(task_id, scope)):
                 return None
             rec["push_url"], rec["push_config_id"] = url, "cfg-" + uuid.uuid4().hex[:12]
             return self._push_config_view(rec)
 
-    def get_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
+    def get_push_config(self, task_id: str, config_id: str, scope: TaskScope) -> Optional[dict]:
         with self._lock:
-            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, agent_slug, tenant, owner)) else None
+            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, scope)) else None
 
-    def list_push_configs(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> list[dict]:  # ty: ignore[invalid-type-form]
-        cfg = self.get_push_config(task_id, "", agent_slug, tenant, owner)
+    def list_push_configs(self, task_id: str, scope: TaskScope) -> list[dict]:  # ty: ignore[invalid-type-form]
+        cfg = self.get_push_config(task_id, "", scope)
         return [cfg] if cfg else []
 
-    def delete_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> bool:
+    def delete_push_config(self, task_id: str, config_id: str, scope: TaskScope) -> bool:
         with self._lock:
-            rec = self._push_rec(task_id, config_id, agent_slug, tenant, owner)
+            rec = self._push_rec(task_id, config_id, scope)
             if rec:
                 rec["push_url"] = rec["push_config_id"] = ""
             return rec is not None
@@ -382,44 +531,148 @@ class TaskStore:
                 url, rec["push_url"] = rec["push_url"], ""
             return url if rec else ""
 
-    def get(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
+    def get(self, task_id: str) -> Optional[dict]:
+        """Internal lookup by task ID; request handlers use get_scoped."""
         with self._lock:
-            return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant, owner)) else None
+            return dict(rec) if (rec := self._lookup_locked(task_id)) else None
 
-    def complete(self, task_id: str, state: str, reply: str = "") -> Optional[dict]:
-        """Transition a task to a terminal state. Idempotent."""
+    def get_scoped(self, task_id: str, scope: TaskScope) -> Optional[dict]:
+        with self._lock:
+            return dict(rec) if (rec := self._scoped(task_id, scope)) else None
+
+    def handoff_forward(self, task_id: str, attempt_id: str) -> bool:
         with self._lock:
             rec = self._tasks.get(task_id)
+            if not rec or rec["attempt_id"] != attempt_id or rec["state"] in OBSERVABLE_OUTCOMES:
+                return False
+            rec.update(state=STATE_WORKING, status_iso=now_iso())
+            return True
+
+    def complete(self, task_id: str, state: str, reply: str = "", *, consume_push: bool = False,
+                 record_outcome=None, attempt_id=None, expired_only=False, scope: TaskScope | None = None) -> Optional[dict]:
+        """Store a terminal/interrupted outcome once; cancellation can end an interrupted task."""
+        with self._lock:
+            rec = self._tasks.get(task_id) if scope is None else self._scoped(task_id, scope)
             if not rec or rec["state"] in TERMINAL_STATES:
                 return None
-            rec.update(state=state, reply=reply, completed_at=time.time())
+            if attempt_id is not None and rec["attempt_id"] != attempt_id:
+                return None
+            if expired_only and (rec["state"] not in INTERRUPTED_STATES or
+                                 time.time() - rec["interrupted_at"] < self.input_wait_timeout_seconds):
+                return None
+            if rec["state"] in INTERRUPTED_STATES and state != STATE_CANCELED:
+                return None
+            out = dict(rec, state=state, reply=reply, status_iso=now_iso())
+            out["recording_id"] = ("outcome-" + uuid.uuid4().hex if rec["state"] in INTERRUPTED_STATES
+                                   else rec["attempt_id"])
+            out["interrupted_at" if state in INTERRUPTED_STATES else "completed_at"] = time.time()
+            queued = record_outcome(out) if record_outcome is not None else None
+            if queued is False:
+                return None
+            rec.update(out)
             watchers = self._watchers.pop(task_id, [])
+            outcome = AttemptOutcome(out)
+            for fut in watchers:
+                fut.outcome = outcome
             self._trim_locked()
-            out = dict(rec)
+            if consume_push and state in TERMINAL_STATES:
+                rec["push_url"] = ""
+        if queued is not None:
+            queued()
         for fut in watchers:
             if not fut.done():
-                fut.set_result((state, reply))
+                fut.set_result(outcome)
         return out
 
-    def watch(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[Future]:
-        with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
-                return None
-            fut: Future = Future()
-            if rec["state"] in TERMINAL_STATES:
-                fut.set_result((rec["state"], rec.get("reply", "")))
-            else:
-                self._watchers.setdefault(task_id, []).append(fut)
-            return fut
+    def watch(self, task_id: str) -> AttemptWatcher | None:
+        observation = self.watch_snapshot(task_id)
+        return observation[1] if observation else None
 
-    def list(self, context_id: str = "", state: str = "", page_size: int = 50, offset: int = 0,
-             agent_slug: str = "", tenant: str = "", with_total: bool = False, owner: str = ""):
+    def admit_initial(self, task_id: str, admit, observer: AttemptWatcher | None = None) -> AttemptWatcher | dict | None:
+        with self._lock:
+            if observer is not None and observer.outcome is not None:
+                return observer.outcome.snapshot
+            rec = self._tasks.get(task_id)
+            if rec is None:
+                return None
+            if rec["state"] in OBSERVABLE_OUTCOMES:
+                return dict(rec)
+            future = observer if observer is not None else AttemptWatcher()
+            if not admit(future):
+                return None
+            if observer is None:
+                self._watchers.setdefault(task_id, []).append(future)
+            return future
+
+    def _observe_locked(self, rec: dict, fut: AttemptWatcher) -> tuple[dict, AttemptWatcher]:
+        snapshot = dict(rec)
+        if rec["state"] in OBSERVABLE_OUTCOMES:
+            fut.outcome = AttemptOutcome(snapshot)
+            fut.set_result(fut.outcome)
+        else:
+            self._watchers.setdefault(rec["task_id"], []).append(fut)
+        return snapshot, fut
+
+    def watch_snapshot(self, task_id: str) -> tuple[dict, AttemptWatcher] | None:
+        with self._lock:
+            rec = self._lookup_locked(task_id)
+            return self._observe_locked(rec, AttemptWatcher()) if rec else None
+
+    @contextmanager
+    def subscribe(self, task_id: str, scope: TaskScope) -> Iterator[tuple[tuple[dict, AttemptWatcher] | None, int | None]]:
+        """Authorize and register before headers; charge until the response exits."""
+        owner = scope.owner
+        observation = None
+        error = None
+        charged = False
+        try:
+            with self._lock:
+                rec = self._scoped(task_id, scope)
+                if rec and rec["state"] in TERMINAL_STATES:
+                    observation = self._observe_locked(rec, AttemptWatcher())
+                elif rec and (sum(self._subscriptions.values()) < self._MAX_SUBSCRIPTIONS
+                              and (not owner or self._subscriptions[owner] < self._MAX_OWNER_SUBSCRIPTIONS)):
+                    self._subscriptions[owner] += 1
+                    charged = True
+                    observation = self._observe_locked(rec, AttemptWatcher())
+                elif rec:
+                    error = ERR_RATE_LIMITED
+            yield observation, error
+        finally:
+            if charged:
+                try:
+                    if observation is not None:
+                        self.unwatch(task_id, observation[1])
+                finally:
+                    with self._lock:
+                        self._subscriptions[owner] -= 1
+                        if not self._subscriptions[owner]:
+                            del self._subscriptions[owner]
+
+    def unwatch(self, task_id: str, future: AttemptWatcher) -> None:
+        with self._lock:
+            watchers = self._watchers.get(task_id, [])
+            if future in watchers:
+                watchers.remove(future)
+            if not watchers:
+                self._watchers.pop(task_id, None)
+
+    def list_scoped(self, scope: TaskScope, **filters):
+        return self._list(lambda rec: self._in_scope(rec, scope), **filters)
+
+    def list(self, **filters):
+        """Internal enumeration. Request handlers use list_scoped."""
+        return self._list(lambda rec: True, **filters)
+
+    def _list(self, visible: Callable[[dict], bool], context_id: str = "", state: str = "", page_size: int = 50,
+              offset: int = 0, with_total: bool = False):
         """Filtered task page (newest first) as ``(records, next_offset)``, or
         ``(records, next_offset, total)`` with ``with_total`` (v1.0 ListTasks totalSize)."""
         page_size = max(1, min(int(page_size or 50), 100))
         with self._lock:
+            self._trim_locked()
             recs = [dict(r) for r in reversed(self._tasks.values())
-                    if self._in_scope(r, agent_slug, tenant, owner)
+                    if visible(r)
                     and (not context_id or r["context_id"] == context_id) and (not state or r["state"] == state)]
         total = len(recs)
         page = recs[offset:offset + page_size]
@@ -427,23 +680,44 @@ class TaskStore:
         return (page, next_offset, total) if with_total else (page, next_offset)
 
     def fail_orphans(self, timeout_seconds: float = 300, *, exclude: set[str] | None = None) -> list[str]:  # ty: ignore[invalid-type-form]
+        return [tid for tid in self.stale_ids(timeout_seconds, exclude=exclude)
+                if self.complete(tid, STATE_FAILED, "[task orphaned — no reply produced]")]
+
+    def stale_ids(self, timeout_seconds: float, *, exclude: set[str] | None = None, with_attempts=False):
         excluded = exclude or set()
         with self._lock:
-            stale = [tid for tid, rec in self._tasks.items()
-                     if tid not in excluded and rec["state"] not in TERMINAL_STATES
-                     and time.time() - rec["created_at"] > timeout_seconds]
-        return [tid for tid in stale if self.complete(tid, STATE_FAILED, "[task orphaned — no reply produced]")]
+            stale = [(tid, rec["attempt_id"]) if with_attempts else tid for tid, rec in self._tasks.items()
+                     if tid not in excluded and rec["state"] not in OBSERVABLE_OUTCOMES
+                     and time.time() - rec.get("attempt_started_at", rec["created_at"]) > timeout_seconds]
+        return stale
 
     def _trim_locked(self) -> None:
-        terminal = [tid for tid, rec in self._tasks.items() if rec["state"] in TERMINAL_STATES]
-        for tid in terminal[:max(0, len(terminal) - self._MAX_TERMINAL)]:
-            self._tasks.pop(tid, None)
+        now = time.time()
+        for tid, rec in list(self._tasks.items()):
+            if rec["state"] in TERMINAL_STATES and now - rec["completed_at"] >= self.task_retention_seconds:
+                self._evict_locked(tid)
+        terminal = sorted((tid for tid, rec in self._tasks.items() if rec["state"] in TERMINAL_STATES),
+                          key=lambda tid: self._tasks[tid]["completed_at"])
+        by_owner: dict[str, deque[str]] = defaultdict(deque)
+        for tid in terminal:
+            by_owner[self._tasks[tid]["owner"]].append(tid)
+        for owner, results in by_owner.items():
+            while owner and len(results) > self._MAX_OWNER_TERMINAL:
+                self._evict_locked(results.popleft())
+        for _ in range(sum(map(len, by_owner.values())) - self._MAX_TERMINAL):
+            owner = min(by_owner, key=lambda key: (-len(by_owner[key]), key))
+            self._evict_locked(by_owner[owner].popleft())
+
+    def _evict_locked(self, task_id: str) -> None:
+        self._tasks.pop(task_id, None)
+        self._continuations.pop(task_id, None)
 
     @staticmethod
     def to_task(rec: dict, include_artifacts: bool = True) -> dict:
         """Render a stored record as an A2A v1.0 Task."""
         task = build_task(rec["task_id"], rec["context_id"], rec["state"], rec.get("reply", ""),
                           created_at=rec.get("created_iso", ""))
+        task["status"]["timestamp"] = rec.get("status_iso", task["status"]["timestamp"])
         if not include_artifacts:
             task.pop("artifacts", None)
         return task
@@ -464,16 +738,17 @@ def is_file_safe_context_id(context_id: str) -> bool:
     return context_id.isascii() and _file_stem(context_id) == context_id
 
 
-def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:
-    """Append one message to the context's on-disk conversation log. Never raises."""
+def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> bool:
+    """Append one message to the context's on-disk conversation log; report success."""
     try:
         path = _conv_path(context_id)
         mkdir_under_hermes_home(path.parent)
         entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {})}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        return True
     except Exception:
-        pass
+        return False
 
 
 def _owner_line(owner: str, context_id: str) -> str:

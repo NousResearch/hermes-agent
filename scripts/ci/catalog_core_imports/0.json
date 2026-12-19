@@ -1,4 +1,6 @@
 {"entries": {
   "0bull": {"sha":"240890a71715375bc877b238491e414517e9d902"},
+  "0g-provider": {"sha":"af186b72b44512bd61e6a1ea33d58d7f83c52adc","imports":[["hermes_cli.version_info","hermes_user_agent","__init__.py:12"],["providers","register_provider","__init__.py:13"],["providers.base","LazyHeaders","__init__.py:14"],["providers.base","ProviderProfile","__init__.py:14"]]},
+  "0gm-memory": {"sha":"60ec7d4202160270ed9eec6379c7b85144272890","subdir":"integrations/hermes","imports":[["agent.memory_provider","MemoryProvider","__init__.py:21"],["agent.memory_provider","spawn_context_thread","__init__.py:21"],["agent.secret_scope","get_secret","__init__.py:22"]]},
   "0xarchive": {"sha":"65575eddfa9c33ec429626542455eecd423cf6a5"}
 }}

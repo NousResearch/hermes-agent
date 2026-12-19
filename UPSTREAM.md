@@ -2,9 +2,43 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `4ad4c3cc7ed920f45885fa26476041937b27cadd`
+Pinned commit: `7644a7bb48fb94797aaf62f435cc22b7731cc696`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `7644a7bb48fb`
+
+The interval `4ad4c3cc7ed920f45885fa26476041937b27cadd..7644a7bb48fb94797aaf62f435cc22b7731cc696` contains **15 non-merge commits** (**15 total** including **0 merge commits**). The individual commit diffs touch **69 commit-file entries** across **20 distinct files** and sum to **`+1,657/-955`**; the net tree delta is **15 files**, **`+709/-7`** (**net `+702`**), because successive review rounds create, revise, and delete the same override module and command verb. Nothing changes under `.rs` files, `skills/`, `optional-skills/`, or `locales/`. No Rust source was changed.
+
+The 15 commits comprise nine plugin-override review commits, one Windows doctor and gateway diagnostics commit, three test-only follow-ups, and two web page line-budget chores; two of the override commits also carry the slow-link dependency download retry and its quieter first-timeout output. The series converges on a deliberate rule: a user copy that shadows a bundled plugin is never switched out automatically; when it fails to load it stays off, and one warning plus `hermes doctor` name the copy and the plain remedy. The start-time selector, the `reset` verb, and the notice registry are each introduced and then removed in later commits within the same interval, so only the final state is relevant for parity.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---|---:|---|
+| `cd5e96468e0` | override fallback and download retry | 7 | `+221/-2` | A user copy that shadows a bundled plugin and fails to load is replaced in-process by the bundled copy, with a warning; discovery gains the shadowed-pair helper and doctor lists overrides. A sync whose dependency download hit the package manager's read timeout is retried once with a longer per-read wait, then fails with a dedicated message. |
+| `027a2bef483` | Windows profile diagnostics and disabled task | 5 | `+132/-1` | Doctor on Windows reports a user-level `HERMES_HOME` pinned to a profile folder and a profile-local `hermes` first in the search order; a disabled gateway startup task raises a message naming the task and the two ways to re-enable it. |
+| `bd80113dda3` | Windows test comparison | 2 | `+2/-2` | Test-only: Windows comparisons become case-insensitive because the command lookup appends an executable suffix, and one plugin assertion matches by name instead of absolute location. |
+| `96645215f89` | test allowlist | 1 | `+5/-0` | Test-only: the resolution fixture allows the doctor's bare command lookup, which intentionally reports what the shell runs. |
+| `7e52a97a29d` | dashboard fallback and failure unwind | 9 | `+149/-40` | Dashboard discovery keeps the same-name bundled candidate and swaps it in when a user copy's API fails; a failed load disposes its registrations before the fallback; doctor lists accepted overrides neutrally; the unreadable-manifest warning covers both manifest spellings and only a bundled copy selected to load; the first download timeout no longer prints a raw failure banner; an expandable `HERMES_HOME` value is expanded before comparison. |
+| `a8731961664` | install output test | 1 | `+3/-1` | Test-only: the slow-download test pins the contained output an interactive install receives and disables verbose mode explicitly. |
+| `d42e39406b8` | start-time override selector | 8 | `+336/-157` | Replaces the in-process fallback with one start-time selector: a failed user copy is fingerprinted, and while it is unchanged the bundled copy is used from the next start by every consumer; editing the copy retries it, and a successful load clears the record. Removed again later in this interval. |
+| `d93c0868f2e` | explicit override remedy | 9 | `+271/-286` | Deletes the start-time selector. A failed override stays off and is named by one warning, doctor, and a dashboard notice, with a new `hermes plugins reset` verb that moves the copy aside instead of deleting it. Replaced by later review rulings. |
+| `71ff7056ac2` | resolved-location matching | 2 | `+26/-7` | Doctor matches the active profile's overrides by resolved location so Windows short and long spellings of the same folder compare equal; adds the regression case. |
+| `aba99e163b6` | override reporting scope | 6 | `+163/-145` | Drops the reset verb; the remedy becomes the copy's exact location in plain words. Only copies discovery accepted as overriding a bundled plugin are reported, scoped to the requested profile, and notices for removed copies retire. |
+| `b1b8ed09337` | single failure warning | 8 | `+168/-224` | Removes the in-memory notice registry, the hub notice field, and the notice UI. One warning is emitted where a load fails, and doctor lists every accepted override for the active profile without claiming which copy loaded. |
+| `4d38aad717e` | page line budget | 1 | `+1/-4` | Collapses the catalog-loading chain to one line so the plugins page returns under its line budget. Reverted by the next commit. |
+| `850b4f38d0c` | page line budget | 1 | `+4/-3` | Restores the multi-line catalog-loading chain and removes two blank lines in the orphan-dashboard section; the two chores net to two fewer blank lines. |
+| `b88b51b8960` | remedy at the failed attempt | 6 | `+137/-71` | Restores the generic loader and dashboard warnings byte-for-byte and appends one remedy line at the moment an attempt fails; an empty exception message falls back to its class name; doctor keys failure off the attempt's failed flag. |
+| `7644a7bb48f` | remedy gate | 3 | `+39/-12` | Emits the remedy only for keys the bundled scan accepts, using the normal discovery exclusions rather than file existence, and also on the version-gate and missing-register exits; doctor remains tied to the failed flag, so a skipped copy is not reported as failed. |
+
+### Rust counterpart review
+
+- **Plugin override selector and remedy.** The Rust plugin surface installs and updates verified local sources into one `<HERMES_HOME>/plugins` root, with a name-checked manifest and SHA-256 digest enforced against `plugins.lock.json` (`crates/hermes-ecosystem/src/plugins.rs`); its command surface is list, install, verify, enable, disable, and uninstall (`src/main.rs`). There is no bundled plugin tree, no same-name winner resolution, no start-time selector, no in-process or next-start fallback, no override notice surface, and no reset verb. A plugin that fails verification is skipped and logged in place; no shadowed built-in copy exists whose failure could go unnamed. Adding a remedy flow would first require the bundled plugin catalog and shadowing lifecycle that this workspace does not have, so no card is recommended.
+- **Windows doctor diagnostics and disabled task message.** `hermes doctor` (`src/doctor.rs`) is platform-neutral: it reports the profile home, configuration parse or absence, environment-file permissions, database open, skills, and provider-key presence. It reads no user environment registry value, performs no command-lookup search-order probe, and there is no gateway service or startup-task installer to annotate. These diagnostics have no counterpart; no card is recommended.
+- **Slow-link download retry.** There is no package-manager or virtual-environment sync here: dependencies are built by Cargo, and no `UV_HTTP_TIMEOUT`, download-timeout classification, or install retry exists under `crates/` or `src/`. The retry and its contained-output behavior have no counterpart; no card is recommended.
+- **Plugins page line-budget chores.** The local `web/` dashboard is a separate React application with chat, sessions, and operations views; it has no `web/src/pages/PluginsPage.tsx`, no plugin-catalog client, and no orphan-dashboard notice section. The two chores net to two blank-line deletions in an upstream file that is absent here; no card is recommended.
+- **Tests.** Every added or changed test is Python (`tests/hermes_cli/`, `tests/pm/`, `tests/fixtures/`) and exercises the Python loader, doctor, dashboard, or package manager. None is mirrored in this workspace, and the resolution allowlist fixture does not exist here.
+
+No Rust follow-up card is recommended from this range; all fifteen commits change upstream Python runtime, Python tests, and an upstream web page, and none has a Rust counterpart. No Rust source was changed.
 
 ## Synchronization through `4ad4c3cc7ed`
 

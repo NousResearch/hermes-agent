@@ -178,9 +178,18 @@ def compute_payload_image_target_bytes(
     return _water_fill_per_image_budget(lengths, total_budget, min_per_image=min_per_image)
 
 
+def _image_ordinal_urls(api_messages: list):
+    """Yield ``((msg_idx, image_ordinal), url)``; ordinals ignore the scale-note text parts a shrink inserts."""
+    ordinal: dict[int, int] = {}
+    for m_idx, _, _, url in _iter_data_url_parts(api_messages):
+        n = ordinal.get(m_idx, 0)
+        ordinal[m_idx] = n + 1
+        yield (m_idx, n), url
+
+
 def snapshot_image_urls(api_messages: list) -> dict[tuple[int, int], str]:
-    """Capture ``{(msg_idx, part_idx): data_url}`` before a shrink pass."""
-    return {(m_idx, p_idx): url for m_idx, p_idx, _, url in _iter_data_url_parts(api_messages)}
+    """Capture ``{(msg_idx, image_ordinal): data_url}`` before a shrink pass."""
+    return dict(_image_ordinal_urls(api_messages))
 
 
 def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messages: list) -> dict[str, str]:
@@ -188,8 +197,8 @@ def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messa
     if not before:
         return {}
     replacements: dict[str, str] = {}
-    for m_idx, p_idx, _, new_url in _iter_data_url_parts(api_messages):
-        orig_url = before.get((m_idx, p_idx))
+    for key, new_url in _image_ordinal_urls(api_messages):
+        orig_url = before.get(key)
         if orig_url and orig_url != new_url:
             replacements[orig_url] = new_url
     return replacements
@@ -269,6 +278,101 @@ def record_shrunk_image_replacements(
     max_entries = max(_SHRUNK_IMAGE_CACHE_MAX, len(protected))
     while len(cache) > max_entries:
         cache.popitem(last=False)
+    _prune_dims_memo(agent)
+
+
+class _ScaleNotePart(dict):
+    """A plain ``{"type", "text"}`` part on the wire; the subclass marks the notes this module owns, so
+    user text is never read as metadata or mutated. ``orig_dims`` is the pre-shrink pixel size;
+    ``owned_scale_note`` lets image strippers drop the note without importing this module."""
+
+    owned_scale_note = True
+
+    def __init__(self, text_type: str, text: str, orig_dims: tuple):
+        super().__init__(type=text_type, text=text)
+        self.orig_dims = tuple(orig_dims)
+
+
+def _scale_note(orig_dims: Optional[tuple], new_dims: Optional[tuple]) -> Optional[str]:
+    """``vision_analyze``'s downscale disclosure, or None when pixel size is unknown or unchanged."""
+    if not orig_dims or not new_dims or tuple(orig_dims) == tuple(new_dims):
+        return None
+    try:
+        from tools.vision_tools import _build_scale_note
+    except ImportError:
+        return None
+    (ow, oh), (nw, nh) = orig_dims, new_dims
+    return _build_scale_note({"orig_width": ow, "orig_height": oh, "new_width": nw, "new_height": nh}, None)
+
+
+def is_scale_note(part: Any) -> bool:
+    """True for a scale note this module owns; image strippers drop it with its image."""
+    return isinstance(part, _ScaleNotePart)
+
+
+def copy_part_without(part: dict, key: str) -> dict:
+    """Copy of ``part`` minus ``key`` that keeps a scale note's ownership and original size."""
+    if isinstance(part, _ScaleNotePart):
+        note = _ScaleNotePart(part.get("type", "text"), part.get("text", ""), part.orig_dims)
+        note.update({k: v for k, v in part.items() if k not in {key, "type", "text"}})
+        return note
+    return {k: v for k, v in part.items() if k != key}
+
+
+def _cached_dims(agent: Any, entry_key: tuple, orig_url: str, shrunk_url: str) -> tuple:
+    """``(orig_dims, new_dims)`` for a cache entry, decoded once per agent/route entry and shrunk value."""
+    memo = getattr(agent, "_shrunk_image_dims", None)
+    if not isinstance(memo, OrderedDict):
+        memo = agent._shrunk_image_dims = OrderedDict()
+    hit = memo.get(entry_key)
+    if hit is not None and hit[0] is shrunk_url:
+        memo.move_to_end(entry_key)
+        return hit[1], hit[2]
+    dims = (_decode_pixels(orig_url), _decode_pixels(shrunk_url))
+    memo[entry_key] = (shrunk_url, *dims)
+    _prune_dims_memo(agent)
+    return dims
+
+
+def _prune_dims_memo(agent: Any) -> None:
+    """Keep the dims memo a subset of the live shrink cache (its own bound, incl. protected entries),
+    so it never retains a payload the cache evicted or re-chained."""
+    memo = getattr(agent, "_shrunk_image_dims", None)
+    if not isinstance(memo, OrderedDict):
+        return
+    cache = _get_shrunk_image_cache(agent) or {}
+    for key in [k for k, hit in memo.items() if cache.get(k) is not hit[0]]:
+        del memo[key]
+
+
+def _owned_note_after(content: list, image_idx: int) -> Optional[_ScaleNotePart]:
+    nxt = content[image_idx + 1] if image_idx + 1 < len(content) else None
+    return nxt if isinstance(nxt, _ScaleNotePart) else None
+
+
+def _original_dims(content: list, image_idx: int, url: str) -> Optional[tuple]:
+    """Pre-shrink pixel size: from an earlier pass's owned note (the url is already shrunk), else decoded."""
+    prior = _owned_note_after(content, image_idx)
+    return prior.orig_dims if prior is not None else _decode_pixels(url)
+
+
+def _place_scale_notes(content: list, notes: list) -> None:
+    """Put an owned note right after each re-encoded image, replacing this module's previous note
+    (``None`` drops it). ``notes`` holds ``(image_idx, orig_dims, new_dims)``; ``content`` is a fresh list."""
+    for image_idx, orig_dims, new_dims in sorted(notes, key=lambda item: item[0], reverse=True):
+        text = _scale_note(orig_dims, new_dims)
+        stale = _owned_note_after(content, image_idx) is not None
+        if not text:
+            if stale:
+                del content[image_idx + 1]
+            continue
+        image_part = content[image_idx]
+        text_type = "input_text" if isinstance(image_part, dict) and image_part.get("type") == "input_image" else "text"
+        note_part = _ScaleNotePart(text_type, text, orig_dims)
+        if stale:
+            content[image_idx + 1] = note_part
+        else:
+            content.insert(image_idx + 1, note_part)
 
 
 def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
@@ -287,6 +391,7 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
         if not isinstance(content, list):
             continue
         new_content: list | None = None
+        notes: list = []
         for part_idx, part in enumerate(content):
             url = _extract_part_data_url(part)
             if url is None:
@@ -303,7 +408,9 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list) -> int:
                     new_content = list(content)
                 new_content[part_idx] = replacement
                 replaced += 1
+                notes.append((part_idx, *_cached_dims(agent, entry_key, url, shrunk)))
         if new_content is not None:
+            _place_scale_notes(new_content, notes)
             msg["content"] = new_content
     return replaced
 
@@ -461,6 +568,8 @@ def try_shrink_image_parts_in_messages(
     unshrinkable_oversized = 0
     bytes_before = 0
     bytes_after = 0
+    # Scale notes are placed only once the pass is accepted, so a rejected shrink adds no disclosure.
+    pending_notes: list[tuple[list, list]] = []
 
     def _shrink(url: Any) -> tuple:
         return _shrink_data_url(
@@ -480,6 +589,7 @@ def try_shrink_image_parts_in_messages(
         # Copy-on-write: part/source dicts can alias stored history, so build a new
         # content list and reassign msg["content"] on the per-call copy.
         new_content: list | None = None
+        notes: list = []
         for part_idx, part in enumerate(content):
             url = _extract_part_data_url(part)
             if url is None:
@@ -493,12 +603,15 @@ def try_shrink_image_parts_in_messages(
                 new_content[part_idx] = replacement
                 changed_count += 1
                 bytes_after += len(resized)
+                notes.append((part_idx, _original_dims(content, part_idx, url), _decode_pixels(resized)))
             else:
                 bytes_after += len(url)
                 if unshrinkable:
                     unshrinkable_oversized += 1
         if new_content is not None:
             msg["content"] = new_content
+            if notes:
+                pending_notes.append((new_content, notes))
     target_mb = effective_target / (1024 * 1024)
     if changed_count:
         logger.info("image-shrink recovery: re-encoded %d image part(s) to fit under %.2f MB", changed_count, target_mb)
@@ -509,6 +622,8 @@ def try_shrink_image_parts_in_messages(
                 "payload shrank (%d -> %d bytes) — retrying",
                 unshrinkable_oversized, bytes_before, bytes_after,
             )
+            for fresh_content, notes in pending_notes:
+                _place_scale_notes(fresh_content, notes)
             return True
         # An unshrinkable oversized image makes retry pointless; signal no progress even
         # if others shrank so the caller surfaces the original error.
@@ -518,4 +633,6 @@ def try_shrink_image_parts_in_messages(
             target_mb,
         )
         return False
+    for fresh_content, notes in pending_notes:
+        _place_scale_notes(fresh_content, notes)
     return changed_count > 0

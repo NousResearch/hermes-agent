@@ -1233,7 +1233,7 @@ def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
     """New parts list with every image part replaced by a text placeholder; None if no images."""
     if not isinstance(parts, list) or not any(_is_image_part(p) for p in parts):
         return None
-    return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
+    return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts if not getattr(p, "owned_scale_note", False)]
 
 
 def _tool_result_parts(content: Any) -> Any:

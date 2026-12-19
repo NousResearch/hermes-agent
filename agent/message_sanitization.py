@@ -380,8 +380,10 @@ def _strip_images_from_messages(messages: list) -> bool:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
+        from agent.conversation_compression_image_shrink import is_scale_note
         new_parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)]
         if len(new_parts) < len(content):
+            new_parts = [p for p in new_parts if not is_scale_note(p)]
             found = True
             if new_parts:
                 msg["content"] = new_parts

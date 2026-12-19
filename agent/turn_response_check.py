@@ -89,6 +89,7 @@ def _derive_finish_reason(agent: Any, response: Any, messages: Any) -> str:
             f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
             force=True, diagnostic=True,
         )
+        response._stop_read_as_length = True  # its continuation does not resume at the cut
         return "length"
     return finish_reason
 

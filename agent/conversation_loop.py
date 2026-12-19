@@ -307,17 +307,19 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
 
 
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
-    """Join continuation fragments, deduping only interrupted-stream seams."""
+    """Join continuation fragments. A real output-limit cut (flag False) resumes exactly at the cut:
+    join verbatim, a separator could land inside a JSON string (#169181). A loose seam (True: stream
+    interrupt, or a stop misread as length) drops repeated overlap and unglues words (#78577)."""
     joined = ""
-    previous_was_partial_stub = False
-    for part, is_partial_stub in parts:
-        if previous_was_partial_stub and joined and part:
+    previous_seam_loose = False
+    for part, seam_loose in parts:
+        if previous_seam_loose and joined and part:
             # Overlap can't exceed len(part): scan only that tail of ``joined``.
             part = part[_continuation_overlap_length(joined[-len(part):], part):]
-        if joined and not joined[-1].isspace() and part and not part[0].isspace():
-            joined += "\n"
+            if part and not joined[-1].isspace() and not part[0].isspace():
+                joined += "\n"
         joined += part
-        previous_was_partial_stub = is_partial_stub
+        previous_seam_loose = seam_loose
     return joined
 
 

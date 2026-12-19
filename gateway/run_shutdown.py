@@ -1886,31 +1886,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 _cron_live, _api_live, _api_worker_live, _deferred_live,
             )
             return
-        _step = GatewayShutdownMixin._quiet_step
-        # Close SQLite session DBs so --replace's new gateway does not hit 'database is locked'.
-        # ``_session_db`` may wrap the SessionDB it serves (``_db``): unwrap; ``session_store`` holds ``_db``.
-        _self_db = getattr(self, "_session_db", None)
-        _self_db = getattr(_self_db, "_db", _self_db)
-        store = getattr(self, "session_store", None)
-        for _db in (_self_db, getattr(store, "_db", None)):
-            if _db is not None and hasattr(_db, "close"):
-                _step("SessionDB close error", _db.close)
-        # Multiplexed session_store caches one SessionDB per profile; sweep the secondary WAL locks too.
-        _sweep = getattr(store, "close_all_db_handles", None)
-        if _sweep is not None:
-            _step("SessionDB handle sweep error", _sweep)
-        # Same sweep for the runner's own per-profile session_search handles.
-        _step("Runner SessionDB handle sweep error", lambda: GatewayRunner.close_all_session_db_handles(self))
-
-        def _close_shared() -> None:
-            # Shared stores still held in the process-wide registry (tools, cron, mirror, the storage interface).
-            # This is the safety net that guarantees no WAL write lock survives past gateway shutdown (#90837).
-            from persistence_assembly import close_all_stores
-            if closed := close_all_stores():
-                logger.debug("Closed %d shared store(s) at shutdown", closed)
-
-        _step("Shared SessionDB close error", _close_shared)
-        logger.info("Shutdown phase: SessionDB close done at +%.2fs", ctx.elapsed())
+        from gateway.run_shutdown_stores import close_quiesced_stores
+        close_quiesced_stores(self, ctx)
 
     async def _stop_persist_exit_state(self, ctx: GatewayShutdownMixin._StopContext) -> None:
         """Clean-shutdown marker, restart markers, terminal runtime status; process bootstrap
@@ -1988,22 +1965,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "phase_elapsed_s": ctx.elapsed() if ctx.started_at is not None else None,
         }
 
-    async def _stop_change_watcher_and_close(self, timeout: float, ctx: GatewayShutdownMixin._StopContext) -> None:
-        """Stop the groups.changed poller before the shared store sweep, even after the last socket left."""
-        from gateway.run import GatewayRunner, _await_thread_exit
-        # change_watcher functions are rebound to server globals. Do not import a UI during teardown.
-        server = sys.modules.get("tui_gateway.server")
-        stop = getattr(server, "_stop_change_watcher", None)
-        watcher = stop() if stop is not None else None
-        try:
-            if watcher is not None:
-                remaining = resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0
-                ctx.change_watcher_live = not await _await_thread_exit(watcher, timeout=max(0.0, min(3.0, remaining)))
-            GatewayRunner._stop_quiesce_and_close_session_dbs(self, timeout, ctx)
-        finally:
-            if stop is not None:
-                server._release_change_watcher_stop()
-
     async def _stop_impl(self) -> None:
         """Run every ``_stop_*`` phase under the thread-based shutdown watchdog."""
         from gateway.run import GatewayRunner
@@ -2039,7 +2000,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             await settle_gateway_runtime(self, _effective_watchdog_leash(self) - ctx.elapsed(), GatewayRunner._shutdown_interrupt_reason(self))
             await GatewayRunner._stop_finalize_agents_and_adapters(self, ctx)
             await GatewayRunner._stop_release_runtime_state(self, ctx)
-            await GatewayShutdownMixin._stop_change_watcher_and_close(self, timeout, ctx)
+            from gateway.run_shutdown_stores import stop_watcher_and_close
+            await stop_watcher_and_close(self, timeout, ctx)
             await GatewayRunner._stop_persist_exit_state(self, ctx)
 
     async def stop(

@@ -13,7 +13,19 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 import itertools
 
-from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _deferred_parts, _dotted, _eager
+from scripts.code_health.py_ast import (
+    _AST,
+    _FUNCS,
+    Ctx,
+    TreeIndex,
+    _call_name,
+    _deferred_parts,
+    _dotted,
+    _eager,
+    _node_fields,
+    _push_children,
+    tree_index,
+)
 from scripts.code_health.py_rules_error_predicate import private_error_predicate
 from scripts.code_health.py_rules_log_content import user_content_in_log
 from scripts.code_health.py_rules_sleep import wall_clock_sleep
@@ -93,35 +105,72 @@ class _Scope:
         return None
 
 
-class _Binder(ast.NodeVisitor):
-    """Records each scope's bindings and the scope every loaded name is read in."""
+_NAME_BIND_NODES = frozenset(t for t in (
+    ast.ExceptHandler,
+    getattr(ast, "MatchAs", None),
+    getattr(ast, "MatchStar", None),
+    getattr(ast, "TypeVar", None),
+    getattr(ast, "ParamSpec", None),
+    getattr(ast, "TypeVarTuple", None),
+) if t is not None)
+_MATCH_MAPPING_NODE = getattr(ast, "MatchMapping", None)
+_LoadSlot = tuple[object, str | int, bool, ast.Name, _Scope]
+
+
+class _Binder:
+    """Records each scope's bindings and the write slot of every loaded name."""
 
     def __init__(self) -> None:
         self.module = self.scope = _Scope(kind="module")
-        self.loads: dict[int, _Scope] = {}
+        self.loads: list[_LoadSlot] = []
         self.relative: set[str] = set()  # targets bound by a relative import (package unknown)
+        self.has_imports = False
 
     def _bind(self, name: str, scope: _Scope | None = None) -> None:
         (scope or self.scope).owner(name).others.add(name)
 
     def _import(self, name: str, target: str) -> None:
+        self.has_imports = True
         scope = self.scope.owner(name)
         if scope.imports.get(name, target) != target:
             self._bind(name)
         scope.imports[name] = target
 
-    def _enter(self, kind: str, nodes: Iterable[ast.AST]) -> None:
-        outer, self.scope = self.scope, _Scope(self.scope, kind)
-        for node in nodes:
-            self.visit(node)
-        self.scope = outer
+    def _handle_name(self, container: object, key: str | int, is_list: bool, node: ast.Name) -> None:
+        if type(node.ctx) is ast.Load:
+            self.loads.append((container, key, is_list, node, self.scope))
+        else:
+            self._bind(node.id)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def _visit_attr(self, parent: ast.AST, field_name: str) -> None:
+        value = parent.__dict__.get(field_name)
+        if value is None:
+            return
+        if type(value) is ast.Name:
+            self._handle_name(parent, field_name, False, value)
+        elif isinstance(value, _AST):
+            self.visit(value)
+
+    def _visit_list(self, items: list) -> None:
+        for index, item in enumerate(items):
+            if type(item) is ast.Name:
+                self._handle_name(items, index, True, item)
+            elif isinstance(item, _AST):
+                self.visit(item)
+
+    def visit(self, node: ast.AST) -> None:
+        handler = _BINDER_DISPATCH.get(type(node))
+        if handler is not None:
+            handler(self, node)
+            return
+        self._visit_generic(node)
+
+    def _visit_import(self, node: ast.Import) -> None:
         for alias in node.names:
             top = alias.name.split(".")[0]
             self._import(alias.asname or top, alias.name if alias.asname else top)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def _visit_import_from(self, node: ast.ImportFrom) -> None:
         # A relative import keeps its module path minus the dots: rules match the leaf.
         for alias in node.names:
             if alias.name != "*":
@@ -130,70 +179,129 @@ class _Binder(ast.NodeVisitor):
                     self.relative.add(target)
                 self._import(alias.asname or alias.name, target)
 
-    def visit_Name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Load):
-            self.loads[id(node)] = self.scope
-        else:
-            self._bind(node.id)
-
     # A declaration selects the outer binding; only an assignment through it rebinds that.
-    def visit_Global(self, node: ast.Global) -> None:
+    def _visit_global(self, node: ast.Global) -> None:
         self.scope.declared.update(dict.fromkeys(node.names, "global"))
 
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+    def _visit_nonlocal(self, node: ast.Nonlocal) -> None:
         self.scope.declared.update(dict.fromkeys(node.names, "nonlocal"))
 
-    def generic_visit(self, node: ast.AST) -> None:
-        # except-as, match captures and **rest bind a plain string attribute.
-        for attr in ("name", "rest"):
-            value = getattr(node, attr, None)
-            if isinstance(value, str) and not isinstance(node, ast.alias):
-                self._bind(value)
-        super().generic_visit(node)
+    def _visit_generic(self, node: ast.AST) -> None:
+        cls = type(node)
+        if cls in _NAME_BIND_NODES:
+            bound = getattr(node, "name", None)
+            if isinstance(bound, str):
+                self._bind(bound)
+        elif cls is _MATCH_MAPPING_NODE:
+            rest = getattr(node, "rest", None)
+            if isinstance(rest, str):
+                self._bind(rest)
+        data = node.__dict__
+        for field_name in _node_fields(cls):
+            value = data.get(field_name)
+            if isinstance(value, ast.Name):
+                self._handle_name(node, field_name, False, value)
+            elif isinstance(value, list):
+                self._visit_list(value)
+            elif isinstance(value, _AST):
+                self.visit(value)
 
     def _visit_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> None:
         """Decorators, defaults and annotations run in the enclosing scope; the body does not."""
         args = node.args
-        every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
-        params = [a for a in every if a is not None]
-        returns = getattr(node, "returns", None)
-        outer = [*getattr(node, "decorator_list", []), *args.defaults,
-                 *(d for d in args.kw_defaults if d is not None),
-                 *(a.annotation for a in params if a.annotation), *([returns] if returns else [])]
-        for expr in outer:
-            self.visit(expr)
+        params = [a for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
+                  if a is not None]
         if not isinstance(node, ast.Lambda):
+            self._visit_list(node.decorator_list)
+        self._visit_list(args.defaults)
+        self._visit_list(args.kw_defaults)
+        for param in params:
+            self._visit_attr(param, "annotation")
+        if not isinstance(node, ast.Lambda):
+            self._visit_attr(node, "returns")
             self._bind(node.name)
-        self._enter("function", [*params, *(node.body if isinstance(node.body, list) else [node.body])])
+        outer, self.scope = self.scope, _Scope(self.scope, "function")
+        for param in params:
+            self._bind(param.arg)
+        if isinstance(node, ast.Lambda):
+            self._visit_attr(node, "body")
+        else:
+            self._visit_list(node.body)
+        self.scope = outer
 
-    visit_FunctionDef = visit_AsyncFunctionDef = visit_Lambda = _visit_function
-
-    def visit_arg(self, node: ast.arg) -> None:
+    def _visit_arg(self, node: ast.arg) -> None:
         self._bind(node.arg)
 
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        for expr in (*node.decorator_list, *node.bases, *node.keywords):
-            self.visit(expr)
+    def _visit_class(self, node: ast.ClassDef) -> None:
+        self._visit_list(node.decorator_list)
+        self._visit_list(node.bases)
+        self._visit_list(node.keywords)
         self._bind(node.name)
-        self._enter("class", node.body)
+        outer, self.scope = self.scope, _Scope(self.scope, "class")
+        self._visit_list(node.body)
+        self.scope = outer
 
     def _visit_comprehension(self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp) -> None:
         """The first iterable runs outside; targets, conditions and elements run inside."""
         first, *rest = node.generators
-        self.visit(first.iter)
-        elements = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
-        inner = [first.target, *first.ifs, *(n for g in rest for n in (g.iter, g.target, *g.ifs))]
-        self._enter("comprehension", [*inner, *elements])
+        self._visit_attr(first, "iter")
+        outer, self.scope = self.scope, _Scope(self.scope, "comprehension")
+        self._visit_attr(first, "target")
+        self._visit_list(first.ifs)
+        for gen in rest:
+            self._visit_attr(gen, "iter")
+            self._visit_attr(gen, "target")
+            self._visit_list(gen.ifs)
+        if isinstance(node, ast.DictComp):
+            self._visit_attr(node, "key")
+            self._visit_attr(node, "value")
+        else:
+            self._visit_attr(node, "elt")
+        self.scope = outer
 
-    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = _visit_comprehension
-
-    def visit_NamedExpr(self, node: ast.NamedExpr) -> None:
+    def _visit_named_expr(self, node: ast.NamedExpr) -> None:
         # A walrus in a comprehension binds in the enclosing function (PEP 572).
         scope = self.scope
         while scope.kind == "comprehension" and scope.parent is not None:
             scope = scope.parent
         self._bind(node.target.id, scope)
-        self.visit(node.value)
+        self._visit_attr(node, "value")
+
+
+_BINDER_DISPATCH: dict[type[ast.AST], Callable] = {
+    ast.Import: _Binder._visit_import,
+    ast.ImportFrom: _Binder._visit_import_from,
+    ast.Global: _Binder._visit_global,
+    ast.Nonlocal: _Binder._visit_nonlocal,
+    ast.FunctionDef: _Binder._visit_function,
+    ast.AsyncFunctionDef: _Binder._visit_function,
+    ast.Lambda: _Binder._visit_function,
+    ast.arg: _Binder._visit_arg,
+    ast.ClassDef: _Binder._visit_class,
+    ast.ListComp: _Binder._visit_comprehension,
+    ast.SetComp: _Binder._visit_comprehension,
+    ast.DictComp: _Binder._visit_comprehension,
+    ast.GeneratorExp: _Binder._visit_comprehension,
+    ast.NamedExpr: _Binder._visit_named_expr,
+}
+
+
+def _copy_loc(target: ast.expr, source: ast.Name) -> None:
+    target.lineno = source.lineno
+    target.col_offset = source.col_offset
+    target.end_lineno = source.end_lineno
+    target.end_col_offset = source.end_col_offset
+
+
+def _spell_expr(target: str, source: ast.Name, relative: bool) -> ast.expr:
+    parts = target.split(".")
+    root = expr = ast.Name(parts[0], ast.Load())
+    root.imported, root.relative = True, relative  # ty: ignore[missing-attribute]
+    _copy_loc(root, source)
+    for part in parts[1:]:
+        expr = ast.Attribute(expr, part, ast.Load())
+        _copy_loc(expr, source)
+    return expr
 
 
 def canonical_tree(tree: ast.Module) -> ast.Module:
@@ -206,28 +314,32 @@ def canonical_tree(tree: ast.Module) -> ast.Module:
     in the function that binds it, and a scope that rebinds the name itself (def, class,
     assignment, parameter) leaves it alone there, since the name is ambiguous.
     """
+    tree.__dict__.pop("_hx_index", None)
     binder = _Binder()
     binder.visit(tree)
-
-    class _Spell(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name) -> ast.AST:
-            scope = binder.loads.get(id(node))
-            target = scope.resolve(node.id) if scope else None
-            if target is None:
-                return node
-            # The root records what it resolved from, for rules that must tell an imported module
-            # from a local that shares its name, or a relative import from an absolute one.
-            node.imported, node.relative = True, target in binder.relative  # ty: ignore[missing-attribute]
-            if target == node.id:
-                return node
-            parts = target.split(".")
-            root = expr = ast.Name(parts[0], ast.Load())
-            root.imported, root.relative = True, node.relative  # ty: ignore[missing-attribute]
-            for part in parts[1:]:
-                expr = ast.Attribute(expr, part, ast.Load())
-            return ast.copy_location(expr, node)
-
-    return ast.fix_missing_locations(_Spell().visit(tree))
+    if not binder.has_imports:
+        return tree
+    resolved: dict[tuple[int, str], str | None] = {}
+    for container, key, is_list, node, scope in binder.loads:
+        cache_key = (id(scope), node.id)
+        if cache_key in resolved:
+            target = resolved[cache_key]
+        else:
+            target = resolved[cache_key] = scope.resolve(node.id)
+        if target is None:
+            continue
+        is_rel = target in binder.relative
+        # The root records what it resolved from, for rules that must tell an imported module
+        # from a local that shares its name, or a relative import from an absolute one.
+        node.imported, node.relative = True, is_rel  # ty: ignore[missing-attribute]
+        if target == node.id:
+            continue
+        expr = _spell_expr(target, node, is_rel)
+        if is_list and isinstance(container, list) and isinstance(key, int):
+            container[key] = expr
+        elif isinstance(key, str):
+            setattr(container, key, expr)
+    return tree
 
 
 def _str_arg(call: ast.Call, index: int = 0) -> str | None:
@@ -289,27 +401,27 @@ def _hermes_home_path(text: str, prefix: str = "") -> bool:
 
 
 def hardcoded_home(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            right = node.right
-            if (
-                isinstance(node.left, ast.Call)
-                and _call_name(node.left).endswith("Path.home")
-                and isinstance(right, ast.Constant)
-                and isinstance(right.value, str)
-                and _hermes_home_path(right.value)
-            ):
-                yield node.lineno
-        elif isinstance(node, ast.Call):
-            name = _call_name(node)
-            arg = _str_arg(node)
-            if arg and _hermes_home_path(arg, "~/") and name.endswith(("expanduser", "Path")):
-                yield node.lineno
+    idx = tree_index(tree)
+    for node in idx.div_binops:
+        right = node.right
+        if (
+            isinstance(node.left, ast.Call)
+            and _call_name(node.left).endswith("Path.home")
+            and isinstance(right, ast.Constant)
+            and isinstance(right.value, str)
+            and _hermes_home_path(right.value)
+        ):
+            yield node.lineno
+    for node in idx.calls:
+        arg = _str_arg(node)
+        if arg and _hermes_home_path(arg, "~/") and _call_name(node).endswith(("expanduser", "Path")):
+            yield node.lineno
 
 
 def new_env_var(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     # Setting a variable introduces it as surely as reading one does.
-    for node in ast.walk(tree):
+    idx = tree_index(tree)
+    for node in itertools.chain(idx.calls, idx.subscripts, idx.compares):
         read = _env_read_name(node)
         names = [read] if read else _env_write_names(node)
         if any(n.startswith("HERMES_") and n not in ctx.known_env for n in names):
@@ -318,26 +430,22 @@ def new_env_var(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 def argv_identity(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     # A docstring or bare string statement is prose about the pattern, not a command.
-    prose = {id(n.value) for n in ast.walk(tree)
-             if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Compare) and len(node.ops) == 1:
-            if isinstance(node.ops[0], (ast.In, ast.NotIn)):
-                left = node.left
-                target = ast.unparse(node.comparators[0])
-                if isinstance(left, ast.Constant) and isinstance(left.value, str):
-                    if "cmdline" in target:
-                        yield node.lineno
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
-            if any(cmd in node.value for cmd in _SHELL_IDENTITY):
-                yield node.lineno
+    idx = tree_index(tree)
+    for node in idx.compares:
+        if len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+            left = node.left
+            if isinstance(left, ast.Constant) and isinstance(left.value, str):
+                if "cmdline" in ast.unparse(node.comparators[0]):
+                    yield node.lineno
+    prose = idx.prose_ids
+    for node in idx.str_constants:
+        if id(node) not in prose and isinstance(node.value, str) and any(cmd in node.value for cmd in _SHELL_IDENTITY):
+            yield node.lineno
 
 
 def unscoped_secret_fallback(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler) or node.type is None:
-            continue
-        if "UnscopedSecretError" not in ast.unparse(node.type):
+    for node in tree_index(tree).except_handlers:
+        if node.type is None or "UnscopedSecretError" not in ast.unparse(node.type):
             continue
         for stmt in node.body:
             if any(_env_read_name(inner) for inner in ast.walk(stmt)):
@@ -367,7 +475,7 @@ def _capture_lines(expr: ast.AST) -> Iterator[int]:
         elif _is_capture(node):
             yield getattr(node, "lineno", 0)
         else:
-            stack.extend(ast.iter_child_nodes(node))
+            _push_children(node, stack)
 
 
 def _main_guard(stmt: ast.stmt) -> str | None:
@@ -518,25 +626,24 @@ _SPAWNS = {
 }
 
 
-def _bounded_calls(tree: ast.Module) -> set[int]:
+def _bounded_calls(idx: TreeIndex) -> set[int]:
     """ids of calls an asyncio deadline bounds: the awaitable passed to ``asyncio.wait_for(x,
     <finite>)`` and every call awaited directly inside ``async with asyncio.timeout(<finite>):``.
     Only the real APIs count (names are canonical); a same-named local helper bounds nothing."""
     bounded: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _call_name(node) in _WAIT_FOR:
-            awaitable = node.args[0] if node.args else next(
-                (kw.value for kw in node.keywords if kw.arg in ("fut", "aw")), None)
-            if awaitable is not None and _deadline(node, "timeout", 1):
-                bounded.add(id(awaitable))
-        elif isinstance(node, ast.AsyncWith):
-            for item in node.items:
-                ctx_call = item.context_expr
-                if not isinstance(ctx_call, ast.Call):
-                    continue
-                slot = _TIMEOUT_CMS.get(_call_name(ctx_call))
-                if slot and _deadline(ctx_call, slot, 0):
-                    bounded.update(id(call) for call in _awaited_calls(node.body))
+    for node in idx.calls_by_name.get("asyncio.wait_for", ()):
+        awaitable = node.args[0] if node.args else next(
+            (kw.value for kw in node.keywords if kw.arg in ("fut", "aw")), None)
+        if awaitable is not None and _deadline(node, "timeout", 1):
+            bounded.add(id(awaitable))
+    for node in idx.async_withs:
+        for item in node.items:
+            ctx_call = item.context_expr
+            if not isinstance(ctx_call, ast.Call):
+                continue
+            slot = _TIMEOUT_CMS.get(_call_name(ctx_call))
+            if slot and _deadline(ctx_call, slot, 0):
+                bounded.update(id(call) for call in _awaited_calls(node.body))
     return bounded
 
 
@@ -551,12 +658,13 @@ _SCOPES = (*_FUNCS, ast.Lambda, ast.ClassDef)
 
 def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
     """Nodes of ``scope`` itself: a nested def/lambda/class is yielded but not entered."""
-    stack = list(ast.iter_child_nodes(scope))
+    stack: list[ast.AST] = []
+    _push_children(scope, stack)
     while stack:
         node = stack.pop()
         yield node
         if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
+            _push_children(node, stack)
 
 
 def _scopes(tree: ast.Module) -> Iterator[tuple[ast.AST, ast.AST | None, list[ast.AST]]]:
@@ -592,6 +700,7 @@ class _HandleScope:
     owner: int  # id of the class (or module) whose methods share ``self._proc``-style handles
     # name -> [(position the binding takes effect, "sync"/"async"/None for anything else)]
     names: dict[str, list[tuple[tuple[int, int], str | None]]] = field(default_factory=dict)
+    _sorted: set[str] = field(default_factory=set)
 
     def kind(self, name: str, at: tuple[int, int]) -> str | None:
         """What ``name`` holds at ``at``: the innermost scope that binds it decides (a class
@@ -599,8 +708,17 @@ class _HandleScope:
         scope: _HandleScope | None = self
         while scope is not None:
             if (scope is self or not scope.is_class) and name in scope.names:
-                before = [k for pos, k in sorted(scope.names[name], key=lambda b: b[0]) if pos <= at]
-                return before[-1] if before else None
+                entries = scope.names[name]
+                if name not in scope._sorted:
+                    entries.sort(key=lambda b: b[0])
+                    scope._sorted.add(name)
+                result = None
+                for pos, k in entries:
+                    if pos <= at:
+                        result = k
+                    else:
+                        break
+                return result
             scope = scope.parent
         return None
 
@@ -690,11 +808,23 @@ def _reaped_after_kill(tree: ast.Module, kinds: dict[int, str]) -> set[int]:
     return reaped
 
 
+_TIMEOUT_LEAVES = _SUBPROCESS_WAITS | set(_PROCESS_WAITS) | {"urlopen"}
+
+
 def missing_timeout(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    kinds = _process_kinds(tree)
-    bounded = _bounded_calls(tree) | _reaped_after_kill(tree, kinds)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or id(node) in bounded:
+    idx = tree_index(tree)
+    if not (idx.call_leaves & _TIMEOUT_LEAVES):
+        return
+    needs_kinds = bool(
+        (idx.call_leaves & set(_PROCESS_WAITS))
+        and (idx.has_process_annotation or any(s in idx.calls_by_name for s in _SPAWNS))
+    )
+    kinds = _process_kinds(tree) if needs_kinds else {}
+    bounded = _bounded_calls(idx)
+    if "sync" in kinds.values():
+        bounded |= _reaped_after_kill(tree, kinds)
+    for node in idx.calls:
+        if id(node) in bounded:
             continue
         head, _, leaf = _call_name(node).rpartition(".")
         if head == "subprocess" and leaf in _SUBPROCESS_WAITS and not _deadline(node) or leaf == "urlopen" and not _deadline(node, "timeout", 2):
@@ -705,9 +835,10 @@ def missing_timeout(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 
 def sync_config_in_async(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for func in ast.walk(tree):
-        if not isinstance(func, ast.AsyncFunctionDef):
-            continue
+    idx = tree_index(tree)
+    if not idx.async_funcs or not (idx.call_leaves & _SYNC_CONFIG_CALLS):
+        return
+    for func in idx.async_funcs:
         for stmt in func.body:
             for node in _eager(stmt):
                 if isinstance(node, ast.Call):
@@ -716,9 +847,8 @@ def sync_config_in_async(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 
 def get_event_loop(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _call_name(node) == "asyncio.get_event_loop":
-            yield node.lineno
+    for node in tree_index(tree).calls_by_name.get("asyncio.get_event_loop", ()):
+        yield node.lineno
 
 
 def _is_exc_gather(node: ast.AST | None) -> bool:
@@ -779,7 +909,10 @@ def _result_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
 
 
 def gather_exception_check(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for func in ast.walk(tree):
+    idx = tree_index(tree)
+    if "asyncio.gather" not in idx.calls_by_name:
+        return
+    for func in idx.funcs:
         if not isinstance(func, _FUNCS):
             continue
         results = _result_names(func)
@@ -798,8 +931,8 @@ def gather_exception_check(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
 
 
 def bool_of_env(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _call_name(node) == "bool" and len(node.args) == 1:
+    for node in tree_index(tree).calls_by_name.get("bool", ()):
+        if len(node.args) == 1:
             arg = node.args[0]
             if isinstance(arg, (ast.Call, ast.Subscript)) and _env_read_name(arg):
                 yield node.lineno
@@ -816,8 +949,8 @@ def _ladder_key(test: ast.expr) -> str | None:
 
 def elif_ladder(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
     elifs: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.If) or id(node) in elifs:
+    for node in tree_index(tree).ifs:
+        if id(node) in elifs:
             continue
         keys, current = [], node
         while isinstance(current, ast.If):
@@ -865,6 +998,8 @@ def _runs_in_copied_context(call: ast.Call, contexts: set[str]) -> bool:
 
 
 def raw_thread(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    if "threading.Thread" not in tree_index(tree).calls_by_name:
+        return
     for _, _, own in _scopes(tree):
         contexts = _context_names(own)
         for node in own:
@@ -903,8 +1038,8 @@ def _is_legacy_setter(call: ast.Call) -> bool:
 
 
 def legacy_profile_setter(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _is_legacy_setter(node):
+    for node in tree_index(tree).imported_calls:
+        if _is_legacy_setter(node):
             yield node.lineno
 
 

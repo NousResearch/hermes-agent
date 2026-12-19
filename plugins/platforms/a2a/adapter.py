@@ -909,7 +909,7 @@ class A2AAdapter(BasePlatformAdapter):
             protocol.metrics.push_failed += 1
             logger.warning("A2A: push notification for task %s " + msg, task_id, *args)
 
-        callback_url = self.tasks.pop_push_url(task_id)
+        callback_url = self.tasks.peek_push_url(task_id)
         if not callback_url:
             return
         scope, localhost_mode = self._scope_ctx.copy(), self._security_context.localhost_only()
@@ -926,6 +926,9 @@ class A2AAdapter(BasePlatformAdapter):
             return fail("failed: %s", e)
         if not 200 <= status < 300:
             return fail("got HTTP %d", status)
+        # Consume the callback only after a successful delivery: a refused/failed push keeps
+        # the config visible to tasks/pushNotificationConfig/get.
+        self.tasks.pop_push_url(task_id)
         protocol.metrics.push_sent += 1
         logger.debug("A2A: push notification sent for task %s", task_id)
 

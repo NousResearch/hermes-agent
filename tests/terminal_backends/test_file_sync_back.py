@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from terminal_backends import file_sync
 from terminal_backends.file_sync import (
     FileSyncManager,
     SyncEntry,
@@ -512,6 +513,70 @@ class TestSyncBackRetries:
 class TestInferHostPath:
     """Edge cases for _infer_host_path prefix matching."""
 
+    def test_sync_back_resolves_mapping_entries_once_per_pass(self, tmp_path):
+        """A large archive must not scan and resolve every mapping for each new file (#168885)."""
+        mapping = [
+            SyncEntry(
+                _write_file(tmp_path / f"host-{i}" / "seed.txt", b"seed"),
+                f"/remote/dir-{i}/seed.txt",
+            )
+            for i in range(40)
+        ]
+        staged = _write_file(tmp_path / "staged.txt", b"remote")
+        mgr = _make_manager(tmp_path, mapping)
+        with patch.object(
+            file_sync, "_resolve_host_path_str", wraps=file_sync._resolve_host_path_str
+        ) as resolve:
+            lookup = mgr._index_sync_back_mapping(mapping, set())
+            for i in range(30):
+                assert mgr._apply_staged_file(staged, f"/remote/dir-39/new-{i}.txt", lookup, set()) == 1
+
+        assert all((tmp_path / "host-39" / f"new-{i}.txt").read_bytes() == b"remote" for i in range(30))
+        assert resolve.call_count <= len(mapping) + 2 * 30
+
+    def test_inferred_path_keeps_first_mapping_order(self, tmp_path):
+        """Overlapping remote directories use the original first eligible mapping."""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        mapping = [
+            SyncEntry(_write_file(first / "seed.txt", b"seed"), "/remote/seed.txt"),
+            SyncEntry(_write_file(second / "seed.txt", b"seed"), "/remote/nested/seed.txt"),
+        ]
+        mgr = _make_manager(tmp_path, mapping)
+        lookup = mgr._index_sync_back_mapping(mapping, set())
+        staged = _write_file(tmp_path / "staged.txt", b"new")
+        assert mgr._apply_staged_file(staged, "/remote/nested/new.txt", lookup, set()) == 1
+
+        assert (first / "nested" / "new.txt").read_bytes() == b"new"
+        assert not (second / "new.txt").exists()
+
+    def test_upload_only_exact_path_never_falls_back(self, tmp_path):
+        credential = _write_file(tmp_path / "private" / "credential.txt", b"private")
+        public = _write_file(tmp_path / "public" / "seed.txt", b"seed")
+        mapping = [SyncEntry(credential, "/remote/credential.txt"), SyncEntry(public, "/remote/seed.txt")]
+        upload_only = {file_sync._resolve_host_path_str(credential)}
+        mgr = _make_manager(tmp_path, mapping)
+        lookup = mgr._index_sync_back_mapping(mapping, upload_only)
+        staged = _write_file(tmp_path / "staged.txt", b"remote")
+
+        assert mgr._apply_staged_file(staged, "/remote/credential.txt", lookup, upload_only) == 0
+        assert mgr._apply_staged_file(staged, "/remote/new.txt", lookup, upload_only) == 1
+        assert Path(credential).read_bytes() == b"private"
+        assert not (tmp_path / "public" / "credential.txt").exists()
+        assert (tmp_path / "public" / "new.txt").read_bytes() == b"remote"
+
+    def test_exact_path_keeps_first_duplicate(self, tmp_path):
+        first = _write_file(tmp_path / "first" / "seed.txt", b"first")
+        second = _write_file(tmp_path / "second" / "seed.txt", b"second")
+        mapping = [SyncEntry(first, "/remote/seed.txt"), SyncEntry(second, "/remote/seed.txt")]
+        mgr = _make_manager(tmp_path, mapping)
+        lookup = mgr._index_sync_back_mapping(mapping, set())
+        staged = _write_file(tmp_path / "staged.txt", b"updated")
+
+        assert mgr._apply_staged_file(staged, "/remote/seed.txt", lookup, set()) == 1
+        assert Path(first).read_bytes() == b"updated"
+        assert Path(second).read_bytes() == b"second"
+
     def test_infer_no_matching_prefix(self, tmp_path):
         """Remote path in unmapped directory should return None."""
         host_file = tmp_path / "host" / "skills" / "a.py"
@@ -519,9 +584,11 @@ class TestInferHostPath:
         mapping = [SyncEntry(str(host_file), "/root/.hermes/skills/a.py")]
 
         mgr = _make_manager(tmp_path, file_mapping=mapping)
+        lookup = mgr._index_sync_back_mapping(mapping, set())
         result = mgr._infer_host_path(
             "/root/.hermes/cache/new.json",
-            file_mapping=mapping,
+            lookup,
+            upload_only_host_paths=set(),
         )
         assert result is None
 

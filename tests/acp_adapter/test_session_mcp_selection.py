@@ -1,11 +1,15 @@
 """Which editor MCP servers a session freezes, and under which names (#134889 ACP-8, ACP-9)."""
 from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
 _mcp_store = _get_mcp_runtime_store()
+import hashlib
 import json
 import sys
 import time
 
+import pytest
+
 from gateway.session_policy import build_policy, bind_launch_key, policy_scope
+from persistence.core.errors import AuthorityRefusal
 from tests.acp_adapter.test_session_mcp_policy import owner
 
 
@@ -43,10 +47,10 @@ def test_editor_tool_names_keep_the_server_name(server_spec, tmp_path, monkeypat
     p = _policy(authority, 'named', [server_spec], tmp_path)
     with policy_scope(p, authority=authority):
         (name,) = _editor_tools()
-    assert name.startswith('mcp__editor_same_editor_name_') and name.endswith('__echo')
+    tag = hashlib.sha256(b'named').hexdigest()[:8]
+    assert name == f'mcp__same_editor_name_{tag}__echo'
     # A manifest frozen before names were recorded keeps executing under the names it froze.
     import gateway.session_local_mcp as local_mcp
-    import hashlib
     def legacy(scope, servers):
         prefix = hashlib.sha256(scope.encode()).hexdigest()[:20]
         return {i: f'editor_{prefix}_{i}' for i in range(len(servers))}
@@ -59,4 +63,37 @@ def test_editor_tool_names_keep_the_server_name(server_spec, tmp_path, monkeypat
     old = replace(old, editor_mcp_json=json.dumps(data))
     with policy_scope(old, authority=authority):
         (legacy_name,) = _editor_tools()
+    legacy_prefix = hashlib.sha256(data['scope'].encode()).hexdigest()[:20]
+    assert legacy_name == f'mcp__editor_{legacy_prefix}_0__echo'
     assert legacy_name in data['schemas']
+
+
+def test_server_names_use_the_legacy_tagged_canonical_name():
+    from gateway.session_local_mcp import _server_names
+    from tools.mcp.schema import mcp_prefixed_tool_name
+    sid = 'sid-example'
+    tag = hashlib.sha256(sid.encode()).hexdigest()[:8]
+    names = _server_names(sid, [{'name': 'paseo'}])
+    assert names == {0: f'paseo_{tag}'}
+    assert mcp_prefixed_tool_name(names[0], 'echo') == f'mcp__paseo_{tag}__echo'
+
+
+def _stdio_spec(name):
+    return {'name': name, 'command': sys.executable, 'args': ['-c', 'pass'], 'env': []}
+
+
+@pytest.mark.parametrize('first,second', [('git-hub', 'git_hub'), ('my.tools', 'my tools')])
+def test_validate_servers_rejects_sanitized_name_collisions(first, second):
+    from gateway.session_local_mcp import validate_servers
+    with pytest.raises(AuthorityRefusal) as excinfo:
+        validate_servers([_stdio_spec(first), _stdio_spec(second)])
+    assert excinfo.value.reason == 'invalid_params'
+    assert excinfo.value.field == 'editor.mcp_servers'
+    assert excinfo.value.detail == 'unusable server spec: duplicate server'
+
+
+@pytest.mark.parametrize('first,second', [('git-hub', 'git-lab'), ('my.tools', 'my-other-tools'),
+                                           ('alpha', 'beta')])
+def test_validate_servers_accepts_distinct_sanitized_names(first, second):
+    from gateway.session_local_mcp import validate_servers
+    validate_servers([_stdio_spec(first), _stdio_spec(second)])

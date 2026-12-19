@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { existsSync } from 'node:fs'
 
 import { beforeEach, test } from 'vitest'
 
 import {
   applyLoginShellPath,
+  captureLoginShellPath,
   ensureLoginShellPath,
   extractSentinelPath,
   loginShellExecutable,
@@ -186,3 +188,39 @@ test('ensureLoginShellPath never rejects', async () => {
   const result = await ensureLoginShellPath({ env: { SHELL: '/bin/zsh' }, platform: 'darwin', execFileFn })
   assert.equal(result.applied, false)
 })
+
+test('the login-shell probe uses no POSIX-only expansion, so fish can run it (#107845)', async () => {
+  const calls: any[] = []
+  const execFileFn = fakeExecFile({ '-ilc': `${START}/opt/homebrew/bin:/usr/bin${END}` }, { calls })
+
+  await applyLoginShellPath({
+    env: { SHELL: '/opt/homebrew/bin/fish', PATH: '/usr/bin' },
+    platform: 'darwin',
+    execFileFn
+  })
+
+  const command = calls[0].args[1]
+  assert.ok(!command.includes('${'), `fish rejects bracketed variables: ${command}`)
+  assert.ok(command.includes('printenv PATH'))
+})
+
+// Runs the real probe under each login shell installed on this host. fish is the one the
+// unit tests above can't stand in for: it parses the command itself.
+const REAL_SHELLS = ['/bin/bash', '/bin/zsh', '/usr/bin/fish', '/usr/local/bin/fish', '/opt/homebrew/bin/fish']
+
+for (const shell of REAL_SHELLS) {
+  test.skipIf(process.platform === 'win32' || !existsSync(shell))(
+    `captureLoginShellPath resolves a colon-joined PATH from a real ${shell} login shell`,
+    async () => {
+      const captured = await captureLoginShellPath({
+        env: { ...process.env, SHELL: shell },
+        platform: process.platform
+      })
+
+      assert.ok(captured, `no sentinel captured from ${shell}`)
+      assert.ok(captured.includes(':'), `expected a colon-joined PATH from ${shell}, got ${captured}`)
+      assert.ok(!captured.includes(' /'), `PATH entries joined with spaces from ${shell}: ${captured}`)
+    },
+    20000
+  )
+}

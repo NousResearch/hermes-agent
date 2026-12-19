@@ -62,6 +62,21 @@ export function registerPreviewInput(tabId: string, handle: PreviewInputHandle):
 /** The ACTIVE preview tab's input channel among those `owner` (omitted = the
  *  focused session) may see. Null = nothing real to drive, and the caller
  *  falls back to synthesizing events inside the page. */
+/** `handle`, refusing every event once `signal` aborts: the send throws, so
+ *  a glide, click or key loop in progress stops at its next event. */
+export function abortableInput(handle: PreviewInputHandle, signal: AbortSignal): PreviewInputHandle {
+  return {
+    focus: () => {
+      signal.throwIfAborted()
+      handle.focus()
+    },
+    send: event => {
+      signal.throwIfAborted()
+      handle.send(event)
+    }
+  }
+}
+
 export function activePreviewInput(owner?: PreviewOwner): PreviewInputHandle | null {
   const tab = activePreviewTabFor(owner)
 

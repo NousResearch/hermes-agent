@@ -1,31 +1,17 @@
 import type { SetupBeat } from '@hermes/shared'
 
 import { $apiRequestScope } from '@/api/client'
-import {
-  hasLivePreviewSurface,
-  requestPopoutPreviewAct,
-  requestPopoutPreviewRead,
-  requestPopoutPreviewVault
-} from '@/app/chat/right-rail/preview-popout-bridge'
-import { readActivePreview } from '@/app/chat/right-rail/preview-reader'
-import {
-  abortPreviewTyping,
-  releasePreviewTyping,
-  trackPreviewTyping
-} from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
 import { hostHas } from '@/lib/host-capabilities'
-import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
 import {
   setSecretRequest,
@@ -35,68 +21,25 @@ import {
   setVaultUnlockRequest
 } from '@/store/prompts'
 import { rememberServerRequest } from '@/store/server-requests'
-import { $selectedStoredSessionId, $sessions, lineageAliases, sessionMatchesStoredId } from '@/store/session'
-import {
-  $sessionStates,
-  $sessionTiles,
-  previewScopeForRuntime,
-  storedSessionIdForRuntimeId
-} from '@/store/session-states'
+import { $selectedStoredSessionId, $sessions, lineageAliases } from '@/store/session'
+import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { parkSetupBeat, type SetupBeatCard } from '@/store/setup-beat'
 import { parkThemePick } from '@/store/theme-pick'
 import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
 import { DEVICE_REQUEST_HANDLERS } from './device-requests'
+import { PREVIEW_REQUEST_HANDLERS, previewOwnerFor } from './preview-requests'
 import {
+  answerValue,
   declineIfSessionStopped,
   type Handler,
   markNeedsInput,
+  num,
+  requestNamesActiveSession,
   type ServerRequestContext,
   str
 } from './server-request-context'
-
-/** The preview engine, loaded on demand so ~25KB of page-injectable source stays
- *  off the boot path (dev: a fresh copy per action so edits reach the guest — see
- *  the previous home of this loader in desktop-bridge.ts for the full story). */
-const loadPreviewEngine = () => {
-  const stable = () => import('@/app/chat/right-rail/preview-act')
-
-  if (!import.meta.hot) {
-    return stable().then(mod => mod.actOnActivePreview)
-  }
-
-  return import(/* @vite-ignore */ '/src/app/chat/right-rail/preview-act.ts?hot=' + Date.now())
-    .catch(stable)
-    .then(mod => mod.actOnActivePreview as Awaited<ReturnType<typeof stable>>['actOnActivePreview'])
-}
-
-// This module owns short-lived bindings shared across open/evaluate/close
-// requests. Keep its module instance stable even in dev HMR; the page script
-// itself remains request data and is never cached here.
-const loadPreviewVault = () => import('@/app/chat/right-rail/preview-vault')
-
-/** Whose preview tabs a scoped agent request may see: the requesting
- *  runtime's stored id plus the tabs that runtime opened before the id bound,
- *  and the pins of the profile that runtime belongs to — never the viewed
- *  profile's pins on another profile's behalf. An id that does not resolve
- *  yet has no stored id — the runtime's own pending tabs — never the focused
- *  session's tabs. Only an unscoped request (no id) falls through to the
- *  focused session (undefined). */
-const previewOwnerFor = (sessionId: string): PreviewOwner | undefined =>
-  sessionId
-    ? {
-        profile: previewScopeForRuntime(sessionId),
-        runtimeId: sessionId,
-        sessionId: storedSessionIdForRuntimeId(sessionId)
-      }
-    : undefined
-
-const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
-
-/** Answer a string-valued request with a JSON-encoded result ('' = nothing / unavailable). */
-const answerValue = (request: ScopedServerRequest, result: unknown) =>
-  request.respond({ value: result ? JSON.stringify(result) : '' })
 
 type PreviewSessionRoute = 'ignore' | 'retry' | 'run'
 
@@ -124,49 +67,6 @@ const WINDOW_OWNED_REQUESTS = new Set([
  * against a backend that would take the first error as the answer.
  */
 const declineNotShown = (request: ScopedServerRequest) => request.decline?.('This window is not showing the session.')
-
-/**
- * Whether a request's `session_id` names the same conversation as the pane's
- * active session. The two sides are not always the same identity class: the
- * gateway stamps requests with the RUNTIME session id — which auto-compression
- * rotates mid-conversation — while the pane may hold the durable/lineage id it
- * navigated to, so plain equality refuses the very session on screen (#122062).
- * Compare through the stored id each side resolves to (an unknown id passes
- * through unchanged: it may already be a stored id), then through the lineage,
- * so a compression-rotated tip and its root still read as one conversation.
- * The lineage leg requires ONE session row to answer to both ids — branch
- * siblings share a root but are distinct conversations.
- */
-export function requestNamesActiveSession({
-  activeSessionId,
-  sessionId,
-  storedIdForRuntimeId = () => undefined
-}: {
-  activeSessionId: null | string
-  sessionId: string
-  storedIdForRuntimeId?: (runtimeId: string) => string | undefined
-}): boolean {
-  if (!sessionId || !activeSessionId) {
-    return false
-  }
-
-  if (sessionId === activeSessionId) {
-    return true
-  }
-
-  const requestStoredId = storedIdForRuntimeId(sessionId) ?? sessionId
-  const activeStoredId = storedIdForRuntimeId(activeSessionId) ?? activeSessionId
-
-  if (requestStoredId === activeStoredId) {
-    return true
-  }
-
-  return $sessions
-    .get()
-    .some(
-      session => sessionMatchesStoredId(session, requestStoredId) && sessionMatchesStoredId(session, activeStoredId)
-    )
-}
 
 /** This window hosts the session: it is the primary view or an open session tile. */
 export function windowHostsSession(
@@ -445,217 +345,6 @@ const terminalRead: Handler = ({ request }) => {
   answerValue(request, readActiveTerminal({ count: num(request.params.count), start: num(request.params.start) }))
 }
 
-const previewRead: Handler = ({ request, sessionId }) => {
-  // read_preview tool: the active preview tab's page text is async. Empty = nothing open.
-  // The window that passes the session gate may be the chat window while the
-  // live webview lives in the popped-out Browser renderer — forward there
-  // first; a null (no pop-out answered) falls back to the legacy local read.
-  // A local read sees only the tabs the requesting session can see.
-  const opts = { count: num(request.params.count), start: num(request.params.start) }
-  const owner = previewOwnerFor(sessionId)
-
-  // A browser host has no pop-out and no readable surface to forward to, so
-  // asking would only wait out the pop-out timeout before the same answer.
-  void (async () => {
-    const result =
-      hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
-        ? await readActivePreview(opts, owner)
-        : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
-
-    answerValue(request, result)
-  })()
-}
-
-const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
-  // drive_preview tool: click/type/scroll/press inside the guest page. Active
-  // session only: a background turn (including one in a tile this window hosts)
-  // must never reach into the page the user is working in (desktop AGENTS.md:
-  // offer, don't hijack). Window ownership is settled by WINDOW_OWNED_REQUESTS
-  // before this runs, so a refusal here reaches the tool instead of stalling it.
-  const p = request.params
-
-  if (str(p.action) === 'vault') {
-    const vault = p.vault && typeof p.vault === 'object' ? (p.vault as Record<string, unknown>) : {}
-    const operation = str(vault.operation)
-    const target = str(vault.target)
-    const expression = str(vault.expression)
-    const signal = trackPreviewTyping(request.id)
-
-    const isSessionActive = () => {
-      const storedIdForRuntimeId = (runtimeId: string) =>
-        deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
-
-      return requestNamesActiveSession({
-        activeSessionId: deps.activeSessionIdRef.current,
-        sessionId,
-        storedIdForRuntimeId
-      })
-    }
-
-    const watch = sessionId
-      ? setInterval(() => {
-          if (deps.sessionInterrupted(sessionId)) {
-            abortPreviewTyping(request.id, 'interrupted')
-          }
-        }, 50)
-      : undefined
-
-    const scope = { connectionId: request.connectionId ?? null, profile: request.profile, sessionId }
-    const owner = previewOwnerFor(sessionId)
-
-    // After pop-out the live document lives in the Browser window; this window
-    // still owns the session gate. Forward the binding op there (mirroring the
-    // non-vault act path below) and answer with the pop-out's result. No pop-out
-    // answering (null) falls through to the local binding map, which keeps the
-    // legacy behaviour for a pane docked in this window (#150283 pop-out vault).
-    const forwardVault = (operation: string) =>
-      hasLivePreviewSurface(owner)
-        ? null
-        : requestPopoutPreviewVault({ expression, operation, owner, scope, target }, owner, signal)
-
-    void loadPreviewVault()
-      .then(async mod => {
-        // Close is cleanup and must remain available after the request was
-        // withdrawn; it only drops the opaque renderer binding.
-        if (operation === 'close') {
-          return (await forwardVault('close')) ?? mod.closePreviewVaultBinding({ ...scope, target })
-        }
-
-        // A cancelled or stopped request may settle while the lazy module is
-        // loading. Never let that delayed load reach the guest page.
-        if (signal.aborted || (sessionId && deps.sessionInterrupted(sessionId))) {
-          return { error: 'The preview vault action was interrupted.', success: false as const }
-        }
-
-        if (operation === 'open') {
-          if (!isSessionActive()) {
-            return { error: 'The session changed before the preview vault action.', success: false as const }
-          }
-
-          return (await forwardVault('open')) ?? mod.openPreviewVaultBinding(scope, owner)
-        }
-
-        if (operation === 'evaluate') {
-          // The local binding re-checks isSessionActive itself; the forwarded
-          // path cannot, so gate here before reaching across to the pop-out.
-          if (!hasLivePreviewSurface(owner)) {
-            if (!isSessionActive()) {
-              return { error: 'The session changed before the preview vault action.', success: false as const }
-            }
-
-            const forwarded = await forwardVault('evaluate')
-
-            if (forwarded) {
-              return forwarded
-            }
-          }
-
-          return mod.evaluatePreviewVaultBinding({
-            ...scope,
-            expression,
-            isSessionActive,
-            signal,
-            target
-          })
-        }
-
-        return { error: 'The preview vault operation is invalid.', success: false as const }
-      })
-      .then(
-        result => {
-          if ('decline' in result) {
-            request.decline?.('This window does not own the preview vault target.')
-
-            return
-          }
-
-          answerValue(request, result)
-        },
-        () => answerValue(request, { error: 'The preview vault request failed.', success: false })
-      )
-      .finally(() => {
-        if (watch !== undefined) {
-          clearInterval(watch)
-        }
-
-        releasePreviewTyping(request.id, signal)
-      })
-
-    return
-  }
-
-  if (!isActiveSession) {
-    answerValue(request, {
-      error: 'The in-app browser only takes actions in the session the user is looking at.',
-      success: false
-    })
-
-    return
-  }
-
-  // The agent drives ITS session's page: with a tile focused, the primary's
-  // agent must not reach into the tile's tabs (#73890).
-  const owner = previewOwnerFor(sessionId)
-
-  // The keystroke loop has to be able to stop when this request is withdrawn
-  // (tool timeout or turn interrupt). The local interrupted flag can flip
-  // before request.cancel arrives; poll it so Stop cuts the loop off too.
-  const signal = trackPreviewTyping(request.id)
-
-  const watch = sessionId
-    ? setInterval(() => {
-        if (deps.sessionInterrupted(sessionId)) {
-          abortPreviewTyping(request.id, 'interrupted')
-        }
-      }, 50)
-    : undefined
-
-  const action = {
-    allowShortcut: p.allow_shortcut === true,
-    amount: p.amount as never,
-    key: p.key as never,
-    kind: (str(p.action) || '') as never,
-    max: p.max as never,
-    ref: p.ref as never,
-    selector: p.selector as never,
-    submit: p.submit as never,
-    text: p.text as never,
-    to: p.to as PreviewActAction['to']
-  }
-
-  void (async () => {
-    try {
-      // After pop-out the live webview lives in the Browser window; this
-      // window still owns the session gate, so forward the action there and
-      // answer with the pop-out's result. No pop-out answering (null) falls
-      // through to the local engine, which keeps the legacy NOTHING_OPEN
-      // error for a genuinely closed pane.
-      if (!hasLivePreviewSurface(owner)) {
-        const remote = await requestPopoutPreviewAct(action, owner)
-
-        if (remote) {
-          answerValue(request, remote)
-
-          return
-        }
-      }
-
-      const run = await loadPreviewEngine()
-      const result = await run(action, signal, owner)
-
-      answerValue(request, result)
-    } catch (error) {
-      answerValue(request, { error: error instanceof Error ? error.message : String(error), success: false })
-    } finally {
-      if (watch !== undefined) {
-        clearInterval(watch)
-      }
-
-      releasePreviewTyping(request.id, signal)
-    }
-  })()
-}
-
 /** read_window_below's `{error, platform}` answer on a browser host: the
  *  agent relays it instead of retrying a call that can never succeed. */
 const BROWSER_WINDOW_READ_REFUSAL = {
@@ -842,7 +531,8 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
@@ -887,8 +577,7 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   clarify,
   'display.install.sudo': displayInstallSudo,
   'plugin.request': pluginRequest,
-  'preview.act': previewAct,
-  'preview.read': previewRead,
+  ...PREVIEW_REQUEST_HANDLERS,
   secret,
   setup_beat: setupBeat,
   sudo,

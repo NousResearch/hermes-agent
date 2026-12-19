@@ -58,7 +58,8 @@ describe('preview vault target binding', () => {
         isSessionActive: () => true
       })
     ).resolves.toEqual({ success: true, result: 'completion' })
-    expect(run).toHaveBeenCalledWith('return 42', undefined)
+    // An agent fill runs under a signal a takeover of its tab can abort.
+    expect(run).toHaveBeenCalledWith('return 42', expect.any(AbortSignal))
   })
 
   it('refuses evaluation after the selected preview changes', async () => {

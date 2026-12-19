@@ -8,6 +8,7 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { runTour } from '@/lib/tour'
 import { $previewTabs, closeRightRail, openPreview, setPreviewTabPinned } from '@/store/preview'
+import { $previewAgentLeases, takeControlOfPreviewTab } from '@/store/preview-lease'
 import { clearAllPrompts, sessionApprovalRequests } from '@/store/prompts'
 import { hasOpenServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { setActiveSessionId, setSelectedStoredSessionId, setSessions } from '@/store/session'
@@ -16,7 +17,8 @@ import { $toursEnabled } from '@/store/tours'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { ServerRequestContext } from './server-request-context'
-import { handleServerRequest, previewSessionRoute, requestNamesActiveSession } from './server-requests'
+import { requestNamesActiveSession } from './server-request-context'
+import { handleServerRequest, previewSessionRoute } from './server-requests'
 
 vi.mock('@/lib/tour', () => ({ runTour: vi.fn(async () => ({ ok: true })) }))
 
@@ -655,6 +657,8 @@ describe('preview requests act for the session that asked (#73890)', () => {
   })
 
   afterEach(() => {
+    // Each case is its own turn: no lease carries into the next.
+    $previewAgentLeases.set(new Map())
     noteActiveTreeGroup(null)
     $layoutTree.set(null)
     $sessionTiles.set([])
@@ -764,6 +768,40 @@ describe('preview requests act for the session that asked (#73890)', () => {
       unbind()
       dropSessionState('rt-x')
     }
+  })
+
+  it('answers a taken-back tab with the refusal instead of asking a pop-out', async () => {
+    openPreview(
+      {
+        kind: 'url',
+        label: 'a',
+        source: 'https://a.example',
+        url: 'https://a.example'
+      },
+      'stored-a'
+    )
+    const tab = $previewTabs.get()[0]!.id
+
+    hasLivePreviewSurface.mockReturnValue(false)
+    requestPopoutPreviewAct.mockClear()
+    requestPopoutPreviewRead.mockClear()
+    takeControlOfPreviewTab(tab, 'https://a.example')
+
+    const act = deliver('preview.act', { action: 'click', selector: '#go', session_id: 'rt-a' }, 'rt-a')
+    const read = deliver('preview.read', { session_id: 'rt-a' }, 'rt-a')
+
+    await vi.waitFor(() => expect(act.respond).toHaveBeenCalledTimes(1), {
+      timeout: 30_000
+    })
+    await vi.waitFor(() => expect(read.respond).toHaveBeenCalledTimes(1), {
+      timeout: 30_000
+    })
+    expect(JSON.parse(act.respond.mock.calls[0][0].value)).toMatchObject({
+      success: false
+    })
+    expect(JSON.parse(read.respond.mock.calls[0][0].value)).toHaveProperty('error')
+    expect(requestPopoutPreviewAct).not.toHaveBeenCalled()
+    expect(requestPopoutPreviewRead).not.toHaveBeenCalled()
   })
 
   it('reads no tab for a requester whose stored id is not bound yet, never the focused one', async () => {

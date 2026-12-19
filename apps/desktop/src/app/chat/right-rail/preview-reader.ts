@@ -16,10 +16,11 @@
  */
 
 import { hostHas } from '@/lib/host-capabilities'
-import { type PreviewTab, previewTabsFor } from '@/store/preview'
+import { $browserPages, type PreviewTab, previewTabsFor } from '@/store/preview'
+import { acknowledgeLook, handBackCheck, pageOrigin } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
-import { resolveActivePreviewTab } from './preview-active-tab'
+import { resolveAgentPreviewTab } from './preview-active-tab'
 import { nudgeOverlay } from './preview-nudge'
 
 export interface PreviewReadOptions {
@@ -54,6 +55,12 @@ export interface PreviewReadResult {
   total_chars: number
   url: string
 }
+
+/** An agent read that may not look at any tab (its tab closed or the user
+ *  took it back); the tool hands the reason to the model. */
+export type PreviewReadRefusal = { error: string } & { [K in keyof PreviewReadResult]?: undefined }
+
+export type PreviewReadAnswer = PreviewReadRefusal | PreviewReadResult
 
 /** What a pane's page reader extracts — the reader module owns the windowing. */
 interface PreviewPage {
@@ -127,13 +134,23 @@ function withMultiNote(note: string | undefined, multi: boolean): string | undef
 export async function readActivePreview(
   opts: PreviewReadOptions = {},
   sessionId?: PreviewOwner
-): Promise<null | PreviewReadResult> {
+): Promise<null | PreviewReadAnswer> {
   const tabs = previewTabsFor(sessionId)
-  const tab = resolveActivePreviewTab(tabs)
+  const resolved = resolveAgentPreviewTab(sessionId)
 
-  if (!tab) {
+  if (!resolved) {
     return null
   }
+
+  if (!resolved.tab) {
+    return { error: resolved.refusal }
+  }
+
+  const { tab } = resolved
+
+  // A read is a look at the page: it may run after a hand-back, and clears
+  // the destination check only once the page text actually came back.
+  handBackCheck(tab.id, pageOrigin($browserPages.get()[tab.id]?.url ?? tab.target.url), true)
 
   const { target } = tab
   const reader = readers.get(tab.id)
@@ -143,6 +160,8 @@ export async function readActivePreview(
   if (reader) {
     try {
       const page = await reader()
+
+      acknowledgeLook(tab.id)
 
       // Say it on the page. Reading is by far the cheapest thing the agent
       // does — a few hundredths of a second against a model round trip either

@@ -1,5 +1,6 @@
 import { mergeUsage, usageFromTick } from '@hermes/shared'
 
+import { endAgentTurn } from '@/app/chat/right-rail/preview-popout-bridge'
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
@@ -836,6 +837,8 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       )
 
       if (endedLiveTurn) {
+        // The recovered turn's Browser tab is no longer its to act in.
+        endAgentTurn(sessionId)
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
         // it. This fires on the recovery edge only — once turnLive is false

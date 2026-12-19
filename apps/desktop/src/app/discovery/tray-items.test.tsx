@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $routineSelection } from '@/app/routines/routines-store'
@@ -22,6 +22,10 @@ import { NotificationBell } from './notification-tray'
 import { notificationTray } from './tray-items'
 
 const copy = discoveryCopy('en')
+
+function SettingsAt() {
+  return <p>Settings page {useLocation().search}</p>
+}
 
 const mobileMocks = vi.hoisted(() => ({
   email: 'a@example.com' as null | string,
@@ -221,7 +225,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
         <MemoryRouter initialEntries={['/']}>
           <NotificationBell />
           <Routes>
-            <Route element={<p>Settings page</p>} path="/settings" />
+            <Route element={<SettingsAt />} path="/settings" />
             <Route element={null} path="*" />
           </Routes>
         </MemoryRouter>
@@ -248,7 +252,7 @@ describe('the Hermes Mobile item in the notifications tray', () => {
       $connection.set({ ...local })
     })
 
-  it('offers a paid Nous Portal subscriber the app and a move to Hermes Cloud', async () => {
+  it('offers a paid Nous Portal subscriber the app and a transfer to the Hermes Cloud their plan includes', async () => {
     const openExternal = renderWithPlan(paid)
 
     expect(bell().getAttribute('aria-description')).toBe(copy.tray.unseen)
@@ -261,7 +265,8 @@ describe('the Hermes Mobile item in the notifications tray', () => {
 
     fireEvent.click(bell())
     fireEvent.click(within(row()).getByRole('button', { name: copy.mobileApp.cloudAction }))
-    expect(screen.getByText('Settings page')).toBeTruthy()
+    // Lands on Settings ▸ Backup & Transfer at its Transfer to Hermes Cloud section.
+    expect(screen.getByText('Settings page ?tab=backup&section=transfer')).toBeTruthy()
   })
 
   const refused: Fetch = async () => ({ ok: false, refusal: { kind: 'transport', message: 'down' } })

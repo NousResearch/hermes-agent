@@ -3,8 +3,8 @@
  *
  * The item itself is news once for every install that reaches this version; its × clears it for
  * good (the tray's own cleared ledger: its token never changes). This module only answers whether
- * the item may also offer a move to Hermes Cloud: only for a person signed in to Nous Portal on a
- * paid plan, and never where the agent already is a Hermes Cloud agent.
+ * the item may also offer a transfer to Hermes Cloud: only for a person signed in to Nous Portal on a
+ * paid plan (which includes a Hermes Cloud machine), and never where the agent already is one.
  *
  * The plan is the server's verdict (`subscription.state` → `paid_plan`, the same one the free-plan
  * recovery trusts), read only while the tray shows the item. It is kept per identity: the route the

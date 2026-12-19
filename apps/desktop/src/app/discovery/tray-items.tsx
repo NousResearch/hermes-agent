@@ -42,7 +42,7 @@ import { latestRoutineResult, routineTitle } from '../routines/routine-model'
 import { useAgentLabel } from '../routines/routine-parts'
 import { formatMoment } from '../routines/routine-schedule'
 import { refOf, selectRoutine } from '../routines/routines-store'
-import { BACKUP_SETTINGS_HREF } from '../settings/backup-palette'
+import { TRANSFER_SETTINGS_HREF } from '../settings/backup-palette'
 import { useBillingApi } from '../settings/billing/api'
 
 import { useDiscoveryCopy } from './discovery-copy'
@@ -498,7 +498,7 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
               label: copy.cloudAction,
               run: () => {
                 close()
-                void navigate(BACKUP_SETTINGS_HREF)
+                void navigate(TRANSFER_SETTINGS_HREF)
               }
             }
           : undefined

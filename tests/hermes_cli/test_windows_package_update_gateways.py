@@ -298,6 +298,16 @@ def test_store_wait_returns_once_the_packages_other_processes_exit(tmp_path, sta
 
 
 @pytest.mark.platforms("posix")
+def test_store_counts_a_bundled_ancestor_above_desktop_but_not_the_helpers_launcher(start, monkeypatch):
+    import psutil
+
+    gateway, app, launcher = (start(name, 600) for name in ("gateway", "Hermes", "launcher"))
+    with monkeypatch.context() as patch:
+        patch.setattr(psutil.Process, "parents", lambda self: [launcher, app, gateway])
+        assert release._package_processes(OLD, app.pid) == [{"pid": gateway.pid, "exe": "gateway"}]
+
+
+@pytest.mark.platforms("posix")
 def test_store_wait_fails_on_a_package_process_no_profile_scan_found(tmp_path, start):
     # A gateway of an unreadable profile: the profile scan never finds it, so it is never paused.
     app = start("Hermes", 600)

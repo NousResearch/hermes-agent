@@ -425,10 +425,17 @@ class MCPServerTask:
     @staticmethod
     async def _cancel_waiters(*tasks: asyncio.Future[Any]) -> None:
         pending = [t for t in tasks if not t.done()]
+        deliverable = []
         for t in pending:
-            t.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+            try:
+                t.cancel()
+            except RuntimeError:
+                # t.cancel() schedules delivery via loop.call_soon; an already-closed
+                # loop raises instead, and the waiter is moot during shutdown anyway.
+                continue
+            deliverable.append(t)
+        if deliverable:
+            await asyncio.gather(*deliverable, return_exceptions=True)
 
     def _event_waiters(self) -> tuple[asyncio.Future[Any], asyncio.Future[Any]]:
         return (

@@ -442,6 +442,38 @@ def build_top_level_parser():
     return parser, subparsers, _build_chat_parser(subparsers)
 
 
+def index_suffices(argv: list[str], commands) -> bool:
+    """True when top-level help or an unknown leading command needs only top-level rows."""
+    return argv in (["-h"], ["--help"]) or bool(
+        argv and not argv[0].startswith("-") and argv[0] != "chat" and argv[0] not in commands
+    )
+
+
+class CommandRegistered(BaseException):
+    """Stop a single-command builder once argparse has its top-level help and choice.
+
+    Inherits from ``BaseException`` (like ``GeneratorExit``) so builders that wrap optional
+    registration in ``except Exception`` cannot accidentally swallow the short-circuit.
+    """
+
+
+class CommandIndex:
+    """Register the real command row without constructing the arguments below it."""
+
+    def __init__(self, subparsers):
+        self.subparsers = subparsers
+
+    def add_parser(self, *args, **kwargs):
+        self.subparsers.add_parser(*args, **kwargs)
+        raise CommandRegistered
+
+    def attach(self, register, parser, handlers):
+        try:
+            register(self, parser, handlers)
+        except CommandRegistered:
+            return
+
+
 def _inside_mcp_add_args(argv: list, index: int) -> bool:
     """True once argv reaches `hermes mcp add ... --args <command argv>`.
 

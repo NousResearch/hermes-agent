@@ -2967,12 +2967,12 @@ def _cli_handlers() -> _CliHandlers:
     )
 
 
-def _build_cli_parser(only_command: str | None = None):
-    """Build one eligible command group or the full ordered tree.
+def _build_cli_parser(only_command: str | None = None, *, index_only: bool = False):
+    """Build one eligible command group, a top-level command index, or the full ordered tree.
 
     Full builds attach plugin commands immediately after ``plugins``.
     """
-    from hermes_cli._parser import build_top_level_parser
+    from hermes_cli._parser import CommandIndex, build_top_level_parser
 
     parser, subparsers, chat_parser = build_top_level_parser()
     chat_parser.set_defaults(func=cmd_chat)
@@ -2983,8 +2983,12 @@ def _build_cli_parser(only_command: str | None = None):
             _SUBCOMMAND_BY_NAME[only_command].register(subparsers, parser, handlers)
         return parser, subparsers
 
+    index = CommandIndex(subparsers) if index_only else None
     for entry in _SUBCOMMAND_ENTRIES:
-        entry.register(subparsers, parser, handlers)
+        if index is not None and len(entry.names) == 1:
+            index.attach(entry.register, parser, handlers)
+        else:
+            entry.register(subparsers, parser, handlers)
         if entry.names == ("plugins",):
             _register_plugin_cli_commands(subparsers)
     return parser, subparsers
@@ -3086,9 +3090,13 @@ def main():
     if _try_fast_chat_launch():
         return
 
+    from hermes_cli._parser import index_suffices
+
     only_cmd = _single_subcommand_target(sys.argv[1:])
     if only_cmd is not None and _build_cli_parser is _DEFAULT_BUILD_CLI_PARSER:
         parser, subparsers = _build_cli_parser(only_command=only_cmd)
+    elif _build_cli_parser is _DEFAULT_BUILD_CLI_PARSER and index_suffices(sys.argv[1:], _SUBCOMMAND_BY_NAME):
+        parser, subparsers = _build_cli_parser(index_only=True)
     else:
         parser, subparsers = _build_cli_parser()
 

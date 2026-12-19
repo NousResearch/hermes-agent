@@ -693,3 +693,29 @@ def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], sessio
         return None
     logger.warning("Blocked write to a locked skill (command: %s)", _safe_command_preview(command))
     return _blocked_json(f"Blocked: {reason}", "blocked")
+
+
+# GNU and BSD find both turn on depth-first order for -delete, and -prune does nothing in that
+# order, so `find . -path ./keep -prune -o -name '*.log' -delete` also deletes inside ./keep. GNU
+# findutils refuses that line but tells the caller to add -depth "to carry on anyway", which an
+# agent will do; macOS/BSD find just deletes. Inspired by Claude Cowork (desktop changelog
+# v19.39161.4, 2026-12-18): "A command with both -prune and -delete now stops and deletes nothing."
+_FIND_PRUNE_DELETE_MESSAGE = (
+    "Blocked: this find command uses -prune together with -delete. Nothing was run. -delete turns on "
+    "depth-first order, and -prune does nothing in that order, so files inside the folders meant to "
+    "be skipped would be deleted too. Adding -depth does not help: -prune stays ignored. List the "
+    "matches first (`find <paths> <skip-test> -prune -o <match> -print`), then delete without "
+    "-delete: `find <paths> <skip-test> -prune -o <match> -exec rm -- {} +`."
+)
+
+
+def find_prune_delete_block(command: str) -> Optional[str]:
+    """Refuse a `find` that combines -prune with -delete, on every backend and in every approval
+    mode: the command never does what -prune says. Returns the JSON error string when blocked."""
+    if "-prune" not in command or "-delete" not in command:
+        return None
+    for seg in _CommandSegments(_strip_quotes(command)).parsed:
+        if seg is not None and seg[0] == "find" and "-prune" in seg[1] and "-delete" in seg[1]:
+            logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
+            return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")
+    return None

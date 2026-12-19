@@ -36,6 +36,16 @@ from agent.auxiliary_client import (
     async_call_llm,
     _is_unsupported_parameter_error,
 )
+from agent.error_classifier import FailoverReason, classify_api_error
+
+_MISTRAL_TEMPERATURE_400 = (
+    "Error code: 400 - {'object': 'error', 'message': 'temperature is controlled by reasoning_effort for "
+    "this model; omit it or use 1.0.', 'type': 'invalid_request_invalid_args', 'param': None, 'code': '3051'}"
+)
+
+
+class _Bad400(Exception):
+    status_code = 400
 
 
 @pytest.fixture(autouse=True)
@@ -111,6 +121,39 @@ def test_route_memory_keyed_on_effective_base_url_when_client_has_none():
     assert [c.kwargs.get("temperature") for c in calls] == [0.1, None, None]
 
 
+def test_mistral_reasoning_then_temperature_rejection_recovers():
+    """#173225: the model refuses ``reasoning_effort: none``, then the hardcoded temperature on the
+    retry; the third request carries neither and succeeds."""
+    client = MagicMock(base_url="https://api.mistral.ai/v1")
+
+    def create(**kwargs):
+        if "reasoning_effort" in kwargs:
+            raise _Bad400("Error code: 400 - reasoning_effort none is not supported for this model")
+        if "temperature" in kwargs:
+            raise _Bad400(_MISTRAL_TEMPERATURE_400)
+        return _dummy_response()
+
+    client.chat.completions.create.side_effect = create
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model",
+              return_value=("custom", "mistral-5-0-flash", "https://api.mistral.ai/v1", "k", None)),
+        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "mistral-5-0-flash")),
+        patch("agent.auxiliary_client._validate_llm_response", side_effect=lambda resp, _task, **_kw: resp),
+        patch("agent.auxiliary_client._try_payment_fallback", return_value=None),
+    ):
+        assert call_llm(task="approval", messages=[{"role": "user", "content": "a"}], temperature=0,
+                        reasoning_config={"enabled": False}) == {"ok": True}
+    sent = [c.kwargs for c in client.chat.completions.create.call_args_list]
+    assert [(k.get("reasoning_effort"), k.get("temperature")) for k in sent] == [("none", 0), (None, 0), (None, None)]
+
+
+def test_mistral_temperature_rejection_is_not_a_reasoning_rejection_in_the_main_loop():
+    """The main loop answers a reasoning rejection by dropping the effort and keeping the temperature,
+    which cannot fix this 400, so the wording stays out of the shared classifier markers."""
+    result = classify_api_error(_Bad400(_MISTRAL_TEMPERATURE_400), provider="custom", model="mistral-5-0-flash")
+    assert (result.reason, result.retryable, result.should_fallback) == (FailoverReason.format_error, False, True)
+
+
 class TestIsUnsupportedTemperatureError:
     """The detector must match the phrasings providers actually return."""
 
@@ -127,6 +170,8 @@ class TestIsUnsupportedTemperatureError:
         "temperature: unknown parameter",
         # Some gateways
         "unrecognized request argument supplied: temperature",
+        # Mistral reasoning models (mistral-5-0-flash with reasoning_effort)
+        _MISTRAL_TEMPERATURE_400,
     ])
     def test_matches_real_provider_messages(self, message):
         assert _is_unsupported_parameter_error(RuntimeError(message), "temperature") is True

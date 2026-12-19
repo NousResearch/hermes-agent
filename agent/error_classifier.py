@@ -646,7 +646,7 @@ _REASONING_MANDATORY_PATTERN = "reasoning is mandatory"
 # field as "extra inputs are not permitted" (#109774). Enum-rejecting aggregators (commandcode.ai)
 # say "Invalid option: expected one of ..." with no "unsupported" anywhere, naming the field only
 # in the structured 'param' tail (#115277). Shared with the auxiliary retry ladder
-# (``agent.auxiliary_client._is_unsupported_parameter_error``).
+# (``is_unsupported_parameter_rejection``).
 UNSUPPORTED_PARAM_MARKERS = (
     "unsupported parameter", "unsupported_parameter", "not supported", "does not support",
     "doesn't support", "is deprecated for this model",
@@ -689,6 +689,15 @@ _REASONING_REQUIRED_MARKERS = (
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
+
+
+def is_unsupported_parameter_rejection(error_msg: str, param: str) -> bool:
+    """Auxiliary ladder: *param* is named next to a generic marker or Mistral's "temperature is controlled
+    by reasoning_effort ...; omit it or use 1.0." (#173225). That phrase stays out of the shared markers:
+    the main loop would read it as a reasoning rejection and drop the effort, not the temperature."""
+    msg, name = (error_msg or "").lower(), (param or "").lower()
+    return bool(name) and name in msg and (
+        "is controlled by reasoning_effort" in msg or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS))
 
 
 def is_workspace_reasoning_rejection(error_msg: str) -> bool:

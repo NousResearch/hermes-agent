@@ -1690,6 +1690,23 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    # Built-in skill-load gate (skills.required_load): a matching turn whose required
+    # skill is not loaded vetoes like a pre_llm_call hook, or flags via the same
+    # user-message context channel. Skipped once a plugin already vetoed (no inference).
+    if not plugin_block_message:
+        from agent.turn_skill_gate import run_skill_load_gate
+
+        _skill_gate = run_skill_load_gate(
+            agent, original_user_message=original_user_message, messages=messages,
+        )
+        if _skill_gate is not None:
+            if _skill_gate.action == "block":
+                plugin_block_message = _skill_gate.message
+            else:
+                plugin_user_context = (
+                    f"{_skill_gate.message}\n\n{plugin_user_context}" if plugin_user_context
+                    else _skill_gate.message
+                )
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
         compaction = CompactionOutcome(

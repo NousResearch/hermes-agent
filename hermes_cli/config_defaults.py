@@ -48,13 +48,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0/null disables.
     "max_live_sessions": 16,
     "session": SessionSection.defaults(),
-    # Where the TUI/desktop gateway stages session file attachments (uploads, pasted
-    # text). "hermes-home" (default) keeps <profile home>/attachments — the dir
-    # container backends bind-mount, so @file: refs resolve in the sandbox (#76577).
-    # "workspace" opts into <session workspace>/.hermes/attachments: staging lands
-    # inside the allowed ref root, so the same profile's agent can always read its
-    # own attachments back (#110662). Read per profile from that profile's config;
-    # a remote (ssh) workspace keeps the profile home dir either way.
+    # Where the TUI/desktop gateway stages session file attachments (uploads, pasted text).
+    # "hermes-home" (default) keeps <profile home>/attachments — the dir container backends bind-mount,
+    # so @file: refs resolve in the sandbox (#76577). "workspace" stages inside the allowed ref root so
+    # the agent can read its own attachments back (#110662); read per profile, remote workspace keeps home.
     "attachments": AttachmentsSection.defaults(),
     "agent": {
         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
@@ -1398,6 +1395,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Resolved once when the agent's prompt is first built; missing/disabled names warn and
         # skip; HERMES_IGNORE_RULES suppresses the list like the other auto-injected context.
         "auto_load": [],
+        # Turn gate: {match, skill, action} rules — a typed user message matching `match` whose `skill`
+        # is not loaded this session vetoes the turn (block) or injects a load reminder (flag, the default).
+        "required_load": [],
         # Substitute ${HERMES_SKILL_DIR} / ${HERMES_SESSION_ID} in SKILL.md content.
         "template_vars": True,
         # Pre-execute !`cmd` snippets in SKILL.md, inlining stdout (dates, git state...). Off:

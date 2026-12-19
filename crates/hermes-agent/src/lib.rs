@@ -30,7 +30,7 @@ pub use delegate::{
     SubagentSpec, run_subagent, run_subagents_parallel, run_subagents_parallel_with_secrets,
     validate_subagent_output_schema,
 };
-pub use engine::{AIAgent, AgentConfig, TurnOutcome};
+pub use engine::{AIAgent, AgentConfig, SteerOrigin, SteerTicket, TurnOutcome};
 pub use hermes_providers::diagnostics::{
     FirstOutputKind, TurnTrace, TurnTraceGuard, current_turn_trace, scope_turn_trace,
     scope_without_turn_trace,

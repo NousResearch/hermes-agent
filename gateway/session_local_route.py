@@ -55,11 +55,12 @@ def resolve_launch_route(params: dict, config: dict) -> dict:
     model = params.get('model')
     if not isinstance(model, str) or not model.strip() or 'base_url' in params or 'api_key' in params:
         return params
+    from gateway.session_policy import _without_auto_pick
     from hermes_cli.model_switch import resolve_startup_model_route
     model_cfg = config.get('model')
     if not isinstance(model_cfg, dict):
         model_cfg = {}
-    explicit_provider = str(params.get('provider') or '').strip()
+    explicit_provider = str(_without_auto_pick(params).get('provider') or '').strip()
     route = resolve_startup_model_route(
         model, explicit_provider=explicit_provider,
         current_provider=(explicit_provider or str(model_cfg.get('provider') or '')).strip().lower(),

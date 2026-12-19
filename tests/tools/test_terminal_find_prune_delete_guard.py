@@ -19,7 +19,7 @@ from tools.terminal_tool_guards import find_prune_delete_block
     "{ nice -n 5 gfind . -path ./keep -prune -o -delete>log; }",
     "cat <(find . -depth -name keep -prune -o -delete)",
     "printf '%s\\0' . | xargs -0I {} find {} -depth -path ./keep -prune -o -type f -delete",
-    "doas -n find `pwd` -depth -path ./keep -prune -o -type f -delete",
+    "doas -n find `pwd` -depth -name `basename \"$d\"` -prune -o -type f -delete",
     "find . -path ./keep -prune -o -type f -exec grep -q -f <(printf 'old\\n') {} \\; -delete",
 ])
 def test_prune_with_delete_is_refused(command):
@@ -42,7 +42,7 @@ def test_prune_with_delete_is_refused(command):
     "find $(find . -name keep -prune -o -type d -print) -type f -delete",
     "sudo echo find . -prune -o -delete",
     "find . -type f -name -prune -delete",
-    "doas -n echo find . -prune -o -delete",
+    "files=`find . -name keep -prune -o -print`; gone=`find build -name '*.log' -delete -print`",
 ])
 def test_other_find_commands_run(command):
     assert find_prune_delete_block(command) is None

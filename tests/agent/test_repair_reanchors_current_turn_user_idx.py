@@ -207,7 +207,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
 
             if mode:  # through the production wrapper: an engine that rebuilt every row is asked for the history alone
                 pre_dispatch = copy.deepcopy(messages)
-                candidate = compress_keeping_turn(agent, engine, messages, {})
+                candidate = compress_keeping_turn(agent, engine, messages, {}).candidate
                 assert messages == pre_dispatch, label  # only the commit writes the caller's list
                 # decline: an empty retry (or, with no history, the unchanged input) is a candidate compaction rejects
                 assert mode != "decline" or not candidate or candidate == messages, label
@@ -285,6 +285,10 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     import contextvars
     import copy
     import functools
+    import threading
+
+    from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
+    from agent.conversation_compression import CompressionCommitFence, compress_context
     from concurrent.futures import ThreadPoolExecutor
 
     from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
@@ -472,5 +476,64 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
         for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "inplace", "samelist", "freshlist", "repeat", "decline") for ask_now in (
                 "continue", [{"type": "text", "text": "what is this"}, image])):
             contextvars.copy_context().run(engine_turn, n, shape, ask_now)  # its own turn-token context
+
+        # Each attempt carries its own selection. Through the real pool, a primary that times out and later
+        # returns its input unchanged (a same-list no-op) overlaps the fallback that selected a fresh list. The
+        # fallback's commit is what the caller gets, in memory and in state.db alike.
+        primary_started, release_primary, primary_done = threading.Event(), threading.Event(), threading.Event()
+
+        class _Late(ContextEngine):
+            name, last_prompt_tokens, compression_count, threshold_tokens, context_length = "late", 0, 0, 100000, 200000
+            protect_first_n = protect_last_n = 0
+            _last_compress_aborted, _last_summary_error = False, None
+
+            def update_from_response(self, usage):
+                pass
+
+            def should_compress(self, prompt_tokens=None):
+                return True
+
+            def compress(self, messages, current_tokens=None, focus_topic=None, force=False):
+                self.compression_count += 1
+                if self.compression_count == 1:  # the primary: stalls past the idle timeout, then a no-op
+                    primary_started.set()
+                    assert release_primary.wait(20)
+                    return messages
+                return messages[-3:]  # the fallback: a fresh list
+
+        agent.session_id = race_sid = "race"
+        seed_session(db, race_sid, "cli")
+        seed_messages(db, race_sid, *[{"role": ("user", "assistant")[i % 2], "content": str(i) * 350} for i in range(9)])
+        live = [m.as_openai_message() for m in db.messages.read_resume_conversations(race_sid).model]
+        agent._last_flushed_db_idx, agent.context_compressor = len(live), _Late()
+        agent.context_compressor._consecutive_timeout_failures = 1
+        primary = CompressionCommitFence()
+        real_begin_commit = CompressionCommitFence.begin_commit
+
+        def fallback_commits_after_the_late_primary(fence, *args, **kwargs):
+            if fence is not primary:  # the fallback reached its commit: let the stalled primary return first
+                release_primary.set()
+                assert primary_done.wait(10)
+            return real_begin_commit(fence, *args, **kwargs)
+
+        def attempt(fence, target_messages, same_turn_fallback_recovery):
+            try:
+                return compress_context(agent, target_messages, "sys", approx_tokens=10000, force=True,
+                                        commit_fence=fence, bypass_cooldown=same_turn_fallback_recovery)
+            finally:
+                if not same_turn_fallback_recovery:
+                    primary_done.set()
+
+        with patch.object(CompressionCommitFence, "begin_commit", fallback_commits_after_the_late_primary):
+            try:
+                result_rows, _ = _run_under_progress_timeout(
+                    agent, attempt, live, "sys", active_fence=primary, registration=_CommitFenceRegistration(primary),
+                    fence_registration_lock=threading.RLock(), idle_timeout=1.0, total_ceiling=15, approx_tokens=10000)
+            finally:
+                release_primary.set()
+                assert primary_done.wait(15)
+        stored = db.messages.read_resume_conversations(race_sid).model
+        assert agent.context_compressor.compression_count == 2 and result_rows is not live
+        assert len(result_rows) == len(stored) == 3, (len(result_rows), len(stored))
     finally:
         agent._session_db.close()

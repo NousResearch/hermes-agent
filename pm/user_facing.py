@@ -233,6 +233,16 @@ def _python_dirs() -> list[str]:
     return [d for d in env_for("python", base_env={"PATH": ""}).get("PATH", "").split(os.pathsep) if d]
 
 
+def user_cli_path(path: str) -> str:
+    """*path* for a CLI the user installed that Hermes's own code runs (``bw``, a plugin's manager CLI).
+
+    Only a sealed Windows payload changes it, to :func:`user_facing_path`: there npm's ``bw.cmd``
+    runs ``node`` from PATH, and cmd.exe cannot start the packaged one ("Access is denied").
+    Elsewhere Hermes's pinned tools stay first, as for the rest of Hermes's process.
+    """
+    return user_facing_path(path) if applies() else path
+
+
 def user_facing_path(path: str) -> str:
     """*path* with Hermes's store tool dirs (their writable copies, see :func:`copies`) moved
     behind the user's own entries.

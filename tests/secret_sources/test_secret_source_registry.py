@@ -9,6 +9,7 @@ against the bundled Bitwarden source.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -267,6 +268,20 @@ class TestHelpers:
         assert not any(k.endswith(("_API_KEY", "_TOKEN", "_SECRET"))
                        for k in child_env)
         assert "NO_COLOR" in child_env
+
+    @pytest.mark.parametrize("sealed", [True, False])
+    def test_run_secret_cli_puts_the_users_tools_first_only_on_a_sealed_windows_payload(
+            self, tmp_path, monkeypatch, sealed):
+        """A plugin's manager CLI may be npm's ``bw.cmd``, which runs ``node`` from PATH; on a sealed
+        Windows payload cmd.exe cannot start the packaged node. Elsewhere PATH stays Hermes's."""
+        store, user = str(tmp_path / "store"), str(tmp_path / "user")
+        monkeypatch.setattr("pm.install._store_path_dirs", lambda: [store])
+        monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
+        monkeypatch.setattr("pm.user_facing._python_dirs", list)
+        monkeypatch.setenv("PATH", os.pathsep.join([store, user, os.path.dirname(sys.executable)]))
+        proc = run_secret_cli([sys.executable, "-c", "import os; print(os.environ['PATH'])"])
+        first = proc.stdout.strip().split(os.pathsep)[0]
+        assert first == (user if sealed else store)
 
 
 

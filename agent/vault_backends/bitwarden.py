@@ -51,10 +51,9 @@ class BitwardenLoginBackend(LoginBackend):
     def _env(self, session_token: Optional[str]) -> dict[str, str]:
         env = {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
         if "PATH" in env:
-            # An npm-installed bw looks `node` up on PATH. Hermes's own PATH leads with its pinned tools, and
-            # cmd.exe cannot start the packaged Windows build's node ("Access is denied").
-            from pm.user_facing import user_facing_path
-            env["PATH"] = user_facing_path(env["PATH"])
+            # npm's bw.cmd looks `node` up on PATH; cmd.exe cannot start the packaged Windows build's node.
+            from pm.user_facing import user_cli_path
+            env["PATH"] = user_cli_path(env["PATH"])
         env["NO_COLOR"] = "1"
         if session_token:
             env["BW_SESSION"] = session_token

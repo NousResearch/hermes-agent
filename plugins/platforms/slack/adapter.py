@@ -274,10 +274,11 @@ class _ThreadContextCache:
     # detect threads whose root was posted by the bot via direct chat.postMessage (outside the gateway's
     # send() path). Empty string when the parent could not be fetched or did not have a user_id field.
     parent_user_id: str = ""
-    # Raw conversations.replies payloads so a watermark (``after_ts``) re-format needs no API call.
-    # Kept so context can be re-formatted with a different watermark (``after_ts``) without an extra API
-    # call (#23918).
+    # Reuse the raw replies across triggers and watermarks (#23918). The formatted
+    # content above is specific to one trigger and its sender checks.
     messages: list[dict[str, Any]] = field(default_factory=list)
+    current_ts: str = ""
+    chat_type: str = ""
 
 
 _AGENT_SESSIONS_SUPPORTED: Optional[bool] = None
@@ -5904,47 +5905,44 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _fetch_thread_context(
         self, channel_id: str, thread_ts: str, current_ts: str, team_id: str = "", limit: int = 30,
         after_ts: str = "", force_refresh: bool = False, chat_type: str = "") -> str:
-        """Prior thread messages as formatted context ("" on failure/empty). Cold-start only
-        (session history holds them afterwards); ``after_ts`` = session watermark returns only
-        unseen messages; ``force_refresh`` bypasses the _THREAD_CACHE_TTL cache (Tier 3 API).
-        ``chat_type`` is the inbound message's (``dm`` for IM/MPIM, else ``group``; a missing one
-        is inferred from the id) so senders are tagged against the allowlist that message uses.
+        """Prior replies for a cold start or a refresh (#23918); empty on failure.
 
-        mentioned mid-thread for the first time, or when an explicit @mention on an active thread requests a
-        context refresh (#23918).
+        ``after_ts`` (session watermark) and ``current_ts`` (trigger) are exclusive bounds.
+        A wake probe can omit the trigger. Keep the inbound chat type for sender checks
+        when reusing that probe's replies. ``force_refresh`` bypasses the TTL cache.
         """
         cache_key = self._thread_cache_key(channel_id, thread_ts, team_id)
         now = time.monotonic()
         cached = None if force_refresh else self._thread_context_cache.get(cache_key)
+        if cached and now - cached.fetched_at >= self._THREAD_CACHE_TTL:
+            cached = None
+        if cached:
+            # A wake probe knows an MPIM is a DM even when its channel id starts with G.
+            chat_type = chat_type or cached.chat_type
+            if not after_ts and (current_ts, chat_type) == (cached.current_ts, cached.chat_type):
+                return cached.content
+        chat_type = chat_type or ("dm" if channel_id.startswith("D") else "group")
         _fmt = functools.partial(
             self._format_thread_context, thread_ts=thread_ts, current_ts=current_ts, team_id=team_id,
-            channel_id=channel_id, chat_type=chat_type or ("dm" if channel_id.startswith("D") else "group"))
-        if cached and (now - cached.fetched_at) < self._THREAD_CACHE_TTL:
-            if not after_ts:
-                return cached.content
-            if cached.messages:
-                return (await _fmt(cached.messages, after_ts=after_ts))[0]
-            return cached.content
+            channel_id=channel_id, chat_type=chat_type)
         try:
+            if cached:
+                return (await _fmt(cached.messages, after_ts=after_ts))[0]
             result = await self._conversations_replies_with_backoff(
-                channel_id,
-                thread_ts,
-                limit + 1,
-                team_id,  # +1: includes the current message
-            )
+                channel_id, thread_ts, limit + 1, team_id)  # +1: includes the current message
             if result is None:
                 return ""
             messages = result.get("messages", [])
             if not messages:
                 return ""
-            # Cache the FULL context plus raw messages so watermark-scoped
-            # requests can re-format the delta without another API call.
+            # Other triggers reuse the raw replies, never this turn's formatted history.
             content, parent_text = await _fmt(messages)
             # Parent user_id lets _bot_authored_thread_root detect roots posted via direct
             # chat.postMessage (_bot_message_ts only records gateway-routed sends).
             parent_user_id = (self._thread_root_message(messages, thread_ts) or {}).get("user") or ""
             self._thread_context_cache[cache_key] = _ThreadContextCache(
-                content=content, fetched_at=now, message_count=len(messages),
+                content=content, current_ts=current_ts, chat_type=chat_type,
+                fetched_at=now, message_count=len(messages),
                 parent_text=parent_text, parent_user_id=parent_user_id, messages=list(messages))
             if len(self._thread_context_cache) > self._THREAD_CACHE_MAX:
                 stale_keys = [
@@ -6005,12 +6003,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         parent_text = ""
         for msg in messages:
             msg_ts = msg.get("ts", "")
-            # The triggering message is delivered as the user turn itself.
-            if msg_ts == current_ts:
+            # Slack can already have replies newer than the turn being handled.
+            if not msg_ts or (current_ts and msg_ts >= current_ts):
                 continue
             is_parent = msg_ts == thread_ts
             # Skip already-consumed messages; parent still flows through for parent_text capture.
-            skip_for_delta = bool(after_ts and msg_ts and msg_ts <= after_ts)
+            skip_for_delta = bool(after_ts and msg_ts <= after_ts)
             if skip_for_delta and not is_parent:
                 continue
             msg_text = self._render_message_text(

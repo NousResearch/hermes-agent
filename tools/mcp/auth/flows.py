@@ -1001,10 +1001,13 @@ async def _discover(client, provider):
                 task.cancel()
         await asyncio.gather(*prm_tasks, return_exceptions=True)
     servers = [str(url) for url in prm.authorization_servers] if prm else [None]
+    if provider._hermes_auth_server_override:
+        servers = [provider._hermes_auth_server_override]
     failures = []
     for auth_server_url in servers:
         try:
-            metadata = await _device_metadata(client, context.server_url, auth_server_url)
+            metadata = await _device_metadata(client, context.server_url, auth_server_url,
+                                              strict=bool(provider._hermes_auth_server_override))
         except (RuntimeError, OAuthFlowError, ValueError) as exc:
             failures.append((auth_server_url, exc))
             continue
@@ -1020,7 +1023,7 @@ async def _discover(client, provider):
     )
 
 
-async def _device_metadata(client, server_url, auth_server_url):
+async def _device_metadata(client, server_url, auth_server_url, *, strict=False):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
@@ -1033,6 +1036,8 @@ async def _device_metadata(client, server_url, auth_server_url):
         if not data.get("device_authorization_endpoint"):
             raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
         metadata = DeviceOAuthMetadata.model_validate(data)
+        if strict and str(metadata.issuer) != auth_server_url:
+            raise OAuthFlowError(f"Authorization server metadata issuer mismatch: {metadata.issuer} != {auth_server_url}")
         expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
         if expected and not metadata_issued_by_origin(metadata, expected, response):
             if (
@@ -1172,7 +1177,7 @@ async def _authorize(client, provider, cfg):
 
 
 async def login_device(name, server_url, oauth_config):
-    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, configured_auth_server, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1182,6 +1187,7 @@ async def login_device(name, server_url, oauth_config):
         storage=storage,
         client_metadata=_build_client_metadata(cfg),
         token_user_agent=cfg.get("user_agent"),
+        auth_server_override=configured_auth_server(cfg),
     )
     httpx = sdk_httpx()
     try:

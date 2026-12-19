@@ -1,0 +1,845 @@
+"""Offline in-memory test harness for unit-testing a single ``hermes_sdk`` plugin.
+
+Runs ``Plugin`` setup, tool validation, hook projection/lowering, and commands
+without importing ``hermes_cli``, touching the user's home directory, or making
+network calls. This harness tests a single plugin's contract in isolation: it
+does not simulate cross-plugin hook reducer ordering, async delivery queues,
+``plugin_host`` subprocess RPC, or manifest admission checks.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import inspect
+import re
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from contextlib import ExitStack
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Never, Self, get_args
+from urllib.parse import urlsplit
+
+from .commands import CliCommand, CliContext, CliUI, CliValue, SlashCommand
+from .hooks import Hook, lower
+from .invocation import CommandContext, HookContext, ToolCall
+from .models import ModelFacts
+from .plugin import Plugin
+from .projection import thaw
+from .services import (
+    Backends, Completion, CronService, HostSettings, HttpService,
+    McpService, MediaKind, MediaService, PostedMessage, ProcessRole, Profiles,
+    SessionOrigin, SessionReader, SkillInfo, ToolsService,
+    NavigationDecision,
+    OAuthError,
+    OAuthResponse,
+    OAuthStatus,
+    Services,
+    SessionService,
+    SetupContext,
+)
+from .tools import Tool, ToolError
+
+if TYPE_CHECKING:
+    from .services import PluginInventory
+
+__all__ = [
+    "FakeLlm",
+    "FakeOAuth",
+    "FakePolicy",
+    "FakeRedaction",
+    "FakeSecrets",
+    "FakeServices",
+    "FakeSession",
+    "FakeSettings",
+    "FakeState",
+    "TestHost",
+]
+
+
+def _noop() -> None:
+    return None
+
+
+class _Guarded:
+    """Mixin forwarding lifecycle disposal checks for in-memory fake services."""
+
+    def __init__(self) -> None:
+        self._check: Callable[[], None] = _noop
+
+    def _bind_guard(self, check: Callable[[], None]) -> None:
+        self._check = check
+
+
+def _segments(key: str) -> list[str]:
+    if not isinstance(key, str):
+        raise ValueError("Expected a plugin-relative config key string")
+    parts = key.split(".")
+    if parts[0].lower() in {"model", "plugins", "security", "settings"} or not all(
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", part) for part in parts
+    ):
+        raise ValueError(f"Expected a plugin-relative config key: {key!r}")
+    return parts
+
+
+class FakeSettings(_Guarded):
+    """In-memory ``SettingsService`` supporting dotted keys and provider settings."""
+
+    def __init__(
+        self,
+        initial: Mapping[str, object] | None = None,
+        *,
+        provider_settings: Mapping[tuple[str, str, str], object] | None = None,
+    ) -> None:
+        super().__init__()
+        self._values: dict[str, object] = {}
+        for key, value in (initial or {}).items():
+            self.set(key, value)
+        self._providers: dict[tuple[str, str, str], object] = deepcopy(
+            dict(provider_settings or {})
+        )
+
+    def get(self, key: str, default: object = None) -> object:
+        self._check()
+        node: object = self._values
+        for part in _segments(key):
+            if not isinstance(node, dict) or part not in node:
+                return default
+            node = node[part]
+        return deepcopy(node)
+
+    def set(self, key: str, value: object) -> None:
+        self._check()
+        parts = _segments(key)
+        node = self._values
+        for part in parts[:-1]:
+            existing = node.get(part)
+            if not isinstance(existing, dict):
+                existing = {}
+                node[part] = existing
+            node = existing
+        node[parts[-1]] = deepcopy(value)
+
+    def provider(
+        self, family: str, name: str, key: str, default: object = None
+    ) -> object:
+        self._check()
+        if family not in ("image_gen", "video_gen", "tts", "transcription") or key not in ("api", "key_env", "model"):
+            raise ValueError("Expected a public media setting: api, key_env or model")
+        if not any((f, n) == (family, name) for f, n, _ in self._providers):
+            raise ValueError("This plugin does not own the provider")
+        value = self._providers.get((family, name, key))
+        return value if isinstance(value, str) else default
+
+
+class FakeSecrets(_Guarded):
+    """In-memory ``SecretsService`` with optional declared-name enforcement."""
+
+    def __init__(
+        self,
+        values: Mapping[str, str] | None = None,
+        *,
+        location: str = "<test-secrets>",
+        declared: AbstractSet[str] | None = None,
+    ) -> None:
+        super().__init__()
+        self._values: dict[str, str] = dict(values or {})
+        self._location = location
+        self._declared = None if declared is None else frozenset(declared)
+
+    def get(self, name: str) -> str | None:
+        self._check()
+        if self._declared is not None and name not in self._declared:
+            raise ValueError(f"Secret not declared: {name}")
+        return self._values.get(name)
+
+    def set(self, name: str, value: str) -> None:
+        self.get(name)
+        self._values[name] = value
+
+    def location(self) -> str:
+        self._check()
+        return self._location
+
+
+class FakeState:
+    """Standalone JSON store. Plugins that write files should use `Services.data_dir` instead."""
+
+    def __init__(self, initial: Mapping[str, object] | None = None) -> None:
+        self._values: dict[str, object] = {}
+        for key, value in (initial or {}).items():
+            self.set(key, value)
+
+    @staticmethod
+    def _key(key: str) -> str:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", key) or ".." in key:
+            raise ValueError("Invalid plugin state key")
+        return key
+
+    def get(self, key: str, default: object = None) -> object:
+        self._key(key)
+        return thaw(self._values[key]) if key in self._values else default
+
+    def set(self, key: str, value: object) -> None:
+        self._values[self._key(key)] = thaw(value)
+
+    def delete(self, key: str) -> None:
+        self._values.pop(self._key(key), None)
+
+
+class FakeSession(_Guarded):
+    """A local conversation with a transcript of posts, edits and injected turns."""
+
+    def __init__(self, session_id: str = "", *, cwd: str | Path = "", surface: str = "test",
+                 key: str = "", origin: SessionOrigin | None = None) -> None:
+        super().__init__()
+        self.session_id = session_id
+        self.cwd = str(cwd)
+        self.surface = surface
+        self.key = key
+        self.origin = origin
+        self.posts: dict[str, str] = {}
+        self.injected: list[str] = []
+
+    def _edit(self, message_id: str, text: str) -> PostedMessage:
+        self._check()
+        self.posts[message_id] = text
+        return PostedMessage(True, message_id, None, self._edit)
+
+    def _post(self, text: str) -> PostedMessage:
+        return self._edit(str(len(self.posts) + 1), text)
+
+    def _inject(self, text: str) -> bool:
+        self._check()
+        self.injected.append(text)
+        return True
+
+    def to_session_service(self) -> SessionService:
+        self._check()
+        return SessionService(self.session_id, lambda: self.cwd, lambda: self.surface, lambda: None,
+                              lambda: (self.key, self.origin), self._post, lambda *_: None, self._inject)
+
+
+class FakeRedaction(_Guarded):
+    """In-memory ``RedactionService`` masking configured literal values."""
+
+    def __init__(
+        self,
+        *,
+        secrets: Sequence[str] = (),
+        registered: Sequence[str] = (),
+    ) -> None:
+        super().__init__()
+        self._secrets = tuple(item for item in secrets if item)
+        self._registered = tuple(item for item in registered if item)
+
+    def redact(self, text: str) -> str:
+        self._check()
+        output = text
+        for token in (*self._secrets, *self._registered):
+            output = output.replace(token, "[REDACTED]")
+        return output
+
+    def redact_registered(self, text: str) -> str:
+        self._check()
+        output = text
+        for token in self._registered:
+            output = output.replace(token, "[REDACTED]")
+        return output
+
+
+class FakePolicy(_Guarded):
+    """In-memory ``PolicyService`` with configurable denials and blocked hosts."""
+
+    def __init__(
+        self,
+        *,
+        version: str = "0.0.0-test",
+        managed: set[str] | frozenset[str] = frozenset(),
+        denied_reads: set[str] | frozenset[str] = frozenset(),
+        denied_writes: set[str] | frozenset[str] = frozenset(),
+        blocked_hosts: set[str] | frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__()
+        self._version = version
+        self._managed = frozenset(managed)
+        self._denied_reads = frozenset(denied_reads)
+        self._denied_writes = frozenset(denied_writes)
+        self._blocked_hosts = frozenset(blocked_hosts)
+
+    def version(self) -> str:
+        self._check()
+        return self._version
+
+    def is_managed(self, key: str) -> bool:
+        self._check()
+        return any(
+            key == pin or key.startswith(pin + ".") or pin.startswith(key + ".")
+            for pin in self._managed
+        )
+
+    def check_read(self, path: str | Path) -> str | None:
+        self._check()
+        target = str(path)
+        return f"Read denied: {target}" if target in self._denied_reads else None
+
+    def check_write(self, path: str | Path) -> str | None:
+        self._check()
+        target = str(path)
+        return f"Write denied: {target}" if target in self._denied_writes else None
+
+    def check_navigation(self, url: str) -> NavigationDecision:
+        self._check()
+        host = urlsplit(url).hostname
+        if host and host in self._blocked_hosts:
+            return {
+                "url": None,
+                "error": f"Blocked host: {host}",
+                "host": host,
+                "rule": host,
+                "source": "test",
+            }
+        return {"url": url, "error": None, "host": host, "rule": None, "source": None}
+
+    def check_fetch(self, url: str) -> str | None:
+        return self.check_navigation(url)["error"]
+
+    def cache_path(self, path: str) -> str:
+        self._check()
+        return path
+
+
+class FakeLlm(_Guarded):
+    """In-memory ``LlmService`` recording calls and returning stubbed replies."""
+
+    def __init__(
+        self,
+        responder: Callable[..., str] | None = None,
+        *,
+        structured: Callable[..., Completion] | None = None,
+        default_reply: str = "",
+    ) -> None:
+        super().__init__()
+        self._responder = responder
+        self._structured = structured
+        self._default_reply = default_reply
+        self.calls: list[dict[str, object]] = []
+
+    def complete(self, messages: Sequence[Mapping[str, object]], **options: object) -> str:
+        self._check()
+        record = deepcopy({"messages": list(messages), **options})
+        self.calls.append(record)
+        return self._default_reply if self._responder is None else self._responder(**record)
+
+    async def acomplete(self, messages: Sequence[Mapping[str, object]], **options: object) -> str:
+        return self.complete(messages, **options)
+
+    def structured(self, instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion:
+        self._check()
+        record = deepcopy({"instructions": instructions, "inputs": list(inputs), **options})
+        self.calls.append(record)
+        if self._structured is None:
+            raise RuntimeError("Supply a structured completion responder")
+        return deepcopy(self._structured(**record))
+
+    async def astructured(self, instructions: str, inputs: Sequence[str | tuple[str, bytes]], **options: object) -> Completion:
+        return self.structured(instructions, inputs, **options)
+
+
+class FakeOAuth(_Guarded):
+    """In-memory ``OAuthService`` storing statuses without issuing real tokens."""
+
+    def __init__(
+        self,
+        statuses: Mapping[str, OAuthStatus] | None = None,
+        *,
+        responder: Callable[..., OAuthResponse] | None = None,
+    ) -> None:
+        super().__init__()
+        self._statuses: dict[str, OAuthStatus] = dict(statuses or {})
+        self._responder = responder
+        self.requests: list[dict[str, object]] = []
+
+    def status(self, client: str) -> OAuthStatus:
+        self._check()
+        return self._statuses.get(
+            client, OAuthStatus(client=client, state="signed_out")
+        )
+
+    def request(
+        self,
+        client: str,
+        method: str,
+        url: str,
+        *,
+        json: object = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        timeout: float = 30.0,
+    ) -> OAuthResponse:
+        self._check()
+        record: dict[str, object] = {
+            "client": client,
+            "method": method,
+            "url": url,
+            "json": deepcopy(json),
+            "content": content,
+            "headers": None if headers is None else dict(headers),
+            "timeout": timeout,
+        }
+        self.requests.append(record)
+        if self._responder is None:
+            raise OAuthError(
+                f"No fake OAuth responder configured for {client}", reason="refused"
+            )
+        return self._responder(**record)
+
+    def sign_in(
+        self,
+        client: str,
+        *,
+        open_browser: bool = True,
+        timeout: float | None = None,
+    ) -> OAuthStatus:
+        self._check()
+        del open_browser, timeout
+        granted = OAuthStatus(client=client, state="signed_in")
+        self._statuses[client] = granted
+        return granted
+
+    def sign_out(self, client: str) -> bool:
+        self._check()
+        current = self._statuses.get(client)
+        if current is None or current.state == "signed_out":
+            return False
+        self._statuses[client] = OAuthStatus(client=client, state="signed_out")
+        return True
+
+
+def _offline(*args: object, **kwargs: object) -> Never:
+    raise RuntimeError("Supply a test implementation of this service to FakeServices")
+
+
+class _Offline:
+    """No network, scheduler, provider or tool access unless a test supplies that port."""
+
+    request = call = _offline
+    list = transcript = usage = search = delete = _offline
+    providers = models = efforts = known = route = account_usage = _offline
+    selected = select = section = config = update_config = _offline
+    create = update = pause = resume = remove = _offline
+    get = _offline
+
+
+class FakeServices:
+    """Local profile and session with disposable storage. Supply external services explicitly.
+
+    Missing network, history, scheduler, inventory and routing operations raise instead of calling Hermes.
+    Test code can examine the recorded posts, injected turns and model calls after an invocation.
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: Mapping[str, object] | FakeSettings | None = None,
+        secrets: Mapping[str, str] | FakeSecrets | None = None,
+        session_id: str = "",
+        cwd: str | Path | None = None,
+        surface: str = "test",
+        llm: FakeLlm | None = None,
+        redaction: FakeRedaction | None = None,
+        policy: FakePolicy | None = None,
+        oauth: FakeOAuth | None = None,
+        providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
+        profile_home: str | Path | None = None,
+        profile: str = "default",
+        process_role: ProcessRole = "cli",
+        session: FakeSession | None = None,
+        http: HttpService | None = None,
+        sessions: SessionReader | None = None,
+        models: ModelFacts | None = None,
+        backends: Backends | None = None,
+        tools: ToolsService | None = None,
+        cron: CronService | None = None,
+        mcp: McpService | None = None,
+        host_settings: HostSettings | None = None,
+        media: MediaService | None = None,
+        inventory: Callable[[], PluginInventory] = _offline,
+        skills: tuple[SkillInfo, ...] = (),
+    ) -> None:
+        self._disposed = False
+        self._tempdir = TemporaryDirectory(prefix="hermes-sdk-test-")
+        self._root = Path(self._tempdir.name)
+        self._profile_home = self._root if profile_home is None else Path(profile_home)
+        self._data_dir = self._root / "data"
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        self._providers = set(providers)
+        self.settings = (
+            settings if isinstance(settings, FakeSettings) else FakeSettings(settings)
+        )
+        self.secrets = (
+            secrets if isinstance(secrets, FakeSecrets) else FakeSecrets(secrets)
+        )
+        self.session = session or FakeSession(
+            session_id, cwd="" if cwd is None else cwd, surface=surface
+        )
+        self.llm = llm if llm is not None else FakeLlm()
+        self.redaction = redaction if redaction is not None else FakeRedaction()
+        self.policy = policy if policy is not None else FakePolicy()
+        self.oauth = oauth if oauth is not None else FakeOAuth()
+        for member in (
+            self.settings,
+            self.secrets,
+            self.session,
+            self.llm,
+            self.redaction,
+            self.policy,
+            self.oauth,
+        ):
+            member._bind_guard(self._check)
+
+        unavailable = _Offline()
+        self._bound = Services(
+            settings=self.settings, secrets=self.secrets, llm=self.llm, redaction=self.redaction,
+            policy=self.policy, oauth=self.oauth, sessions=sessions if sessions is not None else unavailable,
+            backends=backends if backends is not None else unavailable,
+            http=http if http is not None else unavailable, models=models if models is not None else unavailable,
+            _media_service=lambda: media if media is not None else _offline(),
+            _directory=lambda: self.data_dir, _home=lambda: self.profile_home,
+            _media=self.media_dir, _has_provider=self.has_provider, _inventory=inventory,
+            tools=tools if tools is not None else unavailable, cron=cron if cron is not None else unavailable,
+            _profiles=lambda: Profiles((profile,), profile), _process_role=lambda: process_role,
+            mcp=mcp if mcp is not None else unavailable,
+            host_settings=host_settings if host_settings is not None else unavailable, _skills=lambda: skills,
+        )
+
+    def _check(self) -> None:
+        if self._disposed:
+            raise RuntimeError("FakeServices has been disposed")
+
+    @property
+    def disposed(self) -> bool:
+        """Whether ``dispose()`` has already been called."""
+        return self._disposed
+
+    @property
+    def data_dir(self) -> Path:
+        """Temporary plugin-local data directory removed on ``dispose()``."""
+        self._check()
+        return self._data_dir
+
+    @property
+    def profile_home(self) -> Path:
+        """Profile home directory (defaults to the temporary root removed on ``dispose()``)."""
+        self._check()
+        return self._profile_home
+
+    def media_dir(self, kind: MediaKind) -> Path:
+        """Temporary generated-media directory created on demand and removed on exit."""
+        self._check()
+        if kind not in get_args(MediaKind):
+            raise ValueError(f"Unknown media kind: {kind}")
+        path = self._root / "media" / kind
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def has_provider(self, family: str, name: str) -> bool:
+        """Return whether ``(family, name)`` was registered in this fake harness."""
+        self._check()
+        if family not in ("image_gen", "video_gen", "web_search", "browser", "terminal_environment",
+                          "tts", "transcription", "delegation"):
+            raise ValueError(f"Unknown scoped provider family: {family}")
+        return (family, name) in self._providers
+
+    def to_services(self) -> Services:
+        """Return the same bound profile services for every call in this activation."""
+        self._check()
+        return self._bound
+
+    def dispose(self) -> None:
+        """Mark all fakes disposed and delete the backing temporary directory."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self._tempdir.cleanup()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        del exc
+        self.dispose()
+
+
+async def _await_value(value: Awaitable[object]) -> object:
+    return await value
+
+
+def _parse_cli_args(
+    command: CliCommand,
+    commands: Mapping[str, CliCommand],
+    args: Sequence[str] | Mapping[str, CliValue] | str,
+) -> dict[str, CliValue]:
+    if isinstance(args, Mapping):
+        return {
+            key: tuple(value) if isinstance(value, list) else value
+            for key, value in args.items()
+        }
+    argv = [args] if isinstance(args, str) else list(args)
+    parser = argparse.ArgumentParser(
+        prog=command.name, add_help=False, exit_on_error=False
+    )
+    parts = command.name.split(" ")
+    specs = []
+    for end in range(1, len(parts)):
+        parent = commands.get(" ".join(parts[:end]))
+        if parent is not None:
+            specs.extend(parent.arguments)
+    specs.extend(command.arguments)
+    for spec in specs:
+        if spec.flag:
+            if spec.negatable:
+                parser.add_argument(
+                    spec.name, action=argparse.BooleanOptionalAction, help=spec.help
+                )
+            else:
+                parser.add_argument(spec.name, action="store_true", help=spec.help)
+            continue
+        default: object = (
+            list(spec.default)
+            if spec.repeat and isinstance(spec.default, tuple)
+            else spec.default
+        )
+        parser.add_argument(
+            spec.name,
+            action="append" if spec.repeat else "store",
+            type=spec.kind,
+            choices=spec.choices or None,
+            default=default,
+            nargs="?" if spec.optional else None,
+            help=spec.help,
+        )
+    parsed = vars(parser.parse_args(argv))
+    return {
+        key: tuple(value) if isinstance(value, list) else value
+        for key, value in parsed.items()
+    }
+
+
+class TestHost:
+    """Run one plugin offline with a disposable profile.
+
+    ```python
+    with TestHost(plugin, services=FakeServices(session_id="demo")) as host:
+        result = host.call_tool("tally", {"count": 3})
+    ```
+
+    Use as a context manager (``with TestHost(plugin) as host:``) or call
+    ``dispose()`` explicitly in a ``finally`` block. Callback exceptions
+    propagate directly to the test. Pass `services=FakeServices(...)` to configure a profile.
+    The host owns those fakes. Use an async test for setup tasks. `wait` never sleeps:
+    `interrupt_after` counts timed waits before interruption per command (default: interrupt immediately).
+    A wait without a timeout always interrupts. Does not simulate cross-plugin hook reducer
+    ordering or ``plugin_host`` subprocess RPC.
+    """
+
+    __test__ = False
+
+    def __init__(
+        self,
+        plugin: Plugin,
+        *,
+        services: FakeServices | None = None,
+        plugin_id: str = "test-plugin",
+        ui: CliUI | None = None,
+        interrupt_after: int = 0,
+    ) -> None:
+        if type(interrupt_after) is not int or interrupt_after < 0:
+            raise ValueError("interrupt_after must be a nonnegative number of waits")
+        self.plugin = plugin
+        self.plugin_id = plugin_id
+        self.services = services or FakeServices()
+        self._bound = self.services.to_services()
+        self._session = self.services.session.to_session_service()
+        self._ui = ui
+        self._interrupt_after = interrupt_after
+        self._cleanups = ExitStack()
+        self._cleanups.callback(self.services.dispose)
+        self._started = False
+        self._disposed = False
+        self.echoed: list[str] = []
+
+    def _spawn(self, coro: Coroutine[object, object, object], name: str | None) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            raise RuntimeError("Use TestHost inside an async test for setup tasks") from None
+        task = loop.create_task(coro, name=name)
+        self._cleanups.callback(task.cancel)
+
+    @property
+    def disposed(self) -> bool:
+        """Whether this host and its ``FakeServices`` have been disposed."""
+        return self._disposed
+
+    def _ensure_ready(self) -> None:
+        if self._disposed:
+            raise RuntimeError("TestHost has been disposed")
+        if self._started:
+            return
+        self._started = True
+        initializer = self.plugin.initializer
+        if initializer is None:
+            return
+        try:
+            cleanup = initializer(
+                SetupContext(self.plugin_id, self._bound, lambda fn: self._cleanups.callback(fn), self._spawn)
+            )
+            if cleanup is not None:
+                self._cleanups.callback(cleanup)
+        except BaseException:
+            self.dispose()
+            raise
+
+    def __enter__(self) -> Self:
+        self._ensure_ready()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        del exc
+        self.dispose()
+
+    def _tool(self, name: str) -> Tool:
+        for item in self.plugin.tools:
+            if item.name == name:
+                return item
+        raise KeyError(f"Unknown tool: {name}")
+
+    def is_tool_available(self, name: str) -> bool:
+        """Evaluate a declared tool's ``available`` predicate against ``FakeServices``."""
+        self._ensure_ready()
+        item = self._tool(name)
+        return True if item.available is None else item.available(self._bound) is True
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: Mapping[str, object] | None = None,
+        *,
+        task_id: str | None = None,
+    ) -> object:
+        """Pass already decoded inputs to `Tool.parse` and return the handler's value.
+
+        No model argument repair or middleware runs here. Invalid arguments raise `ArgumentError`.
+        """
+        self._ensure_ready()
+        item = self._tool(name)
+        values = item.parse(deepcopy(dict(arguments)) if arguments is not None else {})
+        call = ToolCall(
+            self._session.session_id,
+            task_id=task_id,
+            _services=self._bound,
+            _session=self._session,
+        )
+        result = item.run(call, values)
+        if isinstance(result, ToolError):
+            return ToolError(result.message, dict(result.details))
+        return thaw(result)
+
+    def fire_hook(
+        self, selector: Hook[object, object] | str, event: object
+    ) -> list[object]:
+        """Deliver ``event`` to matching subscribers and return each lowered result.
+
+        Results are validated and lowered through ``hermes_sdk.hooks.lower`` in
+        registration order, without applying cross-plugin reducers.
+        """
+        self._ensure_ready()
+        results: list[object] = []
+        for sub in self.plugin.subscriptions:
+            matched = (
+                sub.hook == selector
+                if isinstance(selector, Hook)
+                else sub.hook.name == selector
+            )
+            if not matched:
+                continue
+            if isinstance(event, Mapping):
+                snapshot = sub.hook.snapshot(dict(event))
+            elif isinstance(event, sub.hook.event):
+                snapshot = deepcopy(event)
+            else:
+                raise TypeError(f"Expected a payload or {sub.hook.event.__name__}")
+            ctx = HookContext(
+                self.plugin_id,
+                _services=self._bound,
+                _session=self._session,
+            )
+            results.append(thaw(lower(sub.hook, sub.callback(ctx, snapshot))))
+        return results
+
+    def run_command(
+        self,
+        name: str,
+        args: Sequence[str] | Mapping[str, CliValue] | str = (),
+    ) -> object:
+        """Invoke a declared CLI command or slash command by name."""
+        self._ensure_ready()
+        cli_commands = {
+            ext.name: ext
+            for ext in self.plugin.extensions
+            if isinstance(ext, CliCommand)
+        }
+        if name in cli_commands:
+            command = cli_commands[name]
+            values = _parse_cli_args(command, cli_commands, args)
+            remaining = self._interrupt_after
+
+            def wait(seconds: float | None) -> bool:
+                nonlocal remaining
+                if seconds is None or remaining == 0:
+                    remaining = 0
+                    return True
+                remaining -= 1
+                return False
+
+            ctx = CliContext(
+                self.plugin_id,
+                self._bound,
+                _echo=self.echoed.append,
+                _wait=wait, ui=self._ui,
+            )
+            return command.callback(ctx, values)
+        normalized = name.removeprefix("/").lower()
+        for ext in self.plugin.extensions:
+            if isinstance(ext, SlashCommand) and ext.name == normalized:
+                raw_args = (
+                    args if isinstance(args, str) else " ".join(str(a) for a in args)
+                )
+                slash_ctx = CommandContext(
+                    self._session.session_id,
+                    self._session.key,
+                    self._session.surface,
+                    self._session.surface,
+                    _services=self._bound,
+                    _session=self._session,
+                )
+                result = ext.callback(slash_ctx, raw_args)
+                if not inspect.isawaitable(result):
+                    return result
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    return asyncio.run(_await_value(result))
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise RuntimeError("Cannot run async slash command inside a running loop")
+        raise KeyError(f"Unknown command: {name}")
+
+    def dispose(self) -> None:
+        """Run cleanup callbacks in reverse order, then remove the temporary profile."""
+        self._disposed = True
+        self._cleanups.close()

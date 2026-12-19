@@ -267,14 +267,13 @@ def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
                 self.wfile.flush()
                 heartbeat = b": keepalive\n\n"
                 hb_chunk = f"{len(heartbeat):x}\r\n".encode() + heartbeat + b"\r\n"
-                for _ in range(12):
-                    if release.wait(0.015):
-                        return
+                # Keep sending 15 ms heartbeats until the client exits, distinguishing a cumulative
+                # 50 ms deadline from a per-read timeout that would reset on every chunk.
+                while not release.wait(0.015):
                     self.wfile.write(hb_chunk)
                     self.wfile.flush()
             except OSError:
                 return
-            release.wait(30)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), ChunkedHoldHandler)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)

@@ -300,9 +300,11 @@ def _restore_cache_media(held: list[tuple[Path, str]], staged: Path) -> None:
 
 
 def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
-    """Point the copied chats' media paths (``@image:<old home>/images/...`` and the other
-    :func:`~hermes_cli.profile_transfer.media_dirs`) at the profile's new home, *published*. Only
-    paths under a media directory of a home the sender listed change; the media came with it."""
+    """Point what the copied store says about the sender's home at the profile's new home,
+    *published*: its chats' media paths (``@image:<old home>/images/...`` and the other
+    :func:`~hermes_cli.profile_transfer.media_dirs`; only paths under a media directory of a home
+    the sender listed change, the media came with it) in every stored copy of a message, and the
+    home its frozen config credentials were stamped by, so a resumed chat runs there."""
     from persistence_assembly import open_persistence, profile_scope, store_exists
 
     from hermes_cli.profile_transfer import media_dirs
@@ -318,7 +320,7 @@ def _rehome_media(staged: Path, homes: list[str], published: Path) -> None:
     # The staged copy's own store, which nothing serves yet (published only after this).
     store = open_persistence(scope)
     try:
-        store.profile_identity.rehome_paths(pairs)
+        store.profile_identity.rehome_paths(pairs, {str(home): str(published) for home in homes})
     finally:
         store.close()
 

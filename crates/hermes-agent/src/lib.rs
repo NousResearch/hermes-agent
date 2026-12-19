@@ -16,6 +16,7 @@ pub mod observer;
 pub mod plan;
 pub mod prompt;
 pub mod trajectory;
+pub mod turn_policy;
 
 pub use checkpoints::{CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint};
 pub use compressor::{
@@ -48,6 +49,7 @@ pub use trajectory::{
     MAX_TRAJECTORY_LINE_BYTES, TrajectoryReader, TrajectoryTurn, TrajectoryWriter, export_atif,
     export_sharegpt,
 };
+pub use turn_policy::{failed_turn_notice, failed_turn_slice};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");

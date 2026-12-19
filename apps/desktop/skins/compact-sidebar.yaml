@@ -2,7 +2,8 @@
 # Reduces sidebar visual weight and adds a coherent three-level focus highlight:
 # focused chat row -> its agent -> its machine, all in the same deep-blue style
 # and the same row height. Carets move before names/logos; status dots and
-# collapsed-group actions hide.
+# collapsed-group actions hide. Top tab boxes keep a fixed width so activation
+# and running-status changes never resize them.
 #
 # Usage: copy to ~/.hermes/skins/compact-sidebar.yaml and set
 #   display.skin: compact-sidebar
@@ -12,7 +13,7 @@
 # SimplifiedGatewayHeader.containsFocusedChat) for the machine-level highlight.
 
 name: compact-sidebar
-description: "Compact sidebar: single-line agents, smaller logos, caret-first headers, uniform-height three-level blue focus highlight"
+description: "Compact sidebar: single-line agents, smaller logos, caret-first headers, uniform-height three-level blue focus highlight, fixed-width top tabs"
 
 customCSS: |
   :root .portal-machine-row:before { display: none !important; }
@@ -90,4 +91,14 @@ customCSS: |
     outline: 1px solid #858aff8c !important;
     outline-offset: -1px !important;
     box-shadow: 0 1px 4px 0 rgba(0, 0, 0, .2) !important;
+  }
+  /* Fixed-width top tabs: the box must not resize on activation, running-status
+     lead, or label weight changes (the label already truncates/clips; key-hint
+     digit, dirty dot and close button are absolute overlays). Vertical rails
+     keep native sizing; overflow scrolls natively. 10rem = 160px uniform. */
+  :root [data-zone-tabstrip] [data-slot=pane-tab]:not([data-vertical]) {
+    width: 10rem !important;
+    min-width: 10rem !important;
+    max-width: 10rem !important;
+    flex: 0 0 auto !important;
   }

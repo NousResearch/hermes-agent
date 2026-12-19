@@ -1028,12 +1028,27 @@ def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_f
         _broadcast_global_event(event, payload)
 
 
+def _watch_interval_scale() -> float:
+    """``gateway.change_watch_interval_scale``: multiplier on every base poll interval in
+    ``_CHANGE_WATCHES`` (default 1.0 = historical cadence). A multiplexed gateway serving many
+    profiles can stretch the 0.5-5 s table without a code patch; any failed or out-of-range read
+    falls back to 1.0 so config trouble never stalls the watcher."""
+    try:
+        from hermes_cli.config import load_config
+        value = float((load_config().get("gateway") or {}).get("change_watch_interval_scale", 1.0))
+    except Exception:  # health: allow BLE001 -- a config read must never end the watcher thread
+        return 1.0
+    return value if 0.05 <= value <= 120.0 else 1.0
+
+
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
     First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
     clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
     clock = time.monotonic if now is None else (lambda: now)
-    for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+    scale = _watch_interval_scale()
+    for event, (base_interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+        interval = base_interval * scale
         check_now = clock()
         due_interval = _due_watch_interval(event, interval)
         if check_now - _change_checked_at.get(event, -due_interval) < due_interval:

@@ -215,7 +215,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
                subcommands=("manual", "smart", "off")),
     CommandDef("gate", "Answer a decision-model pass: /gate ok|wrong|cancel <id>, /gate status",
                "Configuration", args_hint="[ok|wrong|cancel] <id>",
-               subcommands=("ok", "wrong", "cancel", "status")),
+               subcommands=("ok", "wrong", "cancel", "status"), desktop="terminal"),
     CommandDef("reasoning", "Manage reasoning effort and display", "Configuration",
                args_hint="[level|show|hide|full|clamp] [--global]",
                subcommands=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "show", "hide", "on", "off", "full", "clamp", "--global")),

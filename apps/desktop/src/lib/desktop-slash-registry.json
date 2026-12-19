@@ -31,7 +31,7 @@
   "/fast": "advanced",
   "/footer": "terminal",
   "/fork": null,
-  "/gate": null,
+  "/gate": "terminal",
   "/goal": null,
   "/handoff": null,
   "/help": null,

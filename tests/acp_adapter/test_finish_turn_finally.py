@@ -77,3 +77,42 @@ def test_finish_turn_mid_tail_failure_releases_and_drains():
     assert state.current_prompt_text == ""
     assert state.queued_prompts == []
     assert drained == [(["queued-one"], "s1")]
+
+
+class _RecordingConn:
+    def __init__(self) -> None:
+        self.updates = []
+
+    async def session_update(self, session_id, update):
+        self.updates.append(update)
+
+
+def _run_finish(result, cancelled=False):
+    server, _drained = _make_server()
+    state = _running_state()
+    state.queued_prompts = []
+    if cancelled:
+        state.cancel_event = threading.Event()
+        state.cancel_event.set()
+    conn = _RecordingConn()
+    response = asyncio.run(server._finish_turn(state, "s1", conn, result, "h1", False))
+    return response, conn
+
+
+def test_finish_turn_suppresses_reasoned_system_stop_metadata():
+    response, conn = _run_finish({
+        "final_response": "Operation interrupted: system stop (gateway shutdown).",
+        "messages": [], "interrupted": True,
+    })
+    assert response.stop_reason == "end_turn"
+    assert not [u for u in conn.updates if "Operation interrupted" in getattr(getattr(u, "content", None), "text", "")]
+
+
+def test_finish_turn_keeps_a_partial_answer_on_cancelled_turn():
+    response, conn = _run_finish({
+        "final_response": "Here is the partial answer.",
+        "messages": [], "interrupted": True,
+    }, cancelled=True)
+    assert response.stop_reason == "cancelled"
+    texts = [getattr(getattr(u, "content", None), "text", "") for u in conn.updates]
+    assert "Here is the partial answer." in texts

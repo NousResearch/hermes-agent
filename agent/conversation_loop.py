@@ -221,8 +221,9 @@ _COMPRESSION_TIMEOUT_FINAL_RESPONSE = (
 )
 
 
-# Stable prefix ACP/TUI match on to treat the text as cancellation metadata, not assistant prose.
-INTERRUPT_WAITING_FOR_MODEL_PREFIX = "Operation interrupted: waiting for model response ("
+# Re-exported for existing importers (gateway/run.py, ACP, TUI, tests). The single owner of
+# the wait-for-model sentinel and its classification is ``agent.interrupt_control``.
+from agent.interrupt_control import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
 
 def _should_rearm_compression_budget(

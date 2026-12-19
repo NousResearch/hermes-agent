@@ -129,6 +129,51 @@ class PartialTruncationAgent:
         }
 
 
+
+class SystemStopSentinelAgent:
+    """A legacy/interrupted result whose visible reply is the wait sentinel."""
+
+    def __init__(self, **kwargs):
+        self.tool_progress_callback = kwargs.get("tool_progress_callback")
+        self.tools = []
+        self._interrupt_requested = False
+
+    @property
+    def is_interrupted(self) -> bool:
+        return self._interrupt_requested
+
+    def run_conversation(self, message, conversation_history=None, task_id=None):
+        sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+        return {
+            "final_response": sentinel, "messages": [], "api_calls": 1,
+            "interrupted": True, "completed": False,
+            "turn_exit_reason": "interrupted_by_system(gateway_shutdown)",
+            "tool_interrupt_reason": "gateway shutdown",
+        }
+
+
+class UserStopSentinelAgent:
+    """A user Stop during the model call: no synthetic assistant bubble may be delivered."""
+
+    def __init__(self, **kwargs):
+        self.tool_progress_callback = kwargs.get("tool_progress_callback")
+        self.tools = []
+        self._interrupt_requested = False
+
+    @property
+    def is_interrupted(self) -> bool:
+        return self._interrupt_requested
+
+    def run_conversation(self, message, conversation_history=None, task_id=None):
+        sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+        return {
+            "final_response": sentinel, "messages": [], "api_calls": 1,
+            "interrupted": True, "completed": False,
+            "turn_exit_reason": "interrupted_by_user",
+            "tool_interrupt_reason": "explicit stop requested",
+        }
+
+
 def _make_runner(adapter):
     gateway_run = importlib.import_module("gateway.run")
     GatewayRunner = gateway_run.GatewayRunner
@@ -270,3 +315,29 @@ def test_partial_without_site_code_keeps_the_generic_wrapper():
               "error": "Response truncated due to output length limit"}
     text = _normalize_empty_agent_response(result, "", history_len=0)
     assert text.startswith("⚠️ I had to stop before finishing")
+
+
+@pytest.mark.asyncio
+async def test_real_gateway_path_surfaces_system_stop_reason(monkeypatch, tmp_path):
+    """The normal (non-queued) gateway turn normalizes a reasonless system stop end-to-end."""
+    adapter, result = await _run_once(
+        monkeypatch, tmp_path, SystemStopSentinelAgent, "sess-system-stop"
+    )
+    expected = "Operation interrupted: system stop (gateway shutdown)."
+    assert adapter is not None
+    assert result["final_response"] == expected
+    assert "waiting for model response" not in result["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_real_gateway_path_keeps_user_stop_silent(monkeypatch, tmp_path):
+    """A user Stop must not surface synthetic assistant prose through the gateway path."""
+    adapter, result = await _run_once(
+        monkeypatch, tmp_path, UserStopSentinelAgent, "sess-user-stop"
+    )
+    assert result["final_response"] == ""
+    rendered = " ".join(c["content"] for c in adapter.sent) + " ".join(
+        c["content"] for c in adapter.edits
+    )
+    assert "Operation interrupted" not in rendered
+    assert "explicit stop requested" not in rendered

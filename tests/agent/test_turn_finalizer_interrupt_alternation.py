@@ -16,7 +16,6 @@ an empty-content assistant turn. The synthetic row is hidden from the user
 """
 
 
-from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from agent.turn_finalizer import finalize_turn
 
 
@@ -125,7 +124,8 @@ def _interrupted_tool_tail():
     ]
 
 
-def _finalize(agent, messages, *, interrupted, final_response=None):
+def _finalize(agent, messages, *, interrupted, final_response=None,
+              _turn_exit_reason="interrupted_by_user"):
     return finalize_turn(
         agent,
         final_response=final_response,
@@ -139,7 +139,7 @@ def _finalize(agent, messages, *, interrupted, final_response=None):
         user_message="edit the file",
         original_user_message="edit the file",
         _should_review_memory=False,
-        _turn_exit_reason="interrupted_by_user",
+        _turn_exit_reason=_turn_exit_reason,
     )
 
 
@@ -151,18 +151,21 @@ def _assert_no_tool_then_user(messages):
             )
 
 
-def test_interrupt_after_tool_closes_sequence_with_placeholder():
+def test_interrupt_after_tool_closes_sequence_with_hidden_placeholder():
     agent = _StubAgent()
     messages = _interrupted_tool_tail()
-    _finalize(agent, messages, interrupted=True, final_response=None)
+    result = _finalize(agent, messages, interrupted=True, final_response=None)
 
     # Tail must now be an assistant message, not a raw tool result.
     assert messages[-1]["role"] == "assistant"
-    # Hidden from user: content intentionally empty, display_kind marks it
-    # hidden; placeholder lives in api_content (LLM sees it via sidecar).
+    # A deliberate user Stop stays silent: the alternation close is a hidden
+    # marker, not a synthetic assistant prose bubble.
     assert messages[-1]["content"] == ""
     assert messages[-1]["display_kind"] == "hidden"
-    assert messages[-1]["api_content"] == _INTERRUPTED_PLACEHOLDER
+    assert messages[-1]["finish_reason"] == "interrupted"
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert result["final_response"] == ""
+    assert "error" not in result
 
     # The persisted snapshot is alternation-safe: appending a new user
     # message would follow an assistant, not an orphan tool.
@@ -172,22 +175,106 @@ def test_interrupt_after_tool_closes_sequence_with_placeholder():
     _assert_no_tool_then_user(follow_on)
 
 
+def test_interrupt_alternation_sentinel_becomes_reasoned():
+    """A waiting-for-model sentinel must never be the visible closing row or result error."""
+    agent = _StubAgent()
+    agent._tool_interrupt_reason = "gateway shutdown"
+    messages = _interrupted_tool_tail()
+    sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+    result = _finalize(
+        agent, messages, interrupted=True, final_response=sentinel,
+        _turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+
+    expected = "Operation interrupted: system stop (gateway shutdown)."
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"] == expected
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    assert messages[-1]["finish_reason"] == "interrupted"
+    assert result["final_response"] == expected
+    assert "error" not in result
+    assert "waiting for model response" not in messages[-1]["content"]
+
+
+def test_model_wait_system_stop_persists_closing_row_without_tool_tail():
+    """A system stop during the first model call has no tool tail; the reasoned
+    line still surfaces, persists as the closing assistant row, and reopens identically."""
+    agent = _StubAgent()
+    agent._tool_interrupt_reason = "gateway shutdown"
+    messages = [{"role": "user", "content": "hi"}]
+    sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+    result = _finalize(
+        agent, messages, interrupted=True, final_response=sentinel,
+        _turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+
+    expected = "Operation interrupted: system stop (gateway shutdown)."
+    assert result["final_response"] == expected
+    assert len(messages) == 2
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"] == expected
+    assert messages[-1]["finish_reason"] == "interrupted"
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
+    # Reopen parity: the persisted transcript carries exactly the line delivered.
+    assert agent.persisted_messages is not None
+    assert agent.persisted_messages[-1]["content"] == result["final_response"]
+    assert agent.persisted_messages[-1]["role"] == "assistant"
+
+
+def test_model_wait_user_stop_is_silent_and_adds_no_bubble():
+    agent = _StubAgent()
+    agent._tool_interrupt_reason = "explicit stop requested"
+    messages = [{"role": "user", "content": "hi"}]
+    sentinel = "Operation interrupted: waiting for model response (1.2s elapsed)."
+    result = _finalize(
+        agent, messages, interrupted=True, final_response=sentinel,
+        _turn_exit_reason="interrupted_by_user",
+    )
+
+    assert result["final_response"] == ""
+    assert "error" not in result
+    assert messages == [{"role": "user", "content": "hi"}]
+
+
+def test_interrupted_closing_row_is_not_duplicated():
+    """A partial assistant row already closed by the loop must not gain a second row."""
+    agent = _StubAgent()
+    agent._tool_interrupt_reason = "gateway shutdown"
+    partial = "Here is the partial answer."
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": partial, "finish_reason": "interrupted",
+         "display_metadata": {"interrupted": True}},
+    ]
+    result = _finalize(
+        agent, messages, interrupted=True, final_response=partial,
+        _turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+
+    assert result["final_response"] == partial
+    assert len(messages) == 2
+    assert messages[-1]["content"] == partial
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
+
+
 
 
 
 
 def test_interrupt_without_tool_tail_adds_nothing():
-    # Interrupt while the tail is already an assistant/user message: no
-    # synthetic close needed.
+    # Interrupt while the tail is already an assistant message carrying real
+    # partial text: no synthetic close is needed and the partial stays visible.
     agent = _StubAgent()
     messages = [
         {"role": "user", "content": "hi"},
         {"role": "assistant", "content": "partial reply"},
     ]
     before = len(messages)
-    _finalize(agent, messages, interrupted=True, final_response="partial reply")
+    result = _finalize(agent, messages, interrupted=True, final_response="partial reply")
     assert len(messages) == before
     assert messages[-1]["role"] == "assistant"
+    assert result["final_response"] == "partial reply"
+    assert messages[-1]["display_metadata"] == {"interrupted": True}
 
 
 def test_interrupted_turn_with_diagnostic_text_is_not_completed():

@@ -4,6 +4,10 @@ import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
 import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import {
+  isReasonlessInterruptText,
+  isUserStopInterruptText
+} from '@/lib/chat-messages/interrupt-reason'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -442,7 +446,16 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     playCompletionSound(sessionId)
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
-    const finalText = coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered)
+    const finalText =
+      coerceGatewayText(payload?.text) ||
+      coerceGatewayText(payload?.rendered) ||
+      // Interrupted completes may carry the stop reason only on `error`; the wait
+      // sentinel is metadata, never the reply text.
+      (payload?.status === 'interrupted' &&
+      !isReasonlessInterruptText(payload?.error) &&
+      !isUserStopInterruptText(payload?.error)
+        ? coerceGatewayText(payload?.error)
+        : '')
 
     // This turn's end-of-turn report is still to come, and may arrive after the
     // next turn's message.start (turn-end-report.ts).

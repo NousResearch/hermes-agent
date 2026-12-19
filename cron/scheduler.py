@@ -1875,7 +1875,8 @@ def _run_agent_with_watchdog(
             return
         reason = cancel_reason(cancel_event)
         if agent is not None and hasattr(agent, "interrupt"):
-            agent.interrupt(f"Cron run stopped: {reason}")
+            # Losing the fire claim is a system producer stopping the run, not the user's Stop.
+            agent.interrupt(f"Cron run stopped: {reason}", tool_reason="cron fire claim lost")
         raise RuntimeError(f"Cron job '{job_name}' was stopped: {reason}")
 
     def _heartbeat_run_claim_if_due():

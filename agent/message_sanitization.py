@@ -310,10 +310,11 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
     text = final_response if isinstance(final_response, str) else ""
+    from agent.interrupt_control import is_bare_interrupt_text
     from agent.message_metadata import append_message
 
     stripped = text.strip()
-    if not stripped or stripped == _INTERRUPTED_PLACEHOLDER:
+    if is_bare_interrupt_text(stripped) or stripped == _INTERRUPTED_PLACEHOLDER:
         row = hidden_interrupt_placeholder_row()
     else:
         row = {"role": "assistant", "content": stripped}
@@ -321,6 +322,39 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
         row["finish_reason"] = "interrupted"
         row["display_metadata"] = {"interrupted": True}
     append_message(messages, row)
+    return True
+
+
+def close_interrupted_turn_tail(messages: list, final_response: Any = None) -> bool:
+    """Persist the closing assistant row for an interrupted turn (ADR-002).
+
+    A tool-result tail still closes through :func:`close_interrupted_tool_sequence` (hidden
+    marker when there is no visible text). When the tail is not a tool row, any surfaced stop
+    text (e.g. a system stop during the first model call) is appended as the closing assistant
+    row with the interrupted display metadata — or reuses a matching assistant tail instead of
+    duplicating it. Returns whether a new row was appended.
+    """
+    if close_interrupted_tool_sequence(messages, final_response, stopped=True):
+        return True
+    from agent.interrupt_control import is_bare_interrupt_text
+    from agent.message_metadata import append_message
+    from session_rules.turns import flatten_message_text
+
+    text = final_response.strip() if isinstance(final_response, str) else ""
+    if not text or is_bare_interrupt_text(text):
+        return False
+    tail = messages[-1] if messages else None
+    if (
+        isinstance(tail, dict) and tail.get("role") == "assistant"
+        and flatten_message_text(tail.get("content")).strip() == text
+    ):
+        tail.setdefault("finish_reason", "interrupted")
+        tail["display_metadata"] = {**(tail.get("display_metadata") or {}), "interrupted": True}
+        return False
+    append_message(messages, {
+        "role": "assistant", "content": text, "finish_reason": "interrupted",
+        "display_metadata": {"interrupted": True},
+    })
     return True
 
 

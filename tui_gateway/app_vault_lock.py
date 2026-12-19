@@ -10,8 +10,6 @@ import logging
 from threading import Lock, Timer
 from typing import Callable, Optional
 
-from agent.vault_backends import unlock
-
 logger = logging.getLogger(__name__)
 
 # A reload or a network blip reconnects well within this.
@@ -49,6 +47,8 @@ def client_left(any_client: Callable[[], bool] = _any_client) -> None:
                     return
                 _pending = None
             if not any_client():
+                from agent.vault_backends import unlock  # lazy: ws.py imports this module on attach
+
                 logger.info("no client for %.0fs: ending password-manager unlocks made in the app", GRACE_S)
                 unlock.release_session(unlock.APP_OWNER)
 

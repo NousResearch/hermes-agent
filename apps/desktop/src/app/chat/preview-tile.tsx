@@ -15,6 +15,8 @@ import { useStore } from '@nanostores/react'
 import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
+  hiddenByPanelToggle,
+  hideDeveloperToolPanel,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -27,6 +29,7 @@ import {
   $narrowViewport,
   closeTabPane,
   revealTreePane,
+  setTreePaneHidden,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
@@ -278,9 +281,12 @@ export function watchPreviewTiles(): void {
   // switching tabs changes only the active id.
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
+    const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld()) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+    // A tab the panel toggle hid in this chat stays hidden: an explicit open reveals through
+    // `$previewReveal` below.
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !hiddenByPanelToggle(paneId)) {
+      revealTreePane(paneId)
     }
   }
 
@@ -437,6 +443,18 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
+  // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
+  // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile
+  // hides itself — its rail tab still reveals it, and the fold writes no size so it comes
+  // back at its width.
+  dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
+  onDragCollapse: tabId => {
+    const paneId = previewPaneId(tabId)
+
+    if (!hideDeveloperToolPanel(paneId)) {
+      setTreePaneHidden(paneId, true)
+    }
+  },
   // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
   width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
   // Below wide the redesign shows a side tool as a sheet over the full-width

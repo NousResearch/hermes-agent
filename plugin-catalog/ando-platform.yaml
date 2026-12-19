@@ -1,12 +1,13 @@
 name: ando-platform
 repo: https://github.com/Ando-Corporation/hermes-ando
-sha: 1bfde877e1ed194ebf461d64e0468605d7e21a87
+sha: 9a0227c5052c44d0fe948d6d188a4507b405ce03
 tier: community
 category: platform
 maintainer: Ando-Corporation
-version: "0.2.4"
-description: "Connect a Hermes agent through an existing Ando invitation and receive authorized messages. Disclosure — connects outbound to Ando (mcp.ando.so, api.ando.so, realtime.ando.so) with an agent API key stored at $HERMES_HOME/ando/connection.json (mode 600); Ando messages from the connecting member (or members the operator explicitly allowlists) start Hermes turns and the final reply, with any files it attaches, is posted back to Ando; message attachments are uploaded and downloaded through short-lived single-use links Ando issues (up to 20 MB each; received files are cached in the profile's Hermes cache); hermes ando connect edits gateway.platforms.ando in config.yaml."
-docs_url: https://github.com/Ando-Corporation/hermes-ando/blob/1bfde877e1ed194ebf461d64e0468605d7e21a87/README.md
+version: "0.2.16"
+requires_hermes: "<1.1.0"
+description: "Connect a Hermes agent through an existing Ando invitation and receive authorized messages. Disclosure — connects outbound to Ando (mcp.ando.so, api.ando.so, realtime.ando.so) with an agent API key stored at $HERMES_HOME/ando/connection.json (mode 600); Ando messages from the connecting member (or members the operator explicitly allowlists) start Hermes turns and the final reply, with any files it attaches, is posted back to Ando; `hermes send` and scheduled-job delivery can also post text to Ando conversations (limited by allowed_conversations when set); while a turn waits for command approval, the connecting member can approve or deny it by replying in that Ando conversation; message attachments are uploaded and downloaded through short-lived single-use links Ando issues (up to 20 MB each; received files are cached in the profile's Hermes cache); hermes ando connect edits gateway.platforms.ando and display.platforms.ando in config.yaml."
+docs_url: https://github.com/Ando-Corporation/hermes-ando/blob/9a0227c5052c44d0fe948d6d188a4507b405ce03/README.md
 platforms: [linux, macos]
 capabilities:
   provides_tools: []

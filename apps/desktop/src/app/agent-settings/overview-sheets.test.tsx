@@ -1,17 +1,28 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ChoiceSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 
 const persistAppearance = vi.hoisted(() => vi.fn())
-const modelOptions = vi.hoisted(() => ({ current: { providers: [] as { models?: string[]; name: string; slug: string }[] } }))
+const modelOptions = vi.hoisted(() => ({
+  current: {
+    providers: [] as { aliases?: string[]; models?: string[]; name: string; slug: string }[]
+  } as {
+    model?: string
+    provider?: string
+    providers: { aliases?: string[]; models?: string[]; name: string; slug: string }[]
+  }
+}))
+const setMainModelAssignment = vi.hoisted(() => vi.fn())
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<object>()),
   getGlobalModelOptions: vi.fn(async () => modelOptions.current)
 }))
+
+vi.mock('@/store/model-assignment', () => ({ setMainModelAssignment }))
 
 vi.mock('@/store/portal-agent-avatar-sync', () => ({
   persistPortalAgentAppearance: persistAppearance,
@@ -20,7 +31,8 @@ vi.mock('@/store/portal-agent-avatar-sync', () => ({
 
 vi.mock('./use-config-field-save', () => ({
   useConfigFieldSave: () => ({
-    config: { data: {}, refetch: vi.fn() },
+    // GET /api/config flattens a dict-form `model` to its name and drops the provider.
+    config: { data: { model: 'gpt-5' }, refetch: vi.fn() },
     get: () => undefined,
     saveFields: vi.fn()
   })
@@ -88,13 +100,13 @@ describe('choice sheet', () => {
 })
 
 describe('model sheet', () => {
-  function mount() {
+  function mount(onClose: () => void = () => {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
     return render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={['/settings?tab=config:model']}>
-          <ModelSheet onClose={() => {}} owner={{ connectionId: 'local', profile: 'default' }} />
+          <ModelSheet onClose={onClose} owner={{ connectionId: 'local', profile: 'default' }} />
         </MemoryRouter>
       </QueryClientProvider>
     )
@@ -120,6 +132,80 @@ describe('model sheet', () => {
     expect(await screen.findByRole('button', { name: 'Subagents' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Auxiliary models' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'More settings' })).toBeTruthy()
+  })
+
+  it('keeps the saved model selected when the sheet opens and after a save', async () => {
+    modelOptions.current = {
+      model: 'gpt-5',
+      provider: 'openai',
+      providers: [{ models: ['gpt-5', 'o4-mini'], name: 'OpenAI', slug: 'openai' }]
+    }
+    setMainModelAssignment.mockImplementationOnce(async ({ model }: { model: string }) => {
+      modelOptions.current = { ...modelOptions.current, model }
+    })
+    mount()
+
+    const saved = (await screen.findByRole('radio', { name: /gpt-5/ })) as HTMLInputElement
+    expect(saved.checked).toBe(true)
+
+    fireEvent.click(screen.getByRole('radio', { name: /o4-mini/ }))
+
+    await waitFor(() => expect(setMainModelAssignment).toHaveBeenCalled())
+    // Let the save settle: the sheet then resets its selection to the saved value.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+    expect((screen.getByRole('radio', { name: /o4-mini/ }) as HTMLInputElement).checked).toBe(true)
+    expect(setMainModelAssignment).toHaveBeenCalledWith(
+      { model: 'o4-mini', provider: 'openai' },
+      { connectionId: 'local', profile: 'default' }
+    )
+  })
+
+  it('selects a custom provider saved as custom:<key> on its catalog row', async () => {
+    modelOptions.current = {
+      model: 'qwen3',
+      provider: 'custom:lab',
+      providers: [{ aliases: ['custom:lab'], models: ['qwen3'], name: 'Lab', slug: 'lab' }]
+    }
+    mount()
+
+    expect(((await screen.findByRole('radio', { name: /qwen3/ })) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('filters models by model id and provider name, shows empty state, and clears on first Escape before closing on second', async () => {
+    const onClose = vi.fn()
+    modelOptions.current = {
+      providers: [
+        { models: ['anthropic/claude-opus-5.5', 'openai/gpt-6.3-astra'], name: 'Nous Portal', slug: 'nous' },
+        { models: ['llama3.3:70b'], name: 'Ollama', slug: 'ollama' }
+      ]
+    }
+    mount(onClose)
+
+    const search = await screen.findByPlaceholderText('Filter providers and models...')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+
+    // Multi-token match across provider name + model id (case-insensitive).
+    fireEvent.change(search, { target: { value: 'nous astra' } })
+    expect(screen.getAllByRole('radio')).toHaveLength(1)
+    expect(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i })).toBeTruthy()
+
+    // ArrowDown moves focus from search box to first matching radio.
+    fireEvent.keyDown(search, { key: 'ArrowDown' })
+    expect(window.document.activeElement).toBe(screen.getByRole('radio', { name: /openai\/gpt-6\.3-astra/i }))
+
+    // Unmatched query renders the localized empty state instead of an empty card.
+    fireEvent.change(search, { target: { value: 'nonexistent-model-xyz' } })
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+    expect(screen.getByText('No models found.')).toBeTruthy()
+
+    // First Escape clears the query and keeps the sheet open; second Escape closes it.
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect((search as HTMLInputElement).value).toBe('')
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
   })
 })
 

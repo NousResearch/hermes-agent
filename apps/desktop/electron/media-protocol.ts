@@ -29,6 +29,7 @@ interface MediaProtocolTarget {
   filePath: string
   mode: MediaProtocolMode
   profile?: string
+  sessionId?: string
 }
 
 export interface MediaRemoteScope {
@@ -74,8 +75,9 @@ function parseMediaProtocolTarget(rawUrl: string): MediaProtocolTarget {
 
   const connectionId = url.searchParams.get('connectionId')?.trim() || undefined
   const profile = url.searchParams.get('profile')?.trim() || undefined
+  const sessionId = url.searchParams.get('sessionId')?.trim() || undefined
 
-  return { connectionId, filePath, mode, profile }
+  return { connectionId, filePath, mode, profile, sessionId }
 }
 
 /**
@@ -137,7 +139,7 @@ export function mediaRequestHeaders(source: Headers): Headers {
   return forwarded
 }
 
-export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?: string): string {
+export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?: string, sessionId?: string): string {
   const normalizedBase = baseUrl.replace(/\/+$/, '')
   const url = new URL(`${normalizedBase}/api/files/stream`)
 
@@ -164,6 +166,11 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
 
   if (profile) {
     url.searchParams.set('profile', profile)
+  }
+
+  // The gateway resolves a session-relative clip (`attachments/…`) only against its session.
+  if (sessionId) {
+    url.searchParams.set('session_id', sessionId)
   }
 
   return url.toString()
@@ -230,7 +237,8 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
-        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined
+        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
+        target.sessionId
       )
 
       // The gateway's configured extra headers (access-proxy gates) travel on

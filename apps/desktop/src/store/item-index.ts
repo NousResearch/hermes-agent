@@ -17,7 +17,9 @@
  *   events (`recordChatMessages`), with no transcript read. The chat's marker is left as it was, so
  *   the next refresh still reads that one chat once and the transcript stays the authority.
  * - Windows: a write merges with what another window stored (newest entry per chat wins, a deletion
- *   beats older entries), and a `storage` event from another window is adopted.
+ *   beats older entries), and a `storage` event from another window is adopted. Storage still
+ *   holding exactly what this window last wrote or read is not decoded again: only another
+ *   window's write needs a merge.
  */
 import { atom } from 'nanostores'
 
@@ -56,8 +58,11 @@ export const MAX_STORED_OWNERS = 3
 const KEY_PREFIX = 'hermes:item-index:v1:'
 const OWNERS_KEY = 'hermes:item-index:owners'
 
-/** Writes coalesce: a streaming turn records many items in a burst. */
-const PERSIST_DELAY_MS = 600
+/** Writes coalesce: a streaming turn records many items in a burst, so a write waits for a quiet
+ *  spell, but never longer than the max wait after the first unsaved change. A hidden or closing
+ *  window writes at once. */
+const PERSIST_QUIET_MS = 1_000
+const PERSIST_MAX_WAIT_MS = 5_000
 
 export const ownerKeyOf = (connectionId: null | string | undefined) => connectionId?.trim() || 'local'
 
@@ -96,8 +101,12 @@ export function peekOwnerIndex(owner: string): OwnerIndex {
     return held
   }
 
+  const stored = readKey(storageKey(owner))
+
+  lastStored.set(owner, stored)
+
   const read: OwnerIndex = {
-    snapshot: decodeSnapshot(readKey(storageKey(owner))),
+    snapshot: decodeSnapshot(stored),
     refreshing: false,
     error: null,
     failures: []
@@ -135,33 +144,64 @@ function setSnapshot(owner: string, update: (snapshot: ItemIndexSnapshot) => Ite
 
 // ── Persistence ────────────────────────────────────────────────────────────
 
-const pendingPersists = new Map<string, ReturnType<typeof setTimeout>>()
+interface PendingPersist {
+  timer: ReturnType<typeof setTimeout>
+  /** When the oldest unsaved change was made (ms). */
+  since: number
+}
+
+const pendingPersists = new Map<string, PendingPersist>()
+
+/** Per owner, the stored text this window last wrote or read: storage still holding it means no
+ *  other window wrote since, so there is nothing to decode and merge. */
+const lastStored = new Map<string, null | string>()
+
+function cancelPersist(owner: string): void {
+  const pending = pendingPersists.get(owner)
+
+  if (pending) {
+    clearTimeout(pending.timer)
+    pendingPersists.delete(owner)
+  }
+}
 
 function schedulePersist(owner: string): void {
-  if (pendingPersists.has(owner)) {
-    return
-  }
+  const now = Date.now()
+  const since = pendingPersists.get(owner)?.since ?? now
+  const delay = Math.max(0, Math.min(PERSIST_QUIET_MS, since + PERSIST_MAX_WAIT_MS - now))
 
-  pendingPersists.set(
-    owner,
-    setTimeout(() => {
-      pendingPersists.delete(owner)
-      persistOwner(owner)
-    }, PERSIST_DELAY_MS)
-  )
+  cancelPersist(owner)
+  pendingPersists.set(owner, { since, timer: setTimeout(() => persistOwner(owner), delay) })
+}
+
+/** Write every owner's unsaved changes now (the window is hidden or closing). */
+function flushPersists(): void {
+  for (const owner of [...pendingPersists.keys()]) {
+    persistOwner(owner)
+  }
 }
 
 /** Write the owner's snapshot now, merged with whatever another window stored meanwhile. */
 export function persistOwner(owner: string): void {
+  cancelPersist(owner)
+
   const held = $itemIndex.get()[owner]
 
   if (!held) {
     return
   }
 
-  const merged = mergeSnapshots(decodeSnapshot(readKey(storageKey(owner))), held.snapshot, Date.now())
+  const key = storageKey(owner)
+  const stored = readKey(key)
+  const theirs = stored === lastStored.get(owner) ? emptySnapshot() : decodeSnapshot(stored)
+  const merged = mergeSnapshots(theirs, held.snapshot, Date.now())
+  const encoded = encodeSnapshot(merged)
 
-  writeKey(storageKey(owner), encodeSnapshot(merged))
+  if (encoded !== stored) {
+    writeKey(key, encoded)
+  }
+
+  lastStored.set(owner, encoded)
   setOwner(owner, { snapshot: merged })
   touchOwner(owner)
 }
@@ -174,6 +214,7 @@ function touchOwner(owner: string): void {
 
   for (const evicted of next.slice(MAX_STORED_OWNERS)) {
     writeKey(storageKey(evicted), null)
+    lastStored.delete(evicted)
   }
 
   if (next.join('\u0000') !== known.join('\u0000') || next.length > MAX_STORED_OWNERS) {
@@ -184,14 +225,10 @@ function touchOwner(owner: string): void {
 /** An owner that can never be dialled again (its connection was removed): drop everything kept. */
 export function forgetItemIndexOwner(connectionId: string): void {
   const owner = ownerKeyOf(connectionId)
-  const timer = pendingPersists.get(owner)
 
-  if (timer) {
-    clearTimeout(timer)
-    pendingPersists.delete(owner)
-  }
-
+  cancelPersist(owner)
   writeKey(storageKey(owner), null)
+  lastStored.delete(owner)
   hydrated.delete(owner)
 
   const { [owner]: _forgotten, ...rest } = $itemIndex.get()
@@ -250,6 +287,15 @@ function installListeners(): void {
 
     if (owner && held) {
       setOwner(owner, { snapshot: mergeSnapshots(held.snapshot, decodeSnapshot(event.newValue), Date.now()) })
+    }
+  })
+
+  // Electron can tear the renderer down before a pagehide write lands (see the draft store).
+  window.addEventListener('beforeunload', flushPersists)
+  window.addEventListener('pagehide', flushPersists)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushPersists()
     }
   })
 }
@@ -506,11 +552,11 @@ export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
 }
 
 export function _resetItemIndexForTests(): void {
-  for (const timer of pendingPersists.values()) {
-    clearTimeout(timer)
+  for (const owner of [...pendingPersists.keys()]) {
+    cancelPersist(owner)
   }
 
-  pendingPersists.clear()
+  lastStored.clear()
   inFlight.clear()
   hydrated.clear()
   $itemIndex.set({})

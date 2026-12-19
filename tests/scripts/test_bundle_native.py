@@ -493,6 +493,20 @@ def test_windows_bundles_ship_chromium_for_the_signing_pass(target):
     assert {"python", "uv"} <= set(bundled)
 
 
+@pytest.mark.parametrize(
+    "target",
+    ["win32-x64", "win32-arm64", "darwin-arm64", "darwin-x64", "linux-x64", "linux-arm64"],
+)
+def test_desktop_bundles_leave_llamacpp_engines_to_on_demand_install(target):
+    """Desktop bundles omit every optional llama.cpp engine so installers do not pack
+    unused GPU backends; Local Models installs the matching backend on demand."""
+    from hermes_cli.local_runtime.binaries import BACKEND_PACKAGES
+
+    bundled = set(native._bundle_package_names(target))
+    assert not (bundled & set(BACKEND_PACKAGES.values()))
+    assert {"python", "uv"} <= bundled
+
+
 @pytest.mark.platforms("posix")
 def test_staged_cache_keeps_wheel_entries_as_links(tmp_path):
     """uv stores each cached wheel as a relative link into ``archive-v0/``. Following it

@@ -236,9 +236,8 @@ export function releaseConnectionScope(next: 'drop' | 'hold'): void {
   activeScope = null
   between = next
 
-  if (next === 'drop') {
-    held = []
-  }
+  // Each publication starts a fresh queue: its consent cannot authorize the previous scope's outcomes.
+  held = []
 }
 
 /** The published scope's consent read failed: nobody vouches for what waited on it. */

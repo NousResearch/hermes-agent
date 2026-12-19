@@ -1371,13 +1371,12 @@ export const api = {
   runDump: () => fetchJSON<ActionResponse>("/api/ops/dump", { method: "POST" }),
   runConfigMigrate: () =>
     fetchJSON<ActionResponse>("/api/ops/config-migrate", { method: "POST" }),
-  runDebugShare: (opts?: { redact?: boolean; lines?: number }) =>
+  runDebugShare: (opts?: { lines?: number }) =>
     fetchJSON<DebugShareResponse>("/api/ops/debug-share", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        consent: true, // sent only after the confirm dialog; the backend refuses its absence
-        redact: opts?.redact ?? true,
+        nous_consent: true, // sent only after the Nous-private confirm dialog; refused if absent
         lines: opts?.lines ?? 200,
       }),
     }),
@@ -1464,14 +1463,15 @@ export interface ActionResponse {
   update_command?: string;
 }
 
+// `hermes debug share --nous`: the bundle went privately to Nous storage; support finds it by
+// the staff-only view URL or, failing that, the reference id.
 export interface DebugShareResponse {
   ok: boolean;
-  // label -> paste URL, e.g. { Report: "https://paste.rs/abc", "agent.log": "..." }
-  urls: Record<string, string>;
-  // "label: error" strings for optional full-log uploads that failed.
-  failures: string[];
+  destination: "nous";
+  view_url: string | null;
+  upload_id: string | null;
+  expires_at: string | null;
   redacted: boolean;
-  auto_delete_seconds: number;
 }
 
 export interface SessionStoreStats {

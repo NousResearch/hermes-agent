@@ -156,7 +156,7 @@ class TestLaunchAndRoutedParity:
         )
         assert origin == "profiles/sat/.env"
 
-    def test_resolve_profile_dotenv_respects_managed_flag(self, tmp_path, monkeypatch):
+    def test_resolve_home_dotenv_respects_managed_flag(self, tmp_path, monkeypatch):
         launch_home = tmp_path / "launch"
         managed_dir = tmp_path / "managed"
         launch_home.mkdir()
@@ -167,8 +167,8 @@ class TestLaunchAndRoutedParity:
         (launch_home / ".env").write_text("TELEGRAM_BOT_TOKEN=user-tok\n", encoding="utf-8")
         (managed_dir / ".env").write_text("TELEGRAM_BOT_TOKEN=managed-tok\n", encoding="utf-8")
 
-        assert env_loader.resolve_profile_dotenv(launch_home, include_managed=False)["TELEGRAM_BOT_TOKEN"] == "user-tok"
-        assert env_loader.resolve_profile_dotenv(launch_home, include_managed=True)["TELEGRAM_BOT_TOKEN"] == "managed-tok"
+        assert env_loader.resolve_home_dotenv(launch_home, include_managed=False)["TELEGRAM_BOT_TOKEN"] == "user-tok"
+        assert env_loader.resolve_home_dotenv(launch_home)["TELEGRAM_BOT_TOKEN"] == "managed-tok"
 
     def test_managed_only_service_choice_and_overridden_scrubbing(self, tmp_path, monkeypatch):
         """Managed-only choice expands even without a home .env; overridden home passwords still scrub."""
@@ -209,12 +209,30 @@ class TestLaunchAndRoutedParity:
 
         (routed_home / ".env").write_text("DATA_DIR=${HERMES_HOME}/data\n", encoding="utf-8")
         assert build_profile_secret_scope(routed_home)["DATA_DIR"] == f"{routed_home}/data"
-        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=False)["DATA_DIR"] == f"{routed_home}/data"
+        assert env_loader.resolve_home_dotenv(routed_home, include_managed=False)["DATA_DIR"] == f"{routed_home}/data"
 
         (managed_dir / ".env").write_text("MANAGED_KEY=admin-val\n", encoding="utf-8")
         monkeypatch.setattr("hermes_cli.env_loader._home_runs_elsewhere", lambda _h: True)
-        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=False) == {}
-        assert env_loader.resolve_profile_dotenv(routed_home, include_managed=True) == {"MANAGED_KEY": "admin-val"}
+        assert env_loader.resolve_home_dotenv(routed_home, include_managed=False) == {}
+        assert env_loader.resolve_home_dotenv(routed_home) == {"MANAGED_KEY": "admin-val"}
+
+    def test_a_served_homes_templates_never_read_the_launch_environment(self, tmp_path, monkeypatch):
+        """A served profile's ``${VAR}`` falls back to process-global names only, by default: the launch
+        profile's exported secret is not the served profile's value."""
+        launch_home = tmp_path / "launch"
+        routed_home = launch_home / "profiles" / "sat"
+        routed_home.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(launch_home))
+        monkeypatch.setattr("hermes_cli.managed_scope.get_managed_dir", lambda: None)
+        monkeypatch.setenv("LAUNCH_ONLY_TOKEN", "launch-secret")
+        (routed_home / ".env").write_text("SAT_TOKEN=${LAUNCH_ONLY_TOKEN:-sat-default}\n", encoding="utf-8")
+        (launch_home / ".env").write_text("OWN_TOKEN=${LAUNCH_ONLY_TOKEN:-launch-default}\n", encoding="utf-8")
+
+        assert env_loader.resolve_home_dotenv(routed_home) == {"SAT_TOKEN": "sat-default"}
+        assert build_profile_secret_scope(routed_home)["SAT_TOKEN"] == "sat-default"
+        assert env_loader.resolve_home_dotenv(launch_home) == {"OWN_TOKEN": "launch-secret"}
+        # A caller that owns the served home by its own rule (the plugin host's launcher) gets the live env.
+        assert build_profile_secret_scope(routed_home, process_home=True)["SAT_TOKEN"] == "launch-secret"
 
     def test_utf16_dotenv_parity_across_routed_readers(self, tmp_path, monkeypatch):
         """UTF-16 BOM .env decodes identically in secret_scope and profile_channels."""

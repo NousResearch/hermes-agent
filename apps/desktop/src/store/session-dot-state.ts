@@ -32,7 +32,7 @@ import { $pausedQueueSessionIds } from './owner-queue-reconcile'
 import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
 import { $attentionSessionIds, $draftSessionIds, $stalledSessionIds, $workingSessionIds } from './session-states'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
-import { $unreadWriteGuard, UNREAD_WRITE_GUARD_MS } from './session-unread-remote'
+import { $unreadWriteGuard, guardedUnread } from './session-unread-remote'
 
 // Sessions parked in async delegation: the parent turn has ended (busy=false —
 // delegate_task(background=true) returns its handle the moment the children
@@ -211,17 +211,7 @@ export const $sessionDotStateById = computed(
     const persistedUnread: string[] = []
 
     for (const s of [...sessions, ...messaging, ...cron]) {
-      const entry = unreadWriteGuard.get(s.id)
-
-      if (entry && Date.now() - entry.at < UNREAD_WRITE_GUARD_MS) {
-        if (entry.value) {
-          persistedUnread.push(s.id)
-        }
-
-        continue
-      }
-
-      if (s.unread === true) {
+      if (guardedUnread(s, unreadWriteGuard.get(s.id))) {
         persistedUnread.push(s.id)
       }
     }

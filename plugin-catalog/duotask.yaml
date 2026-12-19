@@ -1,0 +1,54 @@
+name: duotask
+repo: https://github.com/tuancookiez-hub/hermes-duotask
+sha: b6bac01ed11e1405cbc5171670131b21fcba15b7
+version: "0.8.2"
+requires_hermes: ">=0.23.0"
+title: DuoTask
+description: >-
+  DuoTask: do your task, together. A task companion for Hermes Desktop. Everything is your one long-running
+  conversation with DuoTask, where you ask what is going on and hand it new work. Tasks: every recent chat with
+  a status (Working, Needs input, Ready for review, Waiting on someone, Stopped, Done) and an AI plan card
+  (goal, steps, what it waits on), plus an Overview / Chat panel to reply, open the chat or mark it done. Agent
+  tools let the DuoTask chat list, read, update, start, follow up on and rank tasks. Disclosure — reads your
+  Hermes chats (state.db) and routines (cron/jobs.json) read-only and writes only its own state file and
+  settings; AI plan cards are on by default and send each changed chat's title, requests and latest reply to
+  your configured model through llm.oneshot (at most 24 per refresh; turn them off in Settings). On a fresh
+  install the morning brief is off until you switch it on in Settings; if you used an earlier DuoTask version
+  and saved any of its settings, the brief may still be on from those saved settings until you turn it off.
+  While on, the brief runs unattended as a Hermes routine named 'DuoTask brief' at the time you pick, on your
+  model, and is instructed to only report and suggest. Follow-ups the agent writes are sent into your other
+  chats as your messages, automatically only if you turn on automatic follow-ups; new tasks always wait for your
+  Do it, as do follow-ups the agent marks as acting outside Hermes or that DuoTask's keyword check flags.
+  Optional settings let it read your Claude Code and Codex session transcripts on this computer and your email
+  through Hermes' connected email tools, read-only. No network requests of its own and no telemetry.
+maintainer: tuancookiez-hub
+tier: community
+category: desktop
+docs_url: https://github.com/tuancookiez-hub/hermes-duotask/blob/b6bac01ed11e1405cbc5171670131b21fcba15b7/README.md
+readme: true
+image: https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b6bac01ed11e1405cbc5171670131b21fcba15b7/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b6bac01ed11e1405cbc5171670131b21fcba15b7/docs/screenshots/everything.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b6bac01ed11e1405cbc5171670131b21fcba15b7/docs/screenshots/tasks.png
+  - https://raw.githubusercontent.com/tuancookiez-hub/hermes-duotask/b6bac01ed11e1405cbc5171670131b21fcba15b7/docs/screenshots/task-panel.png
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools:
+    - duotask_list
+    - duotask_read
+    - duotask_update
+    - duotask_followup
+    - duotask_start
+    - duotask_mark_done
+    - duotask_rank
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "Automatic follow-ups run from the Desktop page's timer, so Hermes Desktop has to be open for them. The morning brief is a Hermes routine and does not."
+  - "Working is read from live events for chats this window can see; for other chats it is a guess from the transcript (a fresh last step that is not a final reply)."
+  - "Plan cards spend one llm.oneshot call per changed chat (at most 24 per refresh); turn them off in DuoTask's Settings."
+  - "Reads the current profile's chats only."

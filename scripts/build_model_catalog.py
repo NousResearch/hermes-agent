@@ -20,6 +20,7 @@ Output: ``apps/docs/public/api/model-catalog.json`` (served at
 Hermes clients fetch, which a web redirect cannot repair.
 
 Live URL (after ``deploy-site.yml`` runs on merge to main):
+``https://hermes-assets.nousresearch.com/api/model-catalog.json``, a mirror of
 ``https://hermes-agent.nousresearch.com/docs/api/model-catalog.json``
 """
 

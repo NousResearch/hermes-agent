@@ -3,7 +3,9 @@ import { atom, batch, computed } from 'nanostores'
 
 import type { HermesConnection } from '@/global'
 import { getProfiles, hermesApi, setApiRequestProfile, STARTUP_REQUEST_TIMEOUT_MS } from '@/hermes'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { hostHas } from '@/lib/host-capabilities'
+import { agentDisplayName, DEFAULT_AGENT_NAME } from '@/lib/machine-label'
 import { persistStore } from '@/lib/persist-store'
 import { initialGatewayProfile } from '@/lib/platform'
 import { sortByProfileOrder as sortProfilesByOrder } from '@/lib/profile-order'
@@ -21,6 +23,13 @@ import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
 import {
+  $freshSessionServed,
+  beginPendingDraftPick,
+  clearPendingDraftPick,
+  noteCommittedDraftOwner,
+  requestPreservedDraftReconcile
+} from '@/store/draft-url-sync'
+import {
   $gateway,
   activeGatewayConnectionId,
   activeGatewayProfileKey,
@@ -35,6 +44,7 @@ import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitc
 import { exitProjectScope } from '@/store/project-scope'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import {
+  $activeSessionId,
   $connection,
   $selectedStoredSessionId,
   clearComposerSelectionOwner,
@@ -57,21 +67,26 @@ export function normalizeProfileKey(name: string | null | undefined): string {
 
 /** What the canonical `default` profile is called in the UI. The id itself
  *  stays `default` everywhere (RPC, storage, keys). */
-export const DEFAULT_AGENT_DISPLAY_NAME = 'Hermes'
+export const DEFAULT_AGENT_DISPLAY_NAME = DEFAULT_AGENT_NAME
 
-/** Presentation-only name for an agent/profile: the default profile reads as
- *  `Hermes`, every other name is returned untouched (including whitespace —
- *  callers that care trim first). Never use the result as an identity. */
-export function defaultAgentDisplayName(name: string): string {
-  return name.trim().toLowerCase() === 'default' ? DEFAULT_AGENT_DISPLAY_NAME : name
+/** Presentation-only name for an agent/profile: the default profile reads as the machine's real
+ *  name when it has one (e.g. "Spark"), else as `Hermes`. Every other name is returned untouched
+ *  (including whitespace — callers that care trim first). Never use the result as an identity. */
+export function defaultAgentDisplayName(name: string, machineName?: null | string): string {
+  return agentDisplayName(name, machineName)
 }
 
 // Presentation-only label: the display_name from profile.yaml when set (e.g. a
 // renamed default profile), else the canonical name — with the untouched
-// default profile reading as "Hermes". Never used for comparison or routing —
-// canonical `name` remains the identity everywhere.
-export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>): string {
-  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name)
+// default profile reading as the machine's real name, or "Hermes" on a
+// generic one (`"This device"`, an address). *machineName* is the label of the
+// gateway serving that profile. Never used for comparison or routing — canonical
+// `name` remains the identity everywhere.
+export function profileLabel(
+  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
+  machineName?: null | string
+): string {
+  return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
 }
 
 // The profile the running local backend is actually scoped to (mirrors
@@ -376,15 +391,19 @@ let legacyNewChatProfile: null | string = null
 // Bumped by every new-chat owner intent (each one captures its source). Async
 // work that re-homes the draft late compares it to tell a newer intent from
 // its own, even when the newer intent repeats the same route values.
-let newChatIntentRevision = 0
+const $newChatIntentRevision = atom(0)
 
 export function currentNewChatIntent(): number {
-  return newChatIntentRevision
+  return $newChatIntentRevision.get()
+}
+
+export function subscribeNewChatIntent(listener: (revision: number) => void): () => void {
+  return $newChatIntentRevision.listen(listener)
 }
 
 /** Revoke delayed draft work without changing the draft's captured destination. */
 export function invalidateNewChatIntent(): void {
-  newChatIntentRevision += 1
+  $newChatIntentRevision.set($newChatIntentRevision.get() + 1)
   invalidateProfileSwitch()
 }
 
@@ -508,10 +527,6 @@ export function requestFreshSession(options: { preserveRoute?: boolean } = {}): 
   $freshSessionRequest.set($freshSessionRequest.get() + 1)
 }
 
-// The last request the chat controller served: it reset to the fresh draft,
-// which also drops ordinary notices.
-const $freshSessionServed = atom(0)
-
 export function markFreshSessionServed(request: number): void {
   $freshSessionServed.set(Math.max($freshSessionServed.get(), request))
 }
@@ -576,9 +591,12 @@ $activeGatewayProfile.subscribe(value => {
 export const $gatewaySwapTarget = atom<string | null>(null)
 
 // A new swap supersedes an earlier rail failure: its strip names a switch the
-// user has since moved on from.
+// user has since moved on from. Recovery back to the preserved draft owner opts
+// out so the failed pick's Retry affordance remains intact.
+let suppressFailureDismissOnSwap = false
+
 $gatewaySwapTarget.listen(target => {
-  if (target) {
+  if (target && !suppressFailureDismissOnSwap) {
     dismissProfileSwitchFailure()
   }
 })
@@ -709,7 +727,7 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
       `Timed out resolving the connection descriptor for profile "${profile}"`
     )
   } catch (err) {
-    console.warn(`[profile] descriptor lookup for "${profile}" failed; keeping the previous connection`, err)
+    console.warn('[profile] descriptor lookup for "%s" failed; keeping the previous connection', profile, err)
 
     return null
   }
@@ -878,7 +896,9 @@ async function resolveConnectionForAgent(connectionId: string, profile: string):
     )
   } catch (err) {
     console.warn(
-      `[profile] descriptor lookup for agent "${connectionId}:${profile}" failed; keeping the previous connection`,
+      '[profile] descriptor lookup for agent "%s:%s" failed; keeping the previous connection',
+      connectionId,
+      profile,
       err
     )
 
@@ -934,6 +954,8 @@ export async function openGatewayAgent(connectionId: string, profile: string): P
 // null-connectionId profile fallthrough.
 export interface EnsureGatewayAgentOptions {
   beforeActivate?: () => boolean
+  /** Keep an existing rail-switch failure Retry strip intact while restoring the prior owner. */
+  preserveFailureRetry?: boolean
   /** Interactive rail picks surface a failed dial without changing other callers. */
   rejectIfNotActivated?: boolean
   /** Revokes this caller's right to activate or publish after async work. */
@@ -971,7 +993,7 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
-  { beforeActivate, rejectIfNotActivated, signal }: EnsureGatewayAgentOptions = {}
+  { beforeActivate, preserveFailureRetry, rejectIfNotActivated, signal }: EnsureGatewayAgentOptions = {}
 ): Promise<void> {
   const target = normalizeProfileKey(profile)
   const connection = (connectionId ?? '').trim() || null
@@ -979,6 +1001,12 @@ export async function ensureGatewayAgent(
   if (!connection) {
     return ensureGatewayProfile(target)
   }
+
+  if (signal?.aborted) {
+    return
+  }
+
+  profileSelectionRevision += 1
 
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled
@@ -992,7 +1020,13 @@ export async function ensureGatewayAgent(
     return
   }
 
-  $gatewaySwapTarget.set(target)
+  suppressFailureDismissOnSwap = preserveFailureRetry === true
+
+  try {
+    $gatewaySwapTarget.set(target)
+  } finally {
+    suppressFailureDismissOnSwap = false
+  }
 
   const activationWork = (async () => {
     if (signal?.aborted) {
@@ -1148,24 +1182,97 @@ export function selectProfile(name: string): void {
   })
 }
 
+function createPickActivationGuard(intent: number): {
+  beforeActivate: () => boolean
+  dispose: () => void
+  signal: AbortSignal
+} {
+  const controller = new AbortController()
+  const abort = () => {
+    clearPendingDraftPick(intent)
+    controller.abort()
+  }
+  const stopIntent = $newChatIntentRevision.listen(revision => {
+    if (revision !== intent) {
+      abort()
+    }
+  })
+  const stopSelected = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      abort()
+    }
+  })
+  const stopActive = $activeSessionId.listen(sessionId => {
+    if (sessionId) {
+      abort()
+    }
+  })
+
+  return {
+    beforeActivate: () => !controller.signal.aborted && currentNewChatIntent() === intent,
+    dispose: () => {
+      stopIntent()
+      stopSelected()
+      stopActive()
+    },
+    signal: controller.signal
+  }
+}
+
 // Activate a rail pick and surface the outcome: the pending pick drives the
 // rail square's spinner, a rejection leaves a retryable failure in the chat's
 // switch indicator beside the toast. Retry re-runs only the activation — the
 // fresh draft and pins from the original pick still stand.
-function runRailSwitch(target: string, failedTitle: string, onActivated?: () => Promise<void>): void {
+function runRailSwitch(
+  target: string,
+  failedTitle: string,
+  onActivated?: () => Promise<void>,
+  onFailed?: () => void,
+  onAttempt?: () => void,
+  pickIntent?: number,
+  forceLegacyRouteOnRetry = false
+): void {
   const connectionId = profilePickConnectionId(target)
 
-  const attempt = (): void => {
+  const attempt = (isRetry = false): void => {
+    onAttempt?.()
+    const guard = pickIntent === undefined ? null : createPickActivationGuard(pickIntent)
     const activation = connectionId
-      ? ensureGatewayAgent(connectionId, target, { rejectIfNotActivated: true })
-      : ensureGatewayProfile(target)
+      ? ensureGatewayAgent(connectionId, target, {
+          ...(guard ? { beforeActivate: guard.beforeActivate, signal: guard.signal } : {}),
+          rejectIfNotActivated: true
+        })
+      : ensureGatewayProfile(target, isRetry && forceLegacyRouteOnRetry ? { forceLegacyRoute: true } : undefined)
 
-    void trackProfileSwitch(target, activation, attempt)
-      .then(onActivated)
+    void trackProfileSwitch(target, activation, () => attempt(true))
+      .then(() => {
+        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+          if (pickIntent !== undefined) {
+            clearPendingDraftPick(pickIntent)
+          }
+
+          return
+        }
+
+        return onActivated?.()
+      })
       .catch((error: unknown) => {
+        if (pickIntent !== undefined) {
+          clearPendingDraftPick(pickIntent)
+        }
+
+        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+          return
+        }
+
+        onFailed?.()
+
         if (!notifyRemoteOverrideAuthFailure(target, error)) {
           notifyError(error, failedTitle)
         }
+      })
+      .finally(() => {
+        guard?.dispose()
       })
   }
 
@@ -1245,14 +1352,52 @@ export function pinNewChatProfile(name: string): string {
 // session list, where switching scope would throw away the browse state the user
 // is in. Points new chats at the profile and opens its backend so the next
 // message lands in the right place.
+function restorePreservedDraftOwner(owner: AgentProfileRoute): void {
+  const profile = normalizeProfileKey(owner.profile)
+  $newChatProfile.set(profile)
+  $newChatRoute.set({ connectionId: owner.connectionId, profile })
+  $newChatConnectionId.set(owner.connectionId)
+}
+
 export function newSessionInProfile(name: string): void {
   // The pick counts once the profile opened (a Retry that lands included).
   const commitPick = beginProfilePick()
+  const preservedDraftOwner = browserDraftOwnerFromHash()
   const target = pinNewChatProfile(name)
   leaveForeignProjectScope(target)
-  requestFreshSession()
+  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  const intent = currentNewChatIntent()
+  const request = $freshSessionRequest.get()
+  const pickConnectionId = profilePickConnectionId(target)
+  const connectionId = pickConnectionId ?? LOCAL_CONNECTION_ID
   // #81094: surface the failed dial instead of failing silently.
-  runRailSwitch(target, `Failed to open profile "${target}"`, async () => commitPick())
+  runRailSwitch(
+    target,
+    `Failed to open profile "${target}"`,
+    async () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        $newChatProfile.set(target)
+        $newChatRoute.set(null)
+        $newChatConnectionId.set(pickConnectionId)
+      }
+
+      commitPick()
+      noteCommittedDraftOwner({ connectionId, profile: target }, intent, request)
+    },
+    () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        restorePreservedDraftOwner(preservedDraftOwner)
+        requestPreservedDraftReconcile()
+      }
+    },
+    () => {
+      if (preservedDraftOwner && currentNewChatIntent() === intent) {
+        beginPendingDraftPick(intent)
+      }
+    },
+    intent,
+    Boolean(preservedDraftOwner)
+  )
 }
 
 /** Pin the next new chat to an exact registry agent; session.create reads this route. */
@@ -1281,14 +1426,50 @@ export function pinNewChatRoute(route: AgentProfileRoute): AgentProfileRoute {
 export function newSessionInAgent(route: AgentProfileRoute): void {
   // The pick counts once the agent's backend opened.
   const commitPick = beginProfilePick()
+  const preservedDraftOwner = browserDraftOwnerFromHash()
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
-  requestFreshSession()
+  requestFreshSession(preservedDraftOwner ? { preserveRoute: true } : undefined)
+  const intent = currentNewChatIntent()
+  const request = $freshSessionRequest.get()
+
+  if (preservedDraftOwner) {
+    beginPendingDraftPick(intent)
+  }
+
+  const guard = createPickActivationGuard(intent)
   // #81094: surface the failed dial instead of failing silently.
-  void ensureGatewayAgent(captured.connectionId, captured.profile, { rejectIfNotActivated: true })
-    .then(commitPick)
+  void ensureGatewayAgent(captured.connectionId, captured.profile, {
+    beforeActivate: guard.beforeActivate,
+    rejectIfNotActivated: true,
+    signal: guard.signal
+  })
+    .then(() => {
+      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+        clearPendingDraftPick(intent)
+
+        return
+      }
+
+      commitPick()
+      noteCommittedDraftOwner(captured, intent, request)
+    })
     .catch((error: unknown) => {
+      clearPendingDraftPick(intent)
+
+      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+        return
+      }
+
+      if (preservedDraftOwner) {
+        restorePreservedDraftOwner(preservedDraftOwner)
+        requestPreservedDraftReconcile()
+      }
+
       notifyError(error, `Failed to open profile "${captured.profile}"`)
+    })
+    .finally(() => {
+      guard.dispose()
     })
 }
 

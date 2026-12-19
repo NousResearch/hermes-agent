@@ -6,15 +6,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
+import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $freshDraftReady, $selectedStoredSessionId, $sessions } from '@/store/session'
-import { $sessionTiles, clearAllSessionStates } from '@/store/session-states'
+import {
+  $activeSessionId,
+  $freshDraftReady,
+  $selectedStoredSessionId,
+  $sessions,
+  rotateFreshDraftKey
+} from '@/store/session'
+import { $sessionStates, $sessionTiles, clearAllSessionStates } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
-import { NEW_SESSION_DRAFT_ID } from './provisional-chats'
+import { $dismissedMainDraftKey, collectCurrentProvisionalChats, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type SessionListCap, SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
@@ -22,11 +30,15 @@ const noop = () => {}
 interface MountOptions {
   activeSessionId?: null | string
   cap?: SessionListCap
+  onDeleteSession?: (id: string, row?: SessionInfo) => void
   onReorder?: (rows: SessionInfo[]) => void
 }
 
 function mount(sessions: SessionInfo[], onResumeSession = vi.fn(), options: MountOptions = {}) {
+  const onDeleteSession = options.onDeleteSession ?? vi.fn()
+
   return {
+    onDeleteSession,
     onResumeSession,
     ...render(
       <MemoryRouter>
@@ -38,7 +50,7 @@ function mount(sessions: SessionInfo[], onResumeSession = vi.fn(), options: Moun
               cap={options.cap}
               onArchiveSession={noop}
               onBranchSession={noop}
-              onDeleteSession={noop}
+              onDeleteSession={onDeleteSession}
               onReorder={options.onReorder}
               onResumeSession={onResumeSession}
               onUpdate={noop}
@@ -62,11 +74,13 @@ beforeEach(() => {
   $activeSessionId.set(null)
   $sessions.set([])
   $sessionTiles.set([])
+  $dismissedMainDraftKey.set(null)
 })
 
 afterEach(() => {
   cleanup()
   clearAllSessionStates()
+  $dismissedMainDraftKey.set(null)
   $freshDraftReady.set(false)
   $sessions.set([])
   $sessionTiles.set([])
@@ -74,7 +88,7 @@ afterEach(() => {
 })
 
 describe('the provisional new-chat row', () => {
-  it('reads as a muted, selectable chat with no destructive row menu', () => {
+  it('reads as a muted, selectable chat', () => {
     const provisional = makeSessionInfo({
       id: NEW_SESSION_DRAFT_ID,
       profile: 'research',
@@ -86,8 +100,6 @@ describe('the provisional new-chat row', () => {
 
     expect(row).not.toBeNull()
     expect(row!.textContent).toContain('Untitled chat')
-    // No kebab or right-click actions on a chat that does not exist yet.
-    expect(within(row!).queryByRole('button', { name: /actions/i })).toBeNull()
     expect(row!.getAttribute('aria-current')).toBeNull()
   })
 
@@ -255,6 +267,127 @@ describe('the provisional new-chat row', () => {
     expect(rows.map(row => row.id)).toEqual(['real-2', 'real-1'])
     expect(rows.some(row => row.provisional)).toBe(false)
   })
+})
+
+const NON_DELETE_VERBS = [
+  /rename/i,
+  /^pin$/i,
+  /archive/i,
+  /export/i,
+  /branch/i,
+  /move to project/i,
+  /open in new tab/i,
+  /copy/i,
+  /mark as/i,
+  /appearance/i
+]
+
+function expectDeleteOnlyMenu(menu: HTMLElement) {
+  const items = within(menu).getAllByRole('menuitem')
+
+  expect(items.map(item => item.textContent?.trim())).toEqual(['Delete'])
+
+  for (const verb of NON_DELETE_VERBS) {
+    expect(within(menu).queryByRole('menuitem', { name: verb })).toBeNull()
+  }
+}
+
+describe('deleting a provisional new-chat row', () => {
+  const mintedDraft = () =>
+    makeSessionInfo({
+      connection_id: 'local',
+      id: 'draft-tab-1',
+      profile: 'research',
+      provisional: true,
+      title: 'Untitled chat'
+    })
+
+  const mainDraft = () =>
+    makeSessionInfo({ id: NEW_SESSION_DRAFT_ID, profile: 'default', provisional: true, title: 'Untitled chat' })
+
+  it('owns its right-click: the row is a context-menu trigger, so the app menu never takes it', () => {
+    const { container } = mount([mintedDraft()])
+    const row = container.querySelector<HTMLElement>('.portal-session-row[data-provisional="true"]')!
+    const trigger = row.closest(`[${HERMES_CONTEXT_MENU_TRIGGER_ATTR}]`)
+
+    // AppContextMenu skips any target inside one of these (app-context-menu.tsx).
+    expect(trigger).not.toBeNull()
+    expect(trigger!.getAttribute('data-slot')).toBe('context-menu-trigger')
+
+    fireEvent.contextMenu(row)
+
+    const menu = screen.getByRole('menu')
+
+    expectDeleteOnlyMenu(menu)
+    // None of the app menu's verbs leak in.
+    expect(within(menu).queryByText(/reload|minimize|settings|update hermes|new chat/i)).toBeNull()
+  })
+
+  it('offers the same Delete-only menu from the hover … button', () => {
+    const { container } = mount([mintedDraft()])
+    const button = screen.getByRole('button', { name: 'Session actions: Untitled chat' })
+
+    expect(button.classList.contains('portal-row-action')).toBe(true)
+    // The ⋯ sits beside the row in the shared row-item shell, so the stored rows' hover CSS applies.
+    expect(button.closest('.portal-session-item[data-actions]')).not.toBeNull()
+    expect(container.querySelector('.portal-session-item [data-provisional="true"]')).not.toBeNull()
+
+    fireEvent.pointerDown(button, { button: 0, pointerType: 'mouse' })
+
+    expectDeleteOnlyMenu(screen.getByRole('menu'))
+  })
+
+  it('opening the … menu does not activate the row', () => {
+    const { onResumeSession } = mount([mintedDraft()])
+    const button = screen.getByRole('button', { name: 'Session actions: Untitled chat' })
+
+    fireEvent.pointerDown(button, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(button)
+
+    expect(onResumeSession).not.toHaveBeenCalled()
+  })
+
+  it('routes a minted draft tab through the ordinary delete with its own row (owner and all)', () => {
+    const draft = mintedDraft()
+    // Its tab is open with a bound, empty runtime: nothing has been sent.
+    $sessionStates.set({ 'runtime-draft-tab-1': createClientSessionState('draft-tab-1') })
+    $sessionTiles.set([{ runtimeId: 'runtime-draft-tab-1', storedSessionId: 'draft-tab-1' }])
+    const { container, onDeleteSession } = mount([draft])
+
+    fireEvent.contextMenu(container.querySelector('.portal-session-row[data-provisional="true"]')!)
+    fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }))
+
+    expect(onDeleteSession).toHaveBeenCalledTimes(1)
+    expect(onDeleteSession).toHaveBeenCalledWith('draft-tab-1', draft)
+  })
+
+  it.each(['context', 'kebab'] as const)(
+    'dismisses the sessionless main draft without any backend delete (%s menu)',
+    via => {
+      $freshDraftReady.set(true)
+      const draftKey = rotateFreshDraftKey()
+
+      expect(collectCurrentProvisionalChats('Untitled chat').map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
+
+      const { container, onDeleteSession } = mount([mainDraft()])
+
+      if (via === 'context') {
+        fireEvent.contextMenu(container.querySelector('.portal-session-row[data-provisional="true"]')!)
+      } else {
+        fireEvent.pointerDown(screen.getByRole('button', { name: 'Session actions: Untitled chat' }), {
+          button: 0,
+          pointerType: 'mouse'
+        })
+      }
+
+      fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Delete' }))
+
+      // NEW_SESSION_DRAFT_ID never reaches the delete callback (and so never any RPC).
+      expect(onDeleteSession).not.toHaveBeenCalled()
+      expect($dismissedMainDraftKey.get()).toBe(draftKey)
+      expect(collectCurrentProvisionalChats('Untitled chat')).toEqual([])
+    }
+  )
 })
 
 describe('the provisional row reads as muted, not brighter than a chat', () => {

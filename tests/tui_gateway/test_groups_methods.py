@@ -93,8 +93,9 @@ def test_capabilities_and_invitation_advertise_scoped_roomlink(home, monkeypatch
     assert "." in invitation["grant"]
     from gateway import hosted_rooms
 
-    assert hosted_rooms.peer_room_is_reserved(
-        hosted_rooms.default_db_path(),
+    assert hosted_rooms.probe_peer_room_reservation(
+        methods_groups._active_store(),
+        placement="shared",
         room_id="room-1",
         target_profile="reviewer",
     )
@@ -565,21 +566,21 @@ def test_send_refusals_say_only_a_refusal_before_commit_admitted_nothing(home, m
 def test_foreign_authority_cannot_send_or_disband(home):
     from gateway.hosted_rooms import (
         claim_authority,
-        default_db_path,
         list_rooms,
         read_events,
     )
 
     _create_room()
+    store = methods_groups._active_store()
     claim_authority(
-        default_db_path(),
+        store,
+        placement="shared",
         room_id="room-1",
         expected_gateway_id=_server_authority(),
         expected_epoch=1,
         new_gateway_id="foreign-gateway",
         event_id="claim-foreign",
     )
-    store = methods_groups._active_store()
     before = read_events(store, placement="shared", room_id="room-1")
 
     sent = srv._methods["groups.send"](

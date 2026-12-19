@@ -155,6 +155,6 @@ it('claims a file dropped on the composer form before it reaches the conversatio
     dataTransfer: { files: { length: 1, item: () => file }, getData: () => '', types: ['Files'] }
   })
 
-  expect(attach).toHaveBeenCalledExactlyOnceWith([{ file, path: '' }])
+  expect(attach).toHaveBeenCalledExactlyOnceWith([{ file, path: '' }], expect.any(Function))
   expect(parentDrop).not.toHaveBeenCalled()
 })

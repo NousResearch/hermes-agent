@@ -311,6 +311,16 @@ describe('resolveMediaPlaybackSrc', () => {
     )
   })
 
+  it('names the owning session on Electron playback of a session-relative clip (#167008)', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-phone' ? { connectionId: 'vps', profile: 'work' } : null))
+
+    await expect(resolveMediaPlaybackSrc('attachments/voice.m4a', undefined, 'sess-phone')).resolves.toBe(
+      'hermes-media://remote/attachments%2Fvoice.m4a?connectionId=vps&profile=work&sessionId=sess-phone'
+    )
+  })
+
   it('lets main resolve a local owner, which may follow a profile SSH or URL override, on an untagged remote primary', async () => {
     vi.stubGlobal('window', { hermesDesktop: {} })
     $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)

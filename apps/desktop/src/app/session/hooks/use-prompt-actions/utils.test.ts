@@ -21,7 +21,6 @@ import {
   isFailedUserTurn,
   isSessionBusyError,
   isSessionIdCandidate,
-  isSessionNotFoundError,
   isSessionRecentlyInterrupted,
   isSubmitInFlight,
   isTargetSessionBusy,
@@ -138,10 +137,8 @@ describe('inlineErrorMessage', () => {
 })
 
 describe('session error classifiers', () => {
-  it('detects not-found and busy errors', () => {
-    expect(isSessionNotFoundError(new Error('Session not found'))).toBe(true)
+  it('detects busy errors', () => {
     expect(isSessionBusyError(new Error('session busy'))).toBe(true)
-    expect(isSessionNotFoundError(new Error('other'))).toBe(false)
     expect(isSessionBusyError(new Error('other'))).toBe(false)
   })
 })
@@ -214,6 +211,37 @@ describe('withSessionNotFoundResume', () => {
       sessionId: FRESH
     })
     expect(call.mock.calls.map(c => c[0])).toEqual([DEAD, FRESH])
+  })
+
+  it('resumes after a structured not_found refusal but not after another 4001 reason', async () => {
+    const notFound = vi.fn(async (sid: string) => {
+      if (sid === DEAD) {
+        throw new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } })
+      }
+
+      return `ok:${sid}`
+    })
+
+    expect(await withSessionNotFoundResume(DEAD, STORED, notFound, deps())).toEqual({
+      recovered: true,
+      result: `ok:${FRESH}`,
+      sessionId: FRESH
+    })
+
+    const d = deps()
+    const denied = new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+
+    await expect(
+      withSessionNotFoundResume(
+        DEAD,
+        STORED,
+        async () => {
+          throw denied
+        },
+        d
+      )
+    ).rejects.toBe(denied)
+    expect(d.requestGateway).not.toHaveBeenCalled()
   })
 
   it('resumes on the session-owning profile so recovery cannot fork the conversation', async () => {

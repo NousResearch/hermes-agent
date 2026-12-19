@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 from contextlib import suppress
 
+from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
 
 _DONE = ("completed", "success")
@@ -21,28 +22,35 @@ class ProcessNotificationBatch:
 
     def _live(self, registry) -> list:
         return [(event, text) for event, text in self.notifications
-                if not registry.is_completion_consumed(event.get("session_id", ""))]
+                if event.get("type", "completion") != "completion"
+                or not registry.is_completion_consumed(event.get("session_id", ""))]
 
     def render(self, registry) -> str | None:
-        messages = [text for _event, text in self._live(registry)]
+        live = self._live(registry)
+        messages = [text for _event, text in live]
         if not messages:
             return None
         if len(messages) == 1:
             return messages[0]
+        if any(event.get("type", "completion") != "completion" for event, _ in live):
+            return "\n\n".join(messages)
         header = (f"[IMPORTANT: {len(messages)} background processes completed. "
                   "Treat these results as one batch and give one consolidated response; "
                   "preserve failures and actionable results.]")
         return "\n\n".join((header, *messages))
 
     def display_text(self, registry) -> str:
-        return process_completion_display_text([event for event, _text in self._live(registry)])
+        events = [event for event, _text in self._live(registry)]
+        if any(event.get("type", "completion") != "completion" for event in events):
+            return f"{len(events)} background results"
+        return process_completion_display_text(events)
 
 
 def group_process_notifications(notifications):
-    """Group consecutive completions only; watches and delegations are barriers."""
+    """One result batch per drain; liveness ticks retain their own presentation."""
     batch = []
     for event, text in notifications:
-        if event.get("type", "completion") == "completion":
+        if event.get("type", "completion") in ("completion", "async_delegation", "watch_match", "watch_disabled"):
             batch.append((event, text))
         else:
             if batch:
@@ -86,21 +94,6 @@ def _format_age(seconds: float) -> str:
     return f"{h}h" + (f"{m}m" if m else "")
 
 
-def _model_not_found_patterns() -> list[str]:
-    """Model-not-found phrases from ``agent.error_classifier`` (the failover path's
-    own list, so nothing drifts); a minimal built-in set if the import fails.
-
-    Imported from ``agent.error_classifier`` so the batch renderer applies the SAME classification the
-    failover path consumes — no hand-copied pattern list to drift. Fails open to a minimal built-in set so a
-    classifier import problem never hides the per-task blocks. See #97667.
-    """
-    try:
-        from agent.error_classifier import _MODEL_NOT_FOUND_PATTERNS
-        return list(_MODEL_NOT_FOUND_PATTERNS)
-    except Exception:
-        return ["is not a valid model", "model not found", "model_not_found"]
-
-
 def _delegation_config() -> dict:
     """Active delegation config; ``{}`` on any error."""
     try:
@@ -111,14 +104,14 @@ def _delegation_config() -> dict:
 
 def _delegation_model_not_found(results, config) -> bool:
     """True when a result reflects a config-level model_not_found rejection: needs a
-    model-not-found phrase AND the currently-configured model name in the same text,
-    so a stale task failing on a removed model is not mis-attributed to the config."""
+    model-not-found wording (the failover path's own test, #97667) AND the currently-configured
+    model name in the same text, so a stale task failing on a removed model is not mis-attributed
+    to the config."""
     model = str((config or {}).get("model") or "").lower()
     if not model:
         return False
-    patterns = _model_not_found_patterns()
     texts = (" ".join(str(x) for x in (r.get("error"), r.get("summary")) if x).lower() for r in results or [])
-    return any(model in text and any(p in text for p in patterns) for text in texts)
+    return any(model in text and names_missing_model(text) for text in texts)
 
 
 def _delegation_model_not_found_notice(results) -> list[str] | None:
@@ -277,7 +270,8 @@ def _recovery_lines(evt: dict) -> list[str]:
              "Unrecorded outcomes remain unknown; inspect evidence before retrying side effects."]
     tails = evt.get("transcript_tails") or {}
     for index, path in (evt.get("task_transcripts") or {}).items():
-        lines.append(f"Task index {index} transcript (may be incomplete): {path}")
+        if not evt.get("hide_transcript_paths"):
+            lines.append(f"Task index {index} transcript (may be incomplete): {path}")
         if tails.get(index):
             lines += [f"--- last lines of task {index} transcript ---", tails[index], "--- end ---"]
     if evt.get("git_state_hint"):

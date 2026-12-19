@@ -1,0 +1,12 @@
+{
+  "title": "Chinese platforms",
+  "pages": [
+    "../dingtalk",
+    "../feishu",
+    "../wecom",
+    "../wecom-callback",
+    "../weixin",
+    "../qqbot",
+    "../yuanbao"
+  ]
+}

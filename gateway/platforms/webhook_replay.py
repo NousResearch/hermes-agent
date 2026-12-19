@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,19 +40,39 @@ def _key(route: str, delivery_id: str) -> str:
     return f"{len(route)}:{route}:{delivery_id}"
 
 
-def _read(path: Path) -> dict:
+def _valid_timestamp(path: Path, value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        logger.warning("[webhook] Replay receipt ledger %s has non-numeric timestamp", path)
+        raise LedgerUnavailable(f"replay receipt ledger {path} has non-numeric timestamp")
+    try:
+        ts = float(value)
+    except OverflowError as exc:
+        logger.warning("[webhook] Replay receipt ledger %s has out-of-range timestamp", path)
+        raise LedgerUnavailable(f"replay receipt ledger {path} has out-of-range timestamp") from exc
+    if not math.isfinite(ts):
+        logger.warning("[webhook] Replay receipt ledger %s has non-finite timestamp", path)
+        raise LedgerUnavailable(f"replay receipt ledger {path} has non-finite timestamp")
+    return ts
+
+
+def _read(path: Path) -> dict[str, float]:
     """The stored receipts; ``{}`` only when the ledger does not exist yet."""
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         logger.warning("[webhook] Replay receipt ledger %s is unreadable: %s", path, exc)
         raise LedgerUnavailable(f"replay receipt ledger {path} is unreadable") from exc
     if not isinstance(data, dict):
         logger.warning("[webhook] Replay receipt ledger %s is not a JSON object", path)
         raise LedgerUnavailable(f"replay receipt ledger {path} is not a JSON object")
-    return data
+    receipts: dict[str, float] = {}
+    for k, v in data.items():
+        if not isinstance(k, str):
+            raise LedgerUnavailable(f"replay receipt ledger {path} has non-string key")
+        receipts[k] = _valid_timestamp(path, v)
+    return receipts
 
 
 def claim(home: Path, route: str, delivery_id: str, now: float, ttl: float) -> Receipt:
@@ -63,8 +84,7 @@ def claim(home: Path, route: str, delivery_id: str, now: float, ttl: float) -> R
     path = Path(home) / LEDGER_FILENAME
     key = _key(route, delivery_id)
     with _lock:
-        receipts = {k: float(t) for k, t in _read(path).items()
-                    if isinstance(t, (int, float)) and now - t < ttl}
+        receipts = {k: t for k, t in _read(path).items() if now - t < ttl}
         if key in receipts:
             return Receipt(fresh=False, at=receipts[key])
         receipts[key] = now

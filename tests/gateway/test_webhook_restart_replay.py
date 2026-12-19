@@ -80,7 +80,7 @@ async def test_replay_after_restart_returns_receipt_without_second_run():
 
 @pytest.mark.platforms("posix")  # the routine is a /bin/sh script
 @pytest.mark.asyncio
-@pytest.mark.parametrize("ledger", ["{not json", "[]"])
+@pytest.mark.parametrize("ledger", ["{not json", "[]", '{"7:routine:sha256:x": null}', '{"7:routine:sha256:x": true}'])
 async def test_unparseable_ledger_refuses_instead_of_rerunning(ledger):
     home = Path(os.environ["HERMES_HOME"])
     runs = _routine(home)
@@ -149,3 +149,39 @@ async def test_replay_after_restart_keeps_the_receipt_expiry(tmp_path):
     assert replay is not None and json.loads(replay.body)["status"] == "duplicate"
     # The receipt expires an hour after the original delivery, not an hour after the replay.
     assert await restarted._claim_non_durable_delivery(identity, tmp_path, accepted_at + 3600) is None
+
+
+@pytest.mark.asyncio
+async def test_retry_overlapping_receipt_release_cannot_restore_stale_receipt(monkeypatch, tmp_path):
+    adapter = _adapter()
+    identity = _WebhookDeliveryIdentity.from_parts(None, "notify", "sha256:rel")
+    now = time.time()
+    assert await adapter._claim_non_durable_delivery(identity, tmp_path, now) is None
+    entered, proceed = threading.Event(), threading.Event()
+    real_release = webhook_replay.release
+
+    def slow_release(*args):
+        entered.set()
+        proceed.wait(5)
+        return real_release(*args)
+
+    monkeypatch.setattr(webhook_replay, "release", slow_release)
+    monkeypatch.setattr("gateway.platforms.webhook.get_hermes_home", lambda: tmp_path)
+    releasing = asyncio.create_task(adapter._release_deliveries(None, "notify", ("sha256:rel",)))
+    await asyncio.to_thread(entered.wait, 5)
+    retry = asyncio.create_task(adapter._claim_non_durable_delivery(identity, tmp_path, now + 1))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    proceed.set()
+    await releasing
+    assert await retry is None  # retry waits for disk+memory release and proceeds, never 200 duplicate
+
+
+@pytest.mark.asyncio
+async def test_coalesce_fallback_admission_503_releases_receipt():
+    routes = {"events": {"prompt": "{text}", "coalesce": {"key": "{missing.field}", "window_seconds": 30}}}
+    body, timestamp = _delivery()
+    first = await _post_once("events", body, timestamp, routes)
+    assert first[0] == 503, first  # no runner -> admission unavailable
+    second = await _post_once("events", body, timestamp, routes)
+    assert second[0] == 503, second  # receipt was released, so retry is not answered 200 duplicate

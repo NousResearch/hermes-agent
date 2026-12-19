@@ -138,7 +138,7 @@ export function ModelRouteDialog({
 
   return (
     <Dialog onOpenChange={open => !open && !busy && onClose()} open>
-      <DialogContent className="max-w-lg" data-slot="delegation-route-dialog">
+      <DialogContent className="max-h-[calc(100vh-2rem)] max-w-lg overflow-y-auto" data-slot="delegation-route-dialog">
         <DialogHeader>
           <DialogTitle>{route ? r.dialogEdit : r.dialogNew}</DialogTitle>
           <DialogDescription>{r.dialogDesc}</DialogDescription>

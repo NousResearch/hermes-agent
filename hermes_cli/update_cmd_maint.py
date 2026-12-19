@@ -1144,19 +1144,30 @@ def _profile_skill_sync_status(r) -> str:
 
 def _sync_profiles_after_update() -> None:
     """Best-effort per-profile syncs: bundled skills, ``.env`` backfill."""
-    # All profiles incl. the active one: seed_profile_skills() subprocesses with an explicit
-    # HERMES_HOME, so sync_skills()'s module-level HERMES_HOME cache can't skew it.
-    with suppress(Exception):
-        from hermes_cli.profiles import list_profiles, seed_profile_skills
-        all_profiles = list_profiles()
-        if all_profiles:
-            print()
-            print("→ Syncing bundled skills to all profiles...")
-            for p in all_profiles:
-                try:
-                    print(f"  {p.name}: {_profile_skill_sync_status(seed_profile_skills(p.path, quiet=True))}")
-                except Exception as pe:
-                    print(f"  {p.name}: error ({pe})")
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_hermes_home
+
+    active = get_hermes_home().resolve()
+    active_synced = False
+    with _best_effort('Skills sync during update failed: %s'):
+        print()
+        print("→ Syncing bundled skills...")
+        _print_bundled_skills_sync_report()
+        active_synced = True
+
+    with _best_effort("Profile enumeration failed: %s"):
+        from hermes_cli.profiles import list_profiles
+        from tools.skills_sync import sync_skills
+
+        for profile in list_profiles(lazy_skill_count=True):
+            if active_synced and profile.path.resolve() == active:
+                continue
+            try:
+                with bind_profile_scope(profile.path, hydrate_secrets=False):
+                    print(f"  {profile.name}: {_profile_skill_sync_status(sync_skills(quiet=True))}")
+            except Exception as exc:
+                logger.debug("Skill sync failed for %s", profile.name, exc_info=True)
+                print(f"  {profile.name}: error ({exc})")
 
     # Seed the placeholder .env into any named profile lacking one (never a copy of the default's).
     with suppress(Exception):
@@ -1360,11 +1371,6 @@ def _run_post_update_maintenance(
     # profile's plugin check so its gateway applies them next tick (unless plugins.auto_apply is off).
     with _best_effort('Plugin catalog update notice failed: %s'):
         _report_catalog_plugin_updates()
-
-    with _best_effort('Skills sync during update failed: %s'):
-        print()
-        print("→ Syncing bundled skills...")
-        _print_bundled_skills_sync_report()
 
     owed_step("profile_sync", _sync_profiles_after_update)
 

@@ -376,6 +376,29 @@ def _mistral_tool_id(key: str) -> str:
     return "".join(chars)
 
 
+# Text part types of the Responses API. Chat completions has a single text part type, ``text``.
+_RESPONSES_TEXT_PART_TYPES = frozenset({"input_text", "output_text"})
+
+
+def _chat_text_parts(content: Any) -> list | None:
+    """``content`` with Responses text parts retyped to ``text``, or None when there are none.
+
+    The Responses adapter writes ``input_text`` / ``output_text`` parts, and a message built for
+    that route (the system prompt included) can reach this transport unchanged. Strict
+    chat-completions validators reject those types with a bare HTTP 400, which is classified as
+    a format error and answered with a silent model fallback. Only the ``type`` of those parts
+    changes; every other part (``image_url`` ...) is passed through as is.
+    """
+    if not isinstance(content, list):
+        return None
+    if not any(isinstance(part, dict) and part.get("type") in _RESPONSES_TEXT_PART_TYPES for part in content):
+        return None
+    return [
+        dict(part, type="text") if isinstance(part, dict) and part.get("type") in _RESPONSES_TEXT_PART_TYPES else part
+        for part in content
+    ]
+
+
 def _sanitize_message(
     msg: Any, strip_extra_content: bool, strip_reasoning: frozenset = frozenset(),
     native_reasoning_details_type: str | None = None, *, mistral_tool_ids: bool = False,
@@ -391,6 +414,8 @@ def _sanitize_message(
     On a route that reads ``reasoning_details``, private ``<provider>.native_assistant`` carriers still go only to the
     profile that declared that exact type: another provider's signed replay is meaningless (or
     rejected) elsewhere, and stored history keeps it for a return to the original provider.
+    Responses text parts in ``content`` (``input_text`` / ``output_text``) are retyped to ``text``
+    (``_chat_text_parts``): strict chat-completions validators reject them with a bare HTTP 400.
     ``mistral_tool_ids`` maps the call ``id`` and the result ``tool_call_id`` through
     ``_mistral_tool_id`` from the pairing key the result writers use (``coalesce_tool_call_id``:
     ``call_id`` first, call half of a composite ``call|item`` id), so each pair stays matched.
@@ -415,6 +440,9 @@ def _sanitize_message(
     if msg.get("role") == "tool" and "name" in msg:
         strip_keys.append("name")
     out_msg = {k: v for k, v in msg.items() if k not in strip_keys}
+    retyped = _chat_text_parts(msg.get("content"))
+    if retyped is not None:
+        out_msg["content"] = retyped
     remapped = False
     if mistral_tool_ids and msg.get("role") == "tool":
         result_key = coalesce_tool_call_id({"id": msg.get("tool_call_id")})
@@ -447,7 +475,8 @@ def _sanitize_message(
                     copied_tool_calls[tc_idx]["id"] = mapped
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
-    return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+    changed = strip_keys or remapped or retyped is not None or copied_tool_calls is not None
+    return out_msg if changed else None
 
 
 class ChatCompletionsTransport(ProviderTransport):

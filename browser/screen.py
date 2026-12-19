@@ -60,6 +60,7 @@ class BrowserEndpoint:
 # expiring heartbeat files under <HERMES_HOME>/cache/browser/viewers/ for cross-process workers.
 _viewers_lock = threading.Lock()
 _active_viewers: dict[str, set[str]] = {}
+_cancelled_viewers: set[str] = set()
 # Short-lived observer interest deadlines (set by browser.tabs / browser.observe so a fast turn
 # finishing while a viewer is polling or upgrading /api/browser/ws does not tear down Chromium).
 _observer_until: dict[str, float] = {}
@@ -101,8 +102,11 @@ def register_viewer(home_key: str, stream_token: Optional[str] = None) -> str:
     key = hermes_home_key(home_key)
     token = (stream_token or "").strip() or f"s-{secrets.token_urlsafe(12)}"
     with _viewers_lock:
+        if token in _cancelled_viewers:
+            _cancelled_viewers.discard(token)
+            return token
         _active_viewers.setdefault(key, set()).add(token)
-    _write_viewer_heartbeat(key, token)
+        _write_viewer_heartbeat(key, token)
     return token
 
 
@@ -112,18 +116,23 @@ def heartbeat_viewer(home_key: str, stream_token: str) -> None:
     with _viewers_lock:
         if stream_token not in _active_viewers.get(key, ()):
             return
-    _write_viewer_heartbeat(key, stream_token)
+        _write_viewer_heartbeat(key, stream_token)
 
 
 def unregister_viewer(home_key: str, stream_token: str) -> None:
     key = hermes_home_key(home_key)
     with _viewers_lock:
         bucket = _active_viewers.get(key)
+        was_active = bucket is not None and stream_token in bucket
         if bucket is not None:
             bucket.discard(stream_token)
             if not bucket:
                 _active_viewers.pop(key, None)
-    _remove_viewer_heartbeat(key, stream_token)
+        if not was_active and stream_token:
+            if len(_cancelled_viewers) >= 1024:
+                _cancelled_viewers.clear()
+            _cancelled_viewers.add(stream_token)
+        _remove_viewer_heartbeat(key, stream_token)
 
 
 def has_active_viewer(home_key: Optional[str] = None, *, now: Optional[float] = None) -> bool:

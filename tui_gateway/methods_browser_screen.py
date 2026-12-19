@@ -156,6 +156,14 @@ def _browser_leases_for_connection(transport=None) -> set[tuple[str, str]]:
         return _conn_state_locked(conn).leases
 
 
+def _mint_for_state_locked(state: _ConnState) -> str:
+    import secrets  # health: allow PLC0415 -- bind_module rebinds functions onto server.py globals
+
+    viewer_id = secrets.token_urlsafe(16)
+    state.minted.add(viewer_id)
+    return viewer_id
+
+
 def _mint_browser_viewer_id(requested: str) -> str:
     """Server-minted viewer identity. ``requested`` is honoured only when THIS connection minted it."""
     import secrets
@@ -381,19 +389,29 @@ def _(rid, params: dict) -> dict:
     from browser import screen as _bs_screen, screen_lease as _bs_lease
     from hermes_constants import hermes_home_key
 
-    requested = str(params.get("viewer_id") or "").strip()
-    if requested:
-        if (refused := _foreign_browser_viewer_id(rid, requested)) is not None:
-            return refused
-        viewer_id = requested
-    else:
-        viewer_id = _mint_browser_viewer_id("")
-    home_key = hermes_home_key()
-    target_id = str(params.get("target_id") or "").strip() or None
-    reason = str(params.get("reason") or "")
     conn = current_transport()
     with _browser_ids_lock:
         state = _conn_state_locked(conn)
+    requested = str(params.get("viewer_id") or "").strip()
+    if requested:
+        with _browser_ids_lock:
+            owned = requested in state.minted
+        if not owned:
+            return _err(
+                rid,
+                _BROWSER_SCREEN_ERR,
+                "viewer_id was not minted for this connection; call browser.observe or browser.control.acquire first",
+                data={"code": "viewer_mismatch"},
+            )
+        viewer_id = requested
+    else:
+        with _browser_ids_lock:
+            if state.closed:
+                return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
+            viewer_id = _mint_for_state_locked(state)
+    home_key = hermes_home_key()
+    target_id = str(params.get("target_id") or "").strip() or None
+    reason = str(params.get("reason") or "")
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
     already_closed = False

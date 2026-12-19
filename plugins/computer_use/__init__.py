@@ -25,9 +25,15 @@ _USER_NAMESPACE = "_hermes_user_computer_use"
 
 
 def _is_computer_use_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the computer-use provider contract."""
+    """Cheap text heuristic: ``__init__.py`` mentions the computer-use provider contract.
+
+    The whole file is read: registration sits at the bottom of the module, after
+    whatever docstring the author wrote, so a length cap hides documented providers.
+    """
     try:
-        source = (path / "__init__.py").read_text(errors="replace", encoding="utf-8-sig")[:8192]
+        source = (path / "__init__.py").read_text(
+            errors="replace", encoding="utf-8-sig"
+        )
     except OSError:
         return False
     return "register_computer_use_provider" in source or "ComputerUseProvider" in source

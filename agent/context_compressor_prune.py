@@ -31,6 +31,31 @@ def _cc():
     return context_compressor
 
 
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    for i in tools:
+        before = len(rows[i]["content"])
+        if cc.ContextCompressor._demote_unread_at(rows, i, calls, cc._PRUNE_MIN_CHARS, protected):
+            rows[i].pop("api_content", None)
+            size -= before - len(rows[i]["content"])
+            if size <= budget:
+                break
+
+
 def _search_fields(content: str) -> dict:
     # Project instructions are appended after dispatch, outside the result JSON.
     body = content.partition("\n\n[Subdirectory context discovered: ")[0]

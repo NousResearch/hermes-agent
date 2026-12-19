@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from session_rules.turns import MERGED_TURN_SPANS, STEER_DISPLAY_KIND, turn_row_index, user_originated_turn_view
+from session_rules.turns import (
+    ABSORBED_MESSAGE_UIDS, MERGED_TURN_SPANS, STEER_DISPLAY_KIND, TURN_TOKEN,
+    message_uid_or_none, turn_row_index, uid_list, user_originated_turn_view,
+)
 
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
@@ -51,7 +54,7 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     return fallback
 
 
-def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
+def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
     """``(start, user_row)``: where this turn's output begins in ``value['messages']`` and its proven user row (or None).
 
     A producer that staged the turn names it (``current_turn_message_uid``) and every uid it issued this turn
@@ -60,13 +63,17 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
     intermediate text survive; with none of those either, only the final reply. Never a row found by text. A producer without it (older, or no staged identity) keeps the exported index, else
     the text re-anchor (``user_row`` None and ``start`` 0 when even that finds nothing)."""
     messages = value.get('messages') or []
+    # A policy refusal returns clean pre-turn history, not a new assistant reply.
+    if value.get('failure_reason') == 'content_policy_blocked':
+        return len(messages), None
     if isinstance(uid := value.get('current_turn_message_uid'), str) and uid:
         if (found := turn_row_index(messages, uid)) >= 0:
             return found + 1, found
         # The opening row is gone: this turn's output starts at the first row whose uid this turn issued.
         issued = {u for u in value.get('current_turn_message_uids') or () if isinstance(u, str)} | {uid}
         for i, msg in enumerate(messages):
-            if isinstance(msg, dict) and issued & {msg.get('message_uid'), *(msg.get('_absorbed_message_uids') or ())}:
+            if isinstance(msg, dict) and (
+                    message_uid_or_none(msg) in issued or not issued.isdisjoint(uid_list(msg.get(ABSORBED_MESSAGE_UIDS)))):
                 return i, None
         last = messages[-1] if messages else None
         return len(messages) - (isinstance(last, dict) and last.get('role') == 'assistant'), None
@@ -75,7 +82,7 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, Any]:
     return anchor + 1, anchor if anchor >= 0 else None
 
 
-LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, "_turn_token"})  # in-memory turn bookkeeping, never stored
+LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, TURN_TOKEN})  # in-memory turn bookkeeping, never stored
 
 
 def without_live_turn_keys(messages: list) -> list:

@@ -1099,6 +1099,7 @@ def record_absorbed_message(
 # joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
 # only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
 MERGED_TURN_SPANS = "_merged_turn_spans"
+TURN_TOKEN = "_turn_token"  # in-memory attribution only, never persisted or sent to the model
 
 
 def turn_row_index(messages: Any, turn_uid: Any) -> int:

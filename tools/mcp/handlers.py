@@ -56,6 +56,7 @@ logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
 _store = get_runtime_store()
 from tools.mcp import models as _models
+from tools.mcp import project_scope as _project_scope
 _MISSING = object()
 
 declaration.on_change = invalidate_check_fn_cache
@@ -134,12 +135,29 @@ def _mcp_loop_running() -> bool:
     return _store.loop is not None and _store.loop.is_running()
 
 
-def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
-    """The registered server object when it can be signalled to reconnect, else None.
+def _lookup_reconnectable_server(server_name: str, require_loop: bool = False, *, used: Any = None):
+    """The server object the failed RPC ran on when it can be signalled to reconnect, else None.
+    *used* — the object ``_dispatch`` ran the call on — is the authority when given: the retry
+    re-runs the captured closure against that very object, so recovery must signal it, never a
+    re-resolution of the caller's project (a reload or eviction landing mid-call makes that
+    resolve to a different object, and the events utilities run on the BASELINE whatever project
+    the caller sits in). When *used* has left the registries (a teardown popped it between the
+    failure and the lookup) recovery deliberately declines — None instead of the baseline:
+    signalling an object the retry never uses cannot heal the call (T00015 contract). Without
+    *used*, the legacy caller-scoped resolution (the caller's project clone, else the baseline).
     With *require_loop*, also None unless the MCP loop is running (nothing to wait on)."""
-    from tools.mcp.models import _resolve_server_key
-    with _store.lock:
-        srv = _store.servers.get(_resolve_server_key(server_name))
+    from tools.mcp.models import _resolve_server_key  # health: allow PLC0415 -- scope helpers live in models
+    from tools.mcp import project_scope  # health: allow PLC0415 -- late: cycle via manager
+
+    if used is not None:
+        with _store.lock:
+            live = used in _store.servers.values() or used in project_scope._scoped_servers.values()
+        srv = used if live else None
+    else:
+        with _store.lock:
+            key = _resolve_server_key(server_name)
+            srv = _store.servers.get(key)
+        srv = project_scope._server_for_call(server_name, key, srv)
     ok = srv is not None and hasattr(srv, "_reconnect_event") and (_mcp_loop_running() or not require_loop)
     return srv if ok else None
 
@@ -157,7 +175,7 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
 
 
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
-                                 swallowed_401: Callable[[], bool] = lambda: False):
+                                 swallowed_401: Callable[[], bool] = lambda: False, used: Any = None):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
     failure returns the structured ``needs_reauth`` error so the model stops refreshing.
@@ -171,7 +189,7 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         logger.warning("MCP OAuth '%s': recovery attempt failed: %s", server_name, rec_exc)
         recovered = False
     if recovered:
-        srv = _lookup_reconnectable_server(server_name)
+        srv = _lookup_reconnectable_server(server_name, used=used)
         if srv is not None and _loop._signal_reconnect_and_wait(
                 server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
             _models._reset_server_error(server_name)
@@ -221,7 +239,7 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
 
 def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str,
                                       *, call_may_have_side_effects: bool = False,
-                                      swallowed_404: Callable[[], bool] = lambda: False):
+                                      swallowed_404: Callable[[], bool] = lambda: False, used: Any = None):
     """Transport reconnect + one retry on session expiry; None to fall through. Skips
     ``handle_401``: the token is valid, only the server-side session is stale.
 
@@ -245,7 +263,7 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     session_gate = not expired and _is_ts_session_gate_error(exc)
     if not (expired or session_gate):
         return None
-    srv = _lookup_reconnectable_server(server_name, require_loop=True)
+    srv = _lookup_reconnectable_server(server_name, require_loop=True, used=used)
     if session_gate and not (srv is not None and srv._is_http()):
         return None
     if call_may_have_side_effects:
@@ -277,7 +295,8 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     return _retry_once(server_name, retry_call, op_description, "session reconnect")
 
 
-def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str):
+def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str,
+                                         *, used: Any = None):
     """Respawn a dead stdio child; retry once only when it was dead before dispatch.
 
     A mid-call exit is ambiguous: the server may have applied a side effect before its
@@ -295,7 +314,7 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         return None
     pre_dispatch = classify_retry_safety(server_name, "", exc=exc) is RetrySafety.PRE_DISPATCH
     reconnected = False
-    srv = _lookup_reconnectable_server(server_name)
+    srv = _lookup_reconnectable_server(server_name, used=used)
     if srv is not None:
         action = "respawning and retrying once" if pre_dispatch else "reconnecting without replay"
         logger.info("MCP server '%s': %s found the stdio subprocess dead (%s); %s.",
@@ -411,7 +430,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
         for recover in recoverers:
-            recovered = recover(server_name, exc, call_once, op)
+            recovered = recover(server_name, exc, call_once, op, used=server)
             if recovered is not None:
                 return recovered
         on_final_failure(exc)
@@ -801,7 +820,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 for charge in booked:
                     charge.refund()
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
-    return _handler
+    return _project_scope.leased_handler(_handler)
 
 
 def _make_utility_handler(op: str, log_label: str, rpc, render, required: Optional[str] = None):
@@ -832,7 +851,7 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 server_name, server, op, _call, tool_timeout,
                 (auth, session_expired),
                 lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
-        return _handler
+        return _project_scope.leased_handler(_handler)
     return _factory
 
 
@@ -1451,7 +1470,8 @@ def _same_server_route(server: Any, config: dict, *, cross_profile: bool = False
     identity header and the default cwd resolve per profile, so the adopter's resolution
     (*resolved_identity*, computed by the caller outside the registry lock; None refuses) must hash
     to what the owner connected with. Within one profile the connection is the profile's: its
-    default cwd resolves in the connection task's own context, never per session."""
+    default cwd resolves in the connection task's own context. A session in another project gets a
+    per-project clone of the connection at call time (``tools.mcp.project_scope``), never here."""
     if _connection_identity(getattr(server, "_config", {}) or {}) != _connection_identity(config):
         return False
     if not cross_profile:

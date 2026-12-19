@@ -1,6 +1,6 @@
 name: hermes-lang-ko-plus
 repo: https://github.com/KimDaeHwan99/hermes-lang-ko-plus
-sha: 8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae
+sha: 4a64943616d501e5a5f532951d207629797164c1
 description: |-
   Hermes Desktop의 메뉴, 설정, 대화 화면을 한국어로 바꿔 주는 언어 팩입니다. (한글화 · 한글 패치)
   Hermes 1.0.7까지의 영어 문구 7,500여 개를 하나씩 원문과 대조해 번역했습니다. 한국어 문장의 줄이 단어 중간이 아니라 띄어쓰기 자리에서 바뀝니다.
@@ -19,13 +19,13 @@ tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/KimDaeHwan99/hermes-lang-ko-plus#readme
-version: "0.4.10"
-image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae/docs/catalog-cover.jpg
+version: "0.4.11"
+image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/4a64943616d501e5a5f532951d207629797164c1/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae/docs/screenshots/settings-home.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae/docs/screenshots/settings-display.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae/docs/screenshots/composer-placeholder.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/8b93ac52a219cc78ff0634a7e3a2c2608c06e6ae/docs/screenshots/desktop-half-switch.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/4a64943616d501e5a5f532951d207629797164c1/docs/screenshots/settings-home.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/4a64943616d501e5a5f532951d207629797164c1/docs/screenshots/settings-display.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/4a64943616d501e5a5f532951d207629797164c1/docs/screenshots/composer-placeholder.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/4a64943616d501e5a5f532951d207629797164c1/docs/screenshots/desktop-half-switch.jpg
 platforms: []
 capabilities:
   provides_tools: []

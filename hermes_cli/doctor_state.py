@@ -11,7 +11,9 @@ from hermes_cli.doctor_report import (
     warn_on_error,
 )
 from hermes_cli.sizefmt import format_bytes as _human_bytes
+from hermes_platform.resolver.git import resolve_usable_git
 from persistence_assembly import open_store_admin
+from storage_space import no_space_at
 
 
 def _doctor_memory_config(hermes_home: Path | None = None) -> dict:
@@ -140,7 +142,11 @@ def check_legacy_desktop_checkout() -> None:
 
     _section("Legacy Desktop Checkout")
 
+    git_usable = resolve_usable_git(cached=False) is not None
+
     def _git(*args: str):
+        if not git_usable:
+            return None
         try:
             return subprocess.run(
                 ["git", "-C", str(checkout), *args],
@@ -193,6 +199,10 @@ def _check_directory_structure(should_fix: bool, f: Finding) -> None:
     from hermes_cli.doctor import HERMES_HOME, _DHH
     hermes_home = HERMES_HOME
     ensure_dir(f, should_fix, hermes_home, f"{_DHH} directory exists", f"Created {_DHH} directory", f"{_DHH} not found")
+    if no_space_at(hermes_home):
+        # Every later finding (state.db "disk I/O error", an unwritable cron store) is this one condition.
+        _fail_and_issue(f"The disk holding {_DHH} is full", "(Hermes cannot save sessions, settings or logs)",
+                        "Free disk space: the other storage findings clear once there is room", f.issues)
     _memory_enabled, _user_profile_enabled = _memory_store_flags(hermes_home)
     memory_on = bool(_memory_enabled or _user_profile_enabled)
     # The built-in file store neither creates nor consumes memories/ when both targets are disabled.

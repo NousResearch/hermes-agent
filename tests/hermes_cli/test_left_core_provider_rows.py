@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
+from hermes_cli.left_core_migration import rows as lcm_rows
 
 ACME = lcm.LeftCoreFeature(
     plugin="acme-llm", label="Acme LLM", unchanged="your ACME_KEY is unchanged",
@@ -24,7 +26,7 @@ ACME = lcm.LeftCoreFeature(
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("HERMES_INFERENCE_PROVIDER", "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "ACME_CLI_PATH"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -139,14 +141,14 @@ def test_update_reads_the_launch_homes_exported_token_for_the_relogin_notice(tmp
     monkeypatch.setenv("HERMES_HOME", str(launch))
     monkeypatch.setenv("GH_TOKEN", "gho_exported")
     monkeypatch.setattr(ps, "dependency_homes", lambda: [launch, other])
-    monkeypatch.setattr(lcm, "_home_consent", lambda home: True)
+    monkeypatch.setattr(lcm_migrate, "_home_consent", lambda home: True)
 
     def install_into(home, **kw):
         return lambda name: (home / "plugins" / name).mkdir(parents=True) or {"ok": True}
-    monkeypatch.setattr(lcm, "_install_into", install_into)
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
     said = []
     lcm.migrate_all_homes(say=said.append)
-    by_home = {h: " ".join(m for m in said if lcm._home_label(h) in m) for h in (launch, other)}
+    by_home = {h: " ".join(m for m in said if lcm_migrate._home_label(h) in m) for h in (launch, other)}
     assert "✓ GitHub Copilot moved out of core" in by_home[launch]
     assert "run `hermes auth add copilot`" not in by_home[launch]
     assert "run `hermes auth add copilot`" in by_home[other]
@@ -157,7 +159,7 @@ def test_update_reads_the_launch_homes_exported_token_for_the_relogin_notice(tmp
 
 @pytest.fixture
 def acme_row(monkeypatch, tmp_path):
-    monkeypatch.setattr(lcm, "LEFT_CORE", (ACME,))
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", (ACME,))
     home = _home(tmp_path, config="model:\n  provider: acme\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
     import providers
@@ -198,7 +200,7 @@ def test_a_provider_plugin_that_failed_to_load_gets_its_error_not_enable(acme_ro
 
 def test_runtime_resolution_installs_the_plugin_first_for_a_home_using_it(acme_row, monkeypatch):
     calls = []
-    monkeypatch.setattr(lcm, "recover_at_startup", lambda **kw: calls.append(kw) or [])
+    monkeypatch.setattr(lcm_migrate, "recover_at_startup", lambda **kw: calls.append(kw) or [])
     lcm.recover_for_provider("acme")
     assert len(calls) == 1
     lcm.recover_for_provider("openrouter")
@@ -216,7 +218,7 @@ def test_runtime_resolution_installs_the_plugin_first_for_a_home_using_it(acme_r
 def test_launch_env_is_refused_by_env_writers_while_no_profile_declares_it(acme_row, monkeypatch, plugin_dir):
     from hermes_cli.config import validate_env_var_name_for_write
     import providers
-    monkeypatch.setattr(lcm, "LEFT_CORE", (replace(ACME, profile_env=("ACME_CLI_PATH", "ACME_BASE_URL"),
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", (replace(ACME, profile_env=("ACME_CLI_PATH", "ACME_BASE_URL"),
                                                    launch_env=("ACME_CLI_PATH",)),))
     monkeypatch.setattr(providers, "list_providers", list)
     if plugin_dir:
@@ -251,13 +253,15 @@ def test_models_dev_never_stands_in_for_a_provider_whose_plugin_left_core(acme_r
     assert hp.get_provider("acme") is None
     assert hp.get_provider("acme-acp") is None
     import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
+    from providers.base import ProviderProfile
+    monkeypatch.setattr(providers, "get_provider_profile",  # the plugin is loaded
+                        lambda name: ProviderProfile(name=name))
     assert hp.get_provider("acme").base_url == "https://api.acme.test"
 
 
 def test_a_row_without_notice_adds_nothing(tmp_path):
-    feature = replace(ACME, notice=lcm._no_notice)
-    assert lcm._noticed("x", tmp_path, feature, False) == "x"
+    feature = replace(ACME, notice=lcm_rows._no_notice)
+    assert lcm_migrate._noticed("x", tmp_path, feature, False) == "x"
 
 
 # ── hosts: a route at the plugin's host is use, whatever provider name it goes by ─────────────────
@@ -286,7 +290,7 @@ def test_a_lookalike_host_is_not_use(tmp_path, url):
 def test_a_request_rejected_at_the_rows_host_names_the_install(acme_row, monkeypatch, capsys):
     from agent.error_classifier import classify_api_error
     from agent.turn_recovery import nonretryable_client_error_result
-    monkeypatch.setattr(lcm, "LEFT_CORE", (replace(ACME, hosts=("acme.test",)),))
+    monkeypatch.setattr(lcm_rows, "LEFT_CORE", (replace(ACME, hosts=("acme.test",)),))
     printed = []
 
     class _Rejected(Exception):
@@ -315,5 +319,7 @@ def test_a_request_rejected_at_the_rows_host_names_the_install(acme_row, monkeyp
     assert "hermes plugins install acme-llm" in reject("https://api.eu.acme.test/v1")
     assert "acme-llm" not in reject("https://api.other.test/v1")
     import providers
-    monkeypatch.setattr(providers, "get_provider_profile", lambda name: object())  # the plugin is loaded
+    from providers.base import ProviderProfile
+    monkeypatch.setattr(providers, "get_provider_profile",  # the plugin is loaded
+                        lambda name: ProviderProfile(name=name))
     assert "acme-llm" not in reject("https://api.eu.acme.test/v1")

@@ -1,6 +1,6 @@
 """Shared row helpers of the admission reference: keys, records, refusals and the steps several verbs run.
 
-An admission row lives in the scope's authority state (``admissions``: id -> dict) with the keys the worker, session-delete and listing references read: ``admission_id``, ``request_id``, ``principal_id``, ``target_session_id``, ``lineage``, ``payload``, ``digest``, ``intent``, ``status``, ``outcome``, ``owner_epoch``, ``generation``, ``seq``. Durable values live in the authority ``meta`` table: the terminal tombstone and identity pointer under :func:`_terminal_key` and :func:`_identity_key` (session retirement writes them), results under :func:`_result_key`, and string keys for the replacement bindings, the API settings and the media and spillover retirement candidates.
+An admission row lives in the scope's authority state (``admissions``: id -> dict) with the keys the worker, session-delete and listing references read: ``admission_id``, ``request_id``, ``principal_id``, ``target_session_id``, ``lineage``, ``payload``, ``digest``, ``intent``, ``status``, ``outcome``, ``owner_epoch``, ``generation``, ``seq``. Durable values live in the authority ``meta`` table: the terminal tombstone and identity pointer under :func:`_terminal_key` and :func:`_identity_key` (session retirement writes them), results under :func:`_result_key`, and string keys for the replacement bindings, the API settings, the queue holds and the media and spillover retirement candidates.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from dataclasses import fields
 from typing import Any, Mapping
 
 from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
-from persistence.authority.vocabulary import STEERING, admission_fingerprint
+from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
 
@@ -24,6 +24,8 @@ from .._real_text import real_as_text
 REPLACEMENT_PREFIX = "gateway.queued_replacement.v1."
 #: Meta key prefix of an API target's settings.
 API_SETTINGS_PREFIX = "gateway.api.settings.v1."
+#: Meta key prefix of a session's queue hold (a sorted JSON list of request ids).
+QUEUE_HOLD_PREFIX = "gateway.queue_hold.v1."
 #: Meta key prefixes of the media and spillover retirement candidates.
 MEDIA_PREFIX = "gateway.media.retired.v1."
 SPILLOVER_PREFIX = "gateway.spillover.retired.v1."
@@ -37,6 +39,11 @@ def _identity_key(principal_id: str, session_id: str, request_id: str) -> tuple[
 def _terminal_key(admission_id: str) -> tuple[str, str]:
     """Meta key of a terminal admission tombstone; session retirement writes it."""
     return ("terminal_admission", "" + admission_id)
+
+
+def _wait_key(admission_id: str) -> tuple[str, str]:
+    """Meta key of a claim's recorded wait (``record_wait``)."""
+    return ("admission_wait", admission_id)
 
 
 def _result_key(admission_id: str) -> tuple[str, str]:
@@ -80,8 +87,8 @@ def encode(value: Any) -> Any:
 
 
 def digest(session_id: str, payload: Any, intent: str) -> str:
-    """The admission digest stored on the row: target, payload and intent."""
-    return admission_fingerprint(canonical_target=session_id, payload={"input": payload, "intent": intent})
+    """The admission digest stored on the row: target, payload (without the owner's client stamp) and intent."""
+    return admission_fingerprint(canonical_target=session_id, payload={"input": retry_input(payload), "intent": intent})
 
 
 def stale(entity: str, entity_id: Any) -> FenceStale:
@@ -105,9 +112,18 @@ def record(row: Mapping[str, Any]) -> AdmissionRecord:
     )
 
 
-def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any) -> ClaimedAdmission:
+def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any, batch: tuple[ClaimedAdmission, ...] = ()) -> ClaimedAdmission:
     base = record(row)
-    return ClaimedAdmission(**{f.name: getattr(base, f.name) for f in fields(AdmissionRecord)}, transcript_mark=mark, queued_owner_epoch=queued_owner_epoch)
+    return ClaimedAdmission(**{f.name: getattr(base, f.name) for f in fields(AdmissionRecord)}, transcript_mark=mark, queued_owner_epoch=queued_owner_epoch,
+                            batch=batch)
+
+
+def execution_rows(authority: Mapping[str, Any], row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every live member of ``row``'s execution in FIFO order: the started or unknown rows on its target at its ``(owner_epoch, generation)``."""
+    if row.get("generation") is None:
+        return [row]  # type: ignore[list-item]
+    return [other for other in rows_by_seq(authority) if other["target_session_id"] == row["target_session_id"] and other["status"] in ("started", "unknown")
+            and other.get("owner_epoch") == row.get("owner_epoch") and other["generation"] == row["generation"]] or [row]  # type: ignore[list-item]
 
 
 def admission(authority: Mapping[str, Any], admission_id: Any) -> dict[str, Any]:
@@ -135,6 +151,23 @@ def require_session(tables: Mapping[str, Any], session_id: Any) -> dict[str, Any
     return row
 
 
+def current_claim(authority: Mapping[str, Any], tables: Mapping[str, Any], epoch: int, admission_id: Any, generation: Any) -> dict[str, Any]:
+    """The admission row while ``(epoch, generation)`` is its live claim (``settle``'s fence), else a stale-generation refusal."""
+    row = admission(authority, admission_id)
+    target = row["target_session_id"]
+    require_session(tables, target)
+    if (row["status"] != "started" or row["owner_epoch"] != epoch or type(generation) is not int or row["generation"] != generation
+            or session_runtime(authority, target)["generation"] != generation):
+        raise stale("admission", admission_id)
+    return row
+
+
+def drop_wait(authority: dict[str, Any], *admission_ids: str) -> None:
+    """Drop each admission's recorded wait (``record_wait``), if any."""
+    for admission_id in admission_ids:
+        authority["meta"].pop(_wait_key(admission_id), None)
+
+
 def rows_by_seq(authority: Mapping[str, Any]) -> list[dict[str, Any]]:
     return sorted(authority["admissions"].values(), key=lambda row: row["seq"])
 
@@ -142,6 +175,27 @@ def rows_by_seq(authority: Mapping[str, Any]) -> list[dict[str, Any]]:
 def session_rows(authority: Mapping[str, Any], session_id: Any) -> list[dict[str, Any]]:
     sid = _bound_id(session_id)
     return [row for row in rows_by_seq(authority) if row["target_session_id"] == sid]
+
+
+def held_requests(authority: Mapping[str, Any], session_id: Any) -> frozenset[str]:
+    """The request ids of the session's queue hold."""
+    sid = str(_bound_id(session_id))
+    return frozenset(json.loads(authority["meta"].get(QUEUE_HOLD_PREFIX + sid, "[]")))
+
+
+def add_held(authority: dict[str, Any], session_id: Any, request_ids: Any) -> frozenset[str]:
+    """Add ``request_ids`` to the session's queue hold; the whole hold."""
+    sid = str(_bound_id(session_id))
+    held = held_requests(authority, sid) | frozenset(request_ids)
+    if held:
+        authority["meta"][QUEUE_HOLD_PREFIX + sid] = json.dumps(sorted(held))
+    return held
+
+
+def release_hold(authority: dict[str, Any], session_id: Any) -> bool:
+    """Clear the session's queue hold; True when one was held."""
+    sid = str(_bound_id(session_id))
+    return authority["meta"].pop(QUEUE_HOLD_PREFIX + sid, None) is not None
 
 
 def bump_revision(authority: dict[str, Any], session_id: str) -> None:

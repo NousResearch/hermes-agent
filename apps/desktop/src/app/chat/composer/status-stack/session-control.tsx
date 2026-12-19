@@ -13,12 +13,15 @@ import { SessionControlLoopSection } from './session-control-loop'
 export interface SessionControlSectionsProps {
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
+  /** A turn is running: a goal is never stale while it is being worked. */
+  sessionBusy?: boolean
   sessionId: string
 }
 
 export const SessionControlSections = memo(function SessionControlSections({
   entry,
   onSubmit,
+  sessionBusy = false,
   sessionId
 }: SessionControlSectionsProps) {
   const { t } = useI18n()
@@ -86,6 +89,9 @@ export const SessionControlSections = memo(function SessionControlSections({
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
           pendingAction={entry.pendingAction}
+          // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
+          // holds now, so it never counts as idle: no one-click clear on what could be stale data.
+          sessionBusy={sessionBusy || entry.loading || Boolean(entry.error)}
           sessionId={sessionId}
         />
       )}

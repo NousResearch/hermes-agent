@@ -20,13 +20,14 @@ from typing import Any, Callable
 
 from agent.verify.recipes import Recipe
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from terminal_backends.local import build_subprocess_env
 
 DEFAULT_PHASE_TIMEOUT = 600.0
 DEFAULT_READY_TIMEOUT = 60.0
 _TAIL_CHARS = 2000
 PHASE_ORDER = ("bootstrap", "build", "test")
 # Project-authored shell commands; see module docstring.
-_SUBPROCESS_KW: dict[str, Any] = dict(
+_SUBPROCESS_KW: dict[str, Any] = dict(  # noqa: S604 -- the project's own recipe commands, same trust as the terminal tool (module docstring)
     shell=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     text=True, errors="replace",
 )
@@ -97,7 +98,10 @@ def _run_phase_command(
 ) -> PhaseResult:
     started = time.monotonic()
     try:
-        proc = subprocess.run(command, cwd=str(root), timeout=timeout, **_SUBPROCESS_KW, check=False)
+        proc = subprocess.run(
+            command, cwd=str(root), timeout=timeout, env=build_subprocess_env(),
+            **_SUBPROCESS_KW, check=False,
+        )
         output, exit_code, timed_out = proc.stdout or "", proc.returncode, False
     except subprocess.TimeoutExpired as exc:
         raw = exc.output
@@ -144,7 +148,7 @@ def _terminate_process_group(proc: subprocess.Popen) -> None:
         pgid = None
 
     def stop(sig: int, fallback: Callable[[], None]) -> None:
-        if pgid is not None:
+        if pgid is not None and callable(killpg):
             killpg(pgid, sig)  # windows-footgun: ok — POSIX-only branch (pgid only set when killpg exists)
         else:
             fallback()
@@ -175,7 +179,9 @@ def _run_start_phase(
     started = time.monotonic()
     # Owned: the app leads its own group (clean group teardown below) and that group dies with this
     # process if it is killed mid-poll, instead of leaving the dev server running on the port.
-    proc = spawn_owned(recipe.start, purpose="verify-app", cwd=str(root), **_SUBPROCESS_KW)
+    proc = spawn_owned(
+        recipe.start, purpose="verify-app", cwd=str(root), env=build_subprocess_env(), **_SUBPROCESS_KW,
+    )
     output = ""
     try:
         ready, status, error = _poll_readiness(url, ready_timeout)
@@ -202,7 +208,7 @@ def _compose_live_state_reason(root: Path) -> str | None:
         result = subprocess.run(
             ["docker", "compose", "ps", "--status", "running", "--format", "{{.Name}}"],
             cwd=root, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
-            check=False,
+            env=build_subprocess_env(), check=False,
         )
     except FileNotFoundError:
         return None

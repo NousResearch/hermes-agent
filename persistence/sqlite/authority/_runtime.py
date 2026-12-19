@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Any, Generator, Optional
 
-from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint
+from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, ProofRejected, StaleFenceKind, UnknownExecution
 from session_rules.results import compact_result
@@ -31,6 +32,7 @@ __all__ = [
     "REPLACEMENT_PREFIX",
     "RESULT_PREFIX",
     "STEERING",
+    "WAIT_PREFIX",
     "WORKER_PREFIX",
     "check_replaced_input",
     "compact_result",
@@ -66,7 +68,7 @@ def _typed(exc: AuthorityRefusal) -> AuthorityRefusal:
 
 
 @contextmanager
-def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Iterator[None]:
+def refused(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Generator[None, None, None]:
     """Raise these steps' refusals as the contract's typed refusals, and the conversation bodies' refusals and SQLite
     failures as the contract's errors (``holder`` and ``session_id`` as the conversation family's ``refusals``)."""
     try:
@@ -91,6 +93,37 @@ def _text(value):
 _json = canonical_json
 
 
+def _sqlite_text(text: str) -> str:
+    """JSON text for a stored result or receipt, bindable by SQLite.
+
+    SQLite binds TEXT strictly as UTF-8, so a lone UTF-16 surrogate (tool output decoded with
+    ``surrogateescape``, a provider's split emoji) would fail the settlement write (#144413). A split
+    surrogate pair is re-joined into its character and an unpaired surrogate becomes U+FFFD; the
+    transcript store replaces both halves of a split pair instead. Text that encodes is returned as is."""
+    if text.isascii():
+        return text
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return text.encode('utf-16-le', 'surrogatepass').decode('utf-16-le', 'replace')
+    return text
+
+
+def _sqlite_payload_json(value: Mapping[str, Any]) -> str:
+    """``canonical_json(value)``, bindable by SQLite: when the canonical text holds a surrogate, the same
+    value is stored with every non-ASCII character escaped. ``json.loads`` of the stored row keeps a lone
+    surrogate and returns a split pair as its character; admission digests are derived from that decoded
+    value, so a pair and its character are one retry identity."""
+    encoded = canonical_json(value)
+    if encoded.isascii():
+        return encoded
+    try:
+        encoded.encode('utf-8')
+    except UnicodeEncodeError:
+        return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    return encoded
+
+
 def _epoch(conn, epoch):
     row = conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()
     if type(epoch) is not int or row is None or row[0] != epoch:
@@ -113,6 +146,17 @@ def _admission(conn, admission_id):
     return row
 
 
+def _execution_rows(conn, row):
+    """Every live member of ``row``'s execution in FIFO order: the started or unknown rows on its target at its
+    ``(owner_epoch, generation)``. A grouped claim starts its head and siblings at one generation, and every verb
+    moves them together, so the shared generation is the durable group key. ``[row]`` for a row with no generation."""
+    if row['generation'] is None:
+        return [row]
+    return conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status IN ('started','unknown') "
+                        "AND owner_epoch IS ? AND generation=? ORDER BY seq",
+                        (row['target_session_id'], row['owner_epoch'], row['generation'])).fetchall() or [row]
+
+
 def _retire_admission_workers(conn, row, owner_epoch):
     """Retire the worker rows this admission's generation owns on BOTH the logical
     FIFO owner and its current physical transcript (reset/compression move the private
@@ -121,7 +165,8 @@ def _retire_admission_workers(conn, row, owner_epoch):
     targets = list({row['target_session_id'], lineage[-1] if lineage else row['target_session_id']})
     scope = f"session_id IN ({','.join('?' * len(targets))}) AND generation=? AND owner_epoch=?"
     # Settlement closes an execution that never wrote execution.finish: its read copies go too.
-    from ..workers._runtime_workers import compact_terminal_receipts
+    from ..workers._runtime_workers import clear_detached_reservation, compact_terminal_receipts
+    clear_detached_reservation(conn, 'admission-worker:' + row['admission_id'])
     for (execution_id,) in conn.execute(f"SELECT execution_id FROM worker_executions WHERE {scope} "
                                         "AND status!='terminal'", (*targets, row['generation'], owner_epoch)).fetchall():
         compact_terminal_receipts(conn, execution_id)
@@ -164,6 +209,9 @@ def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outc
 
 
 REPLACEMENT_PREFIX = 'gateway.queued_replacement.v1.'
+
+#: A claim's recorded network wait (``AdmissionRepository.record_wait``), beside the queued replacement key.
+WAIT_PREFIX = 'gateway.admission.wait.v1.'
 
 
 def replacement_binding(principal_id: str, session_id: str, request_id: str) -> str:
@@ -218,7 +266,10 @@ def _worker_assignment(conn, execution_id, session_id, generation):
     return row
 
 
-def _linked_worker_admission(conn, session_id, generation, owner_epoch, statuses):
+def _linked_worker_execution(conn, session_id, generation, owner_epoch, statuses):
+    """The admissions of the one execution linked to the worker's session (target or lineage) at
+    ``(owner_epoch, generation)``, in FIFO order; a grouped claim's members share one target. Rows
+    of two targets are ``admission_conflict``."""
     placeholders = ','.join('?' for _ in statuses)
     rows = conn.execute(f"""SELECT * FROM session_admissions
         WHERE generation=? AND owner_epoch=? AND status IN ({placeholders})
@@ -226,9 +277,9 @@ def _linked_worker_admission(conn, session_id, generation, owner_epoch, statuses
               SELECT 1 FROM json_each(session_admissions.lineage_json) WHERE value=?
           )) ORDER BY seq""",
         (generation, owner_epoch, *statuses, session_id, session_id)).fetchall()
-    if len(rows) > 1:
+    if len({row['target_session_id'] for row in rows}) > 1:
         raise AuthorityRefusal('admission_conflict')
-    return rows[0] if rows else None
+    return rows
 
 
 def _secret_digest(secret):
@@ -260,7 +311,7 @@ def retry_terminal_admission(holder, *, epoch, principal_id, session_id, request
     for value in (principal_id, session_id, request_id):
         _text(value)
     digest = admission_fingerprint(canonical_target=session_id,
-        payload={'input': json.loads(_json(payload)), 'intent': intent})
+        payload={'input': retry_input(json.loads(_sqlite_payload_json(payload))), 'intent': intent})
     with holder._read_ctx() as conn:
         _epoch(conn, epoch)
         from ..conversation._store.retirement import RETIRED_PREFIX

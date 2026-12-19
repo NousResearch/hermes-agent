@@ -31,7 +31,9 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import config as config_mod, web_deps
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.web_routers._common import _config_profile_scope
+from hermes_cli.web_routers._common import (
+    _config_profile_scope, config_scoped_to_thread, config_write_allowed_or_409,
+)
 from hermes_cli.local_runtime import (
     binaries, bootstrap, catalog, context_policy, estimator, growth, hardware, hf_browse,
     load_progress, presets, supervisor,
@@ -320,6 +322,7 @@ def _set_runtime_enabled(enabled: bool) -> dict:
     # Runs on quickstart/activate/stop job threads; the RMW span races the dashboard's
     # debounced PUT /api/config autosave without the lock.
     with CONFIG_MUTATION_LOCK:
+        config_write_allowed_or_409("save the local runtime setting")
         config = config_mod.load_config()
         config.setdefault("local_runtime", {})["enabled"] = enabled
         config_mod.save_config(config)
@@ -604,7 +607,9 @@ def local_models_hardware():
         "ram_total_bytes": ram_total, "ram_available_bytes": ram_avail, "vram_label": _human_gb(budget.total_device_bytes),
         "gpu_name": None, "gpu_util_percent": None, "vram_used_bytes": None,
     }
-    out.update(_quiet(_nvidia_smi_facts, {}))
+    # The CPU engine's budget is system RAM: the card's memory reading would be set against it.
+    if not budget.cpu_engine:
+        out.update(_quiet(_nvidia_smi_facts, {}))
     return out
 
 
@@ -864,6 +869,10 @@ def local_models_quickstart(body: QuickstartBody, profile: Optional[str] = None)
     missing), make it the default. Each leg uses the same code as the individual setup routes.
     Preflight rejects (no automatic recommendation or no servable choice) fail the POST
     synchronously so the button can explain itself; everything slow runs in the job with phase/byte progress."""
+    with _config_profile_scope(profile):
+        # Refuse before the job can install an engine, download a model or bounce the
+        # server; queuing first left all that work done behind a failed config write.
+        config_write_allowed_or_409("set up the local model")
     entry, variant = _quickstart_target(body, hardware.probe_budget(planning=True))
     _tag, backend = _runtime_target()
     need_runtime = binaries.installed_engine(backend) is None
@@ -933,6 +942,9 @@ async def local_models_server(body: ServerActionBody):
     action = (body.action or "").strip().lower()
     if action not in _SERVER_ACTIONS:
         raise HTTPException(status_code=400, detail="action must be 'stop' or 'start'")
+    # Refuse before touching the runtime: stopping/starting first left a managed
+    # install's server down (or up) and only then answered 409 for the config write.
+    config_write_allowed_or_409("change the local server state")
     try:
         await asyncio.to_thread(_SERVER_ACTIONS[action])
     except HTTPException:
@@ -966,6 +978,8 @@ async def local_models_activate(body: ModelActivateBody, profile: Optional[str] 
     """Make a downloaded model the default for new chats: a config write via the same machinery as
     /api/model/set plus making sure the server is up. NO model loading (residency v2: models load on first
     inference; an empty router costs nothing). Kept as a job for UI continuity."""
+    # Refuse before queuing the job: it starts the server and writes the default.
+    await config_scoped_to_thread(profile, lambda: config_write_allowed_or_409("activate a local model"))
     # Split variants stage under their first part — resolve like the other routes.
     if body.model_id not in bootstrap.staged_model_ids():
         raise HTTPException(status_code=404, detail=f"{body.model_id} is not downloaded")
@@ -1062,7 +1076,7 @@ async def local_models_sideload(body: SideloadBody):
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(src, dest)          # hardlink: instant, no extra disk
-    except OSError:
+    except (OSError, AttributeError):
         try:
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:

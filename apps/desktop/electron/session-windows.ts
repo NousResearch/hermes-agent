@@ -113,7 +113,7 @@ function buildInstanceWindowUrl({
     return `${base}/${query}`
   }
 
-  return `${pathToFileURL(rendererIndexPath).toString()}${query}`
+  return `${pathToFileURL(rendererIndexPath ?? '').toString()}${query}`
 }
 
 // Full "instance" windows (⌘⇧N / the "New Window" command) open a complete app

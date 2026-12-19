@@ -1,13 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
-import { I18nProvider, TRANSLATIONS } from '@/i18n'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ModelSettings } from './model-settings'
+import { SettingsOwnerContext } from './profile-scope'
 
 // Radix Select calls scrollIntoView on its items when the content opens; jsdom
 // doesn't implement it (nor hasPointerCapture / releasePointerCapture), so stub
@@ -20,6 +23,9 @@ beforeAll(() => {
 
 const getGlobalModelInfo = vi.fn()
 const getGlobalModelOptions = vi.fn()
+// The MoA verdict's own request (it also lists providers that are not connected), kept apart so
+// the page's catalog sequences below are not consumed by it.
+const getUnconfiguredModelOptions = vi.fn()
 const getAuxiliaryModels = vi.fn()
 const getMoaModels = vi.fn()
 const setModelAssignment = vi.fn()
@@ -38,11 +44,13 @@ let profileSwitchHandler: (() => void) | null = null
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual<typeof ConfigApi>('@/api/config')),
   getGlobalModelInfo: (profile?: null | string) => getGlobalModelInfo(profile),
-  getGlobalModelOptions: (opts?: unknown, profile?: null | string) => getGlobalModelOptions(opts, profile),
+  getGlobalModelOptions: (opts?: { includeUnconfigured?: boolean }, profile?: null | string) =>
+    opts?.includeUnconfigured ? getUnconfiguredModelOptions(opts, profile) : getGlobalModelOptions(opts, profile),
   getAuxiliaryModels: (profile?: null | string) => getAuxiliaryModels(profile),
   getApiRequestProfile: () => 'default',
   getMoaModels: (profile?: null | string) => getMoaModels(profile),
-  profileScopeKey: (scope?: null | string) => (scope ?? '').trim() || 'default',
+  profileScopeKey: (scope?: null | string | { connectionId?: string; profile: string }) =>
+    scope && typeof scope === 'object' ? `${scope.connectionId}::${scope.profile}` : (scope ?? '').trim() || 'default',
   setModelAssignment: (body: unknown) => setModelAssignment(body),
   getRecommendedDefaultModel: (slug: string) => getRecommendedDefaultModel(slug),
   saveMoaModels: (body: unknown) => saveMoaModels(body),
@@ -77,6 +85,7 @@ beforeEach(() => {
       }
     ]
   })
+  getUnconfiguredModelOptions.mockResolvedValue({ providers: [] })
   getAuxiliaryModels.mockResolvedValue({
     main: { provider: 'nous', model: 'hermes-4' },
     tasks: [{ task: 'vision', provider: 'auto', model: '', base_url: '' }]
@@ -134,6 +143,54 @@ describe('ModelSettings profile scope', () => {
     expect(getAuxiliaryModels).toHaveBeenCalledWith('research')
     expect(getMoaModels).toHaveBeenCalledWith('research')
   })
+})
+
+describe('ModelSettings auxiliary deep links', () => {
+  it.each([true, false])(
+    'reveals and focuses Vision before consuming its link (agent layout: %s)',
+    async agentLayout => {
+      const auxiliary = Promise.withResolvers<{
+        main: { provider: string; model: string }
+        tasks: { task: string; provider: string; model: string; base_url: string }[]
+      }>()
+
+      getAuxiliaryModels.mockReturnValueOnce(auxiliary.promise)
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+      function Location() {
+        return <output data-testid="route">{useLocation().search}</output>
+      }
+
+      render(
+        <MemoryRouter initialEntries={['/settings?tab=config:model&aux=vision&panel=settings']}>
+          <QueryClientProvider client={client}>
+            <ModelSettings advancedOpen={false} agentLayout={agentLayout} />
+            <Location />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+
+      expect(screen.getByTestId('route').textContent).toContain('aux=vision')
+      expect(window.document.getElementById('aux-task-vision')).toBeNull()
+
+      await act(async () => {
+        auxiliary.resolve({
+          main: { provider: 'nous', model: 'hermes-4' },
+          tasks: [{ task: 'vision', provider: 'auto', model: '', base_url: '' }]
+        })
+      })
+
+      await waitFor(() => expect(screen.getByTestId('route').textContent).not.toContain('aux='))
+      const vision = window.document.getElementById('aux-task-vision')
+
+      expect(vision).not.toBeNull()
+      expect(window.document.activeElement).toBe(vision)
+      expect(vision?.closest('details')?.open).toBe(agentLayout ? true : undefined)
+      expect(screen.getByTestId('route').textContent).toContain('panel=settings')
+      expect(setModelAssignment).not.toHaveBeenCalled()
+      client.clear()
+    }
+  )
 })
 
 describe('ModelSettings', () => {
@@ -565,6 +622,30 @@ describe('ModelSettings', () => {
     )
   })
 
+  it.each([
+    ['repaints the live model for the active agent', 'default', 1],
+    ['leaves the live model alone for another agent', 'research', 0]
+  ])('%s after an owner-scoped main apply', async (_label, profile, repaints) => {
+    $activeGatewayProfile.set('default')
+    const onMainModelChanged = vi.fn()
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile }}>
+            <ModelSettings onMainModelChanged={onMainModelChanged} />
+          </SettingsOwnerContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
+
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalled())
+    await waitFor(() => expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'success' })))
+    expect(onMainModelChanged).toHaveBeenCalledTimes(repaints)
+  })
+
   it('warns when a main switch leaves auxiliary tasks pinned to another provider', async () => {
     setModelAssignment.mockResolvedValueOnce({
       ok: true,
@@ -605,7 +686,7 @@ describe('ModelSettings', () => {
       expect(await screen.findByText(/仍由/)).toBeTruthy()
       expect(screen.getByText('openrouter')).toBeTruthy()
       expect(
-        screen.getAllByRole('button', { name: TRANSLATIONS[locale].settings.model.resetAllToMain }).length
+        screen.getAllByRole('button', { name: resolveTranslations(locale).settings.model.resetAllToMain }).length
       ).toBeGreaterThan(0)
       expect(screen.queryByText(/still run on/)).toBeNull()
       expect(setModelAssignment).not.toHaveBeenCalled()
@@ -810,7 +891,7 @@ describe('ModelSettings MoA preset editor', () => {
     'localizes MoA preset and reference controls in %s without changing their saved identities',
     async locale => {
       const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      const m = TRANSLATIONS[locale].settings.model
+      const m = resolveTranslations(locale).settings.model
       render(
         <MemoryRouter>
           <I18nProvider configClient={null} initialLocale={locale}>
@@ -820,9 +901,9 @@ describe('ModelSettings MoA preset editor', () => {
           </I18nProvider>
         </MemoryRouter>
       )
-      expect(m.moaDescription).not.toBe(TRANSLATIONS.en.settings.model.moaDescription)
-      expect(m.moaReferenceHint).not.toBe(TRANSLATIONS.en.settings.model.moaReferenceHint)
-      expect(m.moaAggregatorBilled).not.toBe(TRANSLATIONS.en.settings.model.moaAggregatorBilled)
+      expect(m.moaDescription).not.toBe(resolveTranslations('en').settings.model.moaDescription)
+      expect(m.moaReferenceHint).not.toBe(resolveTranslations('en').settings.model.moaReferenceHint)
+      expect(m.moaAggregatorBilled).not.toBe(resolveTranslations('en').settings.model.moaAggregatorBilled)
       await screen.findByText(m.moaDescription)
       expect(screen.getByText(m.moaReferenceTitle(1))).toBeTruthy()
       expect(screen.getByText(m.moaAggregator)).toBeTruthy()
@@ -958,6 +1039,302 @@ describe('ModelSettings MoA preset editor', () => {
   })
 })
 
+describe('ModelSettings MoA slots on providers that are not set up', () => {
+  const en = resolveTranslations('en').settings.model
+
+  // The stock preset shape: one advisor on the provider that is set up, the
+  // other advisor and the aggregator on one that is not.
+  const preset = {
+    reference_models: [
+      { provider: 'nous', model: 'hermes-4' },
+      { provider: 'openrouter', model: 'deepseek/deepseek-v4-pro' }
+    ],
+    aggregator: { provider: 'openrouter', model: 'anthropic/claude-opus-4.8' },
+    enabled: true
+  }
+
+  const nous = { name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }
+  // The setup skeleton the backend lists for a provider that is not connected.
+  const skeleton = (slug: string, name: string, auth_type = 'api_key') => ({
+    name,
+    slug,
+    models: [],
+    authenticated: false,
+    source: 'canonical',
+    auth_type
+  })
+
+  // The page's own request lists connected providers only; the verdict comes from
+  // the second request, which also lists the ones that are not connected.
+  function answer(status: unknown[] | Error, page: unknown[] = [nous]) {
+    getGlobalModelOptions.mockResolvedValue({ providers: page })
+
+    if (status instanceof Error) {
+      getUnconfiguredModelOptions.mockRejectedValue(status)
+    } else {
+      getUnconfiguredModelOptions.mockResolvedValue({ providers: status })
+    }
+  }
+
+  beforeEach(() => {
+    answer([nous, skeleton('openrouter', 'OpenRouter')])
+    getMoaModels.mockResolvedValue({ default_preset: 'default', active_preset: '', presets: { default: preset } })
+  })
+
+  afterEach(() => act(() => $shellChoice.set(null)))
+
+  function renderMoa() {
+    function Location() {
+      const location = useLocation()
+
+      return <output data-testid="route">{`${location.pathname}${location.search}`}</output>
+    }
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=config:model&page=moa']}>
+        <QueryClientProvider client={client}>
+          <ModelSettings subpage="moa" />
+          <Location />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    return client
+  }
+
+  const row = (title: string) => within(screen.getByText(title).closest<HTMLElement>('[data-slot="settings-row"]')!)
+
+  async function settled() {
+    expect(await screen.findByText(en.moaAggregator)).toBeTruthy()
+    await waitFor(() => expect(getUnconfiguredModelOptions).toHaveBeenCalled())
+    await act(async () => {})
+  }
+
+  it('marks each slot on a provider listed as not connected, including the aggregator, and links to Providers', async () => {
+    act(() => $shellChoice.set(true))
+    renderMoa()
+
+    await waitFor(() => expect(row(en.moaAggregator).queryByText(en.moaNotConnected)).toBeTruthy())
+    expect(row('Reference 1').queryByText(en.moaNotConnected)).toBeNull()
+    expect(row('Reference 1').queryByRole('button', { name: en.moaOpenProviders })).toBeNull()
+    expect(row('Reference 2').queryByText(en.moaNotConnected)).toBeTruthy()
+    // The page's own catalog request is unchanged; the verdict has its own request.
+    expect(getGlobalModelOptions.mock.calls).toEqual([[undefined, undefined]])
+    expect(getUnconfiguredModelOptions.mock.calls).toEqual([[{ includeUnconfigured: true }, undefined]])
+
+    fireEvent.click(row('Reference 2').getByRole('button', { name: en.moaOpenProviders }))
+    expect(screen.getByTestId('route').textContent).toBe('/settings?tab=providers')
+    // The saved preset is shown as it is, never rewritten.
+    expect(saveMoaModels).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the provider is excluded from the picker', 'openrouter', [nous]],
+    ['the slot names an alias the app cannot match', 'google', [nous, { ...nous, slug: 'gemini', name: 'Google AI Studio' }]],
+    ['the slot spells a connected provider in upper case', 'OPENROUTER', [nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }]],
+    ['the slot is the generic custom endpoint on a fresh home', 'custom', [nous, skeleton('custom', 'custom')]],
+    [
+      'the slot is the generic custom endpoint on the managed local server',
+      'custom',
+      [nous, { ...skeleton('custom', 'custom'), models: ['Local-A'], source: 'configured-current' }]
+    ],
+    [
+      'the slot is a local provider that needs no account',
+      'llamacpp',
+      [nous, { name: 'Local', slug: 'llamacpp', models: ['Local-A'], authenticated: true, auth_type: 'local' }]
+    ],
+    ['the not-connected row names no credential setup', 'openrouter', [nous, { ...skeleton('openrouter', 'OpenRouter'), auth_type: undefined }]],
+    // Rows as the server lists them for credentials the Providers page cannot collect.
+    ['the provider uses cloud SDK credentials (Bedrock, IAM role)', 'bedrock', [nous, skeleton('bedrock', 'AWS Bedrock', 'aws_sdk')]],
+    ['the provider uses ambient credentials (Vertex, ADC)', 'vertex', [nous, skeleton('vertex', 'Google Vertex AI', 'vertex')]]
+  ])('flags no working slot when %s', async (_case, provider, status) => {
+    answer(status)
+    getMoaModels.mockResolvedValue({
+      default_preset: 'default',
+      active_preset: '',
+      presets: { default: { ...preset, aggregator: { provider, model: 'demo' } } }
+    })
+    act(() => $shellChoice.set(true))
+    renderMoa()
+    await settled()
+
+    expect(row(en.moaAggregator).queryByText(en.moaNotConnected)).toBeNull()
+  })
+
+  it.each([
+    ['the verdict request failed', true, () => answer(new Error('catalog unreachable'))],
+    ['the verdict request is empty', true, () => answer([])],
+    ['the shell is classic', false, () => {}]
+  ])('flags no slot when %s, and the slot pickers still work', async (_case, portal, arrange) => {
+    arrange()
+    act(() => $shellChoice.set(portal))
+    renderMoa()
+
+    expect(await screen.findByText(en.moaAggregator)).toBeTruthy()
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    await act(async () => {})
+    expect(screen.queryByText(en.moaNotConnected)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.moaOpenProviders })).toBeNull()
+    expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(portal ? 1 : 0)
+    expect(row(en.moaAggregator).getAllByRole('combobox').every(box => !box.hasAttribute('disabled'))).toBe(true)
+  })
+
+  it('withdraws the verdict when the latest verdict request fails', async () => {
+    act(() => $shellChoice.set(true))
+    renderMoa()
+    await screen.findAllByText(en.moaNotConnected)
+
+    answer(new Error('catalog unreachable'))
+    await act(async () => profileSwitchHandler?.())
+
+    await waitFor(() => expect(screen.queryByText(en.moaNotConnected)).toBeNull())
+  })
+
+  it('marks the stock preset on a fresh install with the state, not a verdict', async () => {
+    answer([nous, skeleton('openai-codex', 'ChatGPT or Codex Subscription', 'oauth_external'), skeleton('openrouter', 'OpenRouter')])
+    getMoaModels.mockResolvedValue({
+      default_preset: 'default',
+      active_preset: '',
+      presets: {
+        default: {
+          ...preset,
+          reference_models: [
+            { provider: 'openai-codex', model: 'gpt-demo' },
+            { provider: 'openrouter', model: 'deepseek/deepseek-v4-pro' }
+          ]
+        }
+      }
+    })
+    act(() => $shellChoice.set(true))
+    renderMoa()
+
+    expect(await screen.findAllByText('Not connected')).toHaveLength(3)
+    expect(screen.getAllByRole('button', { name: en.moaOpenProviders })).toHaveLength(3)
+  })
+
+  it('shows no mark while the re-read after activating a key is pending, then the new answer', async () => {
+    const openrouter = { ...skeleton('openrouter', 'OpenRouter'), key_env: 'OPENROUTER_API_KEY' }
+    answer([openrouter], [openrouter])
+    getGlobalModelInfo.mockResolvedValue({ provider: 'openrouter', model: 'demo' })
+    act(() => $shellChoice.set(true))
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await screen.findAllByText(en.moaNotConnected)
+
+    let settle: (value: unknown) => void = () => {}
+    getUnconfiguredModelOptions.mockImplementation(() => new Promise(resolve => (settle = resolve)))
+    fireEvent.change(screen.getByPlaceholderText('Paste OPENROUTER_API_KEY'), { target: { value: 'fixture' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
+    await waitFor(() => expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2))
+
+    expect(screen.queryByText(en.moaNotConnected)).toBeNull()
+    await act(async () => settle({ providers: [openrouter] }))
+    expect((await screen.findAllByText(en.moaNotConnected)).length).toBeGreaterThan(0)
+  })
+
+  it('re-reads the status when a provider is connected from the setup overlay', async () => {
+    act(() => $shellChoice.set(true))
+    const client = renderMoa()
+    await screen.findAllByText(en.moaNotConnected)
+
+    // The overlay's completion invalidates the model-options family (wiring.tsx onCompleted).
+    answer([nous, { ...nous, slug: 'openrouter', name: 'OpenRouter' }])
+    await act(async () => client.invalidateQueries({ queryKey: ['model-options'] }))
+
+    await waitFor(() => expect(screen.queryByText(en.moaNotConnected)).toBeNull())
+    expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the status only after the page has loaded its own catalog', async () => {
+    // Both are full catalog builds on one backend; run together, the page's own read (and so its
+    // skeleton) waits on the status build too.
+    let loadPage: (value: unknown) => void = () => {}
+    getGlobalModelOptions.mockImplementation(() => new Promise(resolve => (loadPage = resolve)))
+    act(() => $shellChoice.set(true))
+    renderMoa()
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    await act(async () => {})
+
+    expect(getUnconfiguredModelOptions).not.toHaveBeenCalled()
+    await act(async () => loadPage({ providers: [nous] }))
+    expect((await screen.findAllByText(en.moaNotConnected)).length).toBeGreaterThan(0)
+    expect(getUnconfiguredModelOptions).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks a slot whose provider lost its credentials but still lists its saved model', async () => {
+    // The server's row for a configured provider with no credentials.
+    answer([
+      nous,
+      {
+        ...skeleton('openrouter', 'OpenRouter'),
+        models: ['deepseek/deepseek-v4-pro'],
+        source: 'configured-current',
+        is_current: true
+      }
+    ])
+    act(() => $shellChoice.set(true))
+    renderMoa()
+
+    await waitFor(() => expect(row(en.moaAggregator).queryByText(en.moaNotConnected)).toBeTruthy())
+    expect(row('Reference 2').queryByText(en.moaNotConnected)).toBeTruthy()
+  })
+
+  it('saves a just-made edit when the link is followed before the autosave delay', async () => {
+    saveMoaModels.mockImplementation(async (next: unknown) => next)
+    act(() => $shellChoice.set(true))
+    renderMoa()
+    await screen.findAllByRole('button', { name: en.moaOpenProviders })
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Enabled' }))
+    fireEvent.click(screen.getAllByRole('button', { name: en.moaOpenProviders })[0])
+
+    expect(saveMoaModels).toHaveBeenCalledTimes(1)
+    expect(saveMoaModels.mock.calls[0][0].presets.default.enabled).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 700))
+    expect(saveMoaModels).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns to the Model page on Back after opening Providers from an agent page', async () => {
+    function Back() {
+      const navigate = useNavigate()
+
+      return (
+        <button onClick={() => void navigate(-1)} type="button">
+          Back
+        </button>
+      )
+    }
+
+    function Location() {
+      const location = useLocation()
+
+      return <output data-testid="route">{`${location.pathname}${location.search}`}</output>
+    }
+
+    act(() => $shellChoice.set(true))
+    render(
+      <MemoryRouter initialEntries={['/home', '/agents/alpha?panel=settings&tab=config:model']} initialIndex={1}>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ModelSettings agentLayout />
+          <Location />
+          <Back />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    fireEvent.click((await screen.findAllByRole('button', { name: en.moaOpenProviders }))[0])
+    expect(screen.getByTestId('route').textContent).toMatch(/^\/agents\/alpha\?panel=settings&tab=\w+%3Aproviders$/)
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByTestId('route').textContent).toBe('/agents/alpha?panel=settings&tab=config:model')
+  })
+})
+
 describe('ModelSettings stale-aux banner dismissal', () => {
   beforeEach(() => {
     window.localStorage.clear()
@@ -978,7 +1355,7 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     // First visit: the deliberate cross-provider pin surfaces the banner.
     renderModelSettings()
     expect(await screen.findByText(/still run on/)).toBeTruthy()
-    fireEvent.click(await screen.findByRole('button', { name: TRANSLATIONS.en.settings.model.staleAuxDismiss }))
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss }))
 
     await waitFor(() => expect(screen.queryByText(/still run on/)).toBeNull())
 
@@ -995,7 +1372,7 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     renderModelSettings()
     expect(await screen.findByText(/still run on/)).toBeTruthy()
     // The dismiss affordance is offered again for the new configuration.
-    expect(screen.getByRole('button', { name: TRANSLATIONS.en.settings.model.staleAuxDismiss })).toBeTruthy()
+    expect(screen.getByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss })).toBeTruthy()
   })
 
   it('keeps the post-switch notice undismissable — it announces a change that just happened', async () => {
@@ -1013,7 +1390,24 @@ describe('ModelSettings stale-aux banner dismissal', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Apply' }))
 
     expect(await screen.findByText(/still run on/)).toBeTruthy()
-    expect(screen.queryByRole('button', { name: TRANSLATIONS.en.settings.model.staleAuxDismiss })).toBeNull()
+    expect(screen.queryByRole('button', { name: resolveTranslations('en').settings.model.staleAuxDismiss })).toBeNull()
+  })
+})
+
+describe('ModelSettings agent layout', () => {
+  it('shows a load failure without opening the closed model picker', async () => {
+    getGlobalModelOptions.mockRejectedValueOnce(new Error('catalog unreachable'))
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ModelSettings agentLayout />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(/catalog unreachable/)).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: 'Provider' })).toBeNull()
   })
 })
 

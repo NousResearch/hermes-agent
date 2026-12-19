@@ -679,14 +679,14 @@ class Test403Enrichment:
 class TestModelToolsIntegration:
     def setup_method(self):
         _reset_capability_cache()
-        from model_tools import _clear_tool_defs_cache
+        from tools.schemas import _clear_tool_defs_cache
         from tools.registry import invalidate_check_fn_cache
         _clear_tool_defs_cache()
         invalidate_check_fn_cache()
 
     def teardown_method(self):
         _reset_capability_cache()
-        from model_tools import _clear_tool_defs_cache
+        from tools.schemas import _clear_tool_defs_cache
         from tools.registry import invalidate_check_fn_cache
         _clear_tool_defs_cache()
         invalidate_check_fn_cache()
@@ -695,7 +695,7 @@ class TestModelToolsIntegration:
     def test_discord_admin_schema_rebuilt_by_get_tool_definitions(
         self, mock_req, monkeypatch,
     ):
-        """When model_tools.get_tool_definitions runs with discord_admin
+        """When tools.schemas.get_tool_definitions runs with discord_admin
         available, it should replace the static schema with the dynamic one."""
         monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
         monkeypatch.setattr(
@@ -705,7 +705,7 @@ class TestModelToolsIntegration:
         # Bot without GUILD_MEMBERS intent
         mock_req.return_value = {"flags": 0}
 
-        from model_tools import get_tool_definitions
+        from tools.schemas import get_tool_definitions
         # skip_tool_search_assembly: this test exercises the dynamic schema
         # rebuild; under tiered disclosure the discord tools defer behind the
         # bridge, but the rebuilt schema is what tool_describe serves.

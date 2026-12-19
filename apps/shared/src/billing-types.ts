@@ -290,6 +290,8 @@ export interface SubscriptionTierOption {
 export interface SubscriptionStateResponse {
   ok: boolean
   logged_in: boolean
+  /** True for a verified paid subscription, false for Free; null or absent when unknown. */
+  paid_plan?: boolean | null
   is_admin: boolean
   can_change_plan: boolean        // NAS capability (canChangePlan: OWNER/ADMIN/FINANCE_ADMIN); legacy role fallback when the server omits it
   org_name: string | null

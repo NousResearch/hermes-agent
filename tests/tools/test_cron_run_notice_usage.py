@@ -13,7 +13,7 @@ from tests.fakes.cron_owner import admit_fire, cron_owner
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles
 from tools.cronjob_tools import _try_dispatch_background_run
-from tools.process_registry_notifications import format_process_notification
+from agent.completion_notices.rendering import format_process_notification
 
 
 @pytest.fixture()
@@ -23,8 +23,8 @@ def owner(tmp_path, monkeypatch):
 
 def _completion(job, run_one_job):
     """Dispatch ``job`` through the real background path and return its completion event."""
-    from tools.approval_context import _approval_session_key
-    from tools.process_registry import process_registry
+    from approval.context import _approval_session_key
+    from terminal_backends.process_registry import process_registry
 
     token = _approval_session_key.set("agent:main:telegram:dm:4242")
     others = []

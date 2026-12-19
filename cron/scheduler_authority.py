@@ -3,10 +3,31 @@ import asyncio
 import hashlib
 import json
 import uuid
+from typing import Any
 
 
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
+
+
+def job_executes_in_gateway(job: dict) -> bool:
+    """Whether *job*'s work runs inside the gateway process via ``run_canonical_job``.
+
+    Only script-only jobs (``no_agent=True``) execute inside an external worker process; every
+    other job submits its turn back to the gateway over RPC, so a gateway restart ends the fire
+    even when the observing worker owns its own transient systemd scope.
+    """
+    return not bool(job.get("no_agent"))
+
+
+def external_worker_is_restart_safe(job: dict, dispatch_mode: str) -> bool:
+    """True only when the worker owns its own scope AND executes *job* outside the gateway."""
+    return dispatch_mode == "scoped" and not job_executes_in_gateway(job)
+
+
+def external_worker_work_label(job: dict) -> str:
+    """Log description of where an external worker's job actually executes."""
+    return "gateway (a restart ends this fire)" if job_executes_in_gateway(job) else "worker"
 
 
 def journal_path(job_id, request_id):
@@ -66,7 +87,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
               'extra_prompt': extra_prompt}
     root = get_hermes_home() / 'cron' / 'admissions'
     journal = journal_path(params['job_id'], params['request_id'])
-    record = {'params': params, 'receipt': None}
+    record: dict[str, Any] = {'params': params, 'receipt': None}
     if journal.exists():
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
         if record['params'] != params:
@@ -124,6 +145,8 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 await asyncio.to_thread(touch_execution_progress, request_id)
             if state['status'] == 'terminal':
                 job.update(state.get('job_flags') or {})
+                # The run's own session holds its answer; delivery names it (see _deliver_result).
+                job['_run_session_id'] = receipt.get('session_id')
                 return tuple(state['result'])
             if state['status'] == 'unknown':
                 raise CronExecutionUnknown('unknown_execution: cron admission was not replayed')
@@ -152,6 +175,25 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         error = f'{error_type_name(exc)}: {exc}'
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
+def _retire_deleted_job(state, params, journal):
+    """Retire the admission of a job deleted before its receipt was recovered, publishing nothing.
+
+    The live tail refuses a deleted job's output and delivery through its fire-claim fence, and
+    lets them through only for a run that removed its own record (``self_removal_delivery_allowed``,
+    a marker local to that run). Recovery fences on no claim and is never that run, so a missing
+    record means the operator deleted the job: saving would re-create the output directory
+    ``remove_job`` deleted and delivering would announce a job that no longer exists."""
+    from cron.executions import recover_receipted_execution
+    from cron.jobs import get_job
+    if state['status'] not in {'missing', 'terminal'} or get_job(params['job_id']) is not None:
+        return False
+    if state['status'] == 'terminal':
+        recover_receipted_execution(params['request_id'], params['job_id'], success=False,
+                                    error='Cron job removed before its result was recovered')
+    journal.unlink(missing_ok=True)
+    return True
+
+
 def reconcile_pending(*, allow_connect=True):
     """Observe prepared fires; never submit missing or interrupted work.
 
@@ -164,7 +206,7 @@ def reconcile_pending(*, allow_connect=True):
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
     from cron.jobs import get_job, pause_job
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
-                                _save_compose_deliver)
+                                _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
     from utils import atomic_json_write
     import logging
@@ -201,13 +243,12 @@ def reconcile_pending(*, allow_connect=True):
                     state = asyncio.run_coroutine_threadsafe(observe(), owner[1]).result(timeout=20)
                 else:
                     state = asyncio.run(observe())
+            if _retire_deleted_job(state, params, journal):
+                continue
             if state['status'] == 'missing':
                 # The owner holds no admission for this fire: a definite non-admission, booked as
                 # the same failed run the in-submit refusal books. Only ``unknown`` pauses.
                 current = get_job(params['job_id'])
-                if current is None:
-                    journal.unlink(missing_ok=True)
-                    continue
                 error = 'Cron admission missing: the owner never admitted this fire'
                 state = {'status': 'terminal', 'job': current,
                          'result': [False, f'# Cron Job: {params["job_id"]} (FAILED)\n\n{error}\n', '', error]}
@@ -220,6 +261,7 @@ def reconcile_pending(*, allow_connect=True):
             success, output, answer, error = state['result']
             job = dict(state['job'], **(state.get('job_flags') or {}))
             job['execution_id'] = params['request_id']
+            job['_run_session_id'] = state.get('session_id')
             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a
             # blank answer are failures, whichever process books them.
             success, error, declared = _apply_agent_failure_marker(job, success, error, answer)
@@ -227,9 +269,14 @@ def reconcile_pending(*, allow_connect=True):
             # The canonical receipt supplies the result; a dead scheduler's fire claim does not
             # authorize replay and must not prevent finishing its durable bookkeeping.
             fence = _FireOwnership(dict(job, fire_claim=None))
-            _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
-                                 verbose=False, execution_token=None)
-            fail_empty_response(delivery, answer)
+            # The fire body resolves delivery inside the firing profile's secret scope
+            # (_install_fire_secret_scope); recovery runs on the tick path, which installs none, so
+            # the recovery tail must bind the same scope itself: the delivery lookup reads
+            # <PLATFORM>_HOME_CHANNEL through get_secret and fails closed under multiplexing (#151918).
+            with _fire_secret_scope():
+                _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
+                                     verbose=False, execution_token=None)
+                fail_empty_response(delivery, answer)
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
                 _lift_pause(params['job_id'], record.get('pause_recorded'))
         except Exception:

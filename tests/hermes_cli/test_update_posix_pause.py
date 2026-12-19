@@ -900,6 +900,51 @@ def test_pause_appends_recycled_pid_when_adopted_isolated_entry_is_dead(tmp_path
 
 
 @pytest.mark.platforms("linux")
+def test_isolated_owner_survives_disabled_config_and_unreachable_identify_without_adopted_record(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.listener.control import clear_isolated_owner, mark_isolated_owner
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("webapp:\n  enabled: true\n  isolate_listener: false\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pid = os.getpid()
+    entry = {"pid": pid, "home": str(home), "argv": ["hermes", "gateway", "run"]}
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([dict(entry)], []))
+    monkeypatch.setattr(pause, "_drain_budget", lambda: 0.0)
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(pause, "_stop_at_once", lambda _: pytest.fail("isolated owner must not be killed"))
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _: None)
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _: None)
+
+    marker = mark_isolated_owner(home)
+    try:
+        refused = pause.pause_at_commit_point()
+        assert refused and "retry" in refused.lower()
+        assert pause.pause_at_commit_point() == refused
+    finally:
+        clear_isolated_owner(marker)
+
+    # Stale/recycled-PID marker (wrong start time) does not classify a legacy gateway as isolated.
+    marker_path = home / ".webapp-isolated-owner.json"
+    marker_path.write_text(json.dumps({"pid": pid, "ct": 1}), encoding="utf-8")
+    assert pause._isolated_owner(entry) is False
+    # Clearing a prior incarnation's marker must not remove a newer owner's marker.
+    clear_isolated_owner((marker_path, pid, 2))
+    assert marker_path.exists()
+    # A symlink at the marker path is never followed.
+    target = tmp_path / "target.json"
+    target.write_text(json.dumps({"pid": pid, "ct": marker[2]}), encoding="utf-8")
+    marker_path.unlink()
+    marker_path.symlink_to(target)
+    assert pause._isolated_owner(entry) is False
+
+
+@pytest.mark.platforms("linux")
 def test_consecutive_refused_retries_keep_single_adopted_isolated_entry(tmp_path, monkeypatch):
     from gateway import control_socket
     from gateway.status import get_process_start_time
@@ -1000,3 +1045,73 @@ def test_default_plugins_install_before_the_paused_gateways_resume(monkeypatch, 
     monkeypatch.setattr(update_cmd._m(), "_resume_windows_gateways_after_update", lambda t: calls.append("resume"))
     update_completion._resume_paused_before_build({"windows_resume": {"resume_needed": True, "platform": "posix"}})
     assert calls == ["invalidate", "plugins", "resume"]
+
+
+@pytest.mark.platforms("linux")
+def test_isolated_owner_checks_marker_and_config_while_starting_without_listener_pid(tmp_path, monkeypatch):
+    from gateway import control_socket
+    from gateway.listener.control import clear_isolated_owner, mark_isolated_owner
+    from hermes_cli import update_cmd_posix_pause as pause
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pid = os.getpid()
+    entry = {"pid": pid, "home": str(home), "argv": ["hermes", "gateway", "run"]}
+    ident: list[dict | None] = [None]
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _h: ident[0])
+
+    def _set_cfg(enabled: bool) -> None:
+        (home / "config.yaml").write_text(f"webapp:\n  enabled: true\n  isolate_listener: {str(enabled).lower()}\n",
+                                          encoding="utf-8")
+
+    # Starting (with or without api_origin) and pre-api_origin draining fall back to config when marker is absent.
+    _set_cfg(True)
+    for payload in (
+        {"pid": pid, "state": "starting"},
+        {"pid": pid, "state": "starting", "api_origin": "http://127.0.0.1:8000"},
+        {"pid": pid, "state": "draining"},
+    ):
+        ident[0] = payload
+        assert pause._isolated_owner(entry) is True
+
+    # End-to-end pause refuses instead of calling _stop_at_once while starting without listener_pid.
+    ident[0] = {"pid": pid, "state": "starting"}
+    monkeypatch.setattr(pause, "_RUN", pause._empty_token())
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", list)
+    monkeypatch.setattr(pause, "_discover_bare", lambda _: ([dict(entry)], []))
+    monkeypatch.setattr(pause, "_wait_gone", lambda pids, *_: set(pids))
+    monkeypatch.setattr(pause, "_stop_at_once", lambda _: pytest.fail("starting isolated owner must not be stopped"))
+    monkeypatch.setattr(control_socket, "pause_gateway_for_update", lambda _: None)
+    assert pause.pause_at_commit_point()
+
+    # Post-boot draining (with api_origin) or ready/absent state (without listener_pid or marker) keeps legacy mode.
+    for payload in (
+        {"pid": pid, "state": "draining", "api_origin": "http://127.0.0.1:8000"},
+        {"pid": pid, "state": "ready"},
+        {"pid": pid},
+    ):
+        ident[0] = payload
+        assert pause._isolated_owner(entry) is False
+
+    # Mismatched PID is ignored (does not suppress config=True and does not grant listener_pid=True).
+    ident[0] = {"pid": pid + 1, "state": "ready", "api_origin": "http://127.0.0.1:8000"}
+    assert pause._isolated_owner(entry) is True
+    _set_cfg(False)
+    ident[0] = {"pid": pid + 1, "listener_pid": 1234}
+    assert pause._isolated_owner(entry) is False
+    ident[0] = {"pid": pid, "state": "starting"}
+    assert pause._isolated_owner(entry) is False
+    ident[0] = {"pid": pid, "state": "ready", "listener_pid": None}
+    assert pause._isolated_owner(entry) is True
+
+    # Live incarnation marker wins over a listener_pid-less identify even after config is disabled.
+    marker = mark_isolated_owner(home)
+    try:
+        for payload in ({"pid": pid, "state": "starting"}, {"pid": pid, "state": "draining"},
+                        {"pid": pid, "state": "ready"}):
+            ident[0] = payload
+            assert pause._isolated_owner(entry) is True
+    finally:
+        clear_isolated_owner(marker)

@@ -166,8 +166,10 @@ async def probe(mode, port, dist, platform):
                                         toolsets=[])
                     report["browser_session"] = "result" in created
                     if mode == "isolated":
+                        from gateway.listener.control import has_isolated_owner_marker
                         from tests.waiting import async_wait_until
 
+                        report["owner_marker_live"] = has_isolated_owner_marker(home, os.getpid())
                         sid = created["result"]["session_id"]
                         acceptor = api.acceptor
                         first = acceptor.pid

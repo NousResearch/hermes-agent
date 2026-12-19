@@ -2,9 +2,37 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `7350dfaa5d297deac53a7cc9c274d915e80b2bca`
+Pinned commit: `22acdf5ce7d93701d4d73e5bb056749a4f396e76`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `22acdf5ce7d9`
+
+The interval `7350dfaa5d297deac53a7cc9c274d915e80b2bca..22acdf5ce7d93701d4d73e5bb056749a4f396e76` contains **88 commits** (**88 non-merge commits** and **0 merge commits**). Their individual diffs touch **122 commit-file entries** across **61 distinct files** and sum to **`+1,389/-532`** (**net `+857`**); the final tree delta is **60 files** (**40 modified, 19 added, 1 deleted**), **`+1,119/-262`** (**net `+857`**). The **`+270/-270`** difference comes from paths revised more than once, chiefly the catalog manifests and the shared regression file. One further catalog manifest was added and later deleted, so it appears among the 61 touched paths but not in the final 60-file delta.
+
+The interval divides into **73 catalog-only commits**, **6 desktop-only commits**, **2 contributor-mapping-only commits**, **1 regression-test-only commit**, and **6 mixed commits** that change the requested conversation-delivery, gateway, persistence, and terminal-gateway roots plus their tests and one contributor mapping. The six mixed commits are the path-filtered selection: each changes at least one requested conversation-delivery, gateway, persistence, or terminal-gateway root, and one also carries desktop presentation changes. Their individual diffs touch **30 commit-file entries** across **15 distinct files** and sum to **`+465/-146`** (**net `+319`**).
+
+| Upstream commit | Files | `+/-` | Subsystem |
+|---|---:|---:|---|
+| `b3f016f606da` | 2 | `+143/-1` | delivered-transcript selection |
+| `54fd28999c44` | 2 | `+21/-8` | unreadable-pointer fallback |
+| `3b0155f7661c` | 9 | `+57/-88` | owner/transcript resolution and read reuse |
+| `a44fb4e129ec` | 2 | `+4/-1` | exact-title listing |
+| `1aa3b7ad329e` | 2 | `+29/-2` | peer-turn forwarding |
+| `5c4f3fb313ac` | 13 | `+211/-46` | live-owner display and admission |
+
+No `.rs`, `crates/`, `src/`, `Cargo.toml`, or `Cargo.lock` path changed in the interval. The catalog, desktop, contributor, and test-only groups have no Rust counterpart; the review below therefore covers the six mixed commits and explains why none has an applicable Rust repair.
+
+### Rust counterpart review
+
+- **The persisted conversation model has no owner/segment distinction.** The session row stores an identifier, title, platform, provider, model, working directory, optional parent, usage counters, message count, and timestamps (`crates/hermes-storage/src/schema.rs:21-37`), and the public session summary mirrors those fields (`crates/hermes-core/src/types.rs:264-292`). There is no conversation binding, end reason, archive flag, creation pointer, or current-target field. Parent links form the only lineage and are walked one parent at a time (`crates/hermes-agent/src/engine.rs:1546-1572`). Consequently the owner-resolution, reset-edge, and unreadable-pointer fallbacks in the delivery commits have no Rust state to read or repair.
+- **Compression rewrites one transcript in place.** The compression path deletes and reinserts the retained messages under the same session identifier and records an audit row in the same immediate transaction (`crates/hermes-storage/src/store.rs:1214-1361`, with the audit insert at `:1337-1350`). It never creates a continuation session whose title or transcript can move away from the owning row. A title lookup and that row's current transcript are therefore the same identifier by construction, so the current-segment and display-title fixes have no divergent state to resolve.
+- **Session lookup is by identifier or unfiltered root recency.** The store exposes identifier lookup (`crates/hermes-storage/src/store.rs:735-743`) and a root-session listing ordered by recency with limit/offset only (`:745-772`). The WebSocket listing accepts limit and offset alone (`crates/hermes-gateway/src/server.rs:2871-2882`), and the HTTP endpoints list or fetch by identifier (`crates/hermes-gateway/src/dashboard_api.rs:1243-1279`). There is no exact-title lookup, no resolved transcript identifier, and no listing summary that combines an owner with a separate transcript; the exact-title reporting fix is therefore not applicable.
+- **The read-side helper has no analogue, while its connection invariant already holds.** All reads take the store's single mutex and consume a prepared statement before releasing it (`crates/hermes-storage/src/store.rs:766-772`); there is no second read context that can reopen a retired store mid-listing. The connection-reuse repair from the read-side helper is therefore native rather than missing.
+- **Peer-turn forwarding and admission pins have no counterpart.** Gateway turns are dispatched against a session identifier supplied by the caller; there is no delivery queue, peer admission, or pin captured before a concurrent reset that a later turn could retarget. The forwarding and pin-preservation changes therefore describe a flow that this workspace does not implement.
+- **The profile-metadata BOM tolerance has no separate counterpart.** The touched reader loads a profile metadata document. Rust reads typed configuration through a bounded UTF-8 YAML reader (`crates/hermes-core/src/config.rs:756-771`) and persona/project text through the context loader (`crates/hermes-core/src/context.rs:48-74`); neither has a separate metadata document or a file-open encoding switch. There is no decode-refusal path to relax, so no Rust change is needed.
+
+No Rust source or regression test changed for this interval. All six selected commits depend on a conversation-owner model, a resettable creation pointer, a separate current-transcript segment, or a title-filtered session listing; none of those surfaces exists here, and adding them solely for parity would introduce a new product surface rather than repair an existing one.
 
 ## Synchronization through `7350dfaa5d29`
 

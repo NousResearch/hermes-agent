@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { preparedSubmissionKey, writePreparedSubmission } from '@/app/session/hooks/use-prompt-actions/prepared-submissions'
+import { preparedSubmissionKey, readPreparedSubmission, writePreparedSubmission } from '@/app/session/hooks/use-prompt-actions/prepared-submissions'
 import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-actions/submission-destination'
 
 import { PreparedImageRecovery } from './prepared-image-recovery'
@@ -38,8 +38,38 @@ test('recovery never overwrites a newer draft or offers an ambiguous legacy send
   const restore = vi.fn()
   render(<PreparedImageRecovery occupied onRestore={restore} request={request} sessionKey="original" />)
   const button = await screen.findByRole('button', { name: 'Restore image draft' })
-  expect(screen.getAllByRole('button')).toHaveLength(1)
+  const dismiss = await screen.findByRole('button', { name: 'Dismiss image draft' })
+  expect(screen.getAllByRole('button')).toHaveLength(2)
   expect((button as HTMLButtonElement).disabled).toBe(true)
+  expect((dismiss as HTMLButtonElement).disabled).toBe(false)
   fireEvent.click(button)
   expect(restore).not.toHaveBeenCalled()
+})
+
+test('dismiss retires the prepared entry even while occupied', async () => {
+  const request = vi.fn()
+  const destination = captureSubmissionDestination('original', request)
+  const attachments = [{ id: 'image', occurrenceId: 'occurrence', kind: 'image' as const, label: 'image.png', path: '/cache/images/exact.png', mime: 'image/png' }]
+  const key = preparedSubmissionKey('original', destination, '  retained image  ', attachments)
+  await writePreparedSubmission(key, { id: 'submission', owner: destination.owner, text: 'expanded wire', attachments, params: { session_id: 'original' } })
+  const restore = vi.fn()
+  render(<PreparedImageRecovery occupied onRestore={restore} request={request} sessionKey="original" />)
+  const dismiss = await screen.findByRole('button', { name: 'Dismiss image draft' })
+  fireEvent.click(dismiss)
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Dismiss image draft' })).toBeNull())
+  expect(restore).not.toHaveBeenCalled()
+  expect(await readPreparedSubmission(key)).toBeUndefined()
+})
+
+test('reconciles a landed draft against the transcript and retires it', async () => {
+  const request = vi.fn()
+  const destination = captureSubmissionDestination('original', request)
+  const attachments = [{ id: 'image', occurrenceId: 'occurrence', kind: 'image' as const, label: 'image.png', path: '/cache/images/exact.png', mime: 'image/png' }]
+  const key = preparedSubmissionKey('original', destination, '  landed image  ', attachments)
+  await writePreparedSubmission(key, { id: 'submission', owner: destination.owner, text: 'landed image', attachments, params: { session_id: 'original' } })
+  const restore = vi.fn()
+  render(<PreparedImageRecovery occupied onRestore={restore} request={request} sessionKey="original" userHistory={['landed image']} />)
+  await waitFor(() => expect(screen.queryByRole('button')).toBeNull())
+  expect(restore).not.toHaveBeenCalled()
+  expect(await readPreparedSubmission(key)).toBeUndefined()
 })

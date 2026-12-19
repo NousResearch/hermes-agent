@@ -214,7 +214,7 @@ def build_gateway_parser(
         "relaunch-decision", help="(internal) the Windows login item asks whether to launch the gateway")
     relaunch_decision.add_argument("script", help="the gateway launcher the login item chains")
     relaunch_decision.add_argument("generation", help="g + the stop generation the login item started with")
-    relaunch_decision.add_argument("phase", choices=("logon", "wait", "relaunch"))
+    relaunch_decision.add_argument("phase", help="logon, wait:<fingerprint> or relaunch")
     relaunch_decision.set_defaults(func=cmd_relaunch_decision)
 
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")

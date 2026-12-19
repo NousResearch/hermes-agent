@@ -35,6 +35,7 @@ import math
 import os
 import subprocess
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -47,9 +48,11 @@ RESTART_DELAY_MS = 15_000
 #: How long a logon waits for a live update (marker.ps1's release wait), and how often it asks.
 UPDATE_WAIT_SECONDS = 7200
 UPDATE_POLL_MS = 2_000
-#: ``relaunch-decision`` exit codes. Anything else (a crash, a usage error, :data:`UNAVAILABLE`) is no
-#: answer: one launch at logon without relaunches, none after a 75.
-LAUNCH, WAIT, STOP, UNAVAILABLE = 10, 11, 12, 13
+#: ``relaunch-decision`` exit codes. :data:`WAIT_BASE` plus the record's fingerprint (24 bits) is a
+#: wait. Anything else (a crash, a usage error, :data:`UNAVAILABLE`) is no answer: one launch at logon
+#: without relaunches, none after a 75.
+LAUNCH, STOP, UNAVAILABLE = 10, 12, 13
+WAIT_BASE = 1 << 24
 _WINDOW = 3600.0
 
 
@@ -206,26 +209,45 @@ def _grant_relaunch(ledger: Path) -> bool:
     return True
 
 
+def _fingerprint(script_path: Path) -> int:
+    """The record as this question saw it (24 bits), whatever its state: a later wait compares it."""
+    try:
+        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
+    except FileNotFoundError:
+        raw = b"\0absent"
+    except OSError:
+        raw = b"\0unreadable"
+    return zlib.crc32(raw) & 0xFFFFFF
+
+
 def decide(script_path: Path, generation: str, phase: str) -> int:
-    """:data:`LAUNCH`, :data:`WAIT` or :data:`STOP` for the entry chaining *script_path*'s launcher.
-    *phase* is ``logon`` (the logon's first question), ``wait`` (asking again while an update holds
-    the install) or ``relaunch`` (after an exit 75). Only ``logon`` tolerates a damaged copy: a stop
-    during the wait rewrites the record, and that must stop the entry."""
+    """:data:`LAUNCH`, a wait (:data:`WAIT_BASE` + fingerprint) or :data:`STOP` for the entry chaining
+    *script_path*'s launcher. *phase* is ``logon`` (the logon's first question), ``wait:<fingerprint>``
+    (asking again while an update holds the install) or ``relaunch`` (after an exit 75).
+
+    At logon only a real bump (both copies readable, and different) is a stop: damage on either side
+    launches, as main did. During the wait the record is compared with what the first question saw,
+    never with the entry's copy, so only a stop since then (which rewrites even a damaged record)
+    stops. After a 75 any difference stops."""
     target = script_path.with_suffix(".vbs")
     try:
+        waiting = int(phase.removeprefix("wait:")) if phase.startswith("wait:") else None
         with _locked(script_path):
             current, passed = _generation(script_path), _entry_generation(generation)
-            # The logon's first question: only a real bump (both copies readable, and different) is
-            # a stop; damage on either side launches, as main did. Later, any difference stops.
-            bumped = current != passed and (phase != "logon" or None not in (current, passed))
+            if waiting is not None:
+                bumped = _fingerprint(script_path) != waiting
+            else:
+                bumped = current != passed and (phase != "logon" or None not in (current, passed))
             if bumped or not target.exists():
                 return STOP
             if _update_running(update_marker_for(target)):
-                return WAIT if phase != "relaunch" else STOP
+                if phase == "relaunch":
+                    return STOP
+                return WAIT_BASE + (waiting if waiting is not None else _fingerprint(script_path))
             if phase != "relaunch":
                 return LAUNCH
             return LAUNCH if _grant_relaunch(script_path.with_suffix(".relaunches")) else STOP
-    except OSError:  # no lock, no ledger: no answer, never a stop main would not have made
+    except (OSError, ValueError):  # no lock, no ledger, no phase: no answer, never a stop main would not make
         return UNAVAILABLE
 
 
@@ -289,7 +311,9 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         # The stop generation as of this logon, passed raw ("=<first line>", "" when there is no
         # record) for Hermes to parse with the same rule as the record (_entry_generation).
         'gen = ""',
-        f"If fso.FileExists({generation}) Then",
+        f'If fso.FolderExists({generation}) Then',
+        '  gen = "=?"',  # a record that is a directory: damaged, as Hermes reads it
+        f"ElseIf fso.FileExists({generation}) Then",
         "  On Error Resume Next",
         "  gen = Null",
         f"  gen = fso.OpenTextFile({generation}, 1).Read(64)",
@@ -312,9 +336,9 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         '    decision = sh.Run("wscript.exe //B //Nologo """ & decider & """ """ & target & """ """ & gen & """ " & '
         "phase, 0, True)",
         "  End If",
-        f"  If decision = {WAIT} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
+        f"  If decision >= {WAIT_BASE} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
-        '    phase = "wait"',
+        f'    phase = "wait:" & (decision - {WAIT_BASE})',  # the record as the first question saw it
         f"    waited = waited + {UPDATE_POLL_MS}",
         f"  ElseIf decision = {STOP} Then",
         "    Exit Do",

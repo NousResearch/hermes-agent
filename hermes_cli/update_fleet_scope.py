@@ -13,6 +13,11 @@ process environment (``HERMES_HOME``/``HOME``, via ``_hermes_home_for_pid``), th
 substring. Unknown ownership is left alone: a restart we cannot prove is ours is somebody else's
 outage.
 
+The macOS sibling pass then acts under the home it proved: a sibling label's pinned
+``HERMES_HOME`` is where its launchd definition is refreshed before the kickstart, and
+whose identity-verified gateway is drained — never the wrapper launchd supervises
+(#126883).
+
 A runtime is also owned only when it runs the CHECKOUT this update is updating: a worktree's
 update shares the account's homes and units, and used to repoint the live unit at the worktree's
 launcher and restart the gateway another checkout serves. A runtime whose code root is provably
@@ -21,6 +26,7 @@ another checkout is left alone; an unreadable code root falls back to the home r
 
 from __future__ import annotations
 
+import os
 import plistlib
 import re
 import shlex
@@ -170,6 +176,75 @@ def launchd_label_foreign_home(label: str, scope: set[Path] | None = None) -> st
         data = plistlib.loads(plist_path.read_bytes())
         pinned = str(data["EnvironmentVariables"]["HERMES_HOME"])
         return None if home_in_update_scope(pinned, scope) else pinned
+    return None
+
+
+def launchd_label_pinned_home(label: str) -> str | None:
+    """HERMES_HOME the label's installed plist pins, None when absent/unreadable.
+
+    Same ownership source ``launchd_label_foreign_home`` judges (#93349): the pinned
+    env, not the label shape. Sibling context work (plist refresh, real-gateway
+    lookup) needs the home because the shared helpers derive everything from it.
+    """
+    with suppress(Exception):
+        from hermes_cli.gateway import get_launchd_plist_path
+        plist_path = get_launchd_plist_path().with_name(f"{label}.plist")
+        if plist_path.exists():
+            data = plistlib.loads(plist_path.read_bytes())
+            pinned = (data.get("EnvironmentVariables") or {}).get("HERMES_HOME")
+            if pinned:
+                return str(pinned)
+    return None
+
+
+def refresh_sibling_launchd_plist(hermes_home: str) -> bool:
+    """Refresh the current-label launchd definition evaluated as if ``hermes_home``
+    were the process context. True when a stale plist was rewritten (the refresh owns
+    the bootout/bootstrap reporting); False = already current, absent, or refused —
+    the plain kickstart continues either way (best-effort, never fails the label).
+
+    The HERMES_HOME switch must span the freshness check, the rewrite, and launchd's
+    re-read: ``launchd_plist_is_current()`` / ``refresh_launchd_plist_if_needed()``
+    derive the label, home, and log dir from the process context. It is restored on
+    every path, and a switch that does not resolve to the sibling home aborts BEFORE
+    any write — a stale sibling is never worth rewriting the wrong context's plist.
+    """
+    from hermes_constants import get_hermes_home
+    saved_home = os.environ.get("HERMES_HOME")
+    try:
+        os.environ["HERMES_HOME"] = hermes_home
+        try:
+            resolved = str(Path(hermes_home).expanduser().resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
+        if str(get_hermes_home().resolve()) != resolved:
+            return False  # switch did not take effect; never write in the wrong context
+        from hermes_cli.gateway import launchd_plist_is_current, refresh_launchd_plist_if_needed
+        if launchd_plist_is_current():
+            return False  # already current — nothing to refresh
+        return refresh_launchd_plist_if_needed()
+    finally:
+        if saved_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = saved_home
+
+
+def launchd_real_gateway_pid(hermes_home: str) -> int | None:
+    """The gateway process ``hermes_home`` actually runs (identity-verified), or None
+    when no live gateway answers — never the launchctl supervised PID, which under the
+    plist template is the osascript wrapper rather than the gateway child (#126883).
+
+    Identity comes from the same home-scoped, process-identity-aware validator every
+    cross-home reader uses (``live_gateway_pid_for_home``, #109680): a state-file PID
+    that merely exists is not enough — a recycled PID must not receive the sibling's
+    drain signal.
+    """
+    with suppress(Exception):
+        from gateway.status import live_gateway_pid_for_home
+        pid = live_gateway_pid_for_home(Path(hermes_home))
+        if isinstance(pid, int) and pid > 0:
+            return pid
     return None
 
 

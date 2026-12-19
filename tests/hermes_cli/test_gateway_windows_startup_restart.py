@@ -69,6 +69,59 @@ def _chainer(entry: Path) -> subprocess.Popen:
     return subprocess.Popen([str(wscript), "//B", "//Nologo", str(entry)], stdin=subprocess.DEVNULL)
 
 
+_READS = ("absent", "unreadable", "directory", "damaged", "n", "n+1")
+
+
+def _logon_generation_property(monkeypatch, script: Path, marker: Path, live: str) -> None:
+    """The entry's copy, the first question and the polls, over every shape a read can take: Hermes
+    stops iff some successful read exceeds an earlier successful one (a stop only increments the
+    record); absent, unreadable, directory and damaged reads count for nothing; otherwise it launches."""
+    import itertools
+    import shutil
+
+    from hermes_cli import gateway_windows_startup as st
+
+    record = script.with_suffix(".relaunch-generation")
+    real_read = Path.read_bytes
+    unreadable = []
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (
+        (_ for _ in ()).throw(PermissionError(13, "denied", str(self))) if unreadable and self == record
+        else real_read(self)))
+
+    def put(state: str) -> None:
+        unreadable.clear()
+        if record.is_dir():
+            shutil.rmtree(record)
+        record.unlink(missing_ok=True)
+        if state == "directory":
+            record.mkdir()
+        elif state == "damaged":
+            record.write_bytes(b"\xff\xfe x")
+        elif state.startswith("n"):
+            record.write_bytes(b"6\r\n" if state == "n+1" else b"5\r\n")
+        elif state == "unreadable":
+            record.write_bytes(b"5\r\n")
+            unreadable.append(True)
+
+    copies = {"absent": "", "unreadable": "=?", "directory": "=?", "damaged": "=\xff x", "n": "=5", "n+1": "=6"}
+    for copy, *reads in itertools.product(_READS, repeat=4):
+        good = [{"n": 5, "n+1": 6}[r] for r in (copy, *reads) if r.startswith("n")]
+        should_stop = any(later > earlier for i, earlier in enumerate(good) for later in good[i + 1:])
+        phase, answer = "logon", None
+        for index, read in enumerate(reads):
+            put(read)
+            if index == len(reads) - 1:
+                marker.unlink(missing_ok=True)  # the update ends: the last question decides
+            else:
+                marker.write_text(live, encoding="ascii", newline="")
+            answer = st.decide(script, copies[copy], phase)
+            if answer == st.STOP or index == len(reads) - 1:
+                break
+            assert answer == st.WAIT or answer >= st.WAIT_KNOWN, (copy, reads, answer)
+            phase = f"wait:{answer - st.WAIT_KNOWN}" if answer >= st.WAIT_KNOWN else "wait:"
+        assert (answer == st.STOP) == should_stop and answer in (st.STOP, st.LAUNCH), (copy, reads, answer)
+
+
 def _marker_body(ct_offset: float) -> str:
     """A claim naming this test process as the updater, the way update_lock writes one."""
     ct = update_lock.process_create_time() + ct_offset
@@ -112,10 +165,8 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
 @pytest.mark.platforms("windows")
 @pytest.mark.parametrize("case", ["update-at-logon", "delegated-update-at-logon", "stale-update-at-logon",
                                   "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation",
-                                  "logon-over-two-generation-lines", "logon-over-a-tab-prefixed-generation",
-                                  "stop-when-the-login-item-lookup-fails",
-                                  "stop-during-an-update-wait-over-a-damaged-generation",
-                                  "generation-directory-update-at-logon", "record-unreadable-during-the-update-wait"])
+                                  "stop-when-the-login-item-lookup-fails", "stop-during-the-update-wait",
+                                  "logon-generation-reads"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
@@ -146,36 +197,22 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
         gateway_windows.stop()
         assert reached, "the stop never reached PID discovery"  # (called once per discovery pass)
         return
-    if case.startswith("logon-over"):  # damaged, never bumped: the entry and Hermes must read it alike
-        generation.write_bytes(b"1\r\n2\r\n" if "lines" in case else b"\t5\r\n")
-    if case == "stop-during-an-update-wait-over-a-damaged-generation":
-        generation.write_bytes(b"\xff\xfe")
-        marker.write_text(live, encoding="ascii", newline="")
-        chainer = _chainer(entry)
-        time.sleep(2)  # health: allow HX013 -- the entry must be waiting on the update; nothing signals it
-        gateway_windows.stop()  # rewrites the damaged record: this logon must not launch afterwards
-        marker.unlink()
-        assert chainer.wait(timeout=90) == 0
-        assert _runs(runs) == [], "launched after a stop during the update wait"
+    if case == "logon-generation-reads":  # every sequence of reads at logon, through decide()
+        _logon_generation_property(monkeypatch, gateway_windows.get_task_script_path(), marker, live)
         return
-
-    if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
-        gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)
-    if case == "record-unreadable-during-the-update-wait":  # a read that fails is no stop: keep waiting
+    if case == "stop-during-the-update-wait":  # a real stop, with the real entry waiting on an update
         generation.write_bytes(b"5\r\n")
         marker.write_text(live, encoding="ascii", newline="")
         chainer = _chainer(entry)
         time.sleep(2)  # health: allow HX013 -- the entry must be waiting on the update; nothing signals it
-        generation.unlink()
-        generation.mkdir()  # unreadable from here on
-        time.sleep(1)  # health: allow HX013 -- at least one poll must read the unreadable record
+        gateway_windows.stop()  # 5 -> 6: two successful reads, increased
         marker.unlink()
-        assert chainer.wait(timeout=90) == 75  # launched; its 75 then meets the still-unreadable record
-        assert _runs(runs) == ["run"], "an unreadable record during the wait was taken for a stop"
+        assert chainer.wait(timeout=90) == 0
+        assert _runs(runs) == [], "launched after a stop during the update wait"
         return
-    if case == "generation-directory-update-at-logon":  # damaged as Hermes reads it: never a stop
-        generation.mkdir()
-    logon_update = case in ("update-at-logon", "delegated-update-at-logon", "generation-directory-update-at-logon")
+    if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
+        generation.write_bytes(b"\xff\xfe" + b"9" * 40)
+    logon_update = case in ("update-at-logon", "delegated-update-at-logon")
     if logon_update or case == "stale-update-at-logon":
         marker.write_text(live if logon_update else stale, encoding="ascii", newline="")
     chainer = _chainer(entry)
@@ -186,8 +223,6 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
         expected, code = ["run"], 0
     elif case == "stale-update-at-logon":
         expected, code = ["run", "run"], 0  # a dead updater's claim holds nothing off
-    elif case.startswith("logon-over"):
-        expected, code = ["run", "run"], 0  # launched and relaunched: no stop ever happened
     elif case == "update-during-run":
         expected, code = ["run"], 75  # the update relaunches it after the swap
     else:

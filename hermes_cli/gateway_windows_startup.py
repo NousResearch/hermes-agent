@@ -10,10 +10,12 @@ relaunch-decision``, :func:`decide`), which is rendered and repaired with the ga
 
 * **A stop wins.** The entry reads the stop generation once, at logon, and passes it in.
   ``hermes gateway stop`` bumps it (:func:`cancel_pending_relaunches`) under the same lock the
-  decision holds, so a stop at any point after logon refuses every later launch. The entry passes
-  the record's raw first line and Hermes parses both copies with one rule (:func:`_parse_generation`);
-  at logon a damaged or unreadable copy launches, so only a real bump stops. A stop replaces a
-  damaged record.
+  decision holds, so a stop at any point after logon refuses every later launch. A stop only ever
+  increments it, so at logon (the first question and every poll while an update holds the install)
+  Hermes stops only when two successful reads show it increased: the entry's copy, the value carried
+  from earlier polls and this read, parsed with one rule (:func:`_parse_generation`). A read that is
+  absent, unreadable or damaged is ignored; without two successful reads the logon launches. After a
+  75 the comparison is strict. A stop replaces a damaged record.
 * **Only an explicit stop suppresses what main did.** An answer other than launch, wait or stop (a
   broken or missing decision launcher, a crash, a lock that cannot be created) gets the logon its
   one launch with no relaunches, and ends the entry after a 75, as main's one-shot entry did.
@@ -35,7 +37,6 @@ import math
 import os
 import subprocess
 import time
-import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -48,11 +49,13 @@ RESTART_DELAY_MS = 15_000
 #: How long a logon waits for a live update (marker.ps1's release wait), and how often it asks.
 UPDATE_WAIT_SECONDS = 7200
 UPDATE_POLL_MS = 2_000
-#: ``relaunch-decision`` exit codes. :data:`WAIT_BASE` plus the record's fingerprint (24 bits) is a
-#: wait. Anything else (a crash, a usage error, :data:`UNAVAILABLE`) is no answer: one launch at logon
-#: without relaunches, none after a 75.
-LAUNCH, STOP, UNAVAILABLE = 10, 12, 13
-WAIT_BASE = 1 << 24
+#: ``relaunch-decision`` exit codes. A wait is :data:`WAIT` when no generation has been read yet, else
+#: :data:`WAIT_KNOWN` plus the lowest generation read so far, which the entry passes back as
+#: ``wait:<n>``. Anything else (a crash, a usage error, :data:`UNAVAILABLE`) is no answer: one launch
+#: at logon without relaunches, none after a 75.
+LAUNCH, WAIT, STOP, UNAVAILABLE = 10, 11, 12, 13
+WAIT_KNOWN = 1 << 20
+_KNOWN_MAX = (1 << 30) - WAIT_KNOWN  # a larger generation is not carried (it is read again instead)
 _WINDOW = 3600.0
 
 
@@ -209,52 +212,40 @@ def _grant_relaunch(ledger: Path) -> bool:
     return True
 
 
-def _record_bytes(script_path: Path) -> bytes:
-    """The record's first 64 bytes, or a sentinel (starting NUL) when it is absent or unreadable."""
-    try:
-        return script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
-    except FileNotFoundError:
-        return b"\0absent"
-    except OSError:
-        return b"\0unreadable"
-
-
-def _fingerprint(script_path: Path) -> int:
-    """The record as this question saw it (24 bits), whatever its state: a later wait compares it."""
-    return zlib.crc32(_record_bytes(script_path)) & 0xFFFFFF
-
-
-def _changed_since(script_path: Path, seen: int) -> bool:
-    """Whether the record now reads differently from *seen*. One that cannot be read now (absent,
-    unreadable) is no evidence: a stop always leaves a readable record."""
-    raw = _record_bytes(script_path)
-    return not raw.startswith(b"\0") and zlib.crc32(raw) & 0xFFFFFF != seen
+def _logon_answer(current: str | None, earlier: list[str | None]) -> tuple[bool, int | None]:
+    """``(stop, lowest)`` for a logon question: stop only when this successful read exceeds an earlier
+    successful one (a stop only ever increments the record); unknown reads count for nothing.
+    *lowest* is the lowest successful read so far, carried to the next poll."""
+    known = [int(v) for v in earlier if v] + ([int(current)] if current else [])
+    stop = bool(current) and any(int(current) > int(v) for v in earlier if v)
+    return stop, min(known) if known else None
 
 
 def decide(script_path: Path, generation: str, phase: str) -> int:
-    """:data:`LAUNCH`, a wait (:data:`WAIT_BASE` + fingerprint) or :data:`STOP` for the entry chaining
-    *script_path*'s launcher. *phase* is ``logon`` (the logon's first question), ``wait:<fingerprint>``
-    (asking again while an update holds the install) or ``relaunch`` (after an exit 75).
-
-    At logon only a real bump (both copies readable, and different) is a stop: damage on either side
-    launches, as main did. During the wait the record is compared with what the first question saw,
-    never with the entry's copy, so only a stop since then (which rewrites even a damaged record)
-    stops; a record that cannot be read now keeps the wait going. After a 75 any difference stops."""
+    """:data:`LAUNCH`, a wait or :data:`STOP` for the entry chaining *script_path*'s launcher. *phase*
+    is ``logon`` (the logon's first question), ``wait:<n>`` / ``wait:`` (asking again while an update
+    holds the install, with the lowest generation read so far, or none) or ``relaunch`` (after an
+    exit 75: any difference from the entry's copy stops)."""
     target = script_path.with_suffix(".vbs")
     try:
-        waiting = int(phase.removeprefix("wait:")) if phase.startswith("wait:") else None
+        carried = phase.removeprefix("wait:") if phase.startswith("wait:") else None
+        if carried and not carried.isdigit():
+            raise ValueError(phase)
         with _locked(script_path):
             current, passed = _generation(script_path), _entry_generation(generation)
-            if waiting is not None:
-                bumped = _changed_since(script_path, waiting)
+            lowest = None
+            if phase == "relaunch":
+                bumped = current != passed
+            elif phase == "logon" or carried is not None:
+                bumped, lowest = _logon_answer(current, [passed, carried])
             else:
-                bumped = current != passed and (phase != "logon" or None not in (current, passed))
+                raise ValueError(phase)
             if bumped or not target.exists():
                 return STOP
             if _update_running(update_marker_for(target)):
                 if phase == "relaunch":
                     return STOP
-                return WAIT_BASE + (waiting if waiting is not None else _fingerprint(script_path))
+                return WAIT_KNOWN + lowest if lowest is not None and lowest <= _KNOWN_MAX else WAIT
             if phase != "relaunch":
                 return LAUNCH
             return LAUNCH if _grant_relaunch(script_path.with_suffix(".relaunches")) else STOP
@@ -347,9 +338,9 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         '    decision = sh.Run("wscript.exe //B //Nologo """ & decider & """ """ & target & """ """ & gen & """ " & '
         "phase, 0, True)",
         "  End If",
-        f"  If decision >= {WAIT_BASE} And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
+        f"  If (decision = {WAIT} Or decision >= {WAIT_KNOWN}) And waited < {UPDATE_WAIT_SECONDS * 1000} Then",
         f"    WScript.Sleep {UPDATE_POLL_MS}",
-        f'    phase = "wait:" & (decision - {WAIT_BASE})',  # the record as the first question saw it
+        f'    If decision >= {WAIT_KNOWN} Then phase = "wait:" & (decision - {WAIT_KNOWN}) Else phase = "wait:"',
         f"    waited = waited + {UPDATE_POLL_MS}",
         f"  ElseIf decision = {STOP} Then",
         "    Exit Do",

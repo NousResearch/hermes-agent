@@ -31,6 +31,18 @@ def profile_forwards_max_tokens(provider_norm: str) -> bool:
     return profile is not None and bool(profile.forwards_max_tokens)
 
 
+def profile_max_tokens(task: str | None, provider_norm: str, max_tokens: int | None) -> int | None:
+    """The caller's cap, else the resolved provider's compression ceiling (compression calls only)."""
+    if max_tokens is not None or task != "compression":
+        return max_tokens
+    try:
+        from providers import get_provider_profile
+        profile = get_provider_profile(provider_norm)
+    except Exception:  # health: allow BLE001 -- lazy plugin discovery must not break cap routing
+        return None
+    return profile.compression_max_tokens if profile is not None else None
+
+
 def resolve_aux_extra_body_reasoning(
     extra_body: dict[str, Any] | None,
     *,

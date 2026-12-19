@@ -56,6 +56,9 @@ deepseek = DeepSeekProfile(
     description="DeepSeek — native DeepSeek API", signup_url="https://platform.deepseek.com/",
     fallback_models=("deepseek-v4-pro", "deepseek-flash"), base_url="https://api.deepseek.com/v1",
     default_aux_model="deepseek-flash",
+    # Omitted max_tokens defaults to 8K non-thinking / 64K thinking (128K at effort=max), reasoning
+    # included. 128K never lowers any of those and lifts the 8K one that cut summaries off.
+    compression_max_tokens=131_072,
     # Native API implements only ``json_object`` (https://api-docs.deepseek.com/guides/json_mode);
     # ``json_schema`` is a guaranteed HTTP 400 "This response_format type is unavailable now".
     unsupported_response_formats=("json_schema",),

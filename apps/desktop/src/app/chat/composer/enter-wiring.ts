@@ -138,6 +138,14 @@ export function runMultilineEnter(event: KeyboardEvent<HTMLDivElement>, deps: Mu
     }
   }
 
+  // A press while a send waits confirms it (`commitOnPress`): commit the one
+  // send and take its timer with it.
+  if (intent === 'submit') {
+    deps.gestures.confirmGraceSend()
+
+    return
+  }
+
   deps.submitDraft()
 }
 

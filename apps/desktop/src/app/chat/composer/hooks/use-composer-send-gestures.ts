@@ -98,6 +98,8 @@ export interface ComposerSendGestures {
   commitHeldEnter: () => void
   /** A gesture asked to send: true when the grace window took the commit. */
   commitGestureSend: (reason: 'doubleTap' | 'pause') => boolean
+  /** A press while a send waits confirms it: commit once, and stop the timer. */
+  confirmGraceSend: () => void
   /** A real character key landed: the idle send may count this draft as typed. */
   noteCharacterKey: () => void
   /** A composition ended just now (see the IME timing guard). */
@@ -334,6 +336,13 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
     [cancelEnterHold, commitHeldEnter, editorRef, press, sendGrace]
   )
 
+  /** The waiting send was confirmed on the spot: commit once and drop the timer,
+   *  or it would fire 900 ms later on the now-empty composer (a Stop). */
+  const confirmGraceSend = useCallback(() => {
+    sendGrace.cancel()
+    submitDraft()
+  }, [sendGrace, submitDraft])
+
   /** A double tap or a pause send: waits when the user asked that gesture to wait. */
   const commitGestureSend = useCallback(
     (reason: 'doubleTap' | 'pause') => {
@@ -388,6 +397,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
   return {
     armIdleSend,
     commitGestureSend,
+    confirmGraceSend,
     cancelEnterHold,
     cancelIdleSend,
     cancelPress,

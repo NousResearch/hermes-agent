@@ -156,6 +156,58 @@ describe('composer Enter — a session change takes back a waiting window', () =
     $composerSendPrefs.set(composerPrefsFromConfig({}))
   })
 
+  it('a press that confirms a waiting send takes the window with it — no second send', async () => {
+    const onSubmit = vi.fn()
+    const label = en.composer.sendHold
+
+    $composerSendPrefs.set(
+      composerPrefsFromConfig({
+        commit_on_press: true,
+        enter_newline: false,
+        enter_sends: false,
+        send_grace_for: ['pause'],
+        send_grace_ms: 900,
+        send_on_hold: false,
+        send_on_pause: true,
+        typing_idle_ms: 400
+      })
+    )
+
+    const { container } = render(<ComposerHarness onSubmit={onSubmit} />)
+    const editor = editorOf(container)
+
+    await act(async () => {
+      editor.textContent = 'confirm me'
+      fireEvent.keyDown(editor, { key: 'a' })
+      fireEvent.input(editor)
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    await act(async () => {
+      fireEvent.keyDown(editor, { key: 'Enter' })
+      fireEvent.keyUp(editor, { key: 'Enter' })
+    })
+
+    expect(screen.queryByText(label)).not.toBeNull()
+
+    // A second press confirms the waiting send: it goes now and the window is gone.
+    await act(async () => {
+      fireEvent.keyDown(editor, { key: 'Enter' })
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(20)
+    })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      vi.advanceTimersByTime(900)
+    })
+    // No late second submit on the now-empty composer (that is the Stop button).
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(label)).toBeNull()
+  })
+
   it('cancels the grace window when the active session changes', async () => {
     const onSubmit = vi.fn()
     const label = en.composer.sendHold

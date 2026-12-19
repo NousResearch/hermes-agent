@@ -20,7 +20,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
-    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, copy_identity_fields, message_identity, tool_call_uid_from_history,
+    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
@@ -409,6 +409,15 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
             issued.add(row[MESSAGE_UID])
 
 
+def _record_turn_output_uids(agent, batch_msgs: list) -> None:
+    """Add to ``_current_turn_uids`` the uid of every flushed row this turn produced (it carries the turn's token,
+    ``message_metadata.tag_turn_row``), so the turn's output keeps its identity when compaction later summarizes
+    the opening row away. History, a separately flushed notice, or another turn's rows carry no such token."""
+    turn_uids, token = getattr(agent, "_current_turn_uids", None), getattr(agent, "_current_turn_token", None)
+    if isinstance(turn_uids, set) and token:
+        turn_uids.update(u for m in batch_msgs if m.get(TURN_TOKEN) == token and (u := message_uid_or_none(m)))
+
+
 def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[dict], messages: list[dict]) -> None:
     """One transaction for the turn's new rows; markers are stamped only on acknowledgement. A write that raises
     may still have committed; the uids reserved before it stay on the live dicts and in the session uid set, so
@@ -659,10 +668,7 @@ class SessionPersistenceMixin:
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)
             _db_flush_write(self, batch_rows, batch_msgs, messages)
-            if isinstance(turn_uids := getattr(self, "_current_turn_uids", None), set):
-                # This turn's output keeps its identity when compaction later summarizes the opening row away.
-                history = {id(m) for m in conversation_history or ()}
-                turn_uids.update(u for m in batch_msgs if id(m) not in history and (u := message_uid_or_none(m)))
+            _record_turn_output_uids(self, batch_msgs)
             self._session_row_replay_pending = None
             # Markers are now the sole truth; reset the one-shot seed so no id() outlives this flush.
             self._flushed_db_message_ids = set()

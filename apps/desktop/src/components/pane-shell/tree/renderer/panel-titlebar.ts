@@ -21,7 +21,12 @@ function setReservation(element: HTMLElement, name: string, value: string) {
 }
 
 /** Reserve actual chrome intersections, including after a neighbor becomes a rail. */
-export function usePanelTitlebar(ref: RefObject<HTMLElement | null>, enabled: boolean, minimized: boolean) {
+export function usePanelTitlebar(
+  ref: RefObject<HTMLElement | null>,
+  enabled: boolean,
+  minimized: boolean,
+  tabCount: number
+) {
   const [belowControls, setBelowControls] = useState(true)
 
   const measure = useCallback(() => {
@@ -120,6 +125,22 @@ export function usePanelTitlebar(ref: RefObject<HTMLElement | null>, enabled: bo
       cancelAnimationFrame(frame)
     }
   }, [enabled, measure])
+
+  // A crowded strip scrolls INSIDE its own box, so opening or closing a tab
+  // changes nothing the ResizeObserver above watches — the zone's rect and
+  // the fixed clusters' rects are all unchanged, only the strip's internal
+  // scrollWidth is. The reserved --panel-titlebar-right padding then stays
+  // pinned to whatever it was computed as before the strip filled up, so a
+  // tab that now lands flush against the edge renders under the titlebar's
+  // fixed right cluster (gear, sync, window controls) instead of beside it —
+  // its close ✕ included. Nothing paints it back until some UNRELATED event
+  // forces a remeasure (a window resize is the only one a user stumbles
+  // into). Re-measure explicitly whenever the tab count itself moves.
+  useLayoutEffect(() => {
+    if (enabled) {
+      measure()
+    }
+  }, [enabled, measure, tabCount])
 
   return enabled && belowControls
 }

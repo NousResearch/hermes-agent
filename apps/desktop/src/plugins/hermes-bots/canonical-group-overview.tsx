@@ -487,7 +487,10 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
   const statusLine = resolveGroupOverviewStatus(group, labels)
   const memberById = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
   const peerStatusById = useMemo(
-    () => new Map(peerMemberStates(members, group.driver?.peer_routes).map(({ member, status }) => [member.member_id, status])),
+    () =>
+      new Map(
+        peerMemberStates(members, group.driver?.peer_routes).map(({ member, status }) => [member.member_id, status])
+      ),
     [group.driver?.peer_routes, members]
   )
   const pendingActions = group.driver?.pending_actions ?? []

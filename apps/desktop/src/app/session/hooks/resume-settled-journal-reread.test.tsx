@@ -741,12 +741,11 @@ it.each([
       : { submission_id: submissionId }
     const correction = 'hurry up'
     const partial = 'New image analysis'
-    const projected =
-      _route.startsWith('reconnect after a rewrite')
-        ? 'Updated'
-        : _route === 'reconnect with newer output'
-          ? `${partial} continued`
-          : undefined
+    const projected = _route.startsWith('reconnect after a rewrite')
+      ? 'Updated'
+      : _route === 'reconnect with newer output'
+        ? `${partial} continued`
+        : undefined
     const streamId = 'assistant-stream-repeated-correction'
     const admissionId = 'adm-repeated-correction'
     const page: SessionMessage[] = [
@@ -860,7 +859,13 @@ it('verifies an early-close rowId-less journal via before_cursor when session.re
   vi.mocked(getOlderSessionMessages).mockResolvedValueOnce({
     session_id: storedId,
     messages: [
-      { id: 1, role: 'user', content: promptText, timestamp: 10, display_metadata: { submission_id: submissionId } } as SessionMessage,
+      {
+        id: 1,
+        role: 'user',
+        content: promptText,
+        timestamp: 10,
+        display_metadata: { submission_id: submissionId }
+      } as SessionMessage,
       {
         id: 2,
         role: 'assistant',

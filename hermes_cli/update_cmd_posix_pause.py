@@ -24,7 +24,8 @@ when this process dies.
   that does not take the drain gets its supervisor's stop at once. One still doing live work when
   the wait runs out is never stopped: it keeps its pending restart and the update runs unpaused.
 * bare ``gateway run`` processes that do not answer get marker + SIGTERM, and are replayed from
-  their recorded argv + home.
+  their recorded argv + home. An isolated listener's owner is the exception to both fallbacks:
+  an ambiguous pause or unfinished work refuses the checkout move, not the live turn.
 * the updater never kills itself: a unit whose cgroup holds this process (``/update`` from
   chat: the update runs in the gateway unit's cgroup, which ``systemctl stop`` kills) is
   stopped only after this process moved into a transient scope of its own. A launchd job
@@ -41,9 +42,12 @@ import subprocess
 import sys
 import time
 from contextlib import suppress
+from contextvars import ContextVar
 from pathlib import Path
 
 from agent.deadline import poll_until
+
+_DISCOVERED: ContextVar[list[dict] | None] = ContextVar("_pause_discovered", default=None)
 
 #: This run's token: armed in ``_cmd_update_impl``, filled at the commit point. Same dict object
 #: the completion request carries, so the paused set reaches the completion child.
@@ -74,6 +78,10 @@ class StopUnsettled(PauseRefused):
 
 class UpdateCancelled(PauseRefused):
     """Dashboard requested cancel before the commit point; caller rolls back paused gateways and aborts."""
+
+
+class OwnerStillLive(PauseRefused):
+    """The checkout is still the running owner's import path. Do not write or replay over it."""
 
 
 def _empty_token() -> dict:
@@ -141,11 +149,17 @@ def _inside(cgroup: str | None, unit_cgroup: str | None) -> bool:
     return cgroup == unit_cgroup or cgroup.startswith(unit_cgroup.rstrip("/") + "/")
 
 
+def _note_discovered(entry: dict) -> dict:
+    if (seen := _DISCOVERED.get()) is not None:
+        seen.append(entry)
+    return entry
+
+
 def _discover_systemd() -> list[dict]:
     """Active ``hermes-gateway*`` units of this install, one per live MainPID."""
     from hermes_cli.gateway import _ensure_user_systemd_env, supports_systemd_services
     from hermes_cli.update_cmd_fleet import (
-        _for_each_systemd_gateway_unit, _systemd_gateway_unit_listings, _systemd_unit_owned_by_update,
+        _for_each_systemd_gateway_unit, _systemd_gateway_unit_listings, _systemd_unit_owned_home,
         _unit_main_pid,
     )
     if not supports_systemd_services():
@@ -162,11 +176,13 @@ def _discover_systemd() -> list[dict]:
             if not name.startswith("hermes-gateway"):
                 continue  # serve/dashboard units are not gateways: the post-commit restart owns them
             pid = _unit_main_pid(scope_cmd, name)
-            if pid <= 0 or pid in seen_pids or not _systemd_unit_owned_by_update(scope_cmd, name):
+            if pid <= 0 or pid in seen_pids or (unit_home := _systemd_unit_owned_home(scope_cmd, name)) is None:
                 continue
             seen_pids.add(pid)  # a legacy per-profile unit sharing the multiplexer's PID is one process
-            units.append({"kind": "systemd", "scope": scope, "unit": name, "pid": pid,
-                          "cgroup": _unit_cgroup(scope_cmd, name), "home": _home_of(pid)})
+            units.append(_note_discovered({
+                "kind": "systemd", "scope": scope, "unit": name, "pid": pid,
+                "cgroup": _unit_cgroup(scope_cmd, name), "home": _home_of(pid) or unit_home,
+            }))
     return units
 
 
@@ -188,8 +204,10 @@ def _discover_launchd() -> list[dict]:
         if domain is None or not pid or pid <= 0:
             continue
         plist = get_launchd_plist_path().with_name(f"{label}.plist")
-        jobs.append({"kind": "launchd", "label": label, "domain": domain, "plist": str(plist), "pid": int(pid),
-                     "home": _home_of(int(pid))})
+        jobs.append(_note_discovered({
+            "kind": "launchd", "label": label, "domain": domain, "plist": str(plist), "pid": int(pid),
+            "home": _home_of(int(pid)),
+        }))
     return jobs
 
 
@@ -262,8 +280,12 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
             why = f"supervised by {marker}" if marker else "its command line could not be read" if not argv \
                 else "its Hermes home could not be proved"
             notices.append(f"  ↷ gateway PID {pid} keeps running until after the update ({why})")
+            if home:
+                bare.append(_note_discovered({"pid": pid, "home": str(home), "unpausable": True}))
             continue
-        bare.append({"pid": pid, "argv": list(argv), "home": str(home), "ct": get_process_start_time(pid)})
+        bare.append(_note_discovered(
+            {"pid": pid, "argv": list(argv), "home": str(home), "ct": get_process_start_time(pid)}
+        ))
     return bare, notices
 
 
@@ -445,6 +467,22 @@ def _wait_gone(pids, timeout: float, born: dict | None = None) -> set[int]:
     return live
 
 
+def _isolated_owner(entry: dict) -> bool:
+    """Use the running mode even after a config edit, and the configured mode if control is down."""
+    from gateway.control_socket import identify_gateway
+    from gateway.webapp_listener import webapp_settings
+    from hermes_cli.config_backend import config_exists
+
+    if not entry.get("home"):
+        return False
+    home = Path(entry["home"])
+    identity = identify_gateway(home) or {}
+    if identity.get("pid") == entry["pid"]:
+        return "listener_pid" in identity
+    # Avoid initializing a legacy home (including a read-only one) to discover an absent opt-in.
+    return config_exists(home / "config.yaml") and webapp_settings(home).isolate_listener
+
+
 def _ask_to_drain(entry: dict) -> bool:
     """Ask the gateway over its control socket to finish its in-flight turns and exit; True on its
     ACK. That is the ``request_restart`` drain the post-update restart uses (SIGUSR1); SIGTERM,
@@ -460,7 +498,7 @@ def _ask_to_drain(entry: dict) -> bool:
         ack = pause_gateway_for_update(Path(entry["home"]))
     except Exception:  # health: allow BLE001 -- no answer is the pre-verb gateway: the fallback stop handles it
         return False
-    if not isinstance(ack, dict):
+    if not isinstance(ack, dict) or (entry.get("_isolated_owner") and ack.get("pid") != entry["pid"]):
         return False
     if ack.get("pausing"):
         # An adopted pre-existing `/restart` belongs to that restart, not this update's controls.
@@ -543,7 +581,7 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
         return force_stop_gateways(token, entries)
     budget, waiting, drained = _drain_budget(), [], set()
     owned_pauses, adopted_restarts, pre_stopping = set(), set(), set()
-    for entry in entries:
+    for index, entry in enumerate(entries):
         pause_record.mark_stop_sent(token, entry["pid"])  # before the request: see _ask_to_drain
         if _ask_to_drain(entry):
             waiting.append(entry)
@@ -556,6 +594,12 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
                 adopted_restarts.add(entry["pid"])
             else:
                 pre_stopping.add(str(entry["pid"]))
+        elif entry.get("_isolated_owner"):
+            # Lost reply is not proof of a legacy gateway. Leave its recorded request owed;
+            # neither a signal nor a replay beside a possibly live owner is safe.
+            _drop_pids_from_token(token, {str(e["pid"]) for e in entries[index + 1:]})
+            _cancel_waiting_gateways(token, waiting, owned_pauses, adopted_restarts, pre_stopping)
+            raise OwnerStillLive(f"No confirmed pause from {_names([entry])}")
         else:
             _stop_at_once(entry)
             if not entry.get("kind"):
@@ -590,6 +634,9 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
     if left := _wait_gone([e["pid"] for e in killed], 10.0, {e["pid"]: e.get("ct") for e in killed}):
         raise PauseRefused("gateway PID(s) " + ", ".join(map(str, sorted(left))) + " did not stop")
     if live := [e for e in waiting if e["pid"] in drained]:
+        if any(e.get("_isolated_owner") for e in live):
+            _cancel_waiting_gateways(token, live, owned_pauses, adopted_restarts, pre_stopping)
+            raise OwnerStillLive(f"{_names(live)} still running after {budget:.0f}s")
         _leave_running(token, live)
         raise PauseRefused(f"{_names(live)} still running live work past the {budget:.0f}s wait")
 
@@ -703,11 +750,11 @@ def _describe(token: dict) -> str:
 def pause_at_commit_point() -> str | None:
     """Stop this install's gateways before the first checkout move; once per run.
 
-    Never refuses the update: the pause is protection, not a gate. When it cannot complete
+    For legacy gateways the pause is protection, not a gate. When it cannot complete
     (discovery or the durable record fails, a stop fails), the gateways run through the swap and
     the post-commit restart refreshes them, which is how POSIX updated before the pause existed.
-    ``None``, except under ``--force`` when a stop has not settled (``StopUnsettled``): then the
-    refusal, sticky for the run, which the caller turns into an exit before git writes a file."""
+    A cancellation, unsettled force stop or still-live isolated owner refuses the move. This
+    refusal is sticky for the run and reaches the caller before git writes a file."""
     token = _RUN
     if token is None:
         return None
@@ -788,6 +835,137 @@ def rollback_cancelled_pause(token: dict | None = None) -> None:
         pause_record.discharge(active)
 
 
+def _has_isolated(entries: list[dict]) -> bool:
+    for entry in entries:
+        if entry.get("_isolated_owner"):
+            return True
+        if entry.get("pid"):
+            with suppress(Exception):
+                if _isolated_owner(entry):
+                    return True
+    return False
+
+
+def _split_live_isolated(token: dict, *, mutate: bool = True) -> dict[str, list[dict]]:
+    """Use ``pause_record.split_draining`` to hold live isolated owners out of exit replay."""
+    from hermes_cli import update_pause_record as pause_record
+
+    units = token.get("posix_units") or []
+    unmapped = token.get("unmapped") or []
+    iso_units = [u for u in units if u.get("_isolated_owner")]
+    iso_unmapped = [u for u in unmapped if u.get("_isolated_owner")]
+    if not iso_units and not iso_unmapped:
+        return {"posix_units": [], "unmapped": []}
+    draining = pause_record.split_draining({**token, "posix_units": list(iso_units), "unmapped": list(iso_unmapped)})
+    held_units, held_unmapped = draining["posix_units"], draining["unmapped"]
+    if mutate and (held_units or held_unmapped):
+        held_ids = {id(u) for u in held_units} | {id(u) for u in held_unmapped}
+        token["posix_units"] = [u for u in units if id(u) not in held_ids]
+        token["unmapped"] = [u for u in unmapped if id(u) not in held_ids]
+        token["unmapped_pids"] = [e["pid"] for e in token["unmapped"] if e.get("pid") is not None]
+    return {"posix_units": held_units, "unmapped": held_unmapped}
+
+
+def _mark_isolated_targets(services: list[dict], manual: list[dict], target_pids: set[int]) -> None:
+    for entry in services + manual:
+        if _isolated_owner(entry):
+            if entry["pid"] not in target_pids:
+                raise OwnerStillLive(f"Cannot safely pause gateway PID {entry['pid']}. Stop it when idle and retry.")
+            entry["_isolated_owner"] = True
+
+
+def _pause_targets(force: bool) -> tuple[list[dict], list[dict], list[str]]:
+    """An unpausable owner still imports this checkout. Never quietly exclude it from the guard."""
+    discovered: list[dict] = []
+    scope_token = _DISCOVERED.set(discovered)
+    try:
+        units = _discover_systemd()
+        discovered.extend(units)
+        jobs = _discover_launchd()
+        discovered.extend(jobs)
+        services = units + jobs
+        units, jobs, notices = _left_running(units, jobs)
+        manual, more = _discover_bare({e["pid"] for e in services})
+        discovered.extend(manual)
+        supervised = units + jobs
+        bare = [e for e in manual if not e.get("unpausable")]
+        if not force:
+            _mark_isolated_targets(services, manual, {e["pid"] for e in supervised + bare})
+        return supervised, bare, notices + more
+    except OwnerStillLive:
+        raise
+    except Exception as exc:  # health: allow BLE001 -- preserve known isolated owners across partial discovery failure
+        if not force and _has_isolated(discovered):
+            raise OwnerStillLive(
+                f"Discovery failed after finding an isolated gateway ({exc}). Stop it when idle and retry."
+            ) from exc
+        raise
+    finally:
+        _DISCOVERED.reset(scope_token)
+
+
+def _rollback_guarded_pause(token: dict) -> None:
+    from hermes_cli import update_pause_record as pause_record
+    try:
+        rollback_cancelled_pause(token)
+    finally:
+        if token.get("resume_needed"):
+            # Keep live isolated owners owed for durable recovery instead of exit replay.
+            token["resume_needed"] = False
+            token["resume_deferred"] = "gateway pause not confirmed"
+            pause_record.sync(token)
+
+
+def _adopted_live_isolated(token: dict) -> list[dict]:
+    if token.get("force"):
+        return []
+    draining = _split_live_isolated(token, mutate=False)
+    return [*draining["posix_units"], *draining["unmapped"]]
+
+
+def _reconcile_adopted_isolated(token: dict, adopted_live: list[dict], candidates: list[dict]) -> list[dict]:
+    if not adopted_live:
+        return []
+    from hermes_cli import update_pause_record as pause_record
+
+    identities = token.get("identities") or {}
+    adopted_cts = {e["pid"]: identities.get(str(e["pid"])) for e in adopted_live}
+    matched: set[int] = set()
+    for entry in candidates:
+        pid = entry["pid"]
+        expected = adopted_cts.get(pid)
+        if expected and pause_record.identity(pid)["ct"] == expected:
+            entry["_isolated_owner"] = True
+            matched.add(pid)
+    return [e for e in adopted_live if e["pid"] not in matched]
+
+
+def _discover_pause_targets(token: dict) -> tuple[list[dict], list[dict], list[str], list[dict], str | None]:
+    adopted_live = _adopted_live_isolated(token)
+    try:
+        supervised, bare, notices = _pause_targets(bool(token.get("force")))
+    except OwnerStillLive as exc:
+        return [], [], [], adopted_live, f"Checkout unchanged: {exc}"
+    except Exception as exc:  # health: allow BLE001 -- a discovery that cannot finish stops nothing unless isolated
+        if adopted_live:
+            return [], [], [], adopted_live, (
+                f"Checkout unchanged: discovery failed ({exc}) while {_names(adopted_live)} is still running. "
+                "Retry once idle.")
+        print(f"  ⚠ Could not list the running gateways ({exc}); they keep running and are restarted after the update")
+        return [], [], [], adopted_live, None
+    if missing := _reconcile_adopted_isolated(token, adopted_live, supervised + bare):
+        return [], [], notices, adopted_live, (
+            f"Checkout unchanged: {_names(missing)} is still running from an earlier pause. Retry once idle.")
+    return supervised, bare, notices, adopted_live, None
+
+
+def _rollback_pause(token: dict, *, guarded: bool) -> None:
+    if guarded:
+        _rollback_guarded_pause(token)
+    else:
+        rollback_cancelled_pause(token)
+
+
 def _pause(token: dict) -> str | None:
     from hermes_cli import update_pause_record as pause_record
     from hermes_cli.update_cancel_gate import is_cancel_requested
@@ -798,21 +976,17 @@ def _pause(token: dict) -> str | None:
     # skips it, and the swap plus the resume would start it behind that unfinished stop job.
     if held := [u for u in token.get("posix_units") or [] if u.get("stop_unsettled") and unit_stop_pending(u)]:
         return _abort_unsettled(token, f"{_names(held)} is still stopping from an earlier `hermes update --force`")
-    try:
-        units, jobs = _discover_systemd(), _discover_launchd()
-        units, jobs, notices = _left_running(units, jobs)
-        bare, more = _discover_bare({u["pid"] for u in units} | {j["pid"] for j in jobs})
-    except Exception as exc:  # health: allow BLE001 -- a discovery that cannot finish stops nothing
-        print(f"  ⚠ Could not list the running gateways ({exc}); they keep running and are restarted after the update")
-        return None
-    for line in notices + more:
+    supervised, bare, notices, adopted_live, refusal = _discover_pause_targets(token)
+    if refusal is not None:
+        return refusal
+    for line in notices:
         print(line)
-    supervised = units + jobs
     if not supervised and not bare:
         return None
     from gateway.status import get_process_start_time
     from hermes_cli.update_cmd_windows import _planned_stop_marker_path
     before = copy.deepcopy(token)  # what this attempt may add; a failed record puts it back
+    guarded = any(entry.get("_isolated_owner") for entry in [*supervised, *bare, *adopted_live])
     for entry in supervised + bare:
         entry["ct"] = get_process_start_time(entry["pid"])  # native birth stamp: what _alive compares
     token["posix_units"] = [*token.get("posix_units", []), *supervised]
@@ -835,6 +1009,8 @@ def _pause(token: dict) -> str | None:
                 pause_record.discharge(token)
         token.clear()
         token.update(before)
+        if guarded:
+            return "Could not record the isolated gateway pause; retry before changing the checkout"
         print(f"  ⚠ Could not record the gateways to pause ({exc}); they keep running and are restarted after the update")
         return None
     # From here a refusal or a crash leaves the set owed: the command's own exit resume (registered
@@ -846,9 +1022,12 @@ def _pause(token: dict) -> str | None:
         return _abort_unsettled(token, str(exc))
     except UpdateCancelled as exc:
         print("  ✕ Update cancelled before modifying files.")
-        rollback_cancelled_pause(token)
+        _rollback_pause(token, guarded=guarded)
         return str(exc)
-    except Exception as exc:  # health: allow BLE001 -- roll back: restart the stopped set, update unpaused
+    except Exception as exc:  # health: allow BLE001 -- preserve the live owner or roll back the legacy pause
+        if guarded:
+            _rollback_guarded_pause(token)
+            return f"Checkout unchanged: {exc}. Retry the update once all gateways are idle."
         print(f"  ⚠ Could not pause every gateway ({exc}); restarting them, the update continues without the pause")
         try:
             resume_paused_set(token)
@@ -858,6 +1037,10 @@ def _pause(token: dict) -> str | None:
             restarted.clear()  # back on the OLD code: the post-commit fleet restart must refresh them
         pause_record.sync(token)
         return None
+    except BaseException:
+        if guarded:
+            _rollback_guarded_pause(token)
+        raise
     pause_record.sync(token)
     print(f"  ⏸ Paused for the update: {_describe(token)} (restarted after the dependency step)")
     return None
@@ -882,47 +1065,62 @@ def _abort_unsettled(token: dict, why: str) -> str:
 
 # --------------------------------------------------------------------------- resume
 
+def _restore_live_isolated(token: dict, draining: dict[str, list[dict]]) -> None:
+    if not draining["posix_units"] and not draining["unmapped"]:
+        return
+    token["posix_units"] = [*(token.get("posix_units") or []), *draining["posix_units"]]
+    token["unmapped"] = [*(token.get("unmapped") or []), *draining["unmapped"]]
+    token["unmapped_pids"] = [e["pid"] for e in token["unmapped"] if e.get("pid") is not None]
+    token["resume_needed"] = False
+    token["resume_deferred"] = "gateway pause not confirmed"
+
+
 def resume_paused_set(token: dict) -> None:
     """Start every paused runtime again; each leaves *token* only on its own verified start."""
+    draining = _split_live_isolated(token)
     failures: list[str] = []
     restarted: list[str] = []
     kept_units = []
-    for entry in token.get("posix_units") or []:
-        try:
-            if entry.get("kind") == "launchd":
-                _start_job(entry)
-                _RESTARTED["labels"].add(entry["label"])
-                name = entry["label"]
-            else:
-                _RESTARTED["pids"].add(_start_unit(entry))
-                _RESTARTED["units"].add(f"{entry['scope']}/{entry['unit']}")
-                name = entry["unit"]
-            restarted.append(name)
-            token.setdefault("restarted_services", []).append(name)
-        except Exception as exc:  # health: allow BLE001 -- one failed unit never keeps the others stopped
-            failures.append(str(exc))
-            kept_units.append(entry)
-    token["posix_units"] = kept_units
-    kept_bare = []
-    for entry in token.get("unmapped") or []:
-        if not entry.get("argv"):
-            continue
-        try:
-            new_pid = _relaunch_bare(entry)
-            _RESTARTED["pids"].add(new_pid)
-            restarted.append(f"gateway PID {entry['pid']} → {new_pid}")
-        except Exception as exc:  # health: allow BLE001 -- one failed replay never keeps the others stopped
-            failures.append(str(exc))
-            kept_bare.append(entry)
-    token["unmapped"] = kept_bare
-    token["unmapped_pids"] = [e["pid"] for e in kept_bare]
-    token["profiles"] = {}
-    if restarted:
-        print(f"  ▶ Restarted paused gateway(s): {', '.join(restarted)}")
-    if failures:
-        raise RuntimeError("Could not restart every paused gateway: " + "; ".join(failures))
-    token["resume_needed"] = False
-    token["posix_stopped"] = False
+    try:
+        for entry in token.get("posix_units") or []:
+            try:
+                if entry.get("kind") == "launchd":
+                    _start_job(entry)
+                    _RESTARTED["labels"].add(entry["label"])
+                    name = entry["label"]
+                else:
+                    _RESTARTED["pids"].add(_start_unit(entry))
+                    _RESTARTED["units"].add(f"{entry['scope']}/{entry['unit']}")
+                    name = entry["unit"]
+                restarted.append(name)
+                token.setdefault("restarted_services", []).append(name)
+            except Exception as exc:  # health: allow BLE001 -- one failed unit never keeps the others stopped
+                failures.append(str(exc))
+                kept_units.append(entry)
+        token["posix_units"] = kept_units
+        kept_bare = []
+        for entry in token.get("unmapped") or []:
+            if not entry.get("argv"):
+                continue
+            try:
+                new_pid = _relaunch_bare(entry)
+                _RESTARTED["pids"].add(new_pid)
+                restarted.append(f"gateway PID {entry['pid']} → {new_pid}")
+            except Exception as exc:  # health: allow BLE001 -- one failed replay never keeps the others stopped
+                failures.append(str(exc))
+                kept_bare.append(entry)
+        token["unmapped"] = kept_bare
+        token["unmapped_pids"] = [e["pid"] for e in kept_bare]
+        token["profiles"] = {}
+        if restarted:
+            print(f"  ▶ Restarted paused gateway(s): {', '.join(restarted)}")
+        if failures:
+            raise RuntimeError("Could not restart every paused gateway: " + "; ".join(failures))
+        token["resume_needed"] = False
+        if not draining["posix_units"] and not draining["unmapped"]:
+            token["posix_stopped"] = False
+    finally:
+        _restore_live_isolated(token, draining)
 
 
 def left_pending() -> dict[int, int]:

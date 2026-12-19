@@ -128,6 +128,31 @@ def _skill_mutation_locks(names):
 MAX_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_SKILL_CONTENT_CHARS = 100_000   # ~36k tokens at 2.75 chars/token
+# SKILL.md ceiling: the size skill-health-check.py refuses library-wide. Enforced here as a RATCHET
+# rather than a wall - a write that makes an over-ceiling file LARGER is refused, while a write that
+# shrinks one is allowed however far over it still is. A plain wall would block the extraction that is
+# the only way back under it.
+MAX_SKILL_MD_BYTES = 95_000
+
+
+def _skill_md_ceiling_error(prior_bytes: Optional[int], after_bytes: int) -> Optional[str]:
+    """Refuse only a write that makes an over-ceiling SKILL.md worse. None when the write may proceed.
+
+    ``prior_bytes is None`` means a CREATE - there is no existing file, so nothing can be made
+    worse and the size is bounded by ``MAX_SKILL_CONTENT_CHARS`` instead. Distinguished from
+    ``0``, which is a real file that exists and is empty: 0 would have to be refused or allowed
+    for the wrong reason, and either reading is a guess about which case it is.
+    """
+    if prior_bytes is None:
+        return None
+    if after_bytes <= MAX_SKILL_MD_BYTES:
+        return None
+    if after_bytes <= prior_bytes:
+        return None   # shrinking: extraction in progress, allow it even while still over
+    return (f"SKILL.md would be {after_bytes:,} bytes, past the {MAX_SKILL_MD_BYTES:,}-byte ceiling, and "
+            f"this write makes it larger ({prior_bytes:,} -> {after_bytes:,}). Move topic depth into "
+            f"references/<topic>.md and link it from the body. A write that SHRINKS the file is allowed "
+            f"even while it is still over the ceiling, so extraction can proceed in steps.")
 MAX_SKILL_FILE_BYTES = 1_048_576    # 1 MiB per supporting file
 VALID_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9._-]*$')  # filesystem-safe, URL-friendly
 ALLOWED_SUBDIRS = {"references", "templates", "scripts", "assets"}  # for write_file/remove_file
@@ -444,6 +469,14 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
         original = target.read_text(encoding="utf-8-sig")
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
+    # RATCHET. None as the prior size means a CREATE (no existing file), which the predicate
+    # allows and MAX_SKILL_CONTENT_CHARS bounds. This site previously passed 0, making every
+    # legitimate create look like unbounded growth.
+    if label == "SKILL.md":
+        if ceiling_err := _skill_md_ceiling_error(
+                None if original is None else len(original.encode("utf-8")),
+                len(content.encode("utf-8"))):
+            return _err(ceiling_err)
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
     if scan_error:
         return _err(scan_error)
@@ -648,6 +681,52 @@ def _rmdir_if_empty(parent: Path, stop: Path) -> None:
         parent.rmdir()
 
 
+def _index_reference(skill_dir: Path, file_path: str, file_content: str) -> dict[str, Any]:
+    """Name a just-written references/ file in INDEX.md, so the invariant is true at the moment it
+    could be broken rather than audited afterwards. Returns a report to merge into the tool result.
+
+    Creates NOTHING: an absent INDEX.md is reported, not invented - skill-index.py owns creating one
+    (flat, alphabetical, H1 descriptions), and guessing a place in a curated index is worse than
+    saying where the entry was put.
+    """
+    if not file_path.startswith("references/"):
+        return {}
+    refs = skill_dir / "references"
+    index = refs / "INDEX.md"
+    name = Path(file_path).name
+    if not name.endswith(".md") or name == "INDEX.md":
+        return {}
+    if not index.is_file():
+        return {"index_missing": f"references/INDEX.md does not exist, so '{name}' is indexed by nobody; "
+                                 f"run skill-index.py for this skill."}
+    with index.open("r", encoding="utf-8-sig", newline="") as _fh:
+        text = _fh.read()   # newline="" PRESERVES the file's own endings; read_text() would LF-ify a CRLF index
+    if f"[`{name}`]" in text or f"]({name})" in text:
+        return {}
+    h1 = next((ln[2:].strip() for ln in file_content.splitlines() if ln.startswith("# ")), name)
+    entry = f"- [`{name}`]({name}) — {h1}"
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = text.replace("\r\n", "\n").split("\n")
+    entries = [i for i, ln in enumerate(lines) if re.match(r"^- \[`[^`]+\.md`\]", ln)]
+    lines.insert((entries[-1] + 1) if entries else len(lines), entry)
+    declared = re.search(r"^(\d+) file\(s\)\.?$", "\n".join(lines), re.MULTILINE)
+    if declared:
+        i = next(i for i, ln in enumerate(lines) if re.match(r"^\d+ file\(s\)\.?$", ln))
+        lines[i] = f"{int(declared.group(1)) + 1} file(s)."
+    # BYTES, not atomic_write_text: that writer goes through a TEXT handle, so on Windows every newline
+    # it writes lands as CR LF, and a payload that already carries CR LF would land as CR CR LF.
+    # Byte mode translates nothing, so the file keeps the ending it already had.
+    _payload = eol.join(lines).encode("utf-8")
+    _tmp = index.with_name(index.name + ".tmp")
+    with open(_tmp, "wb") as _fh:
+        _fh.write(_payload)
+    _tmp.replace(index)   # Path.replace: os is not imported in this module
+    return {"index_entry_appended": entry,
+            "index_note": "Appended at the end of the entry list and the declared count was bumped; the "
+                          "position is reported rather than claimed as a GROUP, because this tool cannot "
+                          "know which group of a curated index the file belongs to."}
+
+
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     """Add or overwrite a supporting file within any skill directory."""
     if err := _validate_file_path(file_path):
@@ -669,6 +748,8 @@ def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
     # references/ is where per-session hoarding shows up; surface the sprawl finding on the write
     # that crosses the line so the review fork sees it in the same turn.
     if file_path.startswith("references/") and (skill_dir / "SKILL.md").exists():
+        # Keep INDEX.md true first, so the lint below judges the state the write actually leaves.
+        result.update(_index_reference(skill_dir, file_path, file_content))
         _attach_lint_findings(result, skill_dir / "SKILL.md")
     return result
 

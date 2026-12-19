@@ -270,18 +270,19 @@ class TestHelpers:
         assert "NO_COLOR" in child_env
 
     @pytest.mark.parametrize("sealed", [True, False])
-    def test_run_secret_cli_puts_the_users_tools_first_only_on_a_sealed_windows_payload(
-            self, tmp_path, monkeypatch, sealed):
-        """A plugin's manager CLI may be npm's ``bw.cmd``, which runs ``node`` from PATH; on a sealed
-        Windows payload cmd.exe cannot start the packaged node. Elsewhere PATH stays Hermes's."""
-        store, user = str(tmp_path / "store"), str(tmp_path / "user")
-        monkeypatch.setattr("pm.install._store_path_dirs", lambda: [store])
+    def test_run_secret_cli_swaps_only_packaged_node_and_npm_in_place(self, tmp_path, monkeypatch, sealed):
+        shipped = {name: [str(tmp_path / "WindowsApps" / name)] for name in ("node", "npm", "python")}
+        writable = {name: [str(tmp_path / "tools" / name)] for name in shipped}
+        monkeypatch.setattr("pm.install._store_path_dirs", lambda: [d[0] for d in shipped.values()])
         monkeypatch.setattr("pm.user_facing.applies", lambda: sealed)
-        monkeypatch.setattr("pm.user_facing._python_dirs", list)
-        monkeypatch.setenv("PATH", os.pathsep.join([store, user, os.path.dirname(sys.executable)]))
+        monkeypatch.setattr("pm.user_facing._sealed_dirs", shipped.get)
+        monkeypatch.setattr("pm.user_facing._copy_dirs", writable.get)
+        user = str(tmp_path / "user")
+        path = [*shipped["node"], *shipped["python"], *shipped["npm"], user, user]
+        monkeypatch.setenv("PATH", os.pathsep.join(path))
         proc = run_secret_cli([sys.executable, "-c", "import os; print(os.environ['PATH'])"])
-        first = proc.stdout.strip().split(os.pathsep)[0]
-        assert first == (user if sealed else store)
+        expected = [*writable["node"], *shipped["python"], *writable["npm"], user, user] if sealed else path
+        assert proc.stdout.strip() == os.pathsep.join(expected)
 
 
 

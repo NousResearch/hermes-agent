@@ -159,10 +159,11 @@ def redact_mcp_header_display(name: str, value: object) -> str:
     return "***"
 
 
-def _redact_probe_exception(exc: BaseException) -> Exception:
-    """Return a raise-able exception whose ``str()`` is safe to print."""
+def _redact_probe_exception(exc: BaseException, server_output: str = "") -> Exception:
+    """Return a raise-able exception whose ``str()`` is safe to print, quoting what a stdio server
+    wrote to stderr before it failed (a hang or a crash says nothing else about why)."""
     root = _unwrap_exception_group(exc)
-    safe = redact_mcp_probe_text(root)
+    safe = redact_mcp_probe_text(f"{root}\nThe server wrote:\n{server_output}" if server_output else root)
     if safe == str(root) and isinstance(root, Exception):
         return root
     try:
@@ -172,6 +173,16 @@ def _redact_probe_exception(exc: BaseException) -> Exception:
     except Exception:
         pass
     return RuntimeError(safe)
+
+
+def _server_output_since_spawn(name: str) -> str:
+    """The stdio server's stderr lines from its latest start (indented, capped by the tail reader);
+    ``""`` when it wrote nothing."""
+    from tools.mcp.transport import _tail_server_stderr
+
+    lines = [re.sub(r"^\d{4}-\d\d-\d\d [\d:,.]+ ", "", line) for line in _tail_server_stderr(name).splitlines()
+             if "starting MCP server '" not in line]  # the log's timestamp prefix and segment header
+    return "\n".join(f"  {line}" for line in lines)
 
 
 _MCP_PRESETS: dict[str, dict[str, Any]] = {
@@ -520,16 +531,21 @@ def _probe_single_server(
         finally:
             await server.shutdown()
 
+    failure: Optional[BaseException] = None
     try:
         _run_on_mcp_loop(_probe(), timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
-        redacted = _redact_probe_exception(exc)
-        with contextlib.suppress(Exception):
-            redacted.failure_class = probe_failure_class(exc)
-        raise redacted from None
+        failure = exc
     finally:
         _stop_mcp_loop_if_idle()
-    return tools_found
+    if failure is None:
+        return tools_found
+    # Raised outside the handler so a message rebuilt with the server's output carries no implicit
+    # ``__context__`` (the connect-error formatter would quote the original message a second time).
+    redacted = _redact_probe_exception(failure, "" if "url" in config else _server_output_since_spawn(name))
+    with contextlib.suppress(Exception):
+        redacted.failure_class = probe_failure_class(failure)  # ty: ignore[missing-attribute]
+    raise redacted from None
 
 
 def normalize_mcp_tools_filter(raw: object) -> dict[str, list[str]] | None:

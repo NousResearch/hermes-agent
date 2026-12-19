@@ -18,6 +18,21 @@ try:
 except ImportError:  # the adapter does not start without discord.py
     discord = None
 
+
+def _discord_module():
+    """Importable ``discord`` package, re-resolved on use — see the same helper in
+    ``adapter_slash_auth``: the lazy installer re-binds ``adapter.py``'s globals only, so a mixin
+    imported before ``pm.ensure_import("discord")`` would otherwise keep ``None`` forever and
+    crash every ``isinstance(channel, discord.Thread)`` check."""
+    global discord
+    if discord is None:
+        try:
+            import discord as _discord  # noqa: N813
+        except ImportError:
+            return None
+        discord = _discord
+    return discord
+
 _MAX_RECORDS = 2000
 
 
@@ -105,7 +120,8 @@ class DiscordThreadTitlesMixin:
 
     def _guild_channel_labels(self, channel: Any) -> tuple[str, str | None]:
         """``(chat_name, chat_topic)`` for a guild channel or thread, as a message posted there gets them."""
-        if isinstance(channel, discord.Thread):
+        discord_mod = _discord_module()
+        if discord_mod is not None and isinstance(channel, discord_mod.Thread):
             return self._format_thread_chat_name(channel), self._get_effective_topic(channel, is_thread=True)
         name, guild = getattr(channel, "name", str(channel.id)), getattr(channel, "guild", None)
         return (f"{guild.name} / #{name}" if guild else name), self._get_effective_topic(channel)

@@ -9,6 +9,25 @@ except ImportError:  # the adapter does not start without discord.py
     discord = None
 
 
+def _discord_module():
+    """The importable ``discord`` package, or ``None`` when discord.py is still unavailable.
+
+    This module may be imported BEFORE the lazy installer runs: ``check_discord_requirements``
+    re-binds ``adapter.py``'s own globals after ``pm.ensure_import("discord")`` but leaves sibling
+    mixins holding the ``None`` captured at import time — so a slash gate built during that window
+    crashed with ``'NoneType' object has no attribute 'DMChannel'`` (/sethome and every other
+    slash command). Re-resolve on use instead of trusting the import-time binding.
+    """
+    global discord
+    if discord is None:
+        try:
+            import discord as _discord  # noqa: N813
+        except ImportError:
+            return None
+        discord = _discord
+    return discord
+
+
 class DiscordSlashAuthMixin:
     _get_parent_channel_id: Callable[[Any], Optional[str]]
     _discord_channel_keys_from_channel: Callable[..., set]
@@ -31,7 +50,11 @@ class DiscordSlashAuthMixin:
         """
         self._refresh_live_gates()  # a config.yaml edit applies to the next invocation
         chan_obj = getattr(interaction, "channel", None)
-        in_dm = isinstance(chan_obj, discord.DMChannel) if chan_obj is not None else False
+        discord_mod = _discord_module()
+        in_dm = (
+            isinstance(chan_obj, discord_mod.DMChannel)
+            if (chan_obj is not None and discord_mod is not None) else False
+        )
         channel_ids: set = set()
         channel_keys: set = set()
         # Channel scope mirrors on_message; DMs use on_message's DM lockdown path instead.
@@ -40,7 +63,7 @@ class DiscordSlashAuthMixin:
             if chan_id_raw is not None:
                 channel_ids.add(str(chan_id_raw))
                 # Threads: also test the parent channel, as on_message does.
-                if isinstance(chan_obj, discord.Thread):
+                if discord_mod is not None and isinstance(chan_obj, discord_mod.Thread):
                     parent_id = self._get_parent_channel_id(chan_obj)
                     if parent_id:
                         channel_ids.add(str(parent_id))
@@ -48,7 +71,7 @@ class DiscordSlashAuthMixin:
             channel_keys = self._discord_channel_keys_from_channel(
                 chan_obj,
                 self._get_parent_channel_id(chan_obj)
-                if isinstance(chan_obj, discord.Thread)
+                if (discord_mod is not None and isinstance(chan_obj, discord_mod.Thread))
                 else None,
             )
             allowed = self._get_allowed_channels()

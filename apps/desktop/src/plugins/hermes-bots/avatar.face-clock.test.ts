@@ -228,7 +228,7 @@ describe('the SDK budgeted-loop path', () => {
 
   function captureLoop() {
     const captured: Partial<CapturedLoop> = {}
-    const calls = { created: 0, dispose: 0, fps: 0, wake: 0 }
+    const calls = { created: 0, dispose: 0, fps: 0, wake: 0, dormant: false }
 
     budgetedLoopMock.impl = (draw: (now: number) => void, options: { fps: number; idleWhen: () => boolean }) => {
       calls.created += 1
@@ -240,8 +240,9 @@ describe('the SDK budgeted-loop path', () => {
         dispose: () => {
           calls.dispose += 1
         },
-        isDormant: () => false,
+        isDormant: () => calls.dormant,
         wake: () => {
+          calls.dormant = false
           calls.wake += 1
         }
       }
@@ -285,5 +286,52 @@ describe('the SDK budgeted-loop path', () => {
 
     expect(calls.created).toBe(1)
     expect(calls.wake).toBeGreaterThanOrEqual(1)
+  })
+
+  it('parks while its only face is inside a visibility:hidden ancestor', async () => {
+    const { captured } = captureLoop()
+    const { startFaceClock } = await loadClock()
+
+    // The roster collapsed: IO still reports the face as intersecting (it
+    // only measures geometry), but nothing on screen is actually painted.
+    const panel = document.createElement('div')
+    panel.style.visibility = 'hidden'
+    document.body.append(panel)
+
+    const face = mountFace()
+    panel.append(face)
+
+    startFaceClock()
+    captured.draw!(1000)
+    observer!.emit([{ isIntersecting: true, target: face }])
+
+    expect(captured.idleWhen!()).toBe(true)
+  })
+
+  it('wakes when a hidden ancestor becomes visible', async () => {
+    const { calls, captured } = captureLoop()
+    const { startFaceClock } = await loadClock()
+
+    const panel = document.createElement('div')
+    panel.style.visibility = 'hidden'
+    document.body.append(panel)
+
+    const face = mountFace()
+    panel.append(face)
+
+    startFaceClock()
+    captured.draw!(1000)
+    observer!.emit([{ isIntersecting: true, target: face }])
+
+    // The SDK has parked the loop (idleWhen said true). Collapsing → opening
+    // the roster flips visibility on the ancestor: style churn = wake signal.
+    calls.dormant = true
+    expect(captured.idleWhen!()).toBe(true)
+
+    panel.style.visibility = 'visible'
+    await vi.waitFor(() => {
+      expect(calls.wake).toBeGreaterThanOrEqual(1)
+      expect(calls.dormant).toBe(false)
+    })
   })
 })

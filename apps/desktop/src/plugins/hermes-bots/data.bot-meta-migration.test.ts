@@ -120,7 +120,8 @@ describe('v1 is re-keyed only where the new key is provable', () => {
     expect(storage.operations.map(([op, key]) => `${op} ${key}`)).toEqual([
       'remove bot-meta-v2-migrated',
       'set bot-meta-v2',
-      'set bot-meta-v2-migrated'
+      'set bot-meta-v2-migrated',
+      'remove bot-meta'
     ])
   })
 
@@ -272,5 +273,78 @@ describe('a failed commit falls back to the last committed generation', () => {
 
     await expect(reloaded.migrateBotMeta(storage)).resolves.toBe(false)
     expect(reloaded.$botMeta.get()).toEqual({ first: { title: 'Rollback' } })
+  })
+})
+
+describe('avatar data URLs and retired v1 copies are reclaimed (#159315)', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'
+
+  it('strips inline avatar data URLs from persisted v2 and drops legacy v1 after migration', async () => {
+    soleLocalTopology('default')
+
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, imageKind: 'photo', title: 'Local' } }
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(true)
+
+    // In-memory state keeps the legacy image so pushLocalAvatars can still backfill.
+    expect($botMeta.get()['local::default']).toEqual({ image: png, imageKind: 'photo', title: 'Local' })
+    expect(await storage.get('bot-meta')).toBeNull()
+    expect(await storage.get('bot-meta-v2')).toEqual({
+      'local::default': { imageKind: 'photo', title: 'Local' }
+    })
+  })
+
+  it('reclaims a lingering v1 blob and strips inline images from an already-committed v2 on boot', async () => {
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, title: 'Old v1' } },
+      'bot-meta-v2': { 'local::default': { image: png, imageKind: 'photo', title: 'Committed' } },
+      'bot-meta-v2-migrated': true
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(true)
+
+    // Legacy v1 is removed BEFORE rewriting v2 so an already-full origin frees headroom first.
+    expect(storage.operations.map(([op, key]) => `${op} ${key}`)).toEqual([
+      'remove bot-meta',
+      'remove bot-meta-v2-migrated',
+      'set bot-meta-v2',
+      'set bot-meta-v2-migrated'
+    ])
+    expect(await storage.get('bot-meta')).toBeNull()
+    expect(await storage.get('bot-meta-v2')).toEqual({
+      'local::default': { imageKind: 'photo', title: 'Committed' }
+    })
+    // In-memory hydration preserves the image until the server asset pull supersedes it.
+    expect($botMeta.get()['local::default']?.image).toBe(png)
+  })
+
+  it('compacts inline avatar data URLs out of v1 when multi-source topology stays on v1', async () => {
+    hostMock.agents.mockResolvedValue({
+      agents: [
+        { connectionId: 'local', connectionKind: 'local', profile: 'default' },
+        { connectionId: 'remote-a', connectionKind: 'remote', profile: 'default' }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local' },
+        { connectionId: 'remote-a', kind: 'remote' }
+      ]
+    })
+
+    const storage = recordingStorage({
+      'bot-meta': { default: { image: png, title: 'Multi' } }
+    })
+
+    const { $botMeta, migrateBotMeta } = await loadData()
+
+    await expect(migrateBotMeta(storage)).resolves.toBe(false)
+
+    expect($botMeta.get().default).toEqual({ image: png, title: 'Multi' })
+    expect(await storage.get('bot-meta')).toEqual({ default: { title: 'Multi' } })
   })
 })

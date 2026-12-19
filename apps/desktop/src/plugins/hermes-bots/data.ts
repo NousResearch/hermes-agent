@@ -205,7 +205,39 @@ $botMeta.listen(snapshot => {
   }
 })
 
+function isInlineDataUrl(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('data:')
+}
+
+function snapshotHasInlineImages(snapshot: BotMetaSnapshot): boolean {
+  return Object.values(snapshot).some(entry => Boolean(entry && isInlineDataUrl(entry.image)))
+}
+
+/** Strip inline base64 avatar data URLs before persisting bot metadata to
+ *  localStorage. Avatars live in memory ($botMeta / $portalAgentPhotos) and on
+ *  the gateway via `profiles.set_asset` / `profiles.get_asset` (#159315). */
+export function sanitizePersistedBotMeta(snapshot: BotMetaSnapshot): BotMetaSnapshot {
+  const next: BotMetaSnapshot = {}
+
+  for (const [key, entry] of Object.entries(snapshot)) {
+    if (!entry || typeof entry !== 'object') {
+      continue
+    }
+
+    if (isInlineDataUrl(entry.image)) {
+      const { image: _image, ...rest } = entry
+      next[key] = rest
+    } else {
+      next[key] = entry
+    }
+  }
+
+  return next
+}
+
 export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: BotMetaSnapshot) {
+  const persistedSnapshot = sanitizePersistedBotMeta(snapshot)
+
   const commit = botMetaV2Commit.then(async () => {
     if (typeof storage?.remove !== 'function' || typeof storage?.set !== 'function') {
       throw new Error('bot metadata v2 storage is unavailable')
@@ -224,7 +256,7 @@ export function commitBotMetaV2(storage: BotMetaStorage | undefined, snapshot: B
 
     try {
       await storage.remove(BOT_META_MIGRATION_KEY)
-      await storage.set(BOT_META_V2_KEY, snapshot)
+      await storage.set(BOT_META_V2_KEY, persistedSnapshot)
       await storage.set(BOT_META_MIGRATION_KEY, true)
     } catch (error) {
       if (hasCommittedPrevious) {
@@ -437,7 +469,9 @@ async function settleServerOutcome(
       return 'persisted'
     }
 
-    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object' ? 'failed' : 'unsupported'
+    return result && typeof result === 'object' && result.applied && typeof result.applied === 'object'
+      ? 'failed'
+      : 'unsupported'
   } catch (error) {
     // The pooled local backend keeps the documented fallback: its local copy is the save.
     if (!routed || rpcMethodMissing(error)) {
@@ -470,7 +504,7 @@ function writeLocalBotMeta(key: string, route: null | ProfileRoute, patch: Store
     const persisted =
       route || botMetaV2Active
         ? commitBotMetaV2(getPluginCtx()?.storage, next)
-        : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, next))
+        : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, sanitizePersistedBotMeta(next)))
 
     return persisted.then(
       () => undefined,
@@ -633,7 +667,9 @@ export async function saveBotMeta(
   //                   unchanged ui_meta wins again on reconnect.
   // A routed row that answered the read but whose write then failed for any
   // reason other than a missing method is 'failed', never 'unsupported'.
-  const serverOutcome = serverRequest ? await settleServerOutcome(serverRequest, Boolean(route), progress) : 'unsupported'
+  const serverOutcome = serverRequest
+    ? await settleServerOutcome(serverRequest, Boolean(route), progress)
+    : 'unsupported'
 
   if (serverRequest) {
     // Re-stamp now that the server write settled: a roster snapshot fetched
@@ -721,6 +757,24 @@ export async function migrateBotMeta(storage: BotMetaStorage | undefined = getPl
     hydrateBotMeta(v2)
     botMetaV2Active = true
 
+    // Reclaim any lingering v1 copy first so an already-full origin frees
+    // headroom before compacting legacy inline avatar data URLs out of v2.
+    if (v1 !== null && v1 !== undefined && typeof storage?.remove === 'function') {
+      try {
+        await storage.remove(BOT_META_V1_KEY)
+      } catch {
+        /* best-effort cleanup of retired v1 copy */
+      }
+    }
+
+    if (snapshotHasInlineImages(v2)) {
+      try {
+        await commitBotMetaV2(storage, $botMeta.get())
+      } catch {
+        /* best-effort compaction of legacy inline avatar data URLs */
+      }
+    }
+
     return true
   }
 
@@ -756,6 +810,14 @@ export async function migrateBotMeta(storage: BotMetaStorage | undefined = getPl
 
   if (!soleLocal) {
     hydrateBotMeta(v1)
+
+    if (snapshotHasInlineImages(v1) && typeof storage?.set === 'function') {
+      try {
+        await storage.set(BOT_META_V1_KEY, sanitizePersistedBotMeta($botMeta.get()))
+      } catch {
+        /* best-effort compaction of legacy inline avatar data URLs */
+      }
+    }
 
     return false
   }
@@ -819,6 +881,14 @@ export async function migrateBotMeta(storage: BotMetaStorage | undefined = getPl
     hydrateBotMeta(v1)
 
     return false
+  }
+
+  if (typeof storage?.remove === 'function') {
+    try {
+      await storage.remove(BOT_META_V1_KEY)
+    } catch {
+      /* best-effort cleanup of retired v1 copy */
+    }
   }
 
   migratedLocalRoutes.clear()
@@ -1794,9 +1864,11 @@ export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string |
 
 export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
   try {
-    const persisted = scoped
-      ? commitBotMetaV2(getPluginCtx()?.storage, value)
-      : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, value))
+    const sanitized = sanitizePersistedBotMeta(value)
+    const useV2 = scoped || botMetaV2Active || Object.keys(sanitized).some(key => key.includes('::'))
+    const persisted = useV2
+      ? commitBotMetaV2(getPluginCtx()?.storage, sanitized)
+      : Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, sanitized))
 
     return persisted.catch(() => undefined)
   } catch {

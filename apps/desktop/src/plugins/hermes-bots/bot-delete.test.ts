@@ -192,14 +192,14 @@ describe('deletes that must not happen', () => {
 })
 
 describe('plugin-local state is cleaned up behind the delete', () => {
-  it('commits the source-scoped bot-meta-v2 snapshot atomically', async () => {
+  it('commits the source-scoped bot-meta-v2 snapshot atomically without inline avatar data URLs', async () => {
     overrides.deleteProfile = vi.fn()
 
     const { data, ops, profileOps } = await loadModules()
 
     data.$botMeta.set({
-      'source-a::worker': { title: 'Worker' },
-      'source-a::writer': { title: 'Writer' }
+      'source-a::worker': { image: 'data:image/png;base64,WORKER', title: 'Worker' },
+      'source-a::writer': { image: 'data:image/png;base64,WRITER', title: 'Writer' }
     })
 
     await profileOps.deleteBot({ name: 'worker', route: remoteRoute, sourceScoped: true } as RosterRow)
@@ -209,6 +209,8 @@ describe('plugin-local state is cleaned up behind the delete', () => {
       { key: 'bot-meta-v2', op: 'set', value: { 'source-a::writer': { title: 'Writer' } } },
       { key: 'bot-meta-v2-migrated', op: 'set', value: true }
     ])
+    // In-memory surviving avatar stays intact.
+    expect(data.$botMeta.get()['source-a::writer']?.image).toBe('data:image/png;base64,WRITER')
   })
 
   it('drops meta, unread and selection, then refreshes the roster', async () => {

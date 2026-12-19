@@ -22,13 +22,11 @@ import {
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
-  BOT_META_V1_KEY,
   botMetaKey,
   type BotMetaSnapshot,
   botMetaWriteAt,
   botRosterKey,
   botSelectionKey,
-  commitBotMetaV2,
   isDefaultBot,
   mirrorOrbAppearanceToPortal,
   persistBotMetaSnapshot,
@@ -36,7 +34,6 @@ import {
   saveBotMeta
 } from './data'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
-import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
 
 /** The connection whose Redesign avatar record this row owns. */
@@ -240,7 +237,6 @@ export function pullServerAvatars(roster: RosterRow[]) {
                 image: res.data
               }
             })
-            void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
           }
 
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
@@ -299,11 +295,7 @@ function reconcileRowImage(
   }
 }
 
-function reconcileServerRow(
-  bot: RosterRow,
-  next: BotMetaSnapshot,
-  fetchedAt: number
-): null | ReconciledServerRow {
+function reconcileServerRow(bot: RosterRow, next: BotMetaSnapshot, fetchedAt: number): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
   // fetch) is as old as that paint: it cannot correct anything.
   if (bot.retained || bot.sourceReachable === false) {
@@ -588,15 +580,7 @@ export async function deleteBot(bot: RosterRow) {
   delete meta[botMetaKey(bot)]
   $botMeta.set(meta)
 
-  try {
-    if (route) {
-      await commitBotMetaV2(getPluginCtx()?.storage, meta)
-    } else {
-      await Promise.resolve(getPluginCtx()?.storage?.set?.(BOT_META_V1_KEY, meta))
-    }
-  } catch {
-    /* profile is deleted; stale local appearance is harmless if storage fails */
-  }
+  await persistBotMetaSnapshot(meta, Boolean(route))
 
   // Both ids: the marker may have been filed under either tip of the chat's
   // compression lineage.

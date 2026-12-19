@@ -304,7 +304,7 @@ import { downloadViaOauthSessionToFile, downloadViaTokenToFile } from './gateway
 import { registerLocalGatewayService } from './gateway-service'
 import { stopGatewayBeforeUpdate } from './gateway-stop-before-update'
 import { resolveGatewayVersion } from './gateway-version'
-import { probeGatewayWebSocket } from './gateway-ws-probe'
+import { checkGatewayWebSocket } from './gateway-ws-probe'
 import { windowsGitCandidates, windowsGitEnv } from './git-binary-candidates'
 import { registerGitIpc } from './git-ipc'
 import {
@@ -9471,19 +9471,7 @@ async function testDesktopConnectionConfig(input: any = {}) {
     mintTicket: url => mintGatewayWsTicket(url, testHeaders)
   })
 
-  // Skip the WS leg only when the runtime genuinely lacks a WebSocket (so an
-  // older Electron/Node never fails the test spuriously); Electron's main
-  // process ships a global WebSocket on every supported version.
-  if (wsUrl && typeof globalThis.WebSocket === 'function') {
-    const probe = await probeGatewayWebSocket(wsUrl, { WebSocketImpl: globalThis.WebSocket, headers: testHeaders })
-
-    if (!probe.ok) {
-      throw new Error(
-        `Reached the gateway over HTTP, but the live WebSocket (/api/ws) connection failed: ${probe.reason} ` +
-          'The HTTP check can pass while the WebSocket is blocked by a proxy, firewall, or gateway auth/origin guard.'
-      )
-    }
-  }
+  await checkGatewayWebSocket(wsUrl, testHeaders)
 
   return {
     ok: true,
@@ -13867,16 +13855,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
     mintTicket: url => mintGatewayWsTicket(url, testHeaders)
   })
 
-  if (wsUrl && typeof globalThis.WebSocket === 'function') {
-    const probe = await probeGatewayWebSocket(wsUrl, { WebSocketImpl: globalThis.WebSocket, headers: testHeaders })
-
-    if (!probe.ok) {
-      throw new Error(
-        `Reached the gateway over HTTP, but the live WebSocket (/api/ws) connection failed: ${probe.reason} ` +
-          'The HTTP check can pass while the WebSocket is blocked by a proxy, firewall, or gateway auth/origin guard.'
-      )
-    }
-  }
+  await checkGatewayWebSocket(wsUrl, testHeaders)
 
   return { ok: true, baseUrl, version: status?.version || null }
 })

@@ -89,9 +89,36 @@ approaches expiry.
 hermes proxy providers
 ```
 
-Currently shipped: `nous` (Nous Portal) and `xai` (xAI / Grok). More
-OAuth providers can be added by implementing the `UpstreamAdapter`
+Currently shipped: `nous` (Nous Portal), `xai` (xAI / Grok), and
+`opencode-go` (OpenCode Go — an API-key provider that reads
+`OPENCODE_GO_API_KEY`, optionally `OPENCODE_GO_BASE_URL`, from the profile's
+`.env`). More providers can be added by implementing the `UpstreamAdapter`
 interface in `hermes_cli/proxy/adapters/`.
+
+### OpenCode Go
+
+`hermes proxy start --provider opencode-go` (alias `go`) attaches the same
+OpenCode Go key your Hermes model configuration uses and forwards to
+`https://opencode.ai/zen/go/v1` by default. Allowed paths follow the relay's
+per-model API surfaces: `/v1/chat/completions`, `/v1/responses` (gpt/grok/muse
+models), `/v1/messages` (Claude/MiniMax/Qwen models) and `/v1/models`.
+OpenAI-compatible clients use the standard `http://127.0.0.1:8645/v1` base
+URL; an Anthropic-Messages client should use the bare
+`http://127.0.0.1:8645` base so its own `/v1/messages` path reaches the
+proxy's `/v1/messages` route (the proxy accepts the caller token as either
+`Authorization: Bearer` or an Anthropic-style `x-api-key`). Note for Chatbox:
+configure the Hermes proxy as an **OpenAI-type** custom provider with API
+Host `http://127.0.0.1:8645/v1` — Chatbox's Claude-provider type fetches an
+Anthropic-shaped `/models` catalog from the bare host, which neither this
+proxy nor OpenCode Go's OpenAI-shaped `/v1/models` serves. Desktop (Electron) clients
+such as Chatbox fetch from their main process with an opaque `Origin: null` or a
+`file://`/`app://` origin, which the proxy refuses by default; opt in for those with
+`HERMES_PROXY_ALLOWED_ORIGINS=null,file://,app://,cross-site` in `~/.hermes/.env`
+(`cross-site` trusts Electron's Origin-less `Sec-Fetch-Site: cross-site` requests;
+web origins stay refused and every request still needs the proxy token). OpenCode Go rejects requests without an
+`x-opencode-session` header; the proxy adds an ephemeral `oneshot-…` value
+when the client does not send one, and passes through a client-supplied value
+(use it to pin one conversation to the same backend for prompt-cache reuse).
 
 ## Check status
 

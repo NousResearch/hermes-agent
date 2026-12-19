@@ -22,10 +22,45 @@ from hermes_cli.proxy.adapters.xai import XAIGrokAdapter
 # ---------------------------------------------------------------------------
 
 
+def test_registry_lists_opencode_go_with_aliases():
+    from hermes_cli.proxy.adapters.opencode_go import OpenCodeGoAdapter
+
+    assert ADAPTERS["opencode-go"] is OpenCodeGoAdapter
+    assert isinstance(get_adapter("opencode-go"), OpenCodeGoAdapter)
+    # Provider alias from hermes_cli.providers.ALIASES.
+    assert isinstance(get_adapter("go"), OpenCodeGoAdapter)
 
 
+def test_opencode_go_adapter_not_authenticated_without_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENCODE_GO_API_KEY", raising=False)
+    monkeypatch.delenv("OPENCODE_GO_BASE_URL", raising=False)
+    adapter = get_adapter("opencode-go")
+    assert not adapter.is_authenticated()
+    with pytest.raises(RuntimeError, match="OPENCODE_GO_API_KEY"):
+        adapter.get_credential()
 
 
+def test_opencode_go_adapter_resolves_env_key_and_base_url(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "go-test-key")
+    monkeypatch.setenv("OPENCODE_GO_BASE_URL", "https://relay.example/v1/")
+    adapter = get_adapter("opencode-go")
+    assert adapter.is_authenticated()
+    cred = adapter.get_credential()
+    assert cred.bearer == "go-test-key"
+    assert cred.base_url == "https://relay.example/v1"
+    assert cred.token_type == "Bearer"
+    headers = dict(cred.extra_headers)
+    assert headers["x-opencode-session"].startswith("oneshot-")
+    assert headers["x-api-key"] == "go-test-key"
+    # A fresh ephemeral id per credential resolution (each request).
+    assert dict(adapter.get_credential().extra_headers)["x-opencode-session"] != headers["x-opencode-session"]
+
+
+def test_opencode_go_adapter_forwards_every_relay_surface():
+    paths = get_adapter("opencode-go").allowed_paths
+    assert {"/chat/completions", "/messages", "/responses", "/models"} <= paths
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +281,7 @@ def test_xai_adapter_retry_rotates_pool_entry_on_429(tmp_path, monkeypatch):
 aiohttp = pytest.importorskip("aiohttp")
 from aiohttp import web
 
-from hermes_cli.proxy.server import create_app
+from hermes_cli.proxy.server import create_app, parse_allowed_origins
 
 # Every /v1 caller presents the proxy's own token; the upstream sees only the adapter's.
 PROXY_TOKEN = "proxy-caller-token"
@@ -457,6 +492,43 @@ def test_loopback_proxy_serves_only_local_non_browser_requests(bound, headers, a
             await upstream_runner.cleanup()
         assert status == (200 if allowed else 403)
         assert len(captured["requests"]) == int(allowed)
+
+    asyncio.run(run())
+
+
+def test_desktop_origin_allowlist_permits_electron_clients_only_when_configured():
+    """Electron desktop apps (Chatbox) fetch via net.fetch with an opaque ``Origin: null`` or a
+    non-HTTP scheme origin plus cross-site fetch metadata. The opt-in allowlist lets those
+    through while web origins stay refused."""
+    async def run():
+        captured: dict[str, Any] = {"requests": []}
+        upstream_runner, upstream_base = await _start_runner(_build_fake_upstream(captured))
+        proxy_runner, proxy_base = await _start_runner(
+            create_app(FakeAdapter(f"{upstream_base}/v1"), proxy_token=PROXY_TOKEN,
+                       allowed_origins=parse_allowed_origins("null, file://, app://, cross-site")))
+        try:
+            async with aiohttp.ClientSession(headers=PROXY_AUTH) as session:
+                for origin in ("null", "app://chatbox", "file://"):
+                    async with session.post(
+                        f"{proxy_base}/v1/chat/completions", json={},
+                        headers={"Origin": origin, "Sec-Fetch-Site": "cross-site"},
+                    ) as resp:
+                        assert resp.status == 200, origin
+                # Electron net.fetch without an Origin still carries Sec-Fetch-Site: cross-site.
+                async with session.post(
+                    f"{proxy_base}/v1/chat/completions", json={},
+                    headers={"Sec-Fetch-Site": "cross-site"},
+                ) as resp:
+                    assert resp.status == 200
+                for origin in ("https://site.example", "http://site.example", "custom://x"):
+                    async with session.post(
+                        f"{proxy_base}/v1/chat/completions", json={}, headers={"Origin": origin},
+                    ) as resp:
+                        assert resp.status == 403, origin
+        finally:
+            await proxy_runner.cleanup()
+            await upstream_runner.cleanup()
+        assert len(captured["requests"]) == 4
 
     asyncio.run(run())
 

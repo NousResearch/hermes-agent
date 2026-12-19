@@ -196,13 +196,29 @@ def test_external_chromium_override_survives_pm_composition(browser_store, monke
 
 
 _FAKE_PM_CHROMIUM = """#!{python}
-import json, os, sys, time
+import http.server, json, os, sys, threading, time
 udd = next(a.split("=", 1)[1] for a in sys.argv if a.startswith("--user-data-dir="))
 with open(os.path.join(udd, "child.json"), "w") as f:
     json.dump({{"argv": sys.argv, "env": dict(os.environ)}}, f)
-with open(os.path.join(udd, "DevToolsActivePort"), "w") as f:
-    f.write("45679\\n/devtools/browser/pm-fixture\\n")
-time.sleep(600)
+browser_path = "/devtools/browser/pm-fixture"
+class Version(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({{"webSocketDebuggerUrl": f"ws://127.0.0.1:{{port}}{{browser_path}}"}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Version)
+port = server.server_address[1]
+threading.Thread(target=server.serve_forever, daemon=True).start()
+tmp = os.path.join(udd, "DevToolsActivePort.tmp")
+with open(tmp, "w") as f:
+    f.write(f"{{port}}\\n{{browser_path}}\\n")
+os.replace(tmp, os.path.join(udd, "DevToolsActivePort"))
+while True:
+    time.sleep(600)
 """
 
 

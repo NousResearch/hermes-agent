@@ -37,6 +37,7 @@ import {
 import { rememberServerRequest } from '@/store/server-requests'
 import { $selectedStoredSessionId, $sessions, lineageAliases, sessionMatchesStoredId } from '@/store/session'
 import {
+  $focusedRuntimeId,
   $sessionStates,
   $sessionTiles,
   previewScopeForRuntime,
@@ -151,6 +152,16 @@ export function requestNamesActiveSession({
   }
 
   if (sessionId === activeSessionId) {
+    return true
+  }
+
+  // A session TILE holding focus IS the session the user is working in: its
+  // own agent may drive its own tabs (owner-scoped, previewOwnerFor). Without
+  // this leg `windowHostsSession` routed preview.act here through the tile leg
+  // and the strict check then refused it — every browser action from a chat
+  // worked in a focused tile failed with "only takes actions in the session the
+  // user is looking at". An unfocused tile still refuses.
+  if ($focusedRuntimeId.get() === sessionId) {
     return true
   }
 

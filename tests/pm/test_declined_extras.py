@@ -24,7 +24,7 @@ pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection read
 @pytest.fixture()
 def synced(monkeypatch):
     calls = []
-    monkeypatch.setattr(pm.cli, "_install_names", lambda names, target=None, *, verify=True: 0)
+    monkeypatch.setattr(pm.cli, "_install_names", lambda names, **kwargs: 0)
     monkeypatch.setattr(importlib.import_module("pm.install"), "activate", lambda **kwargs: [])
     monkeypatch.setattr(importlib.import_module("pm.install"), "sync_venv",
                         lambda extras=None, **kwargs: calls.append(list(extras or [])))
@@ -200,7 +200,7 @@ def test_without_after_a_failed_first_migration_keeps_the_other_legacy_extras(mo
     from pm.environments import runtime_facts_path
     from pm.lock import Facts
 
-    monkeypatch.setattr(pm.cli, "_install_names", lambda names, target=None, *, verify=True: 0)
+    monkeypatch.setattr(pm.cli, "_install_names", lambda names, **kwargs: 0)
     monkeypatch.setattr(install, "activate", lambda **kwargs: [])
     monkeypatch.setattr(install, "_feature_policy", lambda extras, *, repair: (None, None))
     root = Path(os.environ["HERMES_HOME"]) / "checkout"

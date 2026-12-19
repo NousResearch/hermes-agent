@@ -96,3 +96,31 @@ def open_task_worker_log(task, board: Optional[str]):
     log_path = _kb.worker_log_path(task.id, board=board)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     return open_worker_log(log_path)
+
+
+def read_worker_log(
+    task_id: str, *, tail_bytes: Optional[int] = None, board: Optional[str] = None,
+) -> Optional[str]:
+    """Worker log text (last ``tail_bytes`` when set); None when missing or id is invalid."""
+    from hermes_cli import kanban_db as _kb
+    try:
+        path = _kb.worker_log_path(task_id, board=board)
+    except ValueError:
+        return None
+    if not path.exists():
+        return None
+    try:
+        if tail_bytes is None:
+            return path.read_text(encoding="utf-8-sig", errors="replace")
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > tail_bytes:
+                f.seek(size - tail_bytes)
+                # Skip the partial first line unless the window has no newline
+                # at all (readline() would eat everything).
+                probe = f.tell()
+                if not f.readline().endswith(b"\n") and f.tell() >= size:
+                    f.seek(probe)
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None

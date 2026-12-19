@@ -197,6 +197,8 @@ a scan or an approval prompt, so when `distribution.yaml` owns the file a scanne
 This scanner protects against common injection patterns, but it's not a substitute for reviewing context files in shared repositories. Always validate AGENTS.md content in projects you didn't author.
 :::
 
+Project context files come from whoever can push to the repository, and framing them as conventions is a model-dependent mitigation rather than a security boundary. See [Context File Instructions](../security.md#context-file-instructions) for what Hermes does and does not protect against when working in an untrusted checkout.
+
 ## Size Limits
 
 | Limit | Value |

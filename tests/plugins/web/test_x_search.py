@@ -11,6 +11,7 @@ Covers:
 
 import json
 
+import pytest
 import requests
 
 class _FakeResponse:
@@ -139,6 +140,40 @@ def test_x_search_extracts_inline_url_citations(monkeypatch):
             "end_index": 3,
         }
     ]
+
+@pytest.mark.parametrize("payload", [
+    {"error": {"message": "private-detail"}},
+    {"error": "private-detail"},
+    None, [],
+    {"status": "failed", "error": None},
+])
+def test_x_search_rejects_provider_failure_on_http_200(monkeypatch, payload):
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: _FakeResponse(payload))
+
+    result = json.loads(x_search_tool(query="latest discussion"))
+
+    assert result["success"] is False
+    assert result["error"]
+    assert "private-detail" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("error", [None, "", False])
+def test_x_search_accepts_completed_empty_response(monkeypatch, error):
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+    payload = {"status": "completed", "error": error, "output": [], "citations": []}
+    monkeypatch.setattr(requests, "post", lambda *a, **kw: _FakeResponse(payload))
+
+    result = json.loads(x_search_tool(query="latest discussion"))
+
+    assert result["success"] is True
+    assert result["citations"] == result["inline_citations"] == []
+    assert result["degraded"] is False
+
 
 def test_x_search_returns_structured_http_error(monkeypatch):
     from plugins.web.xai.x_search import x_search_tool

@@ -16,6 +16,11 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent import empty_response_guard as _empty_guard
+from agent.delegation_wake import (
+    DELEGATION_WAKE_NUDGE,
+    delegation_wake_needs_continuation,
+    wake_nudge_issued,
+)
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
@@ -292,6 +297,19 @@ def recover_empty_response(
         _turn_exit_reason = "partial_stream_recovery"
         final_response = _recovered
         return _verdict("break")
+
+    # Delegation wake about to vanish quietly: the parent consumed the batch's last
+    # unit without acting, and no sibling will re-wake this session — silence here
+    # abandons dispatched work. Re-prompt once via the request-tail hint (never a
+    # new row, so role alternation and the stored notice are untouched); after the
+    # nudge budget the ordinary quiet exit applies (a deliberate silent end).
+    if delegation_wake_needs_continuation(agent, messages) and finish_reason != "tool_calls":
+        wake_nudge_issued(agent)
+        agent._empty_response_retry_hint = DELEGATION_WAKE_NUDGE
+        logger.info("Empty reply on a delegation wake with no live sibling — nudging once")
+        agent._emit_diagnostic_status("⚠️ Delegation results unconsumed — continuing the task")
+        final_response = None
+        return _verdict("continue")
 
     if _machinery_quiet_exit(agent, assistant_message, finish_reason, messages):
         _turn_exit_reason = NOTIFICATION_NO_REPLY_EXIT

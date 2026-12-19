@@ -27,7 +27,10 @@ from collections import deque
 from datetime import datetime, timezone, UTC
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional
+
+if TYPE_CHECKING:
+    from aiohttp.web import Response as _WebResponse
 
 try:
     from aiohttp import web
@@ -42,6 +45,9 @@ from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.tcp_site import start_tcp_site
+from gateway.platforms import webhook_replay
+from gateway.platforms.webhook_batch import (
+    CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -49,6 +55,7 @@ from gateway.platforms.webhook_mcp_events import (
 from gateway.response_filters import is_autonomous_silence_response
 from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
+from hermes_constants import get_hermes_home
 from persistence import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -284,6 +291,7 @@ class WebhookAdapter(BasePlatformAdapter):
         self._seen_deliveries: dict[_WebhookDeliveryIdentity, float] = {}
         self._idempotency_ttl: int = 3600  # 1 hour
         self._seen_deliveries_next_prune_at: float = 0.0
+        self._replay_claim_lock = asyncio.Lock()  # serializes non-durable claims: memory follows disk
         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
@@ -291,6 +299,8 @@ class WebhookAdapter(BasePlatformAdapter):
         self._route_processor = WebhookRouteProcessor(script_timeout_seconds=self._script_timeout_seconds)
         # Opt-in per-route debounce of rapid same-entity events (route ``coalesce`` block). #92066
         self._coalescer = WebhookCoalescer(dispatch=self._spawn_agent_run, render=self._render_prompt)
+        # Opt-in queue of distinct events for one cron job run (cron_job route ``batch`` block).
+        self._batcher = CronEventBatcher(run=lambda key, events: run_cron_batch(self, key, events), clock=time.time)
 
     @property
     def token(self):
@@ -325,6 +335,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                  f"exclusive: deliver_only pushes the rendered template as a message, cron_job fires "
                                  f"an existing cron job (which handles its own delivery).")
         validate_coalesce_config(name, route)
+        validate_batch_config(name, route)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         self._reload_dynamic_routes()
@@ -335,6 +346,8 @@ class WebhookAdapter(BasePlatformAdapter):
         app = web.Application(client_max_size=self._max_body_bytes)
         app.router.add_get("/health", self._handle_health)
         app.router.add_post("/webhooks/{route_name}", self._handle_webhook)
+        app.router.add_post("/webhooks/{route_name}/batch", self._handle_batch_control)
+        app.router.add_post("/p/{profile}/webhooks/{route_name}/batch", self._handle_batch_control)
         # /p/<profile>/ routes the event to that profile (honored only under gateway.multiplex_profiles).
         app.router.add_post("/p/{profile}/webhooks/{route_name}", self._handle_webhook)
         # Without an api_server listener this port is the shared listener: forward a secondary's
@@ -358,12 +371,18 @@ class WebhookAdapter(BasePlatformAdapter):
         return True
 
     async def disconnect(self) -> None:
-        await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
-        if self._runner:
-            await self._runner.cleanup()
-            self._runner = None
-        self._mark_disconnected()
-        logger.info("[webhook] Disconnected")
+        runner = self._runner
+        self._runner = None
+        try:
+            # Stop accepting new HTTP ingress and release the listening port first so disconnect
+            # cannot time out and leak the socket while flushes run.
+            if runner:
+                await runner.cleanup()
+        finally:
+            await self._coalescer.flush()  # buffered events are dispatched, not dropped, on shutdown/reconnect
+            await self._batcher.flush_all()
+            self._mark_disconnected()
+            logger.info("[webhook] Disconnected")
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -431,16 +450,57 @@ class WebhookAdapter(BasePlatformAdapter):
         window.append(now)
         return True
 
-    def _record_delivery_id(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
-        """Return True when this route/profile-qualified delivery should be processed."""
-        if (seen_at := self._seen_deliveries.get(identity)) is not None and now - seen_at < self._idempotency_ttl:
-            return False
-        if seen_at is not None:
-            self._seen_deliveries.pop(identity, None)
-        self._seen_deliveries[identity] = now
+    def _delivery_seen(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
+        """True when this route/profile-qualified delivery was already accepted inside the TTL."""
+        seen_at = self._seen_deliveries.get(identity)
+        return seen_at is not None and now - seen_at < self._idempotency_ttl
+
+    def _remember_delivery(self, identity: _WebhookDeliveryIdentity, accepted_at: float, now: float) -> None:
+        """Remember a delivery as accepted at *accepted_at* (its receipt's time, not this request's)."""
+        self._seen_deliveries.pop(identity, None)
+        self._seen_deliveries[identity] = accepted_at
         if len(self._seen_deliveries) > max(self._rate_limit * 2, 128):
             self._prune_seen_deliveries(now)
-        return True
+
+    async def _claim_non_durable_delivery(self, identity: _WebhookDeliveryIdentity, home, now: float
+                                          ) -> Optional[_WebResponse]:
+        """None when this delivery may act; else the duplicate (or retryable storage-failure) reply.
+
+        The in-memory id is recorded only after the receipt is on disk, under one claim lock: an
+        overlapping retry waits for the first claim instead of reading a half-made one, so it is
+        never answered ``duplicate`` for a delivery whose receipt then failed (and that never ran)."""
+        assert web is not None  # aiohttp is required for the adapter to serve requests at all
+        duplicate = web.json_response({"status": "duplicate", "delivery_id": identity.delivery_id}, status=200)
+        async with self._replay_claim_lock:
+            if self._delivery_seen(identity, now):
+                logger.info("[webhook] Skipping duplicate delivery %s on route %s", identity.delivery_id,
+                            identity.route)
+                return duplicate
+            try:
+                receipt = await asyncio.to_thread(webhook_replay.claim, home, identity.route, identity.delivery_id,
+                                                  now, self._idempotency_ttl)
+            except OSError:
+                logger.exception("[webhook] Could not persist the replay receipt for route %s", identity.route)
+                return _json_error("Replay receipt unavailable; retry this delivery", 503)
+            self._remember_delivery(identity, receipt.at, now)
+        if not receipt.fresh:
+            logger.info("[webhook] Skipping delivery %s on route %s: receipt from before a restart",
+                        identity.delivery_id, identity.route)
+            return duplicate
+        return None
+
+    async def _release_deliveries(self, profile, route_name: str, delivery_ids) -> None:
+        """Forget deliveries whose effect never happened (memory and disk receipt) so a resend,
+        even one after a restart, is processed instead of answered as a duplicate."""
+        with self._profile_scope(profile):
+            home = get_hermes_home()
+        async with self._replay_claim_lock:
+            try:
+                await asyncio.to_thread(webhook_replay.release, home, route_name, tuple(delivery_ids))
+            except OSError:
+                logger.exception("[webhook] Could not release replay receipts on route %s", route_name)
+            for released in delivery_ids:
+                self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         return {"name": chat_id, "type": "webhook"}
@@ -489,6 +549,7 @@ class WebhookAdapter(BasePlatformAdapter):
         try:
             # Hot-reloaded from the request handler: a malformed block must skip the route, not 500 the request.
             validate_coalesce_config(name, route)
+            validate_batch_config(name, route)
         except ValueError as e:
             logger.warning("[webhook] Dynamic route '%s' skipped: %s", name, e)
             return False
@@ -653,6 +714,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 result = await self._direct_deliver(prompt, delivery)
         except Exception:
             logger.exception("[webhook] direct-deliver failed route=%s delivery=%s", route_name, delivery_id)
+            await self._release_deliveries(profile, route_name, (delivery_id,))  # a 502 is retryable
             return web.json_response(failed, status=502)
         if result.success:
             return web.json_response({"status": "delivered", "route": route_name, "target": delivery["deliver"],
@@ -660,6 +722,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # Target rejected it — 502 with a generic error (don't leak adapter detail).
         logger.warning("[webhook] direct-deliver target rejected route=%s target=%s error=%s", route_name,
                        delivery["deliver"], result.error)
+        await self._release_deliveries(profile, route_name, (delivery_id,))
         return web.json_response(failed, status=502)
 
     def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
@@ -673,26 +736,31 @@ class WebhookAdapter(BasePlatformAdapter):
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
-
-        async def _fire_cron_job() -> None:
-            try:
-                from tools.cronjob_tools import execute_job_for_event
-                # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
-                # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
-                # run (minutes) — keep it off the gateway event loop.
-                with self._profile_scope(profile):
-                    result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
-                if not result.get("success"):
-                    logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
-                                   route_name, result.get("error"))
-            except Exception:
-                logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
-
-        task = asyncio.create_task(_fire_cron_job())
+        task = asyncio.create_task(self._fire_cron_job(job_ref, event_context, route_name, profile))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref, "event": event_type,
                                   "delivery_id": delivery_id}, status=202)
+
+    async def _fire_cron_job(self, job_ref: str, event_context: str, route_name: str,
+                             profile: Optional[str]) -> Optional[dict]:
+        try:
+            from tools.cronjob_tools import execute_job_for_event
+            # The job store (cron/jobs.json) and the run belong to the ROUTED profile, not the gateway's
+            # default home; to_thread copies contextvars so the scope follows. A cron job is a full agent
+            # run (minutes) — keep it off the gateway event loop.
+            with self._profile_scope(profile):
+                result = await asyncio.to_thread(execute_job_for_event, job_ref, event_context)
+            if not result.get("success"):
+                logger.warning("[webhook] cron-trigger job=%s route=%s did not complete cleanly: %s", job_ref,
+                               route_name, result.get("error"))
+            return result
+        except Exception:
+            logger.exception("[webhook] cron-trigger failed job=%s route=%s", job_ref, route_name)
+            return None
+
+    async def _handle_batch_control(self, request):
+        return await handle_batch_control(self, request)
 
     def _resolve_route(self, request: web.Request) -> tuple[str, Optional[dict], Any, Optional[web.Response]]:
         """Route + profile lookup for a POST; ``(route_name, route_config, profile, error_response)``."""
@@ -792,18 +860,21 @@ class WebhookAdapter(BasePlatformAdapter):
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
                 prompt = self._apply_skills(prompt, skills)
+            receipt_home = get_hermes_home()  # the routed profile's home keeps its replay receipts
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
         # deliver_only, cron_job and coalesced events act before (or without) a durable admission, so
         # the ledger cannot dedupe a provider retry or a replayed signed delivery; the route-scoped
-        # in-memory guard is their only replay defence (main dedupes every route here).
+        # guard (in memory, plus a receipt persisted before the effect so a restart
+        # cannot re-arm it) is their replay defence.
         non_durable = bool(route_config.get("deliver_only") or route_config.get("cron_job")
                            or isinstance(coalesce, dict))
-        if non_durable and not self._record_delivery_id(delivery_identity, now):
-            logger.info("[webhook] Skipping duplicate delivery %s on route %s", delivery_id, route_name)
-            return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
-        if route_config.get("cron_job"):
+        if non_durable and (refused := await self._claim_non_durable_delivery(delivery_identity, receipt_home, now)):
+            return refused
+        if route_config is not None and route_config.get("cron_job"):
+            if isinstance(route_config.get("batch"), dict):
+                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if route_config.get("deliver_only"):
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
@@ -813,8 +884,11 @@ class WebhookAdapter(BasePlatformAdapter):
                 delivery_id=delivery_id, now=now, route_config=route_config, profile=profile):
             return web.json_response({"status": "coalesced", "route": route_name, "event": event_type,
                                       "delivery_id": delivery_id}, status=202)
-        return await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
-                                        delivery_id, now, pre_upgrade_id=pre_upgrade_id)
+        resp = await self._dispatch_agent_run(request, route_config, route_name, profile, payload, prompt, event_type,
+                                              delivery_id, now, pre_upgrade_id=pre_upgrade_id)
+        if non_durable and resp.status == 503:
+            await self._release_deliveries(profile, route_name, (delivery_id,))
+        return resp
 
     async def _dispatch_agent_run(self, request, route_config: dict, route_name: str, profile, payload: Any, prompt: str,
                             event_type: str, delivery_id: str, now: float,
@@ -843,8 +917,7 @@ class WebhookAdapter(BasePlatformAdapter):
                                                   route_name=route_name, profile=profile, event_type=event_type)
             if outcome is None:
                 logger.error("[webhook] Coalesced delivery %s on route %s was not admitted", delivery_id, route_name)
-                for released in (*superseded, delivery_id):
-                    self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(profile, route_name, released), None)
+                await self._release_deliveries(profile, route_name, (*superseded, delivery_id))
         task = asyncio.create_task(_admit_or_log())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)

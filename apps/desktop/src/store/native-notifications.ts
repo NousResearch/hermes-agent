@@ -156,11 +156,11 @@ export function setNativeNotifyKind(kind: NativeNotificationKind, on: boolean) {
 // De-dupe replayed events for the same kind+session. Self-evicting: entries
 // older than the window are pruned on every dispatch, so the map can't grow.
 const THROTTLE_MS = 1000
-const lastFiredAt = new Map<string, number>()
+const lastFiredAt = new Map<string, { at: number; ttl: number }>()
 
-function throttled(key: string, now: number): boolean {
-  for (const [k, at] of lastFiredAt) {
-    if (now - at >= THROTTLE_MS) {
+function throttled(key: string, now: number, ttlMs = THROTTLE_MS): boolean {
+  for (const [k, entry] of lastFiredAt) {
+    if (now - entry.at >= entry.ttl) {
       lastFiredAt.delete(k)
     }
   }
@@ -169,7 +169,7 @@ function throttled(key: string, now: number): boolean {
     return true
   }
 
-  lastFiredAt.set(key, now)
+  lastFiredAt.set(key, { at: now, ttl: ttlMs })
 
   return false
 }
@@ -275,6 +275,14 @@ export interface NativeNotificationInput {
    * into one another. Never drives click-to-focus like `sessionId` does.
    */
   tag?: string
+  /**
+   * Key shared by notifications that say ONE thing (a full disk behind N failing
+   * sessions): whichever arrives first speaks, the rest collapse into it here
+   * and in main. Never drives click-to-focus.
+   */
+  coalesceKey?: string
+  /** How long `coalesceKey` stays claimed; default 1s like any kind+session pair. */
+  coalesceTtlMs?: number
   /** Absolute file path for the OS notification icon (Electron). */
   icon?: string
   /**
@@ -314,7 +322,12 @@ export function readHostNotifySupport(): Promise<void> | undefined {
     const created = { known: Promise.resolve(), supported: false }
     created.known = (bridge.notifySupported?.() ?? Promise.resolve(false)).then(
       supported => void (created.supported = supported === true),
-      () => undefined
+      () => {
+        // Allow retry on transient IPC rejection instead of latching false for the window's lifetime.
+        if (hostNotifySupport.get(bridge) === created) {
+          hostNotifySupport.delete(bridge)
+        }
+      }
     )
     hostNotifySupport.set(bridge, (entry = created))
   }
@@ -363,7 +376,10 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     return false
   }
 
-  if (throttled(`${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`, Date.now())) {
+  const throttleKey =
+    input.coalesceKey ?? `${input.kind}:${input.sessionId ?? input.tag ?? (input.global ? 'global' : '')}`
+
+  if (throttled(throttleKey, Date.now(), input.coalesceTtlMs)) {
     return false
   }
 
@@ -381,6 +397,8 @@ export function dispatchNativeNotification(input: NativeNotificationInput): bool
     actions: input.actions,
     activate: input.activate,
     body: input.body,
+    coalesceKey: input.coalesceKey,
+    coalesceTtlMs: input.coalesceTtlMs,
     focusSessionId: input.sessionId ? (storedSessionIdForRuntimeId(input.sessionId) ?? undefined) : undefined,
     icon: input.icon,
     kind: input.kind,

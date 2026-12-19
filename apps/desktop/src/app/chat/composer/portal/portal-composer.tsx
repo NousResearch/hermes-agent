@@ -6,6 +6,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { sessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { Slot as ContribSlot } from '@/contrib/react/slot'
 import { useI18n } from '@/i18n'
+import { iconSize, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { isFreshDraftScope } from '@/store/composer'
 import { $interfaceMode } from '@/store/interface-mode'
@@ -27,9 +28,30 @@ import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip, useAgentName } from './portal-voice-strip'
 import type { PortalComposerProps } from './types'
 import { usePortalAnnouncements } from './use-portal-announcements'
-import { usePortalComposerGrown } from './use-portal-composer-grown'
+import { usePortalComposerExpanded } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
+/** Dictation's words while it streams, then a spinner + "Transcribing" until the final transcript
+ *  lands in the draft. The status region stays mounted so screen readers hear it appear. */
+function DictationFeedback({ dictation }: Pick<PortalComposerProps, 'dictation'>) {
+  const { t } = useI18n()
+  const { activity, status } = dictation
+  const pending = status === 'transcribing'
+
+  return (
+    <div className="portal-dictation-feedback" data-pending={pending ? '' : undefined}>
+      {status !== 'idle' && <PortalDictationTranscript live={status === 'recording'} partial={activity.partial} />}
+      <div className="portal-dictation-pending" data-slot="portal-dictation-pending" role="status">
+        {pending && (
+          <>
+            <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
+            {t.composer.transcribing}
+          </>
+        )}
+      </div>
+    </div>
+  )
+}
 
 /** Pure view flags, kept out of the component so its branch count stays flat. */
 function composerView(state: {
@@ -145,7 +167,7 @@ export function PortalComposer(props: PortalComposerProps) {
     dictation.status === 'transcribing' ? selector.composer.text.length : -1
   )
   const getDraftLength = useCallback(() => aui.composer().getState().text.length, [aui])
-  const grown = usePortalComposerGrown(editorRef, attachments.length)
+  const grown = usePortalComposerExpanded(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'
@@ -251,9 +273,7 @@ export function PortalComposer(props: PortalComposerProps) {
       </div>
       {/* Dictation on: the words stream in under the draft as they are spoken, and stay until the
           transcript takes their place in it (dictation off). Every control stays where it was. */}
-      {dictating && (
-        <PortalDictationTranscript live={dictation.status === 'recording'} partial={dictation.activity.partial} />
-      )}
+      <DictationFeedback dictation={dictation} />
         <div className="portal-composer-tools" data-slot="composer-tools">
           {!hideModelPill && (
             <div className="portal-composer-model" data-slot="portal-composer-model-slot">

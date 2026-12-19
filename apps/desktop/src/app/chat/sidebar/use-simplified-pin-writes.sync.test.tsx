@@ -11,7 +11,7 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 import { $pinnedSessionIds } from '@/store/layout'
-import { $sessions } from '@/store/session'
+import { $sessions, setConnection } from '@/store/session'
 import { $unconfirmedPinWrites, resetSessionPinMirror, watchSessionPins } from '@/store/session-pin-sync'
 
 import { $simplifiedPinnedRows, useSimplifiedPinWrites } from './use-simplified-pin-writes'
@@ -32,6 +32,9 @@ beforeAll(() => {
 beforeEach(() => {
   $sessions.set([])
   $pinnedSessionIds.set([])
+  // Pin sync only reconciles for a published connection whose scope the
+  // connection-scoped stores are on; the local connection is the bare key.
+  setConnection({ mode: 'local' } as never)
   resetSessionPinMirror()
 })
 

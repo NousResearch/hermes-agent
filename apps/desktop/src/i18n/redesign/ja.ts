@@ -745,7 +745,8 @@ export const jaRedesign: RedesignOverlay = {
       'このアクティブなチャットへの cwd の変更を適用するにはデスクトップバックエンドを再起動してください。',
     sessionExported: 'チャットをエクスポートしました',
     sessionExportFailed: 'チャットをエクスポートできませんでした',
-    sessionOpenFailed: 'このチャットを開けませんでした'
+    sessionOpenFailed: 'このチャットを開けませんでした',
+    sessionReconnectFailed: 'このチャットに再接続できませんでした'
   },
   tips: {
     items: {

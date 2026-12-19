@@ -678,6 +678,50 @@ async def test_overflow_reply_anchor_retry_preserves_private_topic_route(error_t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flood", [False, True])
+async def test_overflow_reaches_root_only_after_losing_anchor_and_private_topic(flood):
+    from datetime import timedelta
+
+    class Flood(FakeNetworkError):
+        retry_after = timedelta(seconds=45)
+
+    adapter = _make_adapter()
+    send = AsyncMock(side_effect=[
+        FakeBadRequest("Reply message not found"), FakeBadRequest("Message thread not found"),
+        FakeBadRequest("Message thread not found"), Flood("Retry after 45") if flood else SimpleNamespace(message_id=783)])
+    adapter._bot = SimpleNamespace(send_message=send)
+    metadata = {"telegram_dm_topic_reply_fallback": True, "thread_id": "20197"}
+
+    sent = await adapter._send_overflow_continuation(
+        "123", "continuation", 462, {"message_thread_id": 20197}, "20197", metadata, True)
+
+    if flood:
+        assert isinstance(sent, SendResult) and sent.retry_after == 45
+    else:
+        assert sent is not None and sent.message_id == 783
+    assert [(c.kwargs.get("reply_to_message_id"), c.kwargs.get("message_thread_id"))
+            for c in send.await_args_list] == [(462, 20197), (None, 20197), (None, 20197), (None, None)]
+    assert "direct_messages_topic_id" not in send.await_args_list[-1].kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("anchor_lost", [False, True])
+async def test_later_overflow_chunk_reaches_root_after_private_topic_disappears(anchor_lost):
+    adapter = _make_adapter()
+    errors = [FakeBadRequest("Message thread not found")]
+    if anchor_lost:
+        errors.append(FakeBadRequest("Reply message not found"))
+    send = AsyncMock(side_effect=[*errors, FakeBadRequest("Message thread not found"), SimpleNamespace(message_id=784)])
+    adapter._bot = SimpleNamespace(send_message=send)
+    metadata = {"thread_id": "20197"}
+    sent = await adapter._send_overflow_continuation(
+        "123", "later", 783, {"message_thread_id": 20197}, "20197", metadata, True)
+    assert sent is not None and sent.message_id == 784
+    assert [(c.kwargs.get("reply_to_message_id"), c.kwargs.get("message_thread_id"))
+            for c in send.await_args_list] == [(783, 20197), (783, 20197), *([(None, 20197)] if anchor_lost else []), (None, None)]
+
+
+@pytest.mark.asyncio
 async def test_control_message_to_dead_private_topic_lands_in_root_without_its_anchor():
     """A rejected private topic is delivered to the chat root without the reply anchor (which points
     into the dead topic); never by ``direct_messages_topic_id``, which a bot's private chat ignores (#151852)."""

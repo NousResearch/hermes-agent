@@ -11,6 +11,8 @@ trajectories.jsonl merge excludes.
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import batch_runner
 from batch_runner import (
     BatchRunner,
@@ -188,3 +190,32 @@ def test_combine_batch_files_skips_non_dict_lines(tmp_path):
     assert kept == 1
     out = (tmp_path / "trajectories.jsonl").read_text(encoding="utf-8")
     assert "kept" in out and "42" not in out
+
+
+def test_resume_publishes_finished_shards_without_workers(tmp_path, monkeypatch):
+    runner = _make_real_runner(tmp_path, monkeypatch)
+    row = {"conversations": [{"from": "human", "value": "hi"}], "completed": True}
+    shard = runner.output_dir / "batch_0.jsonl"
+    discarded = {"discarded": "no_reasoning", "prompt": "discarded"}
+    shard.write_text(json.dumps(row) + "\n" + json.dumps(discarded) + "\n", encoding="utf-8")
+    export = runner.output_dir / "trajectories.jsonl"
+    runner.stats_file.write_text('{"api_calls": 3}', encoding="utf-8")
+
+    with patch.object(batch_runner, "Pool", side_effect=AssertionError("unexpected workers")):
+        runner.run(resume=True)
+        assert json.loads(export.read_text(encoding="utf-8")) == row
+        export.write_text('{"partial"', encoding="utf-8")
+        runner.run(resume=True)
+        assert json.loads(export.read_text(encoding="utf-8")) == row
+    assert json.loads(runner.stats_file.read_text(encoding="utf-8")) == {"api_calls": 3}
+
+
+def test_merge_read_failure_preserves_previous_export(tmp_path, monkeypatch):
+    runner = _make_real_runner(tmp_path, monkeypatch)
+    export = runner.output_dir / "trajectories.jsonl"
+    export.write_text('{"previous": true}\n', encoding="utf-8")
+    (runner.output_dir / "batch_0.jsonl").write_text('{}\n', encoding="utf-8")
+    (runner.output_dir / "batch_1.jsonl").write_bytes(b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        runner._combine_batch_files()
+    assert json.loads(export.read_text(encoding="utf-8")) == {"previous": True}

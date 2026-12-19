@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals.progress import PROGRESS_RULES, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS
 
@@ -95,7 +96,7 @@ CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE = (
 CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "[Continuing toward your standing goal]\n"
     "Goal: {goal}\n\n"
-    "Additional criteria the user added mid-loop:\n"
+    "Goal checklist (✓ previously reported, ○ outstanding; recheck if contradicted):\n"
     "{subgoals_block}\n\n"
     "Continue working toward the goal AND all additional criteria. Take "
     "the next concrete step. If you believe the goal and every "
@@ -181,7 +182,7 @@ JUDGE_USER_PROMPT_TEMPLATE = (
 # With /goal add criteria: the judge must see ALL of them met, not just the original goal.
 JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "Goal:\n{goal}\n\n"
-    "Additional criteria the user added mid-loop (all must also be "
+    "Additional criteria and goal checklist (all must also be "
     "satisfied for the goal to be DONE):\n{subgoals_block}\n\n"
     "Agent's most recent response:\n{response}\n\n"
     "Current time: {current_time}\n\n"
@@ -511,7 +512,7 @@ class GoalState:
     # Tracked separately from parse failures: a broken API key returns 401 every call and must
     # auto-pause instead of burning the budget on an unreachable judge.
     consecutive_transport_failures: int = 0   # judge API/transport errors in a row
-    # User-added criteria (/goal add). Both the judge and continuation prompts include them.
+    # Manual criteria and verbatim goal excerpts, in stable display/removal order.
     subgoals: list[str] = field(default_factory=list)
     # Wait barrier (judge ``wait`` verdict or ``/goal wait``): parks the loop instead of re-poking the
     # agent into busy-work. pid → until exit; session → until that process_registry session's OWN
@@ -538,6 +539,13 @@ class GoalState:
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
+    criteria_initialized: bool = False
+    evidence: dict[str, list[str]] = field(default_factory=dict)
+
+    def display_subgoals(self) -> list[str]:
+        if not self.evidence:
+            return list(self.subgoals)
+        return [("✓ " if self.evidence.get(text, [""])[0] == "done" else "○ ") + text for text in self.subgoals]
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -555,6 +563,8 @@ class GoalState:
             last_verdict=data.get("last_verdict"),
             last_reason=data.get("last_reason"),
             paused_reason=data.get("paused_reason"),
+            criteria_initialized=bool(data.get("criteria_initialized")),
+            evidence=data.get("evidence") or {},
             subgoals=[str(s).strip() for s in raw_subgoals if str(s).strip()] if isinstance(raw_subgoals, list) else [],
             waiting_on_pid=(int(data["waiting_on_pid"]) if data.get("waiting_on_pid") else None),
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
@@ -573,7 +583,7 @@ class GoalState:
 
     def render_subgoals_block(self) -> str:
         """Numbered ``- N. text`` block; empty when there are no subgoals."""
-        return "\n".join(f"- {i}. {text}" for i, text in enumerate(self.subgoals, start=1))
+        return "\n".join(f"- {i}. {text}" for i, text in enumerate(self.display_subgoals(), start=1))
 
     def clear_wait(self) -> None:
         self.waiting_on_pid = None
@@ -936,6 +946,7 @@ def judge_goal(
     timeout: Optional[float] = None,
     subgoals: Optional[list[str]] = None,
     contract: Optional[GoalContract] = None,
+    progress_state: Optional[GoalState] = None,
 ) -> tuple[str, str, bool, Optional[dict[str, Any]], bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -962,7 +973,7 @@ def judge_goal(
     clean_subgoals = [s.strip() for s in (subgoals or []) if s and s.strip()]
     common = dict(
         goal=_truncate(goal, 2000),
-        response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
+        response=report_excerpt(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
         current_time=safe_strftime(datetime.now(tz=UTC).astimezone(), "%Y-%m-%d %H:%M:%S %Z"),
     )
     if contract is not None and not contract.is_empty():
@@ -977,7 +988,11 @@ def judge_goal(
         prompt = JUDGE_USER_PROMPT_TEMPLATE.format(**common)
 
     try:
-        raw = _call_goal_judge_llm(call_llm, JUDGE_SYSTEM_PROMPT, prompt, timeout)
+        system = JUDGE_SYSTEM_PROMPT
+        if progress_state is not None:
+            system += PROGRESS_RULES
+            prompt += progress_prompt(progress_state)
+        raw = _call_goal_judge_llm(call_llm, system, prompt, timeout)
     except AuxiliaryClientUnavailable as exc:
         # No client at all (e.g. a dead Nous refresh token): name the cause so the user is sent to
         # re-authenticate, not to context-length / model debugging (#42177). Still fails open.
@@ -988,6 +1003,8 @@ def judge_goal(
         return "continue", f"judge error: {type(exc).__name__}", False, None, True
 
     verdict, reason, parse_failed, wait_directive = _parse_judge_response(raw)
+    if progress_state is not None and not parse_failed:
+        reconcile(progress_state, last_response, _extract_json_object(raw) or {})
     logger.info("goal judge: verdict=%s reason=%s%s", verdict, _truncate(reason, 120),
                 f" wait={wait_directive}" if wait_directive else "")
     return verdict, reason, parse_failed, wait_directive, False
@@ -1143,7 +1160,8 @@ _JUDGE_CONFIG_HINT = (
 def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
     return (state.created_at, state.goal, state.round, state.status, state.paused_reason,
-            state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until)
+            state.waiting_since, state.waiting_on_pid, state.waiting_on_session, state.waiting_until,
+            tuple(state.subgoals), state.criteria_initialized, state.contract.to_dict())
 
 
 class GoalManager:
@@ -1291,6 +1309,7 @@ class GoalManager:
         if self._state is None:
             return None
         self._state.contract = contract or GoalContract()
+        self._state.evidence.clear()
         return self._save()
 
     def pause(self, reason: str = "user-paused") -> Optional[GoalState]:
@@ -1350,6 +1369,9 @@ class GoalManager:
         if idx < 0 or idx >= len(items):
             raise IndexError(f"index out of range (1..{len(items)})")
         removed = items.pop(idx)
+        if attr == "subgoals":
+            self._require_goal().evidence.pop(removed, None)
+            self._require_goal().criteria_initialized = True
         self._save()
         return removed
 
@@ -1357,6 +1379,9 @@ class GoalManager:
         state = self._require_goal()
         prev = len(getattr(state, attr))
         setattr(state, attr, [])
+        if attr == "subgoals":
+            state.evidence.clear()
+            state.criteria_initialized = True
         self._save()
         return prev
 
@@ -1757,7 +1782,7 @@ class GoalManager:
             return gate_decision
 
         verdict, reason, parse_failed, wait_directive, transport_failed = judge_goal(
-            state.goal, last_response, subgoals=state.subgoals or None,
+            state.goal, last_response, subgoals=state.subgoals or None, progress_state=state,
             contract=state.contract if state.has_contract() else None,
         )
         state.last_verdict = verdict
@@ -1829,7 +1854,7 @@ class GoalManager:
         if s.has_contract():
             contract_block = s.contract.render_block()
             if s.subgoals:
-                contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
+                contract_block = f"{contract_block}\n{_render_extra_criteria(s.display_subgoals())}"
             return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
         if s.subgoals:
             return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())

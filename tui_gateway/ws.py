@@ -1062,14 +1062,17 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     except (_SendFailed, _LaneStalled):
         pass
     finally:
+        if transport is not None:
+            # The client is gone now, not once its in-flight RPCs drained: a slow handler must not
+            # postpone the app-unlock grace.
+            server.unregister_live_transport(transport)
+            app_vault_lock.client_left(transport)
         await lanes.shutdown()
         if lanes.authority_connection is not None:
             # After the dispatcher drained: an in-flight authority call must not see its connection closed.
             await lanes.authority_connection.close()
         reaped_sessions = detached_sessions = 0
         if transport is not None:
-            server.unregister_live_transport(transport)
-            app_vault_lock.client_left()
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)

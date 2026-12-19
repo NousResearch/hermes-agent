@@ -97,7 +97,7 @@ def get_current_session_id() -> Optional[str]:
 
 
 # Owner of an unlock made in the app itself (Settings, the Browser bar's key button) rather than by a
-# chat. The gateway outlives the app, so it releases this owner once no client is left.
+# chat. The gateway outlives the app, so it releases this owner once no app is connected.
 APP_OWNER = "app"
 
 

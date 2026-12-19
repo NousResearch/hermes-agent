@@ -94,6 +94,7 @@ Examples:
 | `/loop pause` | Stop firing without losing the loop. |
 | `/loop resume` | Pick it back up. |
 | `/loop stop` (or `/loop off`) | End the loop. |
+| `/loop file <interval> [path]` | Run the loop's orders from a file, re-read **fresh on every wakeup** (see [Standing orders from a file](#standing-orders-from-a-file)). |
 
 Works on the CLI, the TUI (`hermes --tui`), the web dashboard chat, the desktop app, and every gateway platform (Telegram, Discord, Slack, WhatsApp, …). On messaging platforms the gateway fires wakeups even between your messages — the loop belongs to the chat's session, and its results arrive as ordinary replies — also when that session is open in the TUI / Desktop app, which leaves the routed wakeup to the gateway.
 
@@ -116,6 +117,30 @@ A real user message always wins over both — a wakeup never interrupts a runnin
 - **One loop per session.** Setting a new `/loop` replaces the old one. Run several loops by running several sessions (or use cron for a fleet of schedules).
 - **Interrupting a wakeup turn (Ctrl+C) pauses the loop** — recoverable with `/loop resume`, so cancel actually means cancel.
 - **Token cost scales with cadence.** Every tick is a full agent turn. Match the interval to how often the state actually changes; prefer self-pacing for idle waits.
+
+## Standing orders from a file
+
+A loop's prompt is normally stored in the session state, so changing the instructions means re-issuing the
+command. `/loop file` keeps the schedule in the session and the **orders in a file** instead: every wakeup
+reads the file as it is right now.
+
+```
+/loop file 60m              # orders from ~/.hermes/HEARTBEAT.md
+/loop file 30m notes/team.md  # or from a path of your choice (relative paths anchor at the Hermes home)
+```
+
+| Situation | What happens |
+|---|---|
+| File exists, has content | Each wakeup injects the current contents as the task. Edit the file and the **next** wakeup obeys the new text — no re-issue, no schedule change, no state rewrite. |
+| File exists, blank | The loop stays armed and **silent**: no wakeup fires and no tick is recorded. Refill the file and the loop picks up on its next due time. A blank file is deliberate idling, not an error and not a stopped loop. |
+| File missing at set time | **Set-time error.** The file is never auto-created: it is a document you maintain, so a missing one is reported immediately (and a running loop survives the failed attempt untouched). |
+| File missing or unreadable at fire time | The wakeup is delivered with an explicit failure naming the file, so a deleted file cannot pass as "nothing to do". |
+| File larger than 32 KiB | Rejected, at set time and at fire time. These are orders, not a manuscript. |
+
+The file form arms like a heartbeat — the first wakeup comes one interval out, with no run limit — because
+standing orders are meant to outlast a session's attention. `--times N` still caps it, and `--until`
+still applies. Status shows the file's name (`File loaded: HEARTBEAT.md`, plus `(blank — idle)` when it is
+empty), never the absolute path.
 
 ## Heartbeats are loops now
 

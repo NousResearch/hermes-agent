@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 from dataclasses import asdict
 
 from agent.credential_persistence import fingerprint_secret_value
@@ -376,6 +377,56 @@ def _refuse_or_drop(path, value, route, session, dropped, reported_as):
     dropped.append(tuple(path))
 
 
+def _same_endpoint(config, path, frozen, frozen_path):
+    """Whether the secret at *path* in the profile's current *config* authenticates the same endpoint
+    the session froze it against at *frozen_path* in *frozen* (a terminal-scope secret authenticates
+    no endpoint), under the same owner identity. A key is only re-bound to an endpoint it was frozen
+    against, and never to another account's entry that merely shares its URL. An unreadable route is
+    not a held endpoint."""
+    if not path or path[0] is None:
+        return True
+    try:
+        if _owner_identity(config, path) != _owner_identity(frozen, frozen_path):
+            return False
+        return _endpoint_snapshot(config, path)[1] == _endpoint_snapshot(frozen, frozen_path)[1]
+    except Exception:
+        logger.debug('Could not compare the endpoint of %s', _field(frozen_path), exc_info=True)
+        return False
+
+
+def _owner_identity(config, path):
+    """The identity of the block owning *path*: a ``custom_providers:`` entry by its canonical
+    ``custom:`` slug (name + provider key; a reorder keeps it, a replacement does not), anything
+    else by its config path. Two entries can serve one URL and still be different accounts."""
+    owner = _owner_block(config, path)
+    if not owner:
+        return None
+    block = _defined(config, owner)
+    if owner[0] == 'custom_providers' and isinstance(block, dict):
+        from hermes_cli.providers import custom_provider_slug
+        name = str(block.get('name') or '').strip()
+        key = str(block.get('provider_key') or '').strip()
+        if name or key:
+            return custom_provider_slug(name, key)
+    return tuple(owner)
+
+
+_UNEXPANDED_REF = re.compile(r'\$\{[^}]+\}')
+
+
+def _usable(path, value):
+    """Whether *value* can replace a frozen credential. A header block (a mapping) is its own case;
+    any other secret must be present and non-blank, and not an unexpanded ``${VAR}``: a null or
+    placeholder would make the runtime resolve some other credential, or send the placeholder."""
+    if _is_header_block(path):
+        return True
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and not _UNEXPANDED_REF.search(value)
+    return True
+
+
 def _warn_once(reported_as, key, message, *args):
     """Log *message* the first time this process sees *key* for the reference *reported_as*: every turn
     re-reads the same never-pruned reference, so a drop and what it disables would otherwise re-log."""
@@ -425,6 +476,19 @@ def recover_config_secrets(authority, policy, skip=None):
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
                     route = _route_paths(policy)
+                if value is not _ABSENT and tuple(path) in route:
+                    # A rotated route credential continues on the profile's current value when the
+                    # endpoint did not move: a key switch is not a reason to strand the chat. A moved
+                    # endpoint, another account's entry, an unusable replacement (null, blank, an
+                    # unexpanded ${VAR}) or a removed credential still refuses.
+                    frozen = json.loads(policy.config_json) if frozen is None else frozen
+                    if _usable(path, value) and _same_endpoint(config, lookup, frozen, path):
+                        _warn_once(reported_as, ('adopted', tuple(path)),
+                                   'Session %s: launch credential %s rotated in config.yaml; continuing on '
+                                   'the profile\'s current credential for the same endpoint',
+                                   source.get('session'), _field(path))
+                        values[tuple(path)] = value
+                        continue
                 _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value

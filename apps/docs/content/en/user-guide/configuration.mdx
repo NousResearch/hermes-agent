@@ -1353,6 +1353,26 @@ wrapped. Takes effect on the next gateway start. The guard is process-wide, so
 under multiplexing only the launching agent's `config.yaml` sets it; a
 secondary agent's value is ignored.
 
+## Rotating a launch credential
+
+A chat freezes the credentials it launched with. When `config.yaml` changes one
+of them (for example `model.api_key` after a key rotation), the chat continues
+on the profile's **current** credential, as long as the endpoint did not move
+(`base_url`, `provider`, `url`, and the rest of the route block unchanged). A
+rotation is not a reason to strand an open chat.
+
+Two cases still refuse with `launch_credentials_unavailable`:
+
+- a credential **removed** from `config.yaml` (there is nothing to switch to,
+  and resolving another source could send a different account's key), and
+- a key rotated **together with a moved endpoint** or **replaced by another
+  provider's entry** at the same URL: the chat is still pinned to the endpoint
+  and account it launched against, so the new key is never sent there.
+
+A running gateway caches the credentials a chat was created with, so a
+rotation takes effect after the gateway restarts (or in a new chat): an open
+chat in a running gateway keeps using its launch key until then.
+
 ## Gateway Restart Drain
 
 When the gateway stops or restarts (SIGTERM, `hermes update`, `hermes gateway stop`, or the final

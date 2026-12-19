@@ -150,7 +150,18 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     isolated_sessions[bu_cli._backend_cache_key("t-idle", "kept")] = {"features": {}, "home_key": here}
     # A live "research" record in THIS profile does not keep the other profile's idle daemon.
     isolated_sessions[bu_cli._backend_cache_key("t-idle", "research")] = {"features": {}, "home_key": here}
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    scope = lifecycle._session_owner_scope
+
+    def other_profile_down(key, *, home=None):
+        if home == other_home:
+            raise ConfigBackendUnavailable("profile-b's config backend is down")
+        return scope(key, home=home)
+
     try:
+        with patch.object(lifecycle, "_session_owner_scope", other_profile_down):
+            lifecycle.cleanup_inactive_sessions()  # a profile that cannot be entered keeps its daemon tracked
+        assert reloaded == [] and research in bu_cli._driven_daemons
         lifecycle.cleanup_inactive_sessions()
     finally:
         gate.write_text("")

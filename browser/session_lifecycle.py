@@ -23,6 +23,7 @@ from typing import Any, Optional
 from agent.proxy_bypass import loopback_connect_kwargs
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
 
@@ -750,12 +751,17 @@ def _stop_idle_named_daemons() -> None:
                              if (name := _named_daemon_name(key)))
     timeouts: dict = {}
     for daemon, home, idle_s in _bu_cli().idle_named_daemon_candidates(keep=recorded):
-        with _session_owner_scope(None, home=home or None):
-            if home not in timeouts:
-                timeouts[home] = bs._get_session_inactivity_timeout()
-            if idle_s > timeouts[home]:
-                _best_effort("Idle harness daemon stop",
-                             lambda d=daemon, t=timeouts[home]: _bu_cli().expire_idle_daemon(d, t))
+        # Nothing is untracked before its stop, so a profile that cannot be entered now (its config backend
+        # down: a SystemExit subclass) keeps its daemons for the next sweep, and the others still run.
+        try:
+            with _session_owner_scope(None, home=home or None):
+                if home not in timeouts:
+                    timeouts[home] = bs._get_session_inactivity_timeout()
+                if idle_s > timeouts[home]:
+                    _best_effort("Idle harness daemon stop",
+                                 lambda d=daemon, t=timeouts[home]: _bu_cli().expire_idle_daemon(d, t))
+        except (Exception, ConfigBackendUnavailable) as exc:
+            logger.warning("Idle harness daemon check skipped for profile %s: %s", home, exc, exc_info=True)
 
 
 def _janitor() -> None:

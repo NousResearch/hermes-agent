@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { Codicon, Tip, type ToolRecord } from '@hermes/plugin-sdk'
-import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -205,14 +205,71 @@ function ImagePreview({ binding, eventId, attachment, disabled }: {
   return previewable ? <div ref={box}>{src && <img alt={attachment.name} className="max-h-64 max-w-full rounded object-contain" src={src} />}</div> : null
 }
 
-export function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
+const HISTORY_WINDOW_INITIAL = 50
+const HISTORY_WINDOW_STEP = 50
+const UNVIRTUALIZED_TAIL_COUNT = 12
+
+const NOTICE_EVENT_KINDS = new Set([
+  'turn.failed',
+  'turn.cancelled',
+  'turn.deferred',
+  'member.unavailable',
+  'room.stop_requested',
+  'room.disbanded',
+  'authority.lost'
+])
+
+function isRenderableEvent(event: CanonicalGroupEvent, hasPause: boolean): boolean {
+  if (event.kind === ASSIGNMENT_EVENT_KIND || event.kind === ROUTED_EVENT_KIND || event.kind === CONTINUED_EVENT_KIND) {
+    return true
+  }
+
+  if (hasPause && isBoundedActivity(event)) {
+    return true
+  }
+
+  if (event.kind === 'room.members_changed') {
+    return Array.isArray(event.payload.previous_members) && Array.isArray(event.payload.members)
+  }
+
+  if (event.kind === 'room.activity' && event.payload.status === 'bounded') {
+    return true
+  }
+
+  return NOTICE_EVENT_KINDS.has(event.kind) || MESSAGE_KINDS.has(event.kind)
+}
+
+export const CanonicalGroupHistory = memo(function CanonicalGroupHistory({ avatarFor, binding, events, members = [], disabled = false, downloads = true, onReply, pause }: CanonicalGroupHistoryProps) {
   const labels = useCanonicalGroupLabels()
   const b = botsText()
-  const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
-    ? event.payload.previous_members as CanonicalRoomMember[] : [])
+  const [visibleCount, setVisibleCount] = useState(HISTORY_WINDOW_INITIAL)
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const pendingScrollRef = useRef<{ scroller: HTMLElement; previousHeight: number; previousTop: number } | null>(null)
+  const roomKey = `${binding.connectionId}:${binding.profile}:${binding.roomId}`
+  const prevRoomKeyRef = useRef(roomKey)
 
-  const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
-  const attributedMembers = [...roster.values()]
+  if (prevRoomKeyRef.current !== roomKey) {
+    prevRoomKeyRef.current = roomKey
+    setVisibleCount(HISTORY_WINDOW_INITIAL)
+  }
+
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current
+
+    if (!pending) {return}
+    pendingScrollRef.current = null
+    const delta = pending.scroller.scrollHeight - pending.previousHeight
+    pending.scroller.scrollTop = pending.previousTop + delta
+  }, [visibleCount])
+
+  const { attributedMembers, roster } = useMemo(() => {
+    const historical = events.flatMap(event => event.kind === 'room.members_changed' && Array.isArray(event.payload.previous_members)
+      ? event.payload.previous_members as CanonicalRoomMember[] : [])
+    const map = new Map([...historical, ...members].map(member => [member.member_id, member]))
+
+    return { attributedMembers: [...map.values()], roster: map }
+  }, [events, members])
+
   const mentionText = useMemo(() => {
     if (!members.length) {return undefined}
 
@@ -242,7 +299,8 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
  return member?.display_name || member?.handle || id }
 
-  const notices = new Map([
+  // Key on primitive label strings rather than the fresh `labels` object so memoized rows stay intact.
+  const notices = useMemo(() => new Map([
     ['turn.failed', labels.turnFailed],
     ['turn.cancelled', labels.turnCancelled],
     ['turn.deferred', labels.turnDeferred],
@@ -250,19 +308,67 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     ['room.stop_requested', labels.roomStopped],
     ['room.disbanded', labels.roomDisbanded],
     ['authority.lost', labels.authorityLost]
+  ]), [
+    labels.authorityLost,
+    labels.memberUnavailable,
+    labels.roomDisbanded,
+    labels.roomStopped,
+    labels.turnCancelled,
+    labels.turnDeferred,
+    labels.turnFailed
   ])
 
-  return <>{events.map(event => <Fragment key={event.seq}>
-    {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
-      : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
-        : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
-          : pause && pauses && isBoundedActivity(event)
-            ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
-            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
-    {handoffsAfter.get(event.seq)?.map(handoff =>
-      <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
-  </Fragment>)}</>
-}
+  const hasPause = Boolean(pause && pauses)
+  const renderableEvents = useMemo(
+    () => events.filter(event => isRenderableEvent(event, hasPause)),
+    [events, hasPause]
+  )
+  const hiddenCount = Math.max(0, renderableEvents.length - visibleCount)
+  const visibleEvents = hiddenCount > 0 ? renderableEvents.slice(hiddenCount) : renderableEvents
+  const virtualizeBefore = Math.max(0, visibleEvents.length - UNVIRTUALIZED_TAIL_COUNT)
+
+  const showEarlier = () => {
+    const scroller = anchorRef.current?.closest<HTMLElement>('[data-room-transcript]')
+
+    if (scroller) {
+      pendingScrollRef.current = {
+        scroller,
+        previousHeight: scroller.scrollHeight,
+        previousTop: scroller.scrollTop
+      }
+    }
+
+    setVisibleCount(count => count + HISTORY_WINDOW_STEP)
+  }
+
+  return <>
+    <div className="contents" ref={anchorRef}>
+      {hiddenCount > 0 && <div className="flex justify-center py-2">
+        <sdk.Button onClick={showEarlier} size="sm" variant="text">
+          {fill(labels.showEarlier, { count: hiddenCount })}
+        </sdk.Button>
+      </div>}
+      {visibleEvents.map((event, index) => {
+        const row = <Fragment key={event.seq}>
+          {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
+            : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
+              : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
+                : pause && pauses && isBoundedActivity(event)
+                  ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
+                  : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
+          {handoffsAfter.get(event.seq)?.map(handoff =>
+            <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
+        </Fragment>
+
+        if (index < virtualizeBefore) {
+          return <div className="[contain-intrinsic-size:auto_72px] [content-visibility:auto]" key={event.seq}>{row}</div>
+        }
+
+        return row
+      })}
+    </div>
+  </>
+})
 
 interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
   decorateText?: (children: ReactNode) => ReactNode
@@ -274,7 +380,7 @@ interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' |
   tools?: RecordedTools
 }
 
-function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
+const HistoryRow = memo(function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices, onReply, roster, tools }: HistoryRowProps) {
   const labels = useCanonicalGroupLabels()
 
   if (event.kind === 'room.members_changed') {
@@ -312,11 +418,11 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, notices
   }
 
   return <MessageRow author={author} avatarFor={avatarFor} binding={binding} decorateText={decorateText} disabled={disabled} event={event} member={member} memberId={memberId} onReply={onReply} tools={tools} />
-}
+})
 
 const MESSAGE_KINDS = new Set(['message', 'message.user', 'message.member'])
 
-function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
+const MessageRow = memo(function MessageRow({ author, avatarFor, binding, decorateText, disabled, event, member, memberId, onReply, tools }: Omit<HistoryRowProps, 'notices' | 'roster'> & {
   author?: string; member?: CanonicalRoomMember; memberId?: string
 }) {
   const labels = useCanonicalGroupLabels()
@@ -335,7 +441,7 @@ function MessageRow({ author, avatarFor, binding, decorateText, disabled, event,
     <EventBody decorateText={decorateText} event={event} labels={labels} />
     <EventFiles binding={binding} disabled={disabled} event={event} />
   </RoomMessage>
-}
+})
 
 function EventFiles({ binding, disabled, event }: { binding: CanonicalGroupBinding; disabled: boolean; event: CanonicalGroupEvent }) {
   const previewEventId = event.room_id === binding.roomId ? event.event_id : undefined

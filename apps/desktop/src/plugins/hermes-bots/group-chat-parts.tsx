@@ -10,7 +10,7 @@
 
 import { Button, cn, Codicon, host, Input, RowButton, Textarea, useI18n, useValue } from '@hermes/plugin-sdk'
 import type { ClipboardEvent, Ref, RefObject } from 'react'
-import { useImperativeHandle, useRef, useState } from 'react'
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 
 import { $imagenAvailable, normalizeAvatarImage, pickImageFromDevice, probeImagen } from './avatar-image'
 import { $botMeta, botHandle, botMentionTag } from './data'
@@ -197,6 +197,16 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
   const allMeta: Record<string, BotMeta> = useValue($botMeta)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   useImperativeHandle(ref, () => inputRef.current as HTMLTextAreaElement)
+  // Keep the textarea uncontrolled so React does not replace its child text
+  // node on every keystroke (which triggers whole-document :has() style recalc
+  // in Chromium on long rooms). Only mirror outside value changes into `.value`.
+  useLayoutEffect(() => {
+    const el = inputRef.current
+
+    if (el && el.value !== value) {
+      el.value = value
+    }
+  }, [value])
   const [token, setToken] = useState<MentionToken | null>(null)
   const [selected, setSelected] = useState(0)
   const options: MentionOption[] = []
@@ -252,8 +262,15 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
       return
     }
 
-    const caret = inputRef.current?.selectionStart ?? value.length
-    const next = `${value.slice(0, token.start)}@${handle} ${value.slice(caret)}`
+    const el = inputRef.current
+    const current = el?.value ?? value
+    const caret = el?.selectionStart ?? current.length
+    const next = `${current.slice(0, token.start)}@${handle} ${current.slice(caret)}`
+
+    if (el) {
+      el.value = next
+    }
+
     onChange(next)
     setToken(null)
 
@@ -362,7 +379,6 @@ export function GroupMentionInput({ handleFor, members, onChange, onSubmitDraft,
         }}
         ref={inputRef}
         rows={1} // Multi-line room prompts (#89884): the composer was a single-line
-        value={value}
       />
     </div>
   )

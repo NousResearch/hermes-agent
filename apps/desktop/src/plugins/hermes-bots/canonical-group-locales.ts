@@ -126,6 +126,7 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   groupDriverStopped: string
   groupsUnreachable: string
   earlierMessages: string
+  showEarlier: string
   peerTargetSetup: string
   peerSetupUpdate: string
   peerSetupApiServer: string
@@ -293,6 +294,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'Group chats can’t open here right now: group chats aren’t running on this connection’s gateway. Restart or update Hermes on that computer, then try again. Nothing is lost: earlier messages stay where they are.',
     groupsUnreachable: 'Couldn’t reach this connection’s gateway to open this group chat. Check that Hermes is running there and that you’re connected, then try again. Nothing is lost: earlier messages stay where they are.',
     earlierMessages: 'Earlier messages, read only. They stay on this Desktop and aren’t copied into a new group.',
+    showEarlier: 'Show earlier ({count})',
     peerTargetSetup: '{connection} can’t host a bot for a group chat on another computer yet. {reason}',
     peerSetupUpdate: 'Hermes there is too old for it. Update Hermes on that computer, then check again.',
     peerSetupApiServer: 'Its API server is off. Turn on the API server there (gateway.platforms.api_server), restart Hermes on that computer, then check again.',
@@ -457,6 +459,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'いまはここでグループチャットを開けません。この接続のゲートウェイでグループチャットが動いていないためです。そのコンピューターの Hermes を再起動または更新してから、もう一度お試しください。何も失われません。以前のメッセージはそのまま残ります。',
     groupsUnreachable: 'このグループチャットを開くための、この接続のゲートウェイに接続できませんでした。そのコンピューターで Hermes が動いていて、接続されていることを確認してから、もう一度お試しください。何も失われません。以前のメッセージはそのまま残ります。',
     earlierMessages: '以前のメッセージ（閲覧のみ）。この Desktop に残り、新しいグループにはコピーされません。',
+    showEarlier: '以前を表示 ({count})',
     peerTargetSetup: '{connection} は、まだほかのコンピューターのグループチャットにボットを参加させられません。{reason}',
     peerSetupUpdate: 'そこの Hermes が古いためです。そのコンピューターの Hermes を更新してから、もう一度確認してください。',
     peerSetupApiServer: 'API サーバーがオフになっています。そこで API サーバー（gateway.platforms.api_server）を有効にし、そのコンピューターの Hermes を再起動してから、もう一度確認してください。',
@@ -621,6 +624,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: '暂时无法在此打开群聊：此连接的网关没有运行群聊。请在那台电脑上重启或更新 Hermes，然后再试一次。不会丢失任何内容：之前的消息仍保留在原处。',
     groupsUnreachable: '无法连接到此连接的网关来打开这个群聊。请确认那台电脑上的 Hermes 正在运行且你已连接，然后再试一次。不会丢失任何内容：之前的消息仍保留在原处。',
     earlierMessages: '之前的消息（只读）。它们保留在此 Desktop 上，不会复制到新群组。',
+    showEarlier: '显示更早消息 ({count})',
     peerTargetSetup: '{connection} 目前还无法让机器人加入其他电脑上的群聊。{reason}',
     peerSetupUpdate: '那里的 Hermes 版本太旧。请在那台电脑上更新 Hermes，然后再检查一次。',
     peerSetupApiServer: '它的 API 服务器未开启。请在那里开启 API 服务器（gateway.platforms.api_server），重启那台电脑上的 Hermes，然后再检查一次。',
@@ -785,6 +789,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: '暫時無法在此開啟群組聊天：此連線的閘道沒有執行群組聊天。請在那台電腦上重新啟動或更新 Hermes，然後再試一次。不會遺失任何內容：先前的訊息仍保留在原處。',
     groupsUnreachable: '無法連上此連線的閘道來開啟這個群組聊天。請確認那台電腦上的 Hermes 正在執行且你已連線，然後再試一次。不會遺失任何內容：先前的訊息仍保留在原處。',
     earlierMessages: '先前的訊息（唯讀）。它們會保留在此 Desktop 上，不會複製到新群組。',
+    showEarlier: '顯示較早訊息 ({count})',
     peerTargetSetup: '{connection} 目前還無法讓機器人加入其他電腦上的群組聊天。{reason}',
     peerSetupUpdate: '那裡的 Hermes 版本太舊。請在那台電腦上更新 Hermes，然後再檢查一次。',
     peerSetupApiServer: '它的 API 伺服器未開啟。請在那裡開啟 API 伺服器（gateway.platforms.api_server），重新啟動那台電腦上的 Hermes，然後再檢查一次。',
@@ -949,6 +954,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'لا يمكن فتح محادثات المجموعات هنا الآن: بوابة هذا الاتصال لا تشغّل محادثات المجموعات. أعد تشغيل Hermes على ذلك الكمبيوتر أو حدّثه، ثم حاول مرة أخرى. لن يضيع شيء: تبقى الرسائل السابقة في مكانها.',
     groupsUnreachable: 'تعذّر الوصول إلى بوابة هذا الاتصال لفتح محادثة المجموعة هذه. تأكد من أن Hermes يعمل هناك وأنك متصل، ثم حاول مرة أخرى. لن يضيع شيء: تبقى الرسائل السابقة في مكانها.',
     earlierMessages: 'الرسائل السابقة، للقراءة فقط. تبقى على Desktop هذا ولن تُنسخ إلى مجموعة جديدة.',
+    showEarlier: 'عرض الأقدم ({count})',
     peerTargetSetup: 'لا يستطيع {connection} بعد استضافة روبوت لمحادثة مجموعة على جهاز آخر. {reason}',
     peerSetupUpdate: 'إصدار Hermes هناك قديم جدًا. حدّث Hermes على ذلك الجهاز، ثم تحقّق مجددًا.',
     peerSetupApiServer: 'خادم API الخاص به متوقف. فعّل خادم API هناك (gateway.platforms.api_server)، وأعد تشغيل Hermes على ذلك الجهاز، ثم تحقّق مجددًا.',
@@ -1116,6 +1122,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'Сейчас групповые чаты здесь не открываются: шлюз этого подключения не запустил групповые чаты. Перезапустите или обновите Hermes на том компьютере и повторите попытку. Ничего не потеряно: прежние сообщения остаются на месте.',
     groupsUnreachable: 'Не удалось связаться со шлюзом этого подключения, чтобы открыть этот групповой чат. Убедитесь, что Hermes там запущен и подключение есть, и повторите попытку. Ничего не потеряно: прежние сообщения остаются на месте.',
     earlierMessages: 'Прежние сообщения, только для чтения. Они остаются в этом Desktop и не копируются в новую группу.',
+    showEarlier: 'Показать ранние ({count})',
     peerTargetSetup: '{connection} пока не может предоставить бота групповому чату на другом компьютере. {reason}',
     peerSetupUpdate: 'Hermes там слишком старый. Обновите Hermes на том компьютере и проверьте снова.',
     peerSetupApiServer: 'Его API-сервер выключен. Включите там API-сервер (gateway.platforms.api_server), перезапустите Hermes на том компьютере и проверьте снова.',
@@ -1282,6 +1289,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'Les discussions de groupe ne peuvent pas s’ouvrir ici pour le moment : la passerelle de cette connexion n’exécute pas les discussions de groupe. Redémarrez ou mettez à jour Hermes sur cet ordinateur, puis réessayez. Rien n’est perdu : les messages précédents restent où ils sont.',
     groupsUnreachable: 'Impossible de joindre la passerelle de cette connexion pour ouvrir cette discussion de groupe. Vérifiez que Hermes y fonctionne et que vous êtes connecté, puis réessayez. Rien n’est perdu : les messages précédents restent où ils sont.',
     earlierMessages: 'Messages précédents, en lecture seule. Ils restent sur ce Desktop et ne sont pas copiés dans un nouveau groupe.',
+    showEarlier: 'Afficher les plus anciens ({count})',
     peerTargetSetup: '{connection} ne peut pas encore accueillir de bot pour une discussion de groupe sur un autre ordinateur. {reason}',
     peerSetupUpdate: 'La version de Hermes sur cet ordinateur est trop ancienne. Mettez Hermes à jour sur cet ordinateur, puis vérifiez de nouveau.',
     peerSetupApiServer: 'Son serveur API est désactivé. Activez-y le serveur API (gateway.platforms.api_server), redémarrez Hermes sur cet ordinateur, puis vérifiez de nouveau.',
@@ -1449,6 +1457,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'Gruppenchats lassen sich hier gerade nicht öffnen: Das Gateway dieser Verbindung führt keine Gruppenchats aus. Starten Sie Hermes auf diesem Computer neu oder aktualisieren Sie es, und versuchen Sie es dann erneut. Nichts geht verloren: Frühere Nachrichten bleiben, wo sie sind.',
     groupsUnreachable: 'Das Gateway dieser Verbindung war nicht erreichbar, um diesen Gruppenchat zu öffnen. Prüfen Sie, ob Hermes dort läuft und Sie verbunden sind, und versuchen Sie es dann erneut. Nichts geht verloren: Frühere Nachrichten bleiben, wo sie sind.',
     earlierMessages: 'Frühere Nachrichten, nur lesbar. Sie bleiben auf diesem Desktop und werden nicht in eine neue Gruppe kopiert.',
+    showEarlier: 'Frühere anzeigen ({count})',
     peerTargetSetup: '{connection} kann noch keinen Bot für einen Gruppenchat auf einem anderen Computer bereitstellen. {reason}',
     peerSetupUpdate: 'Hermes ist dort zu alt dafür. Aktualisieren Sie Hermes auf diesem Computer und prüfen Sie es dann erneut.',
     peerSetupApiServer: 'Sein API-Server ist ausgeschaltet. Schalten Sie dort den API-Server ein (gateway.platforms.api_server), starten Sie Hermes auf diesem Computer neu und prüfen Sie es dann erneut.',
@@ -1615,6 +1624,7 @@ export const CANONICAL_GROUP_LOCALES = {
     groupDriverStopped: 'Los chats de grupo no se pueden abrir aquí ahora mismo: la pasarela de esta conexión no está ejecutando los chats de grupo. Reinicia o actualiza Hermes en ese equipo y vuelve a intentarlo. No se pierde nada: los mensajes anteriores siguen donde están.',
     groupsUnreachable: 'No se pudo contactar con la pasarela de esta conexión para abrir este chat de grupo. Comprueba que Hermes se esté ejecutando allí y que estés conectado, y vuelve a intentarlo. No se pierde nada: los mensajes anteriores siguen donde están.',
     earlierMessages: 'Mensajes anteriores, solo lectura. Se quedan en este Desktop y no se copian en un grupo nuevo.',
+    showEarlier: 'Mostrar anteriores ({count})',
     peerTargetSetup: '{connection} todavía no puede aportar un bot a un chat de grupo de otro equipo. {reason}',
     peerSetupUpdate: 'Hermes es demasiado antiguo allí. Actualiza Hermes en ese equipo y vuelve a comprobarlo.',
     peerSetupApiServer: 'Su servidor API está desactivado. Activa allí el servidor API (gateway.platforms.api_server), reinicia Hermes en ese equipo y vuelve a comprobarlo.',

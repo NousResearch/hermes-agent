@@ -306,7 +306,8 @@ it('keeps the same log array when a read brings nothing new', async () => {
   const room = { log: [message(1), message(2)], changeEvents: true }
   serveRoom(room)
   const History = await import('./canonical-group-history')
-  const render0 = vi.spyOn(History, 'CanonicalGroupHistory')
+  const memoized = History.CanonicalGroupHistory as unknown as { type: (props: { events?: unknown }) => unknown }
+  const render0 = vi.spyOn(memoized, 'type')
   render(<CanonicalGroupWorkspace binding={binding} />)
   await screen.findByText('m2')
   const beforeProps = render0.mock.calls.at(-1)?.[0] as { events?: unknown } | undefined

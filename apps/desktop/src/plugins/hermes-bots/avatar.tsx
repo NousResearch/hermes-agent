@@ -762,19 +762,13 @@ function paintMathFace(svg: SVGSVGElement, t: number) {
   svg.style.transformOrigin = '50% 70%'
 }
 
-function walkMathFaces(root: Document | ShadowRoot | null, acc: SVGSVGElement[]): SVGSVGElement[] {
-  if (!root || !root.querySelectorAll) {
-    return acc
+const registeredMathFaces = new Set<SVGSVGElement>()
+
+function registerMathFace(svg: SVGSVGElement | null) {
+  if (svg) {
+    registeredMathFaces.add(svg)
+    startFaceClock()
   }
-
-  root.querySelectorAll<SVGSVGElement>('svg[data-hb-math]').forEach(node => acc.push(node))
-  root.querySelectorAll('*').forEach(el => {
-    if (el.shadowRoot) {
-      walkMathFaces(el.shadowRoot, acc)
-    }
-  })
-
-  return acc
 }
 
 /** The single shared face clock, parked on `window` so a second plugin load
@@ -834,7 +828,19 @@ export function startFaceClock() {
       : null
 
   const scanFaces = () => {
-    faces = walkMathFaces(document, [])
+    for (const svg of registeredMathFaces) {
+      if (!svg.isConnected) {
+        registeredMathFaces.delete(svg)
+      }
+    }
+
+    // Prefer React-registered math-face nodes (O(1) tracking, zero full-DOM walks).
+    // Fall back to a scoped selector only when nothing is registered yet so tests
+    // that append raw `<svg data-hb-math>` nodes directly to document.body still work.
+    faces =
+      registeredMathFaces.size > 0
+        ? [...registeredMathFaces]
+        : [...document.querySelectorAll<SVGSVGElement>('svg[data-hb-math]')]
 
     if (!observer) {
       return
@@ -1004,8 +1010,6 @@ interface BotFaceProps {
  * the clock can move them (a baked PNG cannot).
  */
 export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
-  startFaceClock()
-
   if (image) {
     return (
       <img
@@ -1104,6 +1108,7 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
       data-hb-mood={mood}
       data-hb-shape={shape || 'circle'}
       height={size}
+      ref={registerMathFace}
       viewBox="0 0 40 44"
       width={size}
     >

@@ -1,16 +1,25 @@
-"""Per-tool approval policy: ``approvals.tools`` maps tool names (fnmatch globs) to allow / ask / deny.
+"""Per-tool approval policy: ``approvals.tools`` maps tool rules to allow / ask / deny.
+
+A rule is a tool name or fnmatch glob (``send_message``, ``mcp_gmail_*``), optionally narrowed to one
+argument value: ``send_message(target=telegram:*)`` matches only calls whose ``target`` argument
+matches the value glob (a list argument matches when any element does; a missing one reads as empty).
 
 Enforced at both tool dispatch funnels (``agent.tool_executor._dispatch_authorized_once`` for the agent
 loop, ``model_tools._pre_dispatch_guards`` for direct callers: execute_code RPC, connector batches, Tool
-Search re-dispatch) on the FINAL arguments, after plugin ``modify`` hooks.
+Search re-dispatch) on the FINAL arguments, after plugin ``modify`` hooks. The decision is this code's,
+never a model's: the smart-approval reviewer is not consulted and no text the model reads can change it.
 
-Two invariants:
+Three invariants:
 
+- The strictest matching rule decides: deny, then ask, then allow. Specificity never loosens a rule,
+  so ``send_message: allow`` next to ``"send_*": ask`` still asks, and a denied target stays blocked
+  whatever else matches.
 - An ask approval is bound to the exact invocation. The grant key carries a digest of the canonical
-  arguments and the prompt shows the redacted arguments, so a session/always answer for
-  ``send_message(to=alice)`` never covers ``send_message(to=bob)``.
+  arguments and the prompt shows the redacted arguments plus the rule that asked, so a session/always
+  answer for ``send_message(to=alice)`` never covers ``send_message(to=bob)``.
 - A policy that cannot be established blocks. A reader or evaluator error, a non-mapping
-  ``approvals.tools`` or an unknown verb refuses the call; only an absent or empty map means "no policy".
+  ``approvals.tools``, a malformed rule or an unknown verb refuses the call; only an absent or empty
+  map means "no policy".
 """
 
 from __future__ import annotations
@@ -19,19 +28,65 @@ import fnmatch
 import hashlib
 import json
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _VERBS = ("allow", "ask", "deny")
+_STRICTNESS = {"allow": 0, "ask": 1, "deny": 2}
 _DISPLAY_ARGS_CHARS = 600
+_TARGETED = re.compile(r"(?P<tool>[^()=]+)\((?P<arg>[A-Za-z_]\w*)=(?P<value>[^()]*)\)")
 
 
 class ToolPolicyUnavailable(Exception):
     """``approvals.tools`` is configured but cannot be read or understood."""
 
 
-def _policy_map() -> dict[str, str]:
+@dataclass(frozen=True)
+class ToolRule:
+    """One ``approvals.tools`` entry, parsed once where it enters from config."""
+
+    key: str
+    tool: str
+    verb: str
+    arg: str | None = None
+    value: str | None = None
+
+    def matches(self, tool_name: str, args: Any) -> bool:
+        if not fnmatch.fnmatchcase(tool_name.lower(), self.tool):
+            return False
+        if self.arg is None or self.value is None:
+            return True
+        raw = args.get(self.arg) if isinstance(args, dict) else None
+        values = raw if isinstance(raw, list) else [raw]
+        return any(fnmatch.fnmatchcase(_arg_text(v).lower(), self.value) for v in values)
+
+
+def _arg_text(value: Any) -> str:
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _parse_rule(key: Any, value: Any) -> ToolRule:
+    verb = value.strip().lower() if isinstance(value, str) else value
+    if verb not in _VERBS:
+        raise ToolPolicyUnavailable(f"approvals.tools[{key!r}] = {value!r} is not one of allow/ask/deny")
+    if not isinstance(key, str) or not key.strip():
+        raise ToolPolicyUnavailable(f"approvals.tools has an empty or non-text rule {key!r}")
+    text = key.strip()
+    if "(" not in text and ")" not in text:
+        return ToolRule(key=text, tool=text.lower(), verb=verb)
+    targeted = _TARGETED.fullmatch(text)
+    if targeted is None or not targeted["tool"].strip():
+        raise ToolPolicyUnavailable(f"approvals.tools rule {key!r} is not 'tool' or 'tool(argument=glob)'")
+    return ToolRule(key=text, tool=targeted["tool"].strip().lower(), verb=verb,
+                    arg=targeted["arg"], value=targeted["value"].strip().lower())
+
+
+def _policy_rules() -> list[ToolRule]:
     from hermes_cli.config import load_config_readonly
 
     # A parse failure serves the last-known-good config (which still carries the user's policy); a
@@ -39,26 +94,41 @@ def _policy_map() -> dict[str, str]:
     # policy from it was ever in force.
     raw = (load_config_readonly().get("approvals") or {}).get("tools")
     if raw is None:
-        return {}
+        return []
     if not isinstance(raw, dict):
-        raise ToolPolicyUnavailable(f"approvals.tools must be a mapping of tool name -> allow/ask/deny, got {type(raw).__name__}")
-    policy: dict[str, str] = {}
-    for key, value in raw.items():
-        verb = value.strip().lower() if isinstance(value, str) else value
-        if verb not in _VERBS:
-            raise ToolPolicyUnavailable(f"approvals.tools[{key!r}] = {value!r} is not one of allow/ask/deny")
-        if isinstance(key, str) and key.strip():
-            policy[key.strip().lower()] = verb
-    return policy
+        raise ToolPolicyUnavailable(f"approvals.tools must be a mapping of tool rule -> allow/ask/deny, got {type(raw).__name__}")
+    return [_parse_rule(key, value) for key, value in raw.items()]
 
 
-def resolve_tool_policy(tool_name: str) -> str | None:
-    """The verb for *tool_name*: an exact (case-insensitive) key beats globs; globs in declaration order."""
-    policy = _policy_map()
-    name = tool_name.lower()
-    if name in policy:
-        return policy[name]
-    return next((verb for pattern, verb in policy.items() if fnmatch.fnmatchcase(name, pattern)), None)
+def evaluate_tool_policy(tool_name: str, args: Any) -> tuple[str | None, list[ToolRule], list[ToolRule]]:
+    """``(verb, deciding_rules, matched_rules)``: the strictest verb among the matching rules (None when
+    no rule matches), the rules carrying that verb, and every matching rule in config order."""
+    matched = [rule for rule in _policy_rules() if rule.matches(tool_name, args)]
+    if not matched:
+        return None, [], []
+    verb = max((rule.verb for rule in matched), key=_STRICTNESS.__getitem__)
+    return verb, [rule for rule in matched if rule.verb == verb], matched
+
+
+def explain_tool_call(tool_name: str, args: Any) -> dict:
+    """Dry-run preview of the decision for one call: never prompts, persists or runs anything.
+    An unusable policy previews as ``deny`` with the reason, exactly as the runtime would block."""
+    try:
+        verb, deciding, matched = evaluate_tool_policy(tool_name, args)
+    except ToolPolicyUnavailable as exc:
+        return {"tool": tool_name, "verdict": "deny", "deciding_rules": [], "matched": [], "detail": str(exc)}
+    verdict = verb or "allow"
+    detail = {
+        "allow": "runs without an approvals.tools prompt (other guards still apply)",
+        "ask": "asks a person every time; a session/always answer covers only these exact arguments",
+        "deny": "blocked, even under --yolo or approvals.mode: off",
+    }[verdict]
+    return {"tool": tool_name, "verdict": verdict, "deciding_rules": [rule.key for rule in deciding],
+            "matched": [{"rule": rule.key, "verb": rule.verb} for rule in matched], "detail": detail}
+
+
+def _rule_names(rules: list[ToolRule]) -> str:
+    return ", ".join(f'"{rule.key}"' for rule in rules)
 
 
 def _invocation_digest(tool_name: str, args: Any) -> str:
@@ -83,7 +153,7 @@ def _unavailable_message(tool_name: str, reason: str) -> str:
 def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str | None:
     """Block message for this call under ``approvals.tools``, or None when it may run."""
     try:
-        verb = resolve_tool_policy(tool_name)
+        verb, deciding, _ = evaluate_tool_policy(tool_name, args)
     except ToolPolicyUnavailable as exc:
         logger.warning("approvals.tools unusable: %s", exc)
         return _unavailable_message(tool_name, str(exc))
@@ -92,22 +162,23 @@ def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str 
         return _unavailable_message(tool_name, f"{type(exc).__name__}: {exc}")
     if verb is None or verb == "allow":
         return None
+    rules = _rule_names(deciding)
     if verb == "deny":
-        return (f"BLOCKED: the '{tool_name}' tool is set to 'deny' in the user's per-tool approval policy "
-                "(approvals.tools in config.yaml). It cannot be used, not even with --yolo or approvals.mode: off. "
-                "Do NOT retry this tool.")
+        return (f"BLOCKED: this '{tool_name}' call matches the user's approvals.tools deny rule {rules} "
+                "(config.yaml). It cannot run, not even with --yolo or approvals.mode: off. Do NOT retry it, "
+                "and do not reach the same target another way.")
     from tools.approval import _run_approval_gate
 
-    description = f"approvals.tools: '{tool_name}' asks before every run"
+    description = f"approvals.tools rule {rules} asks before this call; approving covers only these exact arguments"
     result = _run_approval_gate(
         pattern_key=f"tool_policy:{tool_name}:{_invocation_digest(tool_name, args)}",
         description=description, display_target=_display_invocation(tool_name, args),
         approval_callback=approval_callback, subject=f"Tool '{tool_name}' requires approval ({description})",
         advice="Find an alternative approach.", require_human=True,
         autoapprove_log_prefix=f"approvals.tools ask for '{tool_name}'",
-        no_human_block_message=(f"BLOCKED: '{tool_name}' is set to 'ask' in approvals.tools and no user is "
+        no_human_block_message=(f"BLOCKED: '{tool_name}' matches the approvals.tools ask rule {rules} and no user is "
                                 "present to approve it. Do NOT retry; report that it needs the user's approval."),
     )
     if result.get("approved"):
         return None
-    return result.get("message") or f"BLOCKED: '{tool_name}' was not approved (approvals.tools: ask)."
+    return result.get("message") or f"BLOCKED: '{tool_name}' was not approved (approvals.tools rule {rules})."

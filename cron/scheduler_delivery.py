@@ -1,10 +1,5 @@
-"""Cron delivery: target resolution (origin/home/explicit/bot-chat/room), transcript mirroring and
-session seeding, live-adapter / relay / standalone send lanes, and ``_deliver_result``.
-
-Split out of ``cron.scheduler``. Import names from this module directly (``cron.scheduler`` only
-imports the few it calls itself). Origin-resident helpers and sibling split modules are reached
-late-bound (``_sched`` / module refs at the bottom) so monkeypatching the defining module works.
-"""
+"""Cron delivery: target resolution, mirroring/seeding, send lanes, and ``_deliver_result``; split from ``cron.scheduler``.
+Import names here directly; origin helpers and sibling modules are late-bound so monkeypatching the defining module works."""
 
 from __future__ import annotations
 
@@ -183,15 +178,7 @@ def _inchannel_seed_allowed(*, is_dm: bool, user_id: Optional[str]) -> bool:
 
 
 def _redact_cron_payload(text: str, what: str) -> str:
-    """Fail-closed secret redaction for anything a cron job emits outward.
-
-    Every outward lane — chat message, session mirror, bot-chat turn — must apply the same policy,
-    so the policy lives in one place. ``force=True`` because this is a safety boundary, not
-    logging: the ``security.redact_secrets`` preference governs how much is scrubbed from the
-    user's own logs and must not be able to turn scrubbing off on the way out to a chat (same
-    reasoning as ``agent/subagents/live_log.py``). Empty input is returned as-is; any failure
-    inside the redactor replaces the payload entirely rather than letting an unscanned value out.
-    """
+    """Fail-closed redaction shared by every outward lane; ``force=True`` keeps logging preferences from disabling chat scrubbing. Empty input is returned as-is; redactor failure replaces the payload rather than releasing an unscanned value."""
     if not text:
         return text
     try:
@@ -203,10 +190,21 @@ def _redact_cron_payload(text: str, what: str) -> str:
 
 
 def _cron_display_name(job: dict) -> str:
-    """Job name/id as it appears in outward-facing text. The mirror sinks and the thread title
-    splice the job *name* around the redacted payload, and the name is user-controlled config — a
-    name embedding a credential would re-leak it next to the scrubbed body."""
+    """Redact the user-controlled job name/id before using it in outward text."""
     return _redact_cron_payload(job.get("name") or job.get("id", "cron"), "job name")
+
+
+def _cron_delivery_subtitle(job: dict) -> str:
+    """Title a delivery '<job name> for <weekday> <day> <month> <year>' at delivery time in the job's timezone."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    tz_name = job.get("timezone")
+    try:
+        when = datetime.now(ZoneInfo(str(tz_name))) if tz_name else datetime.now()
+    except (ValueError, ZoneInfoNotFoundError):
+        when = datetime.now()
+    stamp = f"{when.strftime('%A')} {when.day} {when.strftime('%B %Y')}"
+    return f"{_cron_display_name(job)} for {stamp}"
 
 
 def _cron_mirror_message(job: dict, text: str) -> str:
@@ -1317,6 +1315,8 @@ def _live_route_metadata(t: _TargetDelivery) -> tuple[Optional[str], dict, dict]
         # Explicit thread_id bypasses the router's private-chat reply-anchor check: cron has none (#52060).
         route_thread_id = str(thread_id) if thread_id is not None else None
         route_metadata = {"job_id": job["id"], "notify": t.notify_delivery}
+        # Mobile push titles its per-delivery session from metadata["subtitle"].
+        route_metadata["subtitle"] = _cron_delivery_subtitle(job)
         # Leave named DM topics on the target so the router can resolve and refresh them (#80483).
         if route_thread_id and _named_dm_topic(t) is None:
             route_metadata["thread_id"] = route_thread_id

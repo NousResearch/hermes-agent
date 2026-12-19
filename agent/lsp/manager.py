@@ -27,7 +27,9 @@ from agent.lsp.edit_check import EditChecks
 from agent.lsp.servers import (
     SERVERS, UNTRUSTED_SAFE_SERVERS, ServerContext, ServerDef, custom_servers, resolve_command, servers_for_file,
 )
-from agent.lsp.workspace import clear_cache, is_trusted_workspace, operator_workspace_roots, resolve_workspace_for_file
+from agent.lsp.workspace import (
+    clear_cache, is_shared_root, is_trusted_workspace, operator_workspace_roots, resolve_workspace_for_file,
+)
 
 logger = logging.getLogger("agent.lsp.manager")
 
@@ -222,7 +224,7 @@ class LSPService:
         servers_cfg = lsp_cfg.get("servers") or {}
         servers = {n: c for n, c in servers_cfg.items() if isinstance(c, dict)} if isinstance(servers_cfg, dict) else {}
         return cls(
-            enabled=bool(lsp_cfg.get("enabled", True)),
+            enabled=lsp_cfg.get("enabled") is True,
             wait_mode=lsp_cfg.get("wait_mode", "document"),
             wait_timeout=float(lsp_cfg.get("wait_timeout", DIAGNOSTICS_DOCUMENT_WAIT)),
             install_strategy=lsp_cfg.get("install_strategy", "manual"),
@@ -419,8 +421,8 @@ class LSPService:
         return True
 
     def _root_excluded(self, root: str) -> bool:
-        """True iff ``root`` matches an ``lsp.exclude_roots`` glob (or the key is misconfigured)."""
-        if self._exclude_roots is None:
+        """Recheck the server-specific root, which may differ from the Git workspace."""
+        if self._exclude_roots is None or is_shared_root(root):
             return True
         return any(fnmatch.fnmatchcase(root, pat) or fnmatch.fnmatchcase(root, pat.rstrip(os.sep) + os.sep + "*")
                    for pat in self._exclude_roots)

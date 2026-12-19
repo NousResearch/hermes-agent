@@ -287,7 +287,36 @@ _FROM_IMPORT = re.compile(r"^from\s+[\w.]+\s+import\b\s*")
 def _import_without_source(code: str) -> str:
     """A ``from`` import with its module left out: the same names imported from the module that now
     defines them are the same import, so a line that only follows a name to its new module is unchanged."""
+    if not code.startswith("from"):
+        return code
     return _FROM_IMPORT.sub("from * import ", code)
+
+
+def _trie_regex(keys: list[str]) -> str:
+    """Factor shared prefixes of ``keys`` into a nested non-capturing alternation so ``re``
+    does not backtrack through every key at every position."""
+    tree: dict[str, dict] = {}
+    for key in sorted(keys, key=len, reverse=True):
+        node = tree
+        for part in re.split(r"([./])", key):
+            if part:
+                node = node.setdefault(part, {})
+        node[""] = {}
+
+    def emit(node: dict[str, dict]) -> str:
+        end = "" in node
+        branches = []
+        for token, child in sorted(node.items(), key=lambda kv: (-len(kv[0]), kv[0])):
+            if not token:
+                continue
+            sub = emit(child)
+            branches.append(re.escape(token) + sub)
+        if not branches:
+            return ""
+        body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+        return f"(?:{body})?" if end else body
+
+    return emit(tree)
 
 
 def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
@@ -300,8 +329,7 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     # Modules folded into one file read as its first old name, on both sides: the other old names too.
     dotted = first | {old: first[new] for old, new in moves.items() if first[new] != old}
     old_of = dotted | {name.replace(".", "/"): spelled.replace(".", "/") for name, spelled in dotted.items()}
-    names = re.compile(r"(?<![\w./])(" + "|".join(map(re.escape, sorted(old_of, key=len, reverse=True)))
-                       + r")(?!\w)")
+    names = re.compile(r"(?<![\w./])(" + _trie_regex(list(old_of)) + r")(?!\w)")
     # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
     # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
     split_of = {tuple(name.rpartition(".")[::2]): spelled.rpartition(".")[::2]
@@ -310,11 +338,16 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\(?\s*)(\w+)(?:\s+as\s+\w+)?(?!\w)")
 
     def as_base(code: str) -> str:
-        def whole(m: re.Match[str]) -> str:
-            pair = (m.group(1), m.group(3))
-            old = split_of.get(pair, pair if pair in moved else None)
-            return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
-        return _import_without_source(names.sub(lambda m: old_of[m.group(1)], split.sub(whole, code)))
+        if not code:
+            return ""
+        if "from" in code:
+            def whole(m: re.Match[str]) -> str:
+                pair = (m.group(1), m.group(3))
+                old = split_of.get(pair, pair if pair in moved else None)
+                return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
+            code = split.sub(whole, code)
+        code = names.sub(lambda m: old_of[m.group(1)], code)
+        return _import_without_source(code)
     return as_base
 
 
@@ -477,14 +510,35 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
     moved_kept = _moved_unit_lines(base, head, base_of, match, matcher.same_body, renamed)
     splits: dict[str, Split] = {}
     survived: dict[str, set[int]] = {}
+    head_for_base: dict[str, FileMeasure] = {}
+    same_body_by_path: dict[str, set[str]] = defaultdict(set)
+    for hpath, qual in matcher.same_body:
+        same_body_by_path[hpath].add(qual)
     for path, hf in head.items():
         bpath = base_of.get(path, path)
-        kept, survived_lines = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
         if bpath:
-            survived[bpath] = survived_lines
-        unchanged = {qual for hpath, qual in matcher.same_body if hpath == path}
+            head_for_base[bpath] = hf
+        unchanged = same_body_by_path.get(path, set())
+        if any(hit.scope not in unchanged for hit in hf.hit_lines):
+            kept, survived_lines = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
+            if bpath:
+                survived[bpath] = survived_lines
+        else:
+            kept = set()
         splits[path] = _split_hits(hf, kept | moved_kept.get(path, set()), unchanged)
-    _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
+    fresh_module_keys = {
+        (hit.rule, hit.text)
+        for split in splits.values()
+        for hit, (_, fresh) in split.items()
+        if hit.scope == MODULE_SCOPE and fresh
+    }
+    if fresh_module_keys:
+        for bpath, bf in base.items():
+            if bpath in survived:
+                continue
+            if any(h.scope == MODULE_SCOPE and (h.rule, h.text) in fresh_module_keys for h in bf.hit_lines):
+                _, survived[bpath] = _line_survival(head_for_base.get(bpath), bf, renamed)
+        _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
     findings: list[Finding] = []
     for path in sorted(head):
         hf = head[path]

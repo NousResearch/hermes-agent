@@ -62,7 +62,10 @@ def test_a_scope_keeps_the_folder_it_resolved_when_its_symlink_is_repointed(tmp_
 def test_a_renamed_home_with_a_compat_link_gets_its_new_canonical_key(tmp_path):
     blue = tmp_path / "profiles" / "blue"
     blue.mkdir(parents=True)
+    from hermes_constants import hermes_home_key
+
     assert ProfileScope(profile_dir=blue, name="p").profile_dir == blue.resolve()  # remembered
+    assert hermes_home_key(blue) == canonical_home_key(blue)  # the registry keyspace remembers it too
     green = tmp_path / "profiles" / "green"
     blue.rename(green)
     blue.symlink_to(green, target_is_directory=True)  # compatibility link at the old name
@@ -70,11 +73,14 @@ def test_a_renamed_home_with_a_compat_link_gets_its_new_canonical_key(tmp_path):
     moved = ProfileScope(profile_dir=blue, name="p")
     assert moved.profile_dir == green.resolve()
     assert moved == ProfileScope(profile_dir=green, name="p")
+    # CONTRACT: both keyspaces (stores; registry overlays, tool connectors, is_process_home) agree.
+    assert hermes_home_key(blue) == hermes_home_key(green) == moved.hermes_home_key
     gold = tmp_path / "profiles" / "gold"
     gold.mkdir()
     blue.unlink()
     blue.symlink_to(gold, target_is_directory=True)
     assert moved.profile_dir == green.resolve()  # a later repoint moves no scope already built
+    assert hermes_home_key(blue) == canonical_home_key(blue) == os.path.normcase(str(gold.resolve()))
     store = tmp_path / "store"
     (store / "p" / "home").mkdir(parents=True)
     assert ProfileScope(profile_dir=store / "p" / "home", name="p").profile_dir == (store / "p" / "home").resolve()

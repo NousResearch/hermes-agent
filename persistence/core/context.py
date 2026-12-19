@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 import os
-import stat
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from hermes_constants import path_still_canonical as _still_canonical
 
 __all__ = ["ProfileScope", "canonical_home_key"]
 
@@ -21,25 +22,6 @@ __all__ = ["ProfileScope", "canonical_home_key"]
 #: compatibility link left at its old name keeps its identity but not its spelling). A missing path, or a
 #: filesystem reporting no file id (``st_ino == 0``), is never cached. (Shape from #164754 by @jackgraziano.)
 _resolve_cache: dict[str, tuple[tuple, Path]] = {}
-_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: Windows symlinks, junctions and mount points
-
-
-def _still_canonical(spelled: Path, identity: tuple) -> bool:
-    """Whether the remembered *spelled* answer is still what ``resolve`` would give for a path landing on
-    *identity*: it is that directory, and no component of it is a link or junction now. One ``lstat`` per
-    component, never a resolve."""
-    for depth, part in enumerate((spelled, *spelled.parents)):
-        try:
-            st = os.lstat(part)
-        except (OSError, ValueError):
-            return False
-        if stat.S_ISLNK(st.st_mode) or getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
-            return False
-        if depth == 0 and (st.st_dev, st.st_ino) != identity:
-            return False
-    return True
-
-
 def _resolve(expanded: Path) -> Path:
     try:
         return expanded.resolve(strict=True)

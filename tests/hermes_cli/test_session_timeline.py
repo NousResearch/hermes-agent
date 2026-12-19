@@ -91,6 +91,8 @@ def test_compacted_timeline_and_jump_share_display_order_and_visibility(timeline
         {"role": "user", "content": COMPRESSION_CONTINUATION_USER_CONTENT},
         {"role": "user", "content": "[IMPORTANT: Background process 12 completed]"},
         {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE] completed"},
+        {"role": "user", "content": "[ASYNC DELEGATION TASK FAILED — deleg_f, task 1/2]\nOne subagent failed"},
+        {"role": "user", "content": "[IMPORTANT: 2 background processes completed. Treat these as one batch.]"},
         {"role": "user", "content": "A background subagent you dispatched earlier has finished."},
         {"role": "user", "content": SUMMARY_PREFIX + "handoff\n" + _SUMMARY_END_MARKER + "\nlive ask",
          "_compressed_summary": True, "display_kind": "hidden"},

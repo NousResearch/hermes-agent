@@ -1095,6 +1095,88 @@ def record_absorbed_message(
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
 
 
+# A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
+# joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
+# only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
+MERGED_TURN_SPANS = "_merged_turn_spans"
+
+
+def turn_row_index(messages: Any, turn_uid: Any) -> int:
+    """Index of the newest user row holding the turn whose user message has ``turn_uid`` (its own
+    ``message_uid`` or a merge witness in ``_absorbed_message_uids``), else -1. Identity only."""
+    if not (isinstance(turn_uid, str) and turn_uid and isinstance(messages, list)):
+        return -1
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if isinstance(msg, dict) and msg.get("role") == "user" and (
+                msg.get(MESSAGE_UID) == turn_uid or turn_uid in uid_list(msg.get(ABSORBED_MESSAGE_UIDS))):
+            return i
+    return -1
+
+
+def _span_texts(message: Mapping[str, Any], content: Any) -> Optional[list[str]]:
+    spans, texts, pos = message.get(MERGED_TURN_SPANS), [], 0
+    if not (isinstance(content, str) and isinstance(spans, list) and spans):
+        return None
+    for i, span in enumerate(spans):
+        if not (isinstance(span, list) and len(span) == 2 and (span[0] is None or isinstance(span[0], str))
+                and type(span[1]) is int and span[1] >= 0) or (i and content[pos:pos + 2] != "\n\n"):
+            return None
+        pos += 2 if i else 0
+        texts.append(content[pos:pos + span[1]])
+        pos += span[1]
+    return texts if pos == len(content) else None
+
+
+def _constituents(message: Mapping[str, Any], content: str) -> Optional[list[list]]:
+    """``message``'s layout before a merge: its recorded spans, one span for a row never merged (or merged only
+    from rows without a uid), ``None`` when an earlier merge left uids at unknown offsets."""
+    if _span_texts(message, content) is not None:
+        return [list(span) for span in message[MERGED_TURN_SPANS]]
+    uid = message_uid_or_none(message)
+    if uid_list(message.get(ABSORBED_MESSAGE_UIDS)) or (uid and MERGED_TURN_PREFIX in message):
+        return None
+    return [[uid, len(content)]]
+
+
+def splice_turn_constituent(message: Mapping[str, Any], content: Any, replacement: Any,
+                            turn_uid: Any) -> Optional[tuple[str, list[list]]]:
+    """``(content, spans)`` with exactly the constituent ``turn_uid`` owns replaced by ``replacement`` (an empty one
+    drops it), or ``None`` when the layout is unknown or does not name that turn exactly once."""
+    texts = _span_texts(message, content)
+    if texts is None or not isinstance(replacement, str) or not (isinstance(turn_uid, str) and turn_uid):
+        return None
+    hits = [i for i, span in enumerate(message[MERGED_TURN_SPANS]) if span[0] == turn_uid]
+    if len(hits) != 1:
+        return None
+    texts[hits[0]] = replacement
+    kept = [(span[0], text) for span, text in zip(message[MERGED_TURN_SPANS], texts) if text]
+    return "\n\n".join(text for _, text in kept), [[uid, len(text)] for uid, text in kept]
+
+
+def rewrite_user_content(message: dict[str, Any], content: Any) -> None:
+    """Rewrite ``message``'s content (dropping the stale replay sidecars). The constituent layout survives an
+    edit confined to one constituent (a todo snapshot folded onto or stripped from it); any other edit makes it
+    unknown."""
+    old, texts = message.get("content"), _span_texts(message, message.get("content"))
+    message["content"] = content
+    drop_stale_api_content(message)
+    if texts is None or not isinstance(content, str) or not isinstance(old, str):
+        message.pop(MERGED_TURN_SPANS, None)
+        return
+    limit = min(len(old), len(content))
+    lo = next((i for i in range(limit) if old[i] != content[i]), limit)
+    tail = next((i for i in range(limit - lo) if old[-1 - i] != content[-1 - i]), limit - lo)
+    hi, start, spans = len(old) - tail, 0, [list(span) for span in message[MERGED_TURN_SPANS]]
+    for span, text in zip(spans, texts):
+        if start <= lo and hi <= start + len(text):
+            span[1] += len(content) - len(old)
+            message[MERGED_TURN_SPANS] = spans
+            return
+        start += len(text) + 2
+    message.pop(MERGED_TURN_SPANS, None)
+
+
 def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
     """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
     reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
@@ -1555,6 +1637,14 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
+            # Which constituent text is whose, by uid (read before the merge rewrites either dict).
+            ours = _constituents(prev, prev_content) if prev_content else []
+            theirs = _constituents(msg, new_content) if new_content else []
+            layout = None if ours is None or theirs is None else ours + theirs
+            if layout and any(uid for uid, _ in layout):
+                prev[MERGED_TURN_SPANS] = layout
+            else:
+                prev.pop(MERGED_TURN_SPANS, None)
             had_api_sidecar = "api_content" in prev
             # Read before the marker is popped below. An unpersisted turn folded in ends the claim:
             # the dict no longer stands for durable rows only.

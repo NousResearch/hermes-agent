@@ -12,14 +12,6 @@ import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
 import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
-import {
-  adoptDesktopHalf,
-  DESKTOP_PLUGINS_DIR,
-  ensureDir,
-  migrateProfileScopedDesktopPlugins,
-  reconcileDesktopHalvesReport,
-  reconcileUnifiedDesktopHalves
-} from './desktop-plugins-root'
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
@@ -147,6 +139,13 @@ export function registerFsIpc({
     return ensureDir(path.join(base, dirName))
   }
 
+  const DESKTOP_PLUGINS_DIR = 'desktop-plugins'
+  const ensureDir = async (dir: string): Promise<string> => {
+    await fs.promises.mkdir(dir, { recursive: true })
+
+    return dir
+  }
+
   // The standalone desktop-plugin root is APP-level, never profile-scoped: a
   // desktop plugin extends this app, not an agent, so it must stay installed
   // and loaded whichever profile / gateway / machine the window is pointed at.
@@ -154,6 +153,7 @@ export function registerFsIpc({
   // moved up once so it does not silently vanish on a profile switch.
   async function desktopPluginsRoot(): Promise<string> {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+    const { migrateProfileScopedDesktopPlugins, reconcileUnifiedDesktopHalves } = await import('./desktop-plugins-root')
     await migrateProfileScopedDesktopPlugins(hermesHome, root, isLaunchedProfile)
     await reconcileUnifiedDesktopHalves(hermesHome, root, isLaunchedProfile)
 
@@ -168,6 +168,7 @@ export function registerFsIpc({
   // packages' halves it refused too, so the install dialog can say so.
   ipcMain.handle('hermes:fs:reconcileDesktopPlugins', async () => {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+    const { reconcileDesktopHalvesReport } = await import('./desktop-plugins-root')
 
     return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
   })
@@ -176,6 +177,7 @@ export function registerFsIpc({
   // installed package. The user's explicit pick; later reconciles keep following it.
   ipcMain.handle('hermes:fs:adoptDesktopHalf', async (_event, payload) => {
     const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+    const { adoptDesktopHalf } = await import('./desktop-plugins-root')
 
     return adoptDesktopHalf(
       hermesHome,

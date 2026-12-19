@@ -5,7 +5,7 @@
 // cannot raise it; these two config.yaml keys are the only knob. They are read
 // once, before the first window, from the same file text as the launch keys.
 
-import { resolveSshBudgetMs } from './ssh-connection'
+import { resolveSshBudgetMs } from './ssh-utils'
 
 /** Budgets to hand to every desktop SshConnection; an unset one keeps the default. */
 export interface DesktopSshBudgets {

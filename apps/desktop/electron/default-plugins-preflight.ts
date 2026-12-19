@@ -13,7 +13,10 @@
  */
 
 import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
 
+import { readRepoGitHeadSha } from './local-gateway'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
@@ -45,6 +48,186 @@ export interface PreflightBackend {
   ticketEnv?: NodeJS.ProcessEnv
   /** Optional connection mode; any non-'local' value skips preflight. */
   mode?: string
+  /** Optional Hermes repo root, used to match the settled marker without spawning Python. */
+  root?: string
+}
+
+const LIVE_CATALOG_TTL_MS = 6 * 60 * 60 * 1000
+
+/** Extract plugin names recorded under `_default_plugins_installed` or `_left_core_migrated` in a config.yaml. */
+function readRecordedDefaultPlugins(configPath: string): Set<string> | null {
+  let text: string
+
+  try {
+    text = fs.readFileSync(configPath, 'utf8')
+  } catch {
+    return null
+  }
+
+  const recorded = new Set<string>()
+  const lines = text.split(/\r?\n/)
+  let inList = false
+
+  for (const line of lines) {
+    if (/^(?:_default_plugins_installed|_left_core_migrated)\s*:/.test(line)) {
+      const rest = line.slice(line.indexOf(':') + 1).trim()
+
+      if (rest.startsWith('[') && rest.endsWith(']')) {
+        for (const item of rest.slice(1, -1).split(',')) {
+          const clean = item.trim().replace(/^['"]|['"]$/g, '')
+
+          if (clean) {
+            recorded.add(clean)
+          }
+        }
+
+        inList = false
+      } else {
+        inList = true
+      }
+
+      continue
+    }
+
+    if (inList) {
+      const itemMatch = line.match(/^\s*-\s+(.+?)\s*$/)
+
+      if (itemMatch) {
+        const clean = itemMatch[1].replace(/^['"]|['"]$/g, '').trim()
+
+        if (clean) {
+          recorded.add(clean)
+        }
+      } else if (/^\S/.test(line)) {
+        inList = false
+      }
+    }
+  }
+
+  return recorded
+}
+
+function isValidSettledRecord(rec: unknown, repoSha: string): rec is {
+  identity: string
+  defaults_hash: string
+  defaults: unknown[]
+  live_cache_sig: Record<string, unknown>
+} {
+  if (!rec || typeof rec !== 'object') {
+    return false
+  }
+
+  const candidate = rec as Record<string, unknown>
+
+  return (
+    candidate.identity === repoSha &&
+    typeof candidate.defaults_hash === 'string' &&
+    candidate.defaults_hash.length > 0 &&
+    Array.isArray(candidate.defaults) &&
+    Boolean(candidate.live_cache_sig) &&
+    typeof candidate.live_cache_sig === 'object'
+  )
+}
+
+function allProfileHomesHaveDefaults(home: string, expectedDefaults: readonly string[]): boolean {
+  if (expectedDefaults.length === 0) {
+    return true
+  }
+
+  const homes = [home]
+  const profilesDir = path.join(home, 'profiles')
+
+  if (fs.existsSync(profilesDir)) {
+    for (const entry of fs.readdirSync(profilesDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && !entry.name.startsWith('.')) {
+        const profHome = path.join(profilesDir, entry.name)
+
+        if (fs.existsSync(path.join(profHome, 'config.yaml'))) {
+          homes.push(profHome)
+        }
+      }
+    }
+  }
+
+  return homes.every(h => {
+    const recorded = readRecordedDefaultPlugins(path.join(h, 'config.yaml'))
+
+    return Boolean(recorded && expectedDefaults.every(name => recorded.has(name)))
+  })
+}
+
+/**
+ * Pure-Node fast-path matching `hermes_cli.default_plugins._fast_settled_hit`:
+ * when `cache/default-plugins.settled` proves the current commit SHA, live catalog cache
+ * (within TTL), and every profile home's recorded defaults are already satisfied, skip spawning
+ * a ~650ms cold Python interpreter on boot. Any doubt returns null and falls back to Python.
+ */
+function tryFastDefaultPluginsSettled(
+  backend: PreflightBackend | null | undefined,
+  home: string
+): { raw: string; payload: Record<string, unknown> } | null {
+  if (!backend?.root) {
+    return null
+  }
+
+  try {
+    const repoSha = readRepoGitHeadSha(backend.root)
+
+    if (!repoSha) {
+      return null
+    }
+
+    const cacheDir = path.join(home, 'cache')
+    const settledPath = path.join(cacheDir, 'default-plugins.settled')
+    const settledStat = fs.statSync(settledPath, { bigint: true })
+    const rec: unknown = JSON.parse(fs.readFileSync(settledPath, 'utf8'))
+
+    if (!isValidSettledRecord(rec, repoSha)) {
+      return null
+    }
+
+    // If a rerun marker was touched after the last settled pass, fall back to Python.
+    try {
+      const rerunStat = fs.statSync(path.join(cacheDir, 'default-plugins.rerun'), { bigint: true })
+
+      if (rerunStat.mtimeNs > settledStat.mtimeNs) {
+        return null
+      }
+    } catch {
+      // No rerun marker present.
+    }
+
+    const catalogPath = path.join(cacheDir, 'plugin-catalog.json')
+    const catalogStat = fs.statSync(catalogPath, { bigint: true })
+    const catalogAgeMs = Date.now() - Number(catalogStat.mtimeNs / 1_000_000n)
+
+    if (catalogAgeMs < 0 || catalogAgeMs >= LIVE_CATALOG_TTL_MS) {
+      return null
+    }
+
+    if (rec.live_cache_sig[catalogPath] !== `${catalogStat.mtimeNs}:${catalogStat.size}`) {
+      return null
+    }
+
+    const expectedDefaults = rec.defaults.filter((n: unknown): n is string => typeof n === 'string' && n.length > 0)
+
+    if (!allProfileHomesHaveDefaults(home, expectedDefaults)) {
+      return null
+    }
+
+    const payload: Record<string, unknown> = {
+      state: 'nothing-pending',
+      pending_before: [],
+      installed: [],
+      owed: [],
+      elapsed_ms: 0,
+      fast_path: true
+    }
+
+    return { raw: JSON.stringify(payload), payload }
+  } catch {
+    return null
+  }
 }
 
 export interface DefaultPluginsPreflightInvocation {
@@ -298,6 +481,30 @@ export async function runDefaultPluginsPreflight(
       payload: null,
       error: null,
       logLine: null
+    }
+  }
+
+  // Fast-path when no custom spawnImpl is injected (tests inject spawnImpl to verify CLI invocation).
+  if (!options.spawnImpl) {
+    const fast = tryFastDefaultPluginsSettled(backend, options.home)
+
+    if (fast) {
+      const elapsedMs = Math.max(0, now() - startedAt)
+      fast.payload.elapsed_ms = elapsedMs
+      const raw = JSON.stringify(fast.payload)
+      const logLine = formatDefaultPluginsLogLine({ exitLabel: '0', jsonRaw: raw, errorDetail: null, elapsedMs })
+      safeLog(logLine)
+
+      return {
+        skipped: false,
+        exitCode: 0,
+        timedOut: false,
+        aborted: false,
+        elapsedMs,
+        payload: fast.payload,
+        error: null,
+        logLine
+      }
     }
   }
 

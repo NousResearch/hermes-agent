@@ -3,7 +3,7 @@ import path from 'node:path'
 
 import { backendScopePrefix } from './connection-registry'
 import { tightenSecretFileMode, writeSecretFileAtomic } from './hardening'
-import { managedSshRecoveryScopes, validateCorrelationId } from './managed-ssh-update'
+import { managedSshRecoveryScopes, validateCorrelationId } from './managed-connection-update-gate'
 
 /**
  * The durable managed SSH update recovery journal (#93042), an owner-only JSON file at `filePath`

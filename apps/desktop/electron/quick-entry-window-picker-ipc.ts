@@ -4,10 +4,9 @@
 import { desktopCapturer, ipcMain, nativeImage, systemPreferences } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
 
-import { createScreenshotCapture } from './command-screenshot-capture'
-import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
-import { enumerateWindowsFrontToBack } from './window-below'
-import { readX11Windows } from './x11-windows'
+import type { createQuickEntryWindowPicker } from './quick-entry-window-picker'
+
+type WindowPickerInstance = ReturnType<typeof createQuickEntryWindowPicker>
 
 // macOS shows other apps' titles and pixels only with Screen Recording; never
 // prompt for it here. Elsewhere titles and window capture need no grant.
@@ -18,27 +17,50 @@ export function installQuickEntryWindowPicker(
   isQuickEntrySender: (sender: WebContents) => boolean,
   writeImage: (png: Buffer) => Promise<string>
 ) {
-  const picker = createQuickEntryWindowPicker({
-    capture: createScreenshotCapture({
-      getSources: options => desktopCapturer.getSources(options),
-      hasScreenPermission
-    }),
-    enumerate: async () => {
-      if (!hasScreenPermission()) {
-        return { reason: 'screen-permission' }
-      }
+  let loadedPicker: WindowPickerInstance | null = null
+  let pickerPromise: Promise<WindowPickerInstance> | null = null
 
-      // desktopCapturer matches X ids, not Hyprland compositor addresses.
-      if (process.platform === 'linux') {
-        return (await readX11Windows()) ?? { reason: 'x11-unavailable' }
-      }
+  const ensurePicker = (): Promise<WindowPickerInstance> => {
+    if (loadedPicker) {
+      return Promise.resolve(loadedPicker)
+    }
 
-      return enumerateWindowsFrontToBack(process.pid, true)
-    },
-    preview: png => nativeImage.createFromBuffer(Buffer.from(png)).resize({ height: 96 }).toDataURL(),
-    save: png => writeImage(Buffer.from(png)).catch(() => ''),
-    selfPid: process.pid
-  })
+    pickerPromise ??= Promise.all([
+      import('./command-screenshot-capture'),
+      import('./quick-entry-window-picker'),
+      import('./window-below')
+    ]).then(([{ createScreenshotCapture }, { createQuickEntryWindowPicker }, { enumerateWindowsFrontToBack }]) => {
+      const instance = createQuickEntryWindowPicker({
+        capture: createScreenshotCapture({
+          getSources: options => desktopCapturer.getSources(options),
+          hasScreenPermission
+        }),
+        enumerate: async () => {
+          if (!hasScreenPermission()) {
+            return { reason: 'screen-permission' }
+          }
+
+          // desktopCapturer matches X ids, not Hyprland compositor addresses.
+          if (process.platform === 'linux') {
+            const { readX11Windows } = await import('./x11-windows')
+
+            return (await readX11Windows()) ?? { reason: 'x11-unavailable' }
+          }
+
+          return enumerateWindowsFrontToBack(process.pid, true)
+        },
+        preview: png => nativeImage.createFromBuffer(Buffer.from(png)).resize({ height: 96 }).toDataURL(),
+        save: png => writeImage(Buffer.from(png)).catch(() => ''),
+        selfPid: process.pid
+      })
+
+      loadedPicker = instance
+
+      return instance
+    })
+
+    return pickerPromise
+  }
 
   const handle = (name: string, callback: (owner: number, value: unknown) => unknown) =>
     ipcMain.handle(`hermes:quick-entry:${name}`, (event: IpcMainInvokeEvent, value: unknown) => {
@@ -52,15 +74,15 @@ export function installQuickEntryWindowPicker(
       return callback(event.sender.id, value)
     })
 
-  handle('windows', owner => picker.list(owner))
-  handle('capture-window', (owner, choiceId) => picker.capture(owner, choiceId))
-  handle('release-window', (owner, attachmentId) => picker.release(owner, attachmentId))
+  handle('windows', async owner => (await ensurePicker()).list(owner))
+  handle('capture-window', async (owner, choiceId) => (await ensurePicker()).capture(owner, choiceId))
+  handle('release-window', (owner, attachmentId) => loadedPicker?.release(owner, attachmentId))
 
   return {
-    claim: picker.claim,
+    claim: (owner: number, ids: unknown): string[] => loadedPicker?.claim(owner, ids) ?? [],
     bind(win: BrowserWindow) {
       const owner = win.webContents.id
-      const clear = () => picker.clear(owner)
+      const clear = () => loadedPicker?.clear(owner)
       win.on('hide', clear)
       win.webContents.on('did-start-navigation', details => {
         if (details.isMainFrame && !details.isSameDocument) {

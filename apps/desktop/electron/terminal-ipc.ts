@@ -12,7 +12,6 @@ import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
-import { buildInteractiveSshArgs } from './ssh-connection'
 import {
   requestedTerminalGateway,
   type SshTerminalTarget,
@@ -21,7 +20,6 @@ import {
 } from './terminal-gateway-target'
 import { createTerminalOutputGate } from './terminal-output-gate'
 import { applyWindowsMsysBashEnvDefaults } from './windows-msys-bash-env'
-import { buildWindowsInteractiveCommand } from './windows-remote-lifecycle'
 
 export interface TerminalIpcDeps {
   isWindows: boolean
@@ -385,20 +383,27 @@ export function registerTerminalIpc({
     }
 
     const { sshTarget } = resolved
-    const remoteState = sshTarget ? getSshConnectionState(sshTarget.scope) : null
+    let ptyProcess
 
-    const remoteCommand =
-      remoteState?.remotePlatform === 'Windows'
-        ? buildWindowsInteractiveCommand(String(payload?.cwd || '').trim())
-        : undefined
-
-    const ptyProcess = sshTarget
-      ? nodePty.spawn(
-          sshBinary(),
-          buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
-          { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
-        )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+    if (sshTarget) {
+      const remoteState = getSshConnectionState(sshTarget.scope)
+      const trimmedCwd = String(payload?.cwd || '').trim()
+      const [{ buildInteractiveSshArgs }, remoteCommand] = await Promise.all([
+        import('./ssh-connection'),
+        remoteState?.remotePlatform === 'Windows'
+          ? import('./windows-remote-lifecycle').then(({ buildWindowsInteractiveCommand }) =>
+              buildWindowsInteractiveCommand(trimmedCwd)
+            )
+          : Promise.resolve(undefined)
+      ])
+      ptyProcess = nodePty.spawn(
+        sshBinary(),
+        buildInteractiveSshArgs(sshTarget.ssh, trimmedCwd, undefined, remoteCommand),
+        { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
+      )
+    } else {
+      ptyProcess = nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+    }
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {

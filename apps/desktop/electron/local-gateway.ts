@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
@@ -12,11 +13,283 @@ import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-
 const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
 
+const GIT_SHA_RE = /^[0-9a-f]{40}$/i
+
+/** Read the 40-char git HEAD commit SHA of `repoRoot` synchronously (~0.2ms, zero subprocesses).
+ *  Returns null if `repoRoot` is not a git checkout or HEAD cannot be resolved. */
+export function readRepoGitHeadSha(repoRoot: string | null | undefined): string | null {
+  if (!repoRoot) {return null}
+
+  try {
+    let gitDir = path.join(repoRoot, '.git')
+    let headPath = path.join(gitDir, 'HEAD')
+
+    try {
+      const dotGitText = readFileSync(gitDir, 'utf8').trim()
+
+      if (dotGitText.startsWith('gitdir:')) {
+        gitDir = path.resolve(repoRoot, dotGitText.slice('gitdir:'.length).trim())
+        headPath = path.join(gitDir, 'HEAD')
+      }
+    } catch {
+      // .git is a directory (normal checkout); fall through to reading HEAD directly.
+    }
+
+    const head = readFileSync(headPath, 'utf8').trim()
+
+    if (GIT_SHA_RE.test(head)) {return head.toLowerCase()}
+
+    if (!head.startsWith('ref:')) {return null}
+
+    const refName = head.slice('ref:'.length).trim()
+
+    // Loose ref in gitDir (or commondir for worktrees).
+    const candidates = [gitDir]
+
+    try {
+      const commonDir = readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()
+
+      if (commonDir) {candidates.push(path.resolve(gitDir, commonDir))}
+    } catch { /* normal repo */ }
+
+    for (const dir of candidates) {
+      try {
+        const refVal = readFileSync(path.join(dir, refName), 'utf8').trim()
+
+        if (GIT_SHA_RE.test(refVal)) {return refVal.toLowerCase()}
+      } catch { /* try packed-refs */ }
+
+      try {
+        const packed = readFileSync(path.join(dir, 'packed-refs'), 'utf8')
+
+        for (const line of packed.split(/\r?\n/)) {
+          if (!line || line.startsWith('#') || line.startsWith('^')) {continue}
+
+          const space = line.indexOf(' ')
+
+          if (space > 0 && line.slice(space + 1).trim() === refName) {
+            const sha = line.slice(0, space).trim()
+
+            if (GIT_SHA_RE.test(sha)) {return sha.toLowerCase()}
+          }
+        }
+      } catch { /* no packed-refs */ }
+    }
+  } catch { /* not a git checkout */ }
+
+  return null
+}
+
+function parseEnsureTargetProfile(args: unknown): { isEnsure: boolean; profile: string | null } {
+  if (!Array.isArray(args) || args.length < 3) {return { isEnsure: false, profile: null }}
+
+  const tail = args.slice(-3)
+
+  if (tail[0] !== 'gateway' || tail[1] !== 'ensure' || tail[2] !== '--json') {
+    return { isEnsure: false, profile: null }
+  }
+
+  let profile: string | null = null
+
+  for (let i = 0; i < args.length - 3; i++) {
+    if (args[i] === '--profile' && typeof args[i + 1] === 'string') {
+      profile = args[i + 1]
+      i += 1
+    }
+  }
+
+  return { isEnsure: true, profile }
+}
+
+function probeControlSocketIdentify(socketPath: string): Promise<Record<string, any>> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(socketPath)
+    let buffer = ''
+    let settled = false
+    const done = (err?: Error, reply?: Record<string, any>) => {
+      if (settled) {return}
+
+      settled = true
+      clearTimeout(deadline)
+      socket.destroy()
+
+      if (err) {reject(err)}
+      else {resolve(reply!)}
+    }
+
+    const deadline = setTimeout(() => done(new Error('identify timeout')), 1500)
+    socket.on('error', err => done(err))
+    socket.on('close', () => done(new Error('identify closed')))
+    socket.on('connect', () => {
+      socket.write(`${JSON.stringify({ protocol: 1, id: 1, verb: 'identify', params: {} })}\n`)
+    })
+    socket.on('data', chunk => {
+      buffer += chunk.toString()
+
+      if (buffer.length > 65536) {return done(new Error('identify oversized'))}
+
+      if (!buffer.includes('\n')) {return}
+
+      try {
+        done(undefined, JSON.parse(buffer.split('\n')[0]))
+      } catch (err) {
+        done(err instanceof Error ? err : new Error('identify invalid json'))
+      }
+    })
+  })
+}
+
+interface ReadyIdentifyResult {
+  api_origin: string
+  authority_epoch: number
+  capabilities: string[]
+  code_sha: string
+  hermes_home?: unknown
+  instance_id: string
+  served_profiles?: unknown
+  supervisor: string
+}
+
+function extractReadyIdentifyResult(
+  reply: { ok?: unknown; protocol?: unknown; id?: unknown; result?: Record<string, unknown> } | null | undefined,
+  clientCodeSha: string
+): ReadyIdentifyResult | null {
+  const res = reply?.result
+
+  if (!reply?.ok || reply.protocol !== 1 || reply.id !== 1 || !res) {
+    return null
+  }
+
+  if (
+    res.state !== 'ready' ||
+    res.runtime_protocol !== 1 ||
+    typeof res.api_origin !== 'string' ||
+    typeof res.instance_id !== 'string' ||
+    typeof res.authority_epoch !== 'number' ||
+    typeof res.supervisor !== 'string' ||
+    typeof res.code_sha !== 'string' ||
+    res.code_sha.toLowerCase() !== clientCodeSha
+  ) {
+    return null
+  }
+
+  if (!Array.isArray(res.capabilities) || !res.capabilities.includes('session-authority-v1')) {
+    return null
+  }
+
+  return res as unknown as ReadyIdentifyResult
+}
+
+function gatewayServesProfile(res: ReadyIdentifyResult, canonicalTarget: string): boolean {
+  if (res.hermes_home === canonicalTarget) {
+    return true
+  }
+
+  return (
+    Array.isArray(res.served_profiles) &&
+    res.served_profiles.some(
+      (entry: unknown) =>
+        Boolean(entry && typeof entry === 'object' && (entry as { profile_id?: unknown }).profile_id === canonicalTarget)
+    )
+  )
+}
+
+/**
+ * Fast-path for `hermes gateway ensure --json` on POSIX when the local gateway is ALREADY running,
+ * ready, healthy, serves the requested profile, and runs the exact same commit SHA as this checkout.
+ * Dials the private control socket directly (~3ms) instead of spawning a cold Python interpreter (~900ms).
+ * Any ambiguity, stale code SHA, missing socket, group-writable home, or non-ready state returns null
+ * so `runGatewayEnsure` falls through cleanly to the canonical Python CLI.
+ */
+async function tryFastGatewayEnsure(
+  backend: { args?: unknown; root?: string },
+  home: string
+): Promise<{ code: number; stdout: string; stderr: string } | null> {
+  if (process.platform === 'win32' || typeof backend?.root !== 'string' || !backend.root) {
+    return null
+  }
+
+  const { isEnsure, profile } = parseEnsureTargetProfile(backend.args)
+
+  if (!isEnsure) {
+    return null
+  }
+
+  const clientCodeSha = readRepoGitHeadSha(backend.root)
+
+  if (!clientCodeSha) {
+    return null
+  }
+
+  try {
+    const canonicalRoot = await reservedHome(home)
+
+    if (await privateNode(canonicalRoot, 'home')) {
+      return null
+    }
+
+    const targetHome =
+      profile && profile !== 'default' ? path.join(canonicalRoot, 'profiles', profile) : canonicalRoot
+    const canonicalTarget = targetHome === canonicalRoot ? canonicalRoot : await reservedHome(targetHome)
+
+    if (canonicalTarget !== canonicalRoot && (await privateNode(canonicalTarget, 'home'))) {
+      return null
+    }
+
+    // Try the target profile's own control socket first; for a multiplexed secondary, fall back to root.
+    let controlHome = canonicalTarget
+    let socketPath: string
+
+    try {
+      socketPath = await resolveControlSocket(canonicalTarget)
+    } catch {
+      if (canonicalTarget === canonicalRoot) {
+        return null
+      }
+
+      controlHome = canonicalRoot
+      socketPath = await resolveControlSocket(canonicalRoot)
+    }
+
+    const res = extractReadyIdentifyResult(await probeControlSocketIdentify(socketPath), clientCodeSha)
+
+    if (!res || !gatewayServesProfile(res, canonicalTarget)) {
+      return null
+    }
+
+    const endpoint: GatewayEndpoint = {
+      api_origin: res.api_origin,
+      authority_epoch: res.authority_epoch,
+      capabilities: res.capabilities,
+      code_sha: res.code_sha,
+      ...(controlHome !== canonicalTarget ? { control_home: controlHome } : {}),
+      instance_id: res.instance_id,
+      profile_id: canonicalTarget,
+      runtime_protocol: 1,
+      supervisor: res.supervisor
+    }
+
+    assertLocalGatewayEndpoint(endpoint)
+
+    return {
+      code: 0,
+      stdout: `${JSON.stringify({ state: 'ready', endpoint, client_code_sha: clientCodeSha })}\n`,
+      stderr: ''
+    }
+  } catch {
+    return null
+  }
+}
+
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
-export function runGatewayEnsure(
+export async function runGatewayEnsure(
   backend, cwd: string, home: string, parentEnv: NodeJS.ProcessEnv = process.env,
   { timeoutMs = GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS + GATEWAY_ENSURE_CLIENT_GRACE_MS, label = 'hermes gateway ensure', execPath = process.execPath }: { timeoutMs?: number; label?: string; execPath?: string } = {}
 ): Promise<{ code: number; stdout: string; stderr: string }> {
+  const fast = await tryFastGatewayEnsure(backend, home)
+
+  if (fast) {return fast}
+
   return new Promise((resolve, reject) => {
     // The gateway this starts outlives a dev session and Desktop reaches it without an Origin
     // (main-process HTTP, Origin-stripped socket dials): it never trusts the dev renderer.

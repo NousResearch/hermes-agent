@@ -27,8 +27,8 @@
 
 import path from 'node:path'
 
+import { resolveRemovableAppPath } from './desktop-uninstall-ipc'
 import type { InstallStamp } from './install-stamp'
-import { ownAppImage } from './relaunch-target'
 
 export interface UninstallSummaryDetails {
   hermes_home: string
@@ -256,71 +256,6 @@ function modeRemovesAgent(mode: string) {
 /** True when `mode` removes user data (full and data). */
 function modeRemovesUserData(mode: string) {
   return mode === 'full' || mode === 'data'
-}
-
-/**
- * Resolve the on-disk app bundle/dir to remove for the running desktop app,
- * given the path to the running executable (`process.execPath`) and platform.
- *
- *   macOS:   …/Hermes.app/Contents/MacOS/Hermes  → …/Hermes.app
- *   Windows: …\Hermes\Hermes.exe                 → …\Hermes  (install dir)
- *   Linux:   AppImage → APPIMAGE when we run from it; unpacked → the *-unpacked dir
- *
- * Returns null when we can't confidently identify a removable bundle (e.g.
- * running from a dev checkout, or a system-package install we must not rmtree).
- */
-function resolveRemovableAppPath(execPath, platform, env: any = {}) {
-  const exe = String(execPath || '')
-
-  if (!exe) {
-    return null
-  }
-
-  // Use the path flavor that matches the TARGET platform, not the host running
-  // this code — so the Windows branch parses backslash paths correctly even
-  // when these pure helpers are unit-tested on Linux/macOS CI.
-  const p = platform === 'win32' ? path.win32 : path.posix
-
-  if (platform === 'darwin') {
-    // …/Hermes.app/Contents/MacOS/Hermes → strip 3 segments to the .app
-    const macOsDir = p.dirname(exe) // …/Contents/MacOS
-    const contents = p.dirname(macOsDir) // …/Contents
-    const appBundle = p.dirname(contents) // …/Hermes.app
-
-    if (appBundle.endsWith('.app')) {
-      return appBundle
-    }
-
-    return null
-  }
-
-  if (platform === 'win32') {
-    // NSIS per-user installs Hermes.exe directly in the install dir.
-    const dir = p.dirname(exe)
-
-    if (/[\\/]Hermes$/i.test(dir) || /[\\/]hermes-desktop$/i.test(dir)) {
-      return dir
-    }
-
-    return null
-  }
-
-  // Linux: an AppImage exposes its own path via APPIMAGE, but only trust it
-  // when this executable runs from that image (it leaks from AppImage parents).
-  const appImage = ownAppImage(exe, env)
-
-  if (appImage) {
-    return appImage
-  }
-
-  // Unpacked electron-builder tree: …/linux-unpacked/hermes
-  const dir = p.dirname(exe)
-
-  if (/-unpacked$/.test(dir)) {
-    return dir
-  }
-
-  return null
 }
 
 /**

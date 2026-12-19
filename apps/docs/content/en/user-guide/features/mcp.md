@@ -766,6 +766,41 @@ The new filtering support is also a security control:
 - expose only a minimal whitelist for a sensitive server
 - disable resource/prompt wrappers when you do not want that surface exposed
 
+### Tool-list digest and test receipt
+
+When a team reviews an MCP server before releasing it to everyone, the reviewer needs the exact
+tool list and proof that one harmless call worked from the tester's own sign-in. `hermes mcp test`
+produces both for a server already in your config:
+
+```bash
+# Anyone: print only the digest of the server's tool list. Calls no tool.
+hermes mcp test notes --digest
+# Exit 4 when the server no longer lists the tools that were reviewed.
+hermes mcp test notes --digest --expect sha256:232d104f...
+
+# Tester: call one read-only tool once and save the receipt.
+hermes mcp test notes --receipt --call search_notes --arguments '{"query": "hello"}' > receipt.json
+```
+
+With `--receipt`, Hermes first shows on the terminal every tool's name, read-only/destructive
+marking and description, plus the digest: that is everything the receipt will share. It refuses a
+tool the server does not mark `readOnlyHint: true`, or marks `destructiveHint: true`, and never
+picks a tool for you. It asks before the call (`--yes` skips the question), reconnects, and stops
+without calling anything if the tool list changed since you saw it. Only on success does it print
+the receipt on stdout:
+
+```json
+{"client":{"name":"hermes-agent","version":"..."},"digest":"sha256:...",
+ "test":{"durationMs":69,"outcome":"ok","tool":"search_notes"},"tools":[...]}
+```
+
+The receipt never contains the call's arguments or result, headers, tokens or OAuth state. The
+digest is `sha256` over the tools (`name`, `description`, `inputSchema` and the `readOnlyHint`,
+`destructiveHint`, `idempotentHint`, `openWorldHint` and `title` annotations) sorted by name, with
+every object's keys sorted, serialized as compact JSON exactly as JavaScript's `JSON.stringify`
+would, so a reviewer's tooling in either language computes the same value. The read-only marking is
+the server's own claim; Hermes cannot verify that the server honours it.
+
 ## Example use cases
 
 ### GitHub server with a minimal issue-management surface

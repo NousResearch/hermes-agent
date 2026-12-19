@@ -429,12 +429,15 @@ def probe_connect_timeout(config: dict) -> float:
 
 
 def _probe_single_server(
-    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None
+    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
+    while_connected=None,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
-    out-param filled with ``schema_chars``/``prompts``/``resources`` so the return shape stays stable.
+    out-param filled with ``schema_chars``/``prompts``/``resources``/``manifest`` (the full tool
+    metadata a trial digest covers) so the return shape stays stable. ``while_connected`` is an
+    optional ``async (server) -> None`` run on the open session before it is shut down.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -499,6 +502,9 @@ def _probe_single_server(
                 }
                 if annotations:
                     details["annotations"] = annotations
+                from tools.mcp.trial_receipt import manifest_entry
+
+                details["manifest"] = [manifest_entry(t) for t in server._tools]
                 tools_filter = config.get("tools") or {}
                 advertised_caps = getattr(getattr(server, "initialize_result", None), "capabilities", None)
 
@@ -517,6 +523,8 @@ def _probe_single_server(
                         details["resources"] = len((await server.session.list_resources()).resources)
                     except Exception:
                         pass
+            if while_connected is not None:
+                await while_connected(server)
         finally:
             await server.shutdown()
 
@@ -1213,6 +1221,8 @@ def cmd_mcp_test(args):
     cfg = _lookup_server(name, _get_mcp_servers(), "Available")
     if cfg is None:
         return 3
+    if getattr(args, "digest", False) or getattr(args, "receipt", False):
+        return _cmd_mcp_trial(args, name, cfg)
     print()
     print(color(f"  Testing '{name}'...", Colors.CYAN))
     if "url" in cfg:
@@ -1245,6 +1255,128 @@ def cmd_mcp_test(args):
         print()
         _print_tools(tools, 36, 55)
     print()
+    return 0
+
+
+def _trial_note(text: str) -> None:
+    """Trial output for the person at the terminal goes to stderr so stdout stays the bare result."""
+    print(f"  {text}", file=sys.stderr)
+
+
+def _review_trial_tools(name: str, manifest: list[dict], digest: str) -> None:
+    """Everything the receipt will carry about the server, shown before anything is called."""
+    _trial_note(f"Tool metadata from '{name}' ({len(manifest)} tools); this is what the receipt shares:")
+    for tool in sorted(manifest, key=lambda t: t["name"]):
+        hints = tool.get("annotations", {})
+        kind = ("destructive" if hints.get("destructiveHint") is True
+                else "read-only" if hints.get("readOnlyHint") is True else "may write")
+        about = (hints.get("title") or tool.get("description") or "").replace("\n", " ")
+        _trial_note(f"  {tool['name'][:32]:<32} {kind:<11} {about[:60]}")
+    _trial_note(f"Digest: {digest}")
+
+
+def _trial_arguments(raw: Optional[str]) -> Optional[dict]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _confirm_trial_call(name: str, tool: str) -> bool:
+    sys.stderr.write(f"  Call '{tool}' on '{name}' once, with your own sign-in? The receipt keeps the tool "
+                     "name and timing, never the arguments or the result. [y/N] ")
+    sys.stderr.flush()
+    try:
+        return input().strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def _run_trial_call(name: str, cfg: dict, tool: str, arguments: dict, reviewed: str) -> dict:
+    """Reconnect, confirm the server still lists the reviewed tools, call ``tool`` once, time it."""
+    from tools.mcp.trial_receipt import manifest_entry, tool_digest
+
+    outcome: dict[str, Any] = {}
+
+    async def _call(server) -> None:
+        if tool_digest([manifest_entry(t) for t in server._tools]) != reviewed:
+            outcome["changed"] = True
+            return
+        start = time.monotonic()
+        result = await server.session.call_tool(tool, arguments=arguments)
+        outcome["ms"] = round((time.monotonic() - start) * 1000)
+        outcome["error"] = bool(getattr(result, "is_error", None) or getattr(result, "isError", False))
+
+    _probe_single_server(name, cfg, while_connected=_call)
+    return outcome
+
+
+def _cmd_mcp_trial(args, name: str, cfg: dict) -> int:
+    """``hermes mcp test NAME --digest`` (a member's check, no tool call) or ``--receipt --call TOOL``
+    (one confirmed read-only call). Exit codes: 0 ok, 1 connection/call failed or declined, 2 refused
+    before any call, 4 digest differs from ``--expect``."""
+    from tools.mcp.trial_receipt import build_receipt, canonical_json, manifest_problems, read_only_problem
+    from tools.mcp.trial_receipt import tool_digest
+
+    receipt_mode = bool(getattr(args, "receipt", False))
+    tool: str = getattr(args, "call", None) or ""
+    arguments = _trial_arguments(getattr(args, "arguments", None))
+    if receipt_mode and not tool:
+        _trial_note("✗ Name the read-only tool to call once with --call <tool>; Hermes never picks one for you.")
+        return 2
+    if receipt_mode and arguments is None:
+        _trial_note("✗ --arguments must be a JSON object, e.g. '{\"query\": \"hello\"}'.")
+        return 2
+    details: dict[str, Any] = {}
+    try:
+        _probe_single_server(name, cfg, details=details)
+    except Exception as exc:  # the probe already redacts what it raises
+        logger.debug("MCP trial: listing tools of '%s' failed", name, exc_info=True)
+        _trial_note(f"✗ Connection failed: {_probe_failure_reason(exc)}")
+        _trial_note(_probe_failure_next_step(name, exc))
+        return 1
+    manifest = details.get("manifest", [])
+    digest = tool_digest(manifest)
+    if not receipt_mode:
+        print(digest)
+        expect = getattr(args, "expect", None)
+        if expect and expect.strip() != digest:
+            _trial_note(f"✗ '{name}' now lists different tools than the reviewed digest {expect.strip()}.")
+            return 4
+        return 0
+
+    _review_trial_tools(name, manifest, digest)
+    problems = manifest_problems(manifest)
+    if problem := read_only_problem(manifest, tool):
+        problems.append(problem)
+    for problem in problems:
+        _trial_note(f"✗ {problem}. Nothing was called.")
+    if problems:
+        return 2
+    if not getattr(args, "yes", False) and not _confirm_trial_call(name, tool):
+        _trial_note("Cancelled; nothing was called.")
+        return 1
+    try:
+        outcome = _run_trial_call(name, cfg, tool, arguments or {}, digest)
+    except Exception as exc:  # the probe already redacts what it raises
+        logger.debug("MCP trial: test call on '%s' failed", name, exc_info=True)
+        _trial_note(f"✗ The call failed: {_probe_failure_reason(exc)}. No receipt.")
+        return 1
+    if outcome.get("changed"):
+        _trial_note("✗ The server's tool list changed since you reviewed it; nothing was called. Run it again.")
+        return 1
+    if outcome.get("error"):
+        _trial_note(f"✗ '{tool}' returned an error. No receipt.")
+        return 1
+    from hermes_cli import __version__
+
+    receipt = build_receipt(manifest, tool, outcome["ms"], __version__)
+    _trial_note(f"✓ '{tool}' answered in {outcome['ms']} ms. Receipt written to stdout "
+                "(tool metadata, digest, tool name, timing, client; no arguments, result or credentials).")
+    print(canonical_json(receipt))
     return 0
 
 

@@ -789,6 +789,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return redirected
     }
 
+    // Routing can add a socket-local profile. Only the caller's choice survives redial.
+    const requested = params
     params = this.routeCanonicalParams(method, params)
 
     // Attached already (every turn after a chat's first): no await, so the frame leaves in the
@@ -868,7 +870,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
-        this.confirmLocalOwner(params, prepared.profile, settled as { session_id?: string })
+        this.confirmLocalOwner(requested, prepared.profile, settled as { session_id?: string })
         this.adoptAttachedSnapshot(
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
           prepared.profile

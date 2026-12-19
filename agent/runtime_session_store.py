@@ -20,6 +20,9 @@ import time
 from hermes_dir_acl import make_user_dir
 from persistence.workers.vocabulary import RECEIPT_PAYLOAD_MAX_BYTES
 
+# The owner listener's WebSocket frame cap (hermes_cli/web_server_boundary.py).
+_OWNER_REPLY_MAX_BYTES = 384 * 1024 * 1024
+
 logger = logging.getLogger(__name__)
 
 # How long, from its first attempt, a journal entry may keep being resent while the owner stays
@@ -244,7 +247,9 @@ class WorkerRPC:
         # inside its receipt budget; that budget and the observed close are the liveness checks.
         try:
             ws = connect(url, subprotocols=protocols, open_timeout=5, close_timeout=1,
-                         max_size=8 * 1024 * 1024, proxy=None, ping_interval=None)
+                         # A reply carries one annotation per row of a batch the owner accepted (no
+                         # row cap since #150588): allow the owner listener's own frame cap.
+                         max_size=_OWNER_REPLY_MAX_BYTES, proxy=None, ping_interval=None)
         except (TimeoutError, OSError) as exc:
             if attachment is None:
                 raise
@@ -345,9 +350,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.rpc = rpc
         self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
         self.scope = dict(scope)
-        # Room for a receipt the owner accepts at its largest, twice over (the journal's own framing
-        # and a pending entry under replay): a cap below the owner's refused prunes it would take (#150588).
-        self.max_bytes = max_bytes = 2 * RECEIPT_PAYLOAD_MAX_BYTES if max_bytes is None else max_bytes
+        # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
+        # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
+        self.max_bytes = max_bytes = 3 * RECEIPT_PAYLOAD_MAX_BYTES + (1 << 20) if max_bytes is None else max_bytes
         self.lock = threading.RLock()
         self.failure = None
         self._failure_retryable = False
@@ -471,10 +476,20 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             if self._unsupported_dispatch(operation, payload):
                 raise WorkerRPCRefused('unsupported_producer')
             entry = {'sequence': self.journal['next_sequence'], 'operation': operation, 'payload': payload}
+            # The owner's own receipt measure, checked before journaling: an entry it would refuse
+            # (invalid_params) must never become a pending receipt that every later write retries.
+            # Refused here, it takes the journal-full path, so a refused prune is released.
+            from persistence.core.canonical import canonical_json
+            owner_full = len(canonical_json(payload).encode('utf-8', errors='surrogatepass')) > RECEIPT_PAYLOAD_MAX_BYTES
             candidate = json.loads(json.dumps(self.journal))
             candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
             candidate['next_sequence'] += 1
             try:
+                if owner_full:
+                    if operation == 'delegation.dispatch':
+                        raise WorkerRPCRefused('outbox_full')
+                    self._record_failure('outbox_full')
+                    raise WorkerPersistenceError(self.failure)
                 self._save(candidate, admitting=operation == 'delegation.dispatch')
             except WorkerRPCRefused:
                 raise

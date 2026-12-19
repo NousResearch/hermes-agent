@@ -39,7 +39,7 @@ function notice(overrides: Partial<WireFreeTierNotice> = {}): WireFreeTierNotice
 }
 
 function gateway(payload: unknown): FreeTierRequester {
-  return (async <T,>() => payload as T) satisfies FreeTierRequester
+  return (async <T>() => payload as T) satisfies FreeTierRequester
 }
 
 beforeEach(() => {
@@ -149,7 +149,7 @@ describe('refreshFreeTierStatus notices', () => {
     setFreeTierNotices(seeded, 'conn-new')
 
     await refreshFreeTierStatus(
-      async <T,>() => {
+      async <T>() => {
         current = false
 
         return status({ notices: [notice({ id: 'old-scope', experiment: 'key-a' })] }) as T
@@ -166,9 +166,7 @@ describe('refreshFreeTierStatus notices', () => {
   it('discards an in-flight surface evaluation when $freeTierStatus resets to null', async () => {
     let finishEvaluation: (variants: Record<string, string>) => void = () => undefined
 
-    evaluate.mockImplementationOnce(
-      () => new Promise(resolve => (finishEvaluation = resolve))
-    )
+    evaluate.mockImplementationOnce(() => new Promise(resolve => (finishEvaluation = resolve)))
 
     await refreshFreeTierStatus(
       gateway(status({ notices: [notice({ id: 'reset-race', placement: 'limit_card', experiment: 'key-a' })] })),
@@ -190,7 +188,7 @@ describe('refreshFreeTierStatus notices', () => {
 
   it('ignores an older overlapping status reply so stale notices cannot overwrite a newer read', async () => {
     let resolveOld: (value: FreeTierStatus) => void = () => undefined
-    const oldGateway: FreeTierRequester = async <T,>() =>
+    const oldGateway: FreeTierRequester = async <T>() =>
       new Promise<T>(resolve => {
         resolveOld = value => resolve(value as T)
       })
@@ -208,7 +206,7 @@ describe('refreshFreeTierStatus notices', () => {
 
   it('invalidates an in-flight refresh on resetFreeTierStatus even when status was already null', async () => {
     let resolveOld: (value: FreeTierStatus) => void = () => undefined
-    const oldGateway: FreeTierRequester = async <T,>() =>
+    const oldGateway: FreeTierRequester = async <T>() =>
       new Promise<T>(resolve => {
         resolveOld = value => resolve(value as T)
       })

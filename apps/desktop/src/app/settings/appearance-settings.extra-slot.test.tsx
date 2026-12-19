@@ -120,7 +120,9 @@ describe('Appearance overview', () => {
 
     const { container } = renderPage('window-layout')
 
-    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+    expect(
+      container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))
+    ).not.toBeNull()
   })
 
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
@@ -132,9 +134,7 @@ describe('Appearance overview', () => {
       expect(radio.checked).toBe(true)
       expect(modePref.resolve(profile)).toBe(name.toLowerCase())
     }
-    const textSizeRow = container.ownerDocument.getElementById(
-      settingElementId(SETTING_IDS.appearance.chatTextScale)
-    )!
+    const textSizeRow = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
     for (const scale of [90, 100, 110, 125, 150, 175] as const) {
       fireEvent.click(within(textSizeRow).getByRole('button', { name: `${scale}%` }))
       expect($chatTextScale.get()).toBe(scale)

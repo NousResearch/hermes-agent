@@ -258,36 +258,45 @@ export function useThreadResizePin({
     let draftBaseline: number | null = null
 
     let lastTop = el.scrollTop
+
+    // Hold or release on a settled live scroll event. Returns the bottom to
+    // re-pin when layout, not the reader, moved a following view off the end.
+    const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): number | null => {
+      const atEnd = next.scrollHeight - next.clientHeight - top <= 1
+
+      if (top < lastTop && !atEnd) {
+        const reader = scrollDropIsReader({
+          intentFresh: performance.now() - lastIntentAt <= READER_INTENT_WINDOW_MS,
+          layoutChanged:
+            next.scrollHeight !== previousResizeMetrics.scrollHeight ||
+            next.clientHeight !== previousResizeMetrics.clientHeight,
+          running: isRunningRef.current
+        })
+
+        if (reader) {
+          draftBaseline = null
+          hold.set(true)
+        } else if (!hold.active && liveScrollStateRef.current.kind === 'bottom') {
+          // The downward write re-locks use-stick-to-bottom too.
+          return threadScrollTargetTop(THREAD_SCROLL_BOTTOM, next)
+        }
+      } else if (hold.active && atEnd && top > lastTop) {
+        draftBaseline = null
+        hold.set(false)
+        void scrollToBottom('instant')
+      }
+
+      return null
+    }
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
-      const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
-      let repinTop: number | null = null
-      if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
-        if (top < lastTop && !atEnd) {
-          const reader = scrollDropIsReader({
-            intentFresh: performance.now() - lastIntentAt <= READER_INTENT_WINDOW_MS,
-            layoutChanged:
-              nextResizeMetrics.scrollHeight !== previousResizeMetrics.scrollHeight ||
-              nextResizeMetrics.clientHeight !== previousResizeMetrics.clientHeight,
-            running: isRunningRef.current
-          })
-
-          if (reader) {
-            draftBaseline = null
-            hold.set(true)
-          } else if (!hold.active && liveScrollStateRef.current.kind === 'bottom') {
-            // Layout, not the reader, moved a following view off the end: put
-            // it back so the library re-locks on the downward write.
-            repinTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
-          }
-        } else if (hold.active && atEnd && top > lastTop) {
-          draftBaseline = null
-          hold.set(false)
-          void scrollToBottom('instant')
-        }
-      }
+      const repinTop =
+        loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')
+          ? trackReader(nextResizeMetrics, top)
+          : null
       lastTop = top
 
       const isStaleOwnPin =

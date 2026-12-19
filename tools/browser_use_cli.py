@@ -28,6 +28,7 @@ from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
+from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
@@ -755,27 +756,45 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 _UNEXPIRED_DAEMON_NAMES = frozenset({"default", _sidecar_daemon_name("")})
 
 
-def claim_idle_named_daemons(idle_s: float, keep=frozenset()) -> list[tuple[tuple[str, ...], str]]:
-    """Untrack named harness daemons no call has driven for ``idle_s`` seconds and return them with their
-    owning home, for the caller to stop under that profile (``stop_released_daemons``, #121095).
+def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
+    """``(daemon, home, seconds since this process last used it)`` for named harness daemons this process
+    tracks and is not driving now: the candidates for idle expiry (#121095).
 
     A named session on a route with no session record (an operator ``BU_CDP_URL``/``BU_CDP_WS``, a
-    ``/browser connect`` override, Browser Use native cloud) never reaches a teardown, so without this its
+    ``/browser connect`` override, Browser Use native cloud) never reaches a teardown, so without expiry its
     daemon lived until gateway exit. ``keep`` holds ``(home, name)`` pairs a live session record still maps
     to (their teardown stops them); a ``(None, name)`` pair, a record without a home, keeps that name in
-    every home. A daemon a call is driving is never picked; one a call registers again after it is picked
-    is kept by ``stop_released_daemons``."""
+    every home."""
     wildcard = {name for home, name in keep if not home}
     now = time.monotonic()
     with _driven_daemons_lock:
-        idle = [(d, home) for d, home in _driven_daemons.items()
+        return [(d, home, now - _daemon_last_use.get(d, now)) for d, home in _driven_daemons.items()
                 if d and d[-1] not in _UNEXPIRED_DAEMON_NAMES and d[-1] not in wildcard
-                and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)
-                and now - _daemon_last_use.get(d, now) > idle_s]
-        for daemon, _home in idle:
-            _driven_daemons.pop(daemon, None)
-            _daemon_last_use.pop(daemon, None)
-    return idle
+                and (home, d[-1]) not in keep and not _daemon_calls_in_flight.get(d)]
+
+
+def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
+    """Stop ``daemon`` if no call in ANY process has used it for ``idle_s`` seconds; True when stopped.
+
+    Run under the daemon owner's profile scope, with ``idle_s`` that owner's own inactivity timeout. This
+    process's view is checked under the daemon's lock (which registration takes); other processes' use is
+    seen through the daemon's leases and shared activity stamp (``browser_harness_lease``), whose window no
+    new call can enter until the stop is done."""
+    pid_file = harness_pid_file(daemon_env(_base_subprocess_env(), daemon))  # the env --reload stops it with
+    with _daemon_lock(daemon):
+        now = time.monotonic()
+        with _driven_daemons_lock:
+            if (daemon not in _driven_daemons or _daemon_calls_in_flight.get(daemon)
+                    or now - _daemon_last_use.get(daemon, now) <= idle_s):
+                return False
+        with harness_lease.expiry_window(pid_file, idle_s) as idle:
+            if not idle:
+                return False
+            with _driven_daemons_lock:
+                _driven_daemons.pop(daemon, None)
+                _daemon_last_use.pop(daemon, None)
+            _reload_daemons([daemon])
+            return True
 
 
 def stop_released_daemons(daemons) -> None:
@@ -1040,6 +1059,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     def dispatch() -> dict[str, Any]:
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
+        lease = harness_lease.acquire(harness_pid_file(env))  # other processes' expiry sees this call
         register_driven_daemon(daemon)
         if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
             session_lifecycle.start_cleanup_thread()
@@ -1062,6 +1082,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
         finally:
             release_driven_daemon(daemon)
+            harness_lease.release(lease)
             env.pop(CREATED_TARGETS_ENV, None)
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
             if created := _consume_created_targets(targets_log):

@@ -1,5 +1,6 @@
 """#121095: a named browser_exec session's harness daemon detaches with no idle exit, so it stops when the
 session's own browser is released, and never under a call that is reusing it."""
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -122,12 +123,17 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
     reloaded: list = []  # (daemon name, the Hermes home the stop ran under)
     monkeypatch.setattr(bu_cli, "_reload_daemons",
                         lambda ds: reloaded.extend((d[-1], str(get_hermes_home())) for d in ds))
+    # Each owner's own browser.inactivity_timeout decides, never the process-wide value (0 here).
     monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 0)
+    other_home = str(tmp_path / "profile-b")
+    here_timeout = [3600]
+    monkeypatch.setattr(bs, "_get_session_inactivity_timeout",
+                        lambda: 0 if str(get_hermes_home()) == other_home else here_timeout[0])
 
     def call(session: str) -> None:
         assert json.loads(bu_cli.browser_exec("print(1)", session=session, task_id="t-idle"))["success"] is True
 
-    for session in ("research", "kept", ""):
+    for session in ("research", "kept", "quiet", ""):
         call(session)
     busy = threading.Thread(target=call, args=("busy",))
     busy.start()
@@ -137,7 +143,6 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
 
     assert wait_until(busy_registered, timeout=30)
     here = bu_cli.hermes_home_key()
-    other_home = str(tmp_path / "profile-b")
     (tmp_path / "profile-b").mkdir()
     with bu_cli._driven_daemons_lock:  # "research" belongs to another profile; the janitor runs in this one
         [research] = [d for d in bu_cli._driven_daemons if d[-1] == "research"]
@@ -151,7 +156,52 @@ def test_janitor_stops_idle_named_daemons_on_routes_without_a_session_record(iso
         gate.write_text("")
         busy.join(timeout=30)
 
-    assert reloaded == [("research", other_home)]  # stopped under its own profile
-    assert sorted(d[-1] for d in bu_cli._driven_daemons) == ["busy", "default", "kept"]
-    lifecycle.cleanup_inactive_sessions()  # the busy call has ended: now it is idle too
-    assert sorted(name for name, _home in reloaded) == ["busy", "research"]
+    assert reloaded == [("research", other_home)]  # stopped under its own profile, on its own timeout
+    assert sorted(d[-1] for d in bu_cli._driven_daemons) == ["busy", "default", "kept", "quiet"]
+    here_timeout[0] = 0  # this profile's timeout passes too, and the busy call has ended
+    lifecycle.cleanup_inactive_sessions()
+    assert sorted(name for name, _home in reloaded) == ["busy", "quiet", "research"]
+
+
+def test_idle_expiry_keeps_a_daemon_another_process_is_using(isolated_sessions, monkeypatch, tmp_path):
+    """#121095: a named daemon is shared by every Hermes process on the profile. While a call in ANOTHER
+    process holds the daemon's lease it is never stopped, and after that call it waits out the timeout from
+    the shared activity stamp, not from this process's own last use."""
+    import json
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:47001")
+    monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", lambda: {"browser": {}})
+    cli = tmp_path / "harness_stand_in.py"
+    cli.write_text("import sys\nsys.stdin.read()\nprint('ok')\n", encoding="utf-8")
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, str(cli)])
+    for name in ("_driven_daemons", "_daemon_calls_in_flight", "_daemon_last_use"):
+        monkeypatch.setattr(bu_cli, name, {}, raising=False)
+    reloaded: list = []
+    monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(d[-1] for d in ds))
+    timeout = [0]
+    monkeypatch.setattr(bs, "BROWSER_SESSION_INACTIVITY_TIMEOUT", 0)
+    monkeypatch.setattr(bs, "_get_session_inactivity_timeout", lambda: timeout[0])
+    assert json.loads(bu_cli.browser_exec("print(1)", session="shared", task_id="t-x"))["success"] is True
+    [daemon] = list(bu_cli._driven_daemons)
+    pid_file = bu_cli.harness_pid_file(bu_cli.daemon_env(bu_cli._base_subprocess_env(), daemon))
+    other = subprocess.Popen(  # a second Hermes process mid-call on the same daemon
+        [sys.executable, "-c", "import sys; from pathlib import Path; from tools import browser_harness_lease as l\n"
+         f"lease = l.acquire(Path({str(pid_file)!r})); print('held', flush=True); sys.stdin.read(); l.release(lease)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=str(Path(bu_cli.__file__).parents[1]))
+    try:
+        assert other.stdout.readline().strip() == "held"
+        lifecycle.cleanup_inactive_sessions()
+        assert reloaded == []  # the other process is driving it
+    finally:
+        other.communicate("", timeout=30)
+    import time
+    with bu_cli._driven_daemons_lock:  # this process last used it long ago; the other process just did
+        bu_cli._daemon_last_use[daemon] = time.monotonic() - 100
+    timeout[0] = 50
+    lifecycle.cleanup_inactive_sessions()
+    assert reloaded == []  # the shared activity stamp is fresh
+    timeout[0] = 0
+    lifecycle.cleanup_inactive_sessions()
+    assert reloaded == ["shared"]

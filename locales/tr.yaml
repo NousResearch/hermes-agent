@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "o zamana kadar yalnızca ücretsiz modeller"
   then_wait_large: "büyük modeller o zamana kadar duraklatıldı"
 shared:
+  model_guard:
+    multiple_title: "Model seçimi uyarısı"
+    context_title: "Geniş bağlamda model değiştirme uyarısı"
+    context: |-
+      !!! GENİŞ BAĞLAMDA MODEL DEĞİŞİKLİĞİ !!!
+
+      Bu oturumun bağlamında yaklaşık {tokens} token var.
+      Sağlayıcılar istemleri modele göre önbelleğe alır. {target} modeline geçerseniz bir sonraki yanıt için tüm bağlam önbellek kullanılmadan yeniden okunur ve bir defaya mahsus tam girdi ücreti alınır.
+
+      Eşik: model.switch_context_confirm_tokens (şu anda {threshold}, 0 bu denetimi kapatır).
+      Yalnızca şimdi geçiş yapmak istiyorsanız onaylayın.
+    cost_title: "Pahalı model uyarısı"
+    cost: |-
+      !!! PAHALI MODEL UYARISI !!!
+
+      {model} için bilinen fiyatlar Hermes güvenlik eşiğini aşıyor.
+      Girdi tokenleri: {input_price}
+      Çıktı tokenleri: {output_price}
+      Eşik: girdide {input_threshold} veya çıktıda {output_threshold} üzeri.
+    unknown: "bilinmiyor"
+    source: "Fiyat kaynağı: {source}."
+    suggestion: "{model} modelini mi seçmek istediniz?"
+    confirm_cost: "Yalnızca bu modeli kullanmak istiyorsanız onaylayın."
+    data_policy_title: "Verilerinizi eğitimde kullanan plan uyarısı"
+    meta_contributor: |-
+      !!! CONTRIBUTOR PLANI — VERİLERİNİZ EĞİTİMDE KULLANILIR !!!
+
+      Meta’nın Contributor planını seçerek Meta’nın gelecekteki modellerini eğitmek için istemlerinizi ve yanıtları kullanmasına izin verirsiniz.
+
+      Meta Model API için güncel fiyatlar ve istek sınırları:
+        {url}
+
+      Bu kullanımı kabul ediyorsanız plan prototip geliştirmeyi, entegrasyon testlerini ve deneyleri büyütmeyi kolaylaştırır. Gizli, mülkiyete tabi, kişisel veya diğer hassas verilerle KULLANMAYIN. Verileriniz eğitimde kullanılmadan aynı modeli kullanmak için -contributor son eki olmayan standart sürümü seçin.
+
+      Yalnızca istemlerinizin ve yanıtların eğitimde kullanılmasını kabul ediyorsanız onaylayın.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "'{profile}' profili için bir model sağlayıcısı ayarlanmamış. Sağlayıcı her profil için ayrı seçilir: `hermes -p {profile} model` komutunu çalıştırın veya {config_path} içinde model.provider değerini ayarlayın."

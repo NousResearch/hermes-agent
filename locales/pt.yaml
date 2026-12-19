@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "apenas modelos gratuitos até lá"
   then_wait_large: "modelos grandes em pausa até lá"
 shared:
+  model_guard:
+    multiple_title: "Aviso de seleção de modelo"
+    context_title: "Troca de modelo com contexto extenso"
+    context: |-
+      !!! TROCA DE MODELO COM CONTEXTO EXTENSO !!!
+
+      O contexto desta sessão tem cerca de {tokens} tokens.
+      Os provedores armazenam os prompts em cache por modelo. Ao mudar para {target}, a próxima resposta exigirá reler todo o contexto sem cache, com uma cobrança única pelo valor integral de entrada.
+
+      Limite: model.switch_context_confirm_tokens (atualmente {threshold}, 0 desativa esta verificação).
+      Confirme apenas se quiser trocar agora.
+    cost_title: "Aviso de modelo caro"
+    cost: |-
+      !!! AVISO DE MODELO CARO !!!
+
+      Os preços conhecidos de {model} excedem o limite de segurança do Hermes.
+      Tokens de entrada: {input_price}
+      Tokens de saída: {output_price}
+      Limite: mais de {input_threshold} na entrada ou mais de {output_threshold} na saída.
+    unknown: "desconhecido"
+    source: "Fonte dos preços: {source}."
+    suggestion: "Você queria selecionar {model}?"
+    confirm_cost: "Confirme apenas se quiser usar este modelo."
+    data_policy_title: "Plano que usa seus dados para treinamento"
+    meta_contributor: |-
+      !!! PLANO CONTRIBUTOR — SEUS DADOS SÃO USADOS PARA TREINAMENTO !!!
+
+      Ao escolher o plano Contributor da Meta, você permite que a Meta use seus prompts e respostas para treinar futuros modelos da empresa.
+
+      Preços e limites de requisições atuais da Meta Model API:
+        {url}
+
+      Se você aceita esse uso, o plano facilita a criação de protótipos, os testes de integração e a ampliação dos experimentos. NÃO use o plano com dados confidenciais, proprietários, pessoais ou sensíveis. Para usar o mesmo modelo sem fornecer seus dados para treinamento, escolha a versão padrão sem o sufixo -contributor.
+
+      Confirme apenas se aceitar o uso de seus prompts e respostas para treinamento.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "O perfil '{profile}' não tem nenhum fornecedor de modelo definido. O fornecedor é escolhido por perfil: execute `hermes -p {profile} model` ou defina model.provider em {config_path}."

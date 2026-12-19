@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "在此之前僅可使用免費模型"
   then_wait_large: "在此之前大型模型已暫停"
 shared:
+  model_guard:
+    multiple_title: "模型選擇警告"
+    context_title: "長上下文模型切換警告"
+    context: |-
+      !!! 在長上下文對話中切換模型 !!!
+
+      目前對話的上下文約有 {tokens} 個 token。
+      切換至 {target} 後，由於供應商按模型分別快取提示詞，下一次回覆必須重新讀取所有上下文，無法使用快取。這一次的輸入將按全額計費。
+
+      門檻：model.switch_context_confirm_tokens（目前為 {threshold}，設為 0 可停用此檢查）。
+      請僅在確定要立即切換時確認。
+    cost_title: "高價模型警告"
+    cost: |-
+      !!! 高價模型警告 !!!
+
+      {model} 的已知價格超過 Hermes 的安全門檻。
+      輸入 token：{input_price}
+      輸出 token：{output_price}
+      門檻：輸入價格高於 {input_threshold} 或輸出價格高於 {output_threshold}。
+    unknown: "未知"
+    source: "價格來源：{source}。"
+    suggestion: "你是想選擇 {model} 嗎？"
+    confirm_cost: "請僅在確定要使用此模型時確認。"
+    data_policy_title: "此方案會將你的資料用於訓練"
+    meta_contributor: |-
+      !!! 貢獻者方案會將你的資料用於訓練 !!!
+
+      這是 Meta 的貢獻者方案。選擇此方案即表示允許 Meta 使用你的提示詞和模型回覆來訓練未來的 Meta 模型。
+
+      查看 Meta Model API 的最新價格和速率限制：
+        {url}
+
+      若你接受資料用於訓練，此方案可降低原型開發、整合測試及擴大實驗規模的門檻。請勿用於機密、專有、個人或其他敏感資料。若要使用相同模型且不讓資料用於訓練，請選擇標準版（不含 -contributor 後綴）。
+
+      請僅在同意將提示詞和模型回覆用於訓練時確認。
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "設定檔 '{profile}' 尚未設定模型提供方。提供方需依設定檔分別選擇：執行 `hermes -p {profile} model`，或在 {config_path} 中設定 model.provider。"

@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "그때까지 무료 모델만 사용 가능"
   then_wait_large: "그때까지 대형 모델 일시 중지"
 shared:
+  model_guard:
+    multiple_title: "모델 선택 경고"
+    context_title: "긴 컨텍스트에서 모델 전환 시 주의"
+    context: |-
+      !!! 긴 컨텍스트에서 모델 전환 !!!
+
+      이 세션의 컨텍스트는 약 {tokens}토큰입니다.
+      공급자는 모델별로 프롬프트를 캐시합니다. {target}(으)로 전환하면 다음 답변에서 캐시 없이 전체 내용을 다시 읽으므로 한 번에 한해 입력 전체에 정상 요금이 부과됩니다.
+
+      기준: model.switch_context_confirm_tokens(현재 {threshold}, 0으로 설정하면 검사하지 않음).
+      지금 전환하려는 경우에만 확인하세요.
+    cost_title: "고가 모델 경고"
+    cost: |-
+      !!! 고가 모델 경고 !!!
+
+      {model}의 알려진 요금이 Hermes의 안전 기준을 초과합니다.
+      입력 토큰: {input_price}
+      출력 토큰: {output_price}
+      기준: 입력 요금이 {input_threshold} 초과 또는 출력 요금이 {output_threshold} 초과.
+    unknown: "알 수 없음"
+    source: "요금 출처: {source}"
+    suggestion: "{model}을(를) 선택하려고 하셨나요?"
+    confirm_cost: "이 모델을 사용하려는 경우에만 확인하세요."
+    data_policy_title: "데이터를 학습에 사용하는 요금제 경고"
+    meta_contributor: |-
+      !!! 기여자 요금제에서는 사용자 데이터를 학습에 사용합니다 !!!
+
+      Meta의 기여자 요금제입니다. 이 요금제를 선택하면 Meta가 향후 모델 학습에 사용자의 프롬프트와 응답을 사용하도록 허용하게 됩니다.
+
+      Meta Model API의 최신 요금 및 요청 한도:
+        {url}
+
+      데이터의 학습 사용을 허용할 수 있는 경우 시제품 제작, 통합 테스트 및 실험 규모 확장이 쉬워집니다. 기밀 정보, 독점 정보, 개인 정보 또는 기타 민감한 데이터에는 사용하지 마세요. 데이터를 학습에 사용하지 않고 동일한 모델을 쓰려면 -contributor 접미사가 없는 표준 버전을 선택하세요.
+
+      프롬프트와 응답을 학습에 사용하는 데 동의하는 경우에만 확인하세요.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "프로필 '{profile}'에 모델 제공자가 설정되어 있지 않아요. 제공자는 프로필마다 따로 선택해요: `hermes -p {profile} model`을 실행하거나 {config_path}에서 model.provider를 설정하세요."

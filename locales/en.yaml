@@ -4132,6 +4132,46 @@ plan_usage:
   then_wait: "only Free models until then"
   then_wait_large: "Large models paused until then"
 shared:
+  model_guard:
+    multiple_title: "Model Selection Warning"
+    context_title: "Large Context Switch Warning"
+    context: |-
+      !!! LARGE CONTEXT MODEL SWITCH !!!
+
+      This session holds ~{tokens} tokens of context.
+      Switching to {target} makes the next reply re-read all of it uncached (providers key prompt caches per model) — a one-time full-price input cost.
+
+      Threshold: model.switch_context_confirm_tokens (currently {threshold}; 0 disables this check).
+      Confirm only if you intend to switch now.
+    cost_title: "Expensive Model Warning"
+    cost: |-
+      !!! EXPENSIVE MODEL WARNING !!!
+
+      {model} has known pricing above Hermes' safety threshold.
+      Input tokens: {input_price}
+      Output tokens: {output_price}
+      Threshold: more than {input_threshold} input tokens or more than {output_threshold} output tokens.
+    unknown: "unknown"
+    source: "Pricing source: {source}."
+    suggestion: "did you mean to select {model}?"
+    confirm_cost: "Confirm only if you intend to use this model."
+    data_policy_title: "Data-Training Tier Warning"
+    meta_contributor: |-
+      !!! CONTRIBUTOR TIER — TRAINS ON YOUR DATA !!!
+
+      This is Meta's contributor tier. Selecting it permits Meta to use your
+      prompts and completions to train future Meta models.
+
+      See current pricing and rate limits for the Meta Model API here:
+        {url}
+
+      It lowers the barrier to entry for prototyping, testing integrations, and
+      scaling experiments where training on your data is acceptable. Do NOT use it
+      for confidential, proprietary, personal, or otherwise sensitive data. For the
+      same model with no training on your data, select the standard variant
+      (without the -contributor suffix).
+
+      Confirm only if training on your prompts and completions is acceptable.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Profile '{profile}' has no model provider set. Provider selection is per profile: run `hermes -p {profile} model` or set model.provider in {config_path}."

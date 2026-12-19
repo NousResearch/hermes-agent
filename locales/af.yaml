@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "net gratis modelle tot dan"
   then_wait_large: "groot modelle tot dan gepouseer"
 shared:
+  model_guard:
+    multiple_title: "Waarskuwing oor modelkeuse"
+    context_title: "Modelwisseling met ’n groot konteks"
+    context: |-
+      !!! MODELWISSELING MET ’N GROOT KONTEKS !!!
+
+      Die konteks van hierdie sessie bevat sowat {tokens} tokens.
+      Verskaffers stoor opdragte per model in die kas. As jy na {target} oorskakel, moet die volgende antwoord die hele konteks sonder die kas herlees. Jy betaal eenmalig die volle invoertarief daarvoor.
+
+      Drempel: model.switch_context_confirm_tokens (tans {threshold}, 0 skakel die kontrole af).
+      Bevestig slegs as jy nou wil oorskakel.
+    cost_title: "Waarskuwing oor ’n duur model"
+    cost: |-
+      !!! WAARSKUWING OOR ’N DUUR MODEL !!!
+
+      Die bekende tariewe vir {model} oorskry Hermes se veiligheidsdrempel.
+      Invoertokens: {input_price}
+      Uitvoertokens: {output_price}
+      Drempel: meer as {input_threshold} vir invoer of meer as {output_threshold} vir uitvoer.
+    unknown: "onbekend"
+    source: "Prysbron: {source}."
+    suggestion: "Het jy bedoel om {model} te kies?"
+    confirm_cost: "Bevestig slegs as jy hierdie model wil gebruik."
+    data_policy_title: "Pakket wat jou data vir opleiding gebruik"
+    meta_contributor: |-
+      !!! CONTRIBUTOR-PAKKET — OPLEIDING MET JOU DATA !!!
+
+      Deur Meta se Contributor-pakket te kies, laat jy Meta toe om jou opdragte en antwoorde te gebruik om toekomstige Meta-modelle op te lei.
+
+      Huidige pryse en versoeklimiete vir die Meta Model API:
+        {url}
+
+      As jy dié gebruik aanvaar, maak die pakket dit makliker om prototipes te bou, integrasies te toets en eksperimente uit te brei. Moet dit NIE vir vertroulike, eiendomsregtelik beskermde, persoonlike of ander sensitiewe data gebruik nie. Kies die standaardweergawe sonder die agtervoegsel -contributor om dieselfde model te gebruik sonder dat jou data vir opleiding gebruik word.
+
+      Bevestig slegs as jy instem dat jou opdragte en antwoorde vir opleiding gebruik word.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Profiel '{profile}' het geen modelverskaffer gestel nie. Verskafferkeuse is per profiel: voer `hermes -p {profile} model` uit of stel model.provider in {config_path}."

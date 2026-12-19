@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "solo modelos gratuitos hasta entonces"
   then_wait_large: "modelos grandes en pausa hasta entonces"
 shared:
+  model_guard:
+    multiple_title: "Advertencia de selección de modelo"
+    context_title: "Cambio de modelo con contexto extenso"
+    context: |-
+      !!! CAMBIO DE MODELO CON CONTEXTO EXTENSO !!!
+
+      El contexto de esta sesión contiene unos {tokens} tokens.
+      Los proveedores almacenan las instrucciones en caché por modelo. Al cambiar a {target}, la siguiente respuesta volverá a leer todo el contexto sin caché y se cobrará una vez la tarifa completa de entrada.
+
+      Umbral: model.switch_context_confirm_tokens (actualmente {threshold}, 0 desactiva esta comprobación).
+      Confirma solo si quieres cambiar ahora.
+    cost_title: "Advertencia de modelo costoso"
+    cost: |-
+      !!! ADVERTENCIA DE MODELO COSTOSO !!!
+
+      Las tarifas conocidas de {model} superan el umbral de seguridad de Hermes.
+      Tokens de entrada: {input_price}
+      Tokens de salida: {output_price}
+      Umbral: más de {input_threshold} de entrada o más de {output_threshold} de salida.
+    unknown: "desconocido"
+    source: "Fuente de precios: {source}."
+    suggestion: "¿Querías seleccionar {model}?"
+    confirm_cost: "Confirma solo si quieres usar este modelo."
+    data_policy_title: "Plan que usa tus datos para entrenar modelos"
+    meta_contributor: |-
+      !!! PLAN CONTRIBUTOR — TUS DATOS SE USAN PARA ENTRENAMIENTO !!!
+
+      Al elegir el plan Contributor de Meta, autorizas a Meta a usar tus instrucciones y respuestas para entrenar futuros modelos de Meta.
+
+      Precios y límites de solicitudes actuales de la API de modelos de Meta:
+        {url}
+
+      Si aceptas ese uso de tus datos, este plan facilita la creación de prototipos, las pruebas de integración y los experimentos a mayor escala. NO lo uses con datos confidenciales, de propiedad exclusiva, personales ni sensibles. Para usar el mismo modelo sin ceder tus datos para entrenamiento, elige la versión estándar sin el sufijo -contributor.
+
+      Confirma solo si aceptas que se usen tus instrucciones y respuestas para entrenamiento.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "El perfil '{profile}' no tiene ningún proveedor de modelo configurado. El proveedor se elige por perfil: ejecuta `hermes -p {profile} model` o define model.provider en {config_path}."

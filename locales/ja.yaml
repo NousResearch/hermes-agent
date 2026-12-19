@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "それまでは無料モデルのみ"
   then_wait_large: "それまで大型モデルは一時停止"
 shared:
+  model_guard:
+    multiple_title: "モデル選択時の警告"
+    context_title: "長いコンテキストでのモデル切り替えに関する警告"
+    context: |-
+      !!! 長いコンテキストでのモデル切り替え !!!
+
+      このセッションのコンテキストは約 {tokens} トークンです。
+      プロバイダーはモデルごとにプロンプトをキャッシュします。{target} に切り替えると、次の応答ではキャッシュを使わずに全文を読み直すため、今回に限り入力全体に通常料金がかかります。
+
+      しきい値：model.switch_context_confirm_tokens（現在は {threshold}、0 でチェックを無効化）。
+      今すぐ切り替える場合のみ確定してください。
+    cost_title: "高額なモデルに関する警告"
+    cost: |-
+      !!! 高額なモデルに注意 !!!
+
+      {model} の料金は Hermes の安全しきい値を超えています。
+      入力トークン：{input_price}
+      出力トークン：{output_price}
+      しきい値：入力が {input_threshold} を超えるか、出力が {output_threshold} を超える場合。
+    unknown: "不明"
+    source: "料金の参照元：{source}"
+    suggestion: "{model} を選択するつもりでしたか？"
+    confirm_cost: "このモデルを使用する場合のみ確定してください。"
+    data_policy_title: "データが学習に使われるプランに関する警告"
+    meta_contributor: |-
+      !!! Contributor プランではデータが学習に使われます !!!
+
+      Meta の Contributor プランを選ぶと、プロンプトと応答を今後の Meta モデルの学習に使用することを Meta に許可します。
+
+      Meta Model API の最新の料金とレート制限：
+        {url}
+
+      データの学習利用を許容できる場合、試作や統合テスト、実験の規模拡大に取り組みやすくなります。機密情報、専有情報、個人情報などのセンシティブなデータには使用しないでください。データを学習に使わせずに同じモデルを使用するには、標準版（末尾に -contributor がないもの）を選んでください。
+
+      プロンプトと応答の学習利用に同意する場合のみ確定してください。
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "プロファイル '{profile}' にはモデルプロバイダーが設定されていません。プロバイダーはプロファイルごとに選択します: `hermes -p {profile} model` を実行するか、{config_path} で model.provider を設定してください。"

@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "bis dahin nur kostenlose Modelle"
   then_wait_large: "Große Modelle bis dahin pausiert"
 shared:
+  model_guard:
+    multiple_title: "Warnung zur Modellauswahl"
+    context_title: "Modellwechsel mit großem Kontext"
+    context: |-
+      !!! MODELLWECHSEL MIT GROSSEM KONTEXT !!!
+
+      Der Kontext dieser Sitzung umfasst etwa {tokens} Token.
+      Anbieter speichern Prompts pro Modell im Cache. Beim Wechsel zu {target} wird für die nächste Antwort der gesamte Kontext ohne Cache neu eingelesen und einmalig zum vollen Eingabepreis berechnet.
+
+      Grenzwert: model.switch_context_confirm_tokens (derzeit {threshold}, 0 deaktiviert die Prüfung).
+      Bestätigen Sie nur, wenn Sie jetzt wechseln möchten.
+    cost_title: "Warnung vor hohen Modellkosten"
+    cost: |-
+      !!! WARNUNG VOR HOHEN MODELLKOSTEN !!!
+
+      Die bekannten Preise für {model} überschreiten die Sicherheitsgrenze von Hermes.
+      Eingabetoken: {input_price}
+      Ausgabetoken: {output_price}
+      Grenzwert: über {input_threshold} für die Eingabe oder über {output_threshold} für die Ausgabe.
+    unknown: "unbekannt"
+    source: "Preisquelle: {source}."
+    suggestion: "Wollten Sie {model} auswählen?"
+    confirm_cost: "Bestätigen Sie nur, wenn Sie dieses Modell verwenden möchten."
+    data_policy_title: "Warnung zum Training mit Ihren Daten"
+    meta_contributor: |-
+      !!! CONTRIBUTOR-TARIF — TRAINING MIT IHREN DATEN !!!
+
+      Mit diesem Contributor-Tarif von Meta erlauben Sie Meta, Ihre Prompts und Antworten zum Trainieren künftiger Meta-Modelle zu nutzen.
+
+      Aktuelle Preise und Ratenlimits der Meta Model API:
+        {url}
+
+      Wenn Sie dieser Nutzung zustimmen, erleichtert der Tarif die Entwicklung von Prototypen, Integrationstests und größere Experimente. Verwenden Sie ihn NICHT für vertrauliche, firmeneigene, personenbezogene oder andere sensible Daten. Für dasselbe Modell ohne Training mit Ihren Daten wählen Sie die Standardvariante ohne die Endung -contributor.
+
+      Bestätigen Sie nur, wenn Sie mit dem Training anhand Ihrer Prompts und Antworten einverstanden sind.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Für das Profil '{profile}' ist kein Modell-Anbieter festgelegt. Die Anbieterwahl gilt pro Profil: Führe `hermes -p {profile} model` aus oder setze model.provider in {config_path}."

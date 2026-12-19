@@ -4333,6 +4333,41 @@ plan_usage:
   then_wait: "uniquement les modèles gratuits d'ici là"
   then_wait_large: "grands modèles en pause d'ici là"
 shared:
+  model_guard:
+    multiple_title: "Avertissement sur le choix du modèle"
+    context_title: "Changement de modèle avec un contexte volumineux"
+    context: |-
+      !!! CHANGEMENT DE MODÈLE AVEC UN CONTEXTE VOLUMINEUX !!!
+
+      Le contexte de cette session contient environ {tokens} jetons.
+      Les fournisseurs mettent les requêtes en cache par modèle. Si vous passez à {target}, la prochaine réponse nécessitera de relire tout le contexte sans cache. Cette lecture sera facturée une fois au plein tarif d’entrée.
+
+      Seuil : model.switch_context_confirm_tokens (actuellement {threshold}, 0 désactive cette vérification).
+      Confirmez uniquement si vous souhaitez changer de modèle maintenant.
+    cost_title: "Avertissement sur le coût élevé du modèle"
+    cost: |-
+      !!! MODÈLE COÛTEUX !!!
+
+      Les tarifs connus de {model} dépassent le seuil de sécurité de Hermes.
+      Jetons d’entrée : {input_price}
+      Jetons de sortie : {output_price}
+      Seuil : plus de {input_threshold} en entrée ou plus de {output_threshold} en sortie.
+    unknown: "inconnu"
+    source: "Source des tarifs : {source}."
+    suggestion: "Vouliez-vous sélectionner {model} ?"
+    confirm_cost: "Confirmez uniquement si vous souhaitez utiliser ce modèle."
+    data_policy_title: "Offre utilisant vos données pour l’entraînement"
+    meta_contributor: |-
+      !!! OFFRE CONTRIBUTOR — ENTRAÎNEMENT SUR VOS DONNÉES !!!
+
+      En choisissant l’offre Contributor de Meta, vous autorisez Meta à utiliser vos requêtes et les réponses pour entraîner ses futurs modèles.
+
+      Tarifs et limites de débit actuels de la Meta Model API :
+        {url}
+
+      Si vous acceptez cet usage, cette offre facilite le prototypage, les tests d’intégration et les expériences à plus grande échelle. N’utilisez PAS cette offre pour des données confidentielles, propriétaires, personnelles ou sensibles. Pour utiliser le même modèle sans que vos données servent à l’entraînement, choisissez la version standard sans le suffixe -contributor.
+
+      Confirmez uniquement si vous acceptez que vos requêtes et les réponses servent à l’entraînement.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Le profil '{profile}' n'a aucun fournisseur de modèle défini. Le fournisseur se choisit par profil : lancez `hermes -p {profile} model` ou définissez model.provider dans {config_path}."

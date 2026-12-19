@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "samhlacha saor in aisce amháin go dtí sin"
   then_wait_large: "samhlacha móra ar sos go dtí sin"
 shared:
+  model_guard:
+    multiple_title: "Rabhadh faoi roghnú samhla"
+    context_title: "Athrú samhla le comhthéacs mór"
+    context: |-
+      !!! ATHRÚ SAMHLA LE COMHTHÉACS MÓR !!!
+
+      Tá thart ar {tokens} comhartha i gcomhthéacs an tseisiúin seo.
+      Cuireann soláthraithe leideanna i dtaisce de réir samhla. Má athraíonn tú go {target}, léifear an comhthéacs iomlán arís gan an taisce don chéad fhreagra eile. Gearrfar an praghas iomlán ionchuir ort uair amháin.
+
+      Tairseach: model.switch_context_confirm_tokens ({threshold} faoi láthair, díchumasaíonn 0 an tseiceáil).
+      Ná deimhnigh ach amháin más mian leat athrú anois.
+    cost_title: "Rabhadh faoi shamhail chostasach"
+    cost: |-
+      !!! SAMHAIL CHOSTASACH !!!
+
+      Sáraíonn na praghsanna atá ar eolas do {model} tairseach sábháilteachta Hermes.
+      Comharthaí ionchuir: {input_price}
+      Comharthaí aschuir: {output_price}
+      Tairseach: os cionn {input_threshold} ar ionchur nó os cionn {output_threshold} ar aschur.
+    unknown: "anaithnid"
+    source: "Foinse na bpraghsanna: {source}."
+    suggestion: "An raibh sé i gceist agat {model} a roghnú?"
+    confirm_cost: "Ná deimhnigh ach amháin más mian leat an tsamhail seo a úsáid."
+    data_policy_title: "Plean a úsáideann do chuid sonraí le haghaidh oiliúna"
+    meta_contributor: |-
+      !!! PLEAN CONTRIBUTOR — ÚSÁIDTEAR DO SHONRAÍ LE HAGHAIDH OILIÚNA !!!
+
+      Má roghnaíonn tú plean Contributor de chuid Meta, tugann tú cead do Meta do leideanna agus na freagraí a úsáid chun samhlacha Meta amach anseo a oiliúint.
+
+      Praghsanna agus teorainneacha ráta reatha an Meta Model API:
+        {url}
+
+      Má ghlacann tú leis an úsáid sin, is fusa fréamhshamhlacha a chruthú, comhtháthuithe a thástáil agus turgnaimh a leathnú. NÁ húsáid an plean le haghaidh sonraí rúnda, dílseánaigh, pearsanta ná íogaire eile. Chun an tsamhail chéanna a úsáid gan oiliúint ar do shonraí, roghnaigh an leagan caighdeánach gan an iarmhír -contributor.
+
+      Ná deimhnigh ach amháin má ghlacann tú le húsáid do leideanna agus na bhfreagraí le haghaidh oiliúna.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "Níl aon soláthraí samhla socraithe don phróifíl '{profile}'. Roghnaítear an soláthraí in aghaidh na próifíle: rith `hermes -p {profile} model` nó socraigh model.provider in {config_path}."

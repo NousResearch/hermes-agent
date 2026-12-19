@@ -76,8 +76,8 @@ gateway:
     next_turn_only: "    （仅下一回合生效——一次响应后恢复）"
     switch_cancelled: "🟡 已取消切换模型。当前模型不变（{model}）。"
     guard_confirm: "⚠️ **{title}**\n\n{message}\n\n_文字回退方式：回复 `{prefix}approve` 切换，或回复 `{prefix}cancel` 保留当前模型。_"
-    err_once_local: "`--once` is not available in this session; use `/model <name>` and switch back after the turn."
-    local_next_turn: "Applies from your next message."
+    err_once_local: "当前会话无法使用 `--once`。请使用 `/model <name>` 切换模型，并在本轮结束后切换回来。"
+    local_next_turn: "从你的下一条消息开始生效。"
   agents:
     header: "🤖 **活跃代理与任务**"
     active_agents: "**活跃代理：** {count}"
@@ -4020,6 +4020,41 @@ plan_usage:
   then_wait: "在此之前仅可使用免费模型"
   then_wait_large: "在此之前大型模型已暂停"
 shared:
+  model_guard:
+    multiple_title: "模型选择警告"
+    context_title: "长上下文模型切换警告"
+    context: |-
+      !!! 在长上下文会话中切换模型 !!!
+
+      当前会话的上下文约有 {tokens} 个 token。
+      切换到 {target} 后，由于服务商按模型分别缓存提示词，下一次回复需要重新读取全部上下文，无法使用缓存。这一次的输入将按全价计费。
+
+      阈值：model.switch_context_confirm_tokens（当前为 {threshold}，设为 0 可禁用此检查）。
+      仅在确定要立即切换时确认。
+    cost_title: "高价模型警告"
+    cost: |-
+      !!! 高价模型警告 !!!
+
+      {model} 的已知价格超出了 Hermes 的安全阈值。
+      输入 token：{input_price}
+      输出 token：{output_price}
+      阈值：输入价格高于 {input_threshold} 或输出价格高于 {output_threshold}。
+    unknown: "未知"
+    source: "价格来源：{source}。"
+    suggestion: "你是否想选择 {model}？"
+    confirm_cost: "仅在确定要使用此模型时确认。"
+    data_policy_title: "此套餐会将你的数据用于训练"
+    meta_contributor: |-
+      !!! 贡献者套餐会将你的数据用于训练 !!!
+
+      这是 Meta 的贡献者套餐。选择此套餐即表示允许 Meta 使用你的提示词和模型回复来训练未来的 Meta 模型。
+
+      查看 Meta Model API 的最新价格和速率限制：
+        {url}
+
+      如果你接受数据用于训练，此套餐可降低原型开发、集成测试和扩大实验规模的门槛。请勿用于机密、专有、个人或其他敏感数据。如需使用同一模型且不让数据用于训练，请选择标准版（不带 -contributor 后缀）。
+
+      仅在同意将你的提示词和模型回复用于训练时确认。
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "配置文件 '{profile}' 未设置模型提供方。提供方按配置文件分别选择：运行 `hermes -p {profile} model`，或在 {config_path} 中设置 model.provider。"

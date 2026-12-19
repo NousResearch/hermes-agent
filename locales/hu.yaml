@@ -4037,6 +4037,41 @@ plan_usage:
   then_wait: "addig csak ingyenes modellek"
   then_wait_large: "a nagy modellek addig szünetelnek"
 shared:
+  model_guard:
+    multiple_title: "Figyelmeztetés modellválasztáskor"
+    context_title: "Modellváltás nagy kontextussal"
+    context: |-
+      !!! MODELLVÁLTÁS NAGY KONTEXTUSSAL !!!
+
+      A munkamenet kontextusa körülbelül {tokens} tokent tartalmaz.
+      A szolgáltatók modellenként gyorsítótárazzák a kéréseket. Ha a(z) {target} modellre váltasz, a következő válaszhoz a teljes kontextust újra be kell olvasni gyorsítótár nélkül. Ezért egyszer a teljes bemeneti díjat kell fizetned.
+
+      Küszöbérték: model.switch_context_confirm_tokens (jelenleg {threshold}, a 0 kikapcsolja az ellenőrzést).
+      Csak akkor erősítsd meg, ha most szeretnél váltani.
+    cost_title: "Figyelmeztetés drága modellre"
+    cost: |-
+      !!! DRÁGA MODELL !!!
+
+      A(z) {model} ismert díjai meghaladják a Hermes biztonsági küszöbét.
+      Bemeneti tokenek: {input_price}
+      Kimeneti tokenek: {output_price}
+      Küszöbérték: a bemeneti díj meghaladja a(z) {input_threshold}, vagy a kimeneti díj a(z) {output_threshold} értéket.
+    unknown: "ismeretlen"
+    source: "Az árak forrása: {source}."
+    suggestion: "A(z) {model} modellt szeretted volna választani?"
+    confirm_cost: "Csak akkor erősítsd meg, ha ezt a modellt szeretnéd használni."
+    data_policy_title: "Az adatokat tanításra használó csomag"
+    meta_contributor: |-
+      !!! CONTRIBUTOR CSOMAG — TANÍTÁS AZ ADATAIDDAL !!!
+
+      A Meta Contributor csomagját választva engedélyezed, hogy a Meta a kéréseidet és a válaszokat a jövőbeli modelljei tanítására használja.
+
+      A Meta Model API aktuális díjai és kéréskorlátai:
+        {url}
+
+      Ha ez elfogadható számodra, a csomag megkönnyíti a prototípusok készítését, az integrációk tesztelését és a kísérletek kiterjesztését. NE használd bizalmas, üzleti titkot képező, személyes vagy más érzékeny adatokhoz. Ha nem szeretnéd, hogy az adataiddal tanítsák a modelleket, válaszd ugyanennek a modellnek a -contributor utótag nélküli alapváltozatát.
+
+      Csak akkor erősítsd meg, ha elfogadod a kéréseid és a válaszok felhasználását tanításra.
   # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
   # per profile by design, logins are shared; the line names the profile and its config.yaml.
   no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."

@@ -1,0 +1,26 @@
+name: credits
+repo: https://github.com/AlvOps/hermes-credits-plugin
+sha: 3063982bbc423fb729e10e3e9682150c4fecb6e8
+title: Credits
+description: 'Live OpenRouter spend in the Hermes Desktop app: the credit balance, the API-key quota,
+  the monthly budget the account is billed against, a usage roll-up, and a per-conversation log of
+  every API call with the price it was billed. Desktop-only (desktop/plugin.js inside the SDK surface;
+  no agent tools, hooks, middleware or env vars), installed from the Git URL. Disclosure — the three
+  backend/*.py readers that feed the pane are installed by hand on the backend host and read
+  OPENROUTER_API_KEY from that host''s .env; the pane runs them over the gateway''s shell.exec door.
+  Without them the pane renders empty. Costs are OpenRouter''s own /generation total_cost where that
+  endpoint answers, otherwise an estimate from the rates fitted against your billed generations, marked
+  with a leading ~.'
+maintainer: AlvOps
+tier: community
+category: desktop
+version: "1.0.0"
+docs_url: https://github.com/AlvOps/hermes-credits-plugin#readme
+screenshots:
+  - https://raw.githubusercontent.com/AlvOps/hermes-credits-plugin/3063982bbc423fb729e10e3e9682150c4fecb6e8/assets/credits-pane.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

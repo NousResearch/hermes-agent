@@ -712,7 +712,8 @@ const DOCKER_MOUNT_BLOCKED_EXACT: [&str; 7] = [
 
 /// Credential directory names rejected case-insensitively as any component of
 /// a mount source.
-const DOCKER_MOUNT_BLOCKED_COMPONENTS: [&str; 5] = [".ssh", ".gnupg", ".aws", ".kube", ".docker"];
+const DOCKER_MOUNT_BLOCKED_COMPONENTS: [&str; 6] =
+    [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".codex"];
 
 fn contains_forbidden_mount_char(value: &str) -> bool {
     value.chars().any(|character| {
@@ -1408,7 +1409,7 @@ mod tests {
         }
 
         // Case-insensitive credential directory names are rejected on disk.
-        for cred in [".SSH", ".AWS", ".Kube", ".Docker", ".Gnupg"] {
+        for cred in [".SSH", ".AWS", ".Kube", ".Docker", ".Gnupg", ".Codex"] {
             let cred_dir = workspace.path().join(cred);
             std::fs::create_dir(&cred_dir).unwrap();
             let refused = DockerTerminal::new("alpine:3.20").with_workspace_mount(&cred_dir, true);
@@ -1457,6 +1458,30 @@ mod tests {
                 "blocklist rejected {allowed:?}"
             );
         }
+    }
+
+    #[test]
+    fn docker_workspace_mount_refuses_codex_home_auth_and_allows_project_files() {
+        let workspace = tempdir().unwrap();
+        let home = workspace.path().join("home");
+        let codex = home.join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::write(codex.join("auth.json"), b"{}").unwrap();
+        let refused = DockerTerminal::new("alpine:3.20").with_workspace_mount(&codex, true);
+        assert!(
+            matches!(refused, Err(HermesError::Security(_))),
+            "accepted .codex credential directory"
+        );
+
+        let project = workspace.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("auth.json"), b"{}").unwrap();
+        std::fs::write(project.join("report.json"), b"{}").unwrap();
+        let canonical = std::fs::canonicalize(&project).unwrap();
+        let accepted = DockerTerminal::new("alpine:3.20")
+            .with_workspace_mount(&project, true)
+            .unwrap();
+        assert_eq!(accepted.workspace_mount().unwrap().0, canonical.as_path());
     }
 
     #[test]

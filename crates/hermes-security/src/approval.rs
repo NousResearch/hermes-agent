@@ -1766,6 +1766,7 @@ const SENSITIVE_SHELL_RC_FILES: &[&str] = &[
     ".bash_profile",
     ".zprofile",
 ];
+const SENSITIVE_HOME_DIRS: &[&str] = &[".ssh", ".codex"];
 const SENSITIVE_CREDENTIAL_FILES: &[&str] = &[".netrc", ".pgpass", ".npmrc", ".pypirc"];
 const SENSITIVE_HERMES_HOME_FILES: &[&str] = &[".env", ".op.env", "config.yaml"];
 
@@ -2202,7 +2203,7 @@ fn sensitive_parsed_link_path(path: &NormalizedSensitivePath<'_>) -> bool {
 fn sensitive_home_relative_path(relative: &[&str]) -> bool {
     if relative
         .first()
-        .is_some_and(|component| *component == ".ssh")
+        .is_some_and(|component| SENSITIVE_HOME_DIRS.contains(component))
     {
         return true;
     }
@@ -4538,6 +4539,27 @@ mod tests {
             "ln -s /tmp/a ~/.hermes/profiles/a/b/.env",
             "ln -s /tmp/a ~/.hermes/profiles/a/nested/config.yaml",
             "ln -s /tmp/a $HERMES_HOME/config.yaml.bak",
+        ] {
+            assert_not_sensitive_link(command);
+        }
+    }
+
+    #[test]
+    fn sensitive_ln_gates_codex_home_credentials_but_not_project_files() {
+        for command in [
+            "ln -s /tmp/a ~/.codex/auth.json",
+            "ln -s -T /tmp/a $HOME/.codex/auth.json",
+            "ln -s -t ~/.codex /tmp/a",
+            "ln -s -t $HOME/.codex /tmp/a",
+            "ln -s /tmp/a ~///.codex//./auth.json",
+        ] {
+            assert_sensitive_link(command);
+        }
+        for command in [
+            "ln -s /tmp/a ~/project/auth.json",
+            "ln -s /tmp/a ~/.codex.bak",
+            "ln -s /tmp/a ~/.codex-other/auth.json",
+            "ln -s -t ~/project /tmp/a",
         ] {
             assert_not_sensitive_link(command);
         }

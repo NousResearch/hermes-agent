@@ -84,6 +84,16 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:s|sec|secs|second|seconds){_UNIT_END})?"
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
+# Z.AI's GLM Coding Plan names the instant its window reopens in China Standard Time (UTC+8) and says no
+# zone: "Usage limit reached for 5 hour. Your limit will reset at 2026-12-15 20:10:50" was answered at
+# 11:37 UTC and the window reopened at 12:10 UTC (#46891). Read before the generic stated instant below,
+# which takes a zoneless timestamp in this host's local time and so benches the key 8 hours too long on
+# a UTC server. A timestamp followed by a zone is left to that generic grammar.
+_ZAI_RESET_AT_RE = re.compile(
+    r"your\s+limit\s+will\s+reset\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})(?![.\d]*\s*(?:[+-]\d|z\b|utc|gmt))",
+    re.IGNORECASE,
+)
+_ZAI_RESET_ZONE = timezone(timedelta(hours=8), "CST")
 # "resets at 3:00 PM", "try again at 15:00 UTC", "resets at 2026-12-04T03:00:00Z": a stated instant.
 _RESETS_AT_RE = re.compile(
     r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on)\s+"
@@ -110,6 +120,12 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
         return None
     days, hours, minutes, seconds, millis = (float(g or 0) for g in m.groups())
     return days * 86400 + hours * 3600 + minutes * 60 + seconds + millis / 1000.0
+
+
+def _zai_reset_seconds(m: re.Match[str]) -> float:
+    """Seconds until Z.AI's stated reopening, read as UTC+8; 0 once it has passed."""
+    when = datetime.fromisoformat(m.group(1)).replace(tzinfo=_ZAI_RESET_ZONE)
+    return max(0.0, (when - datetime.now(UTC)).total_seconds())
 
 
 def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
@@ -149,6 +165,7 @@ RETRY_DELAY_PATTERNS = (
     (_RETRY_AFTER_SECONDS_RE, lambda m: float(m.group(1))),
     (_RESETS_IN_SECONDS_FIELD_RE, lambda m: float(m.group(2))),
     (_RESETS_IN_RE, _resets_in_seconds),
+    (_ZAI_RESET_AT_RE, _zai_reset_seconds),
     (_RESETS_AT_RE, _resets_at_seconds),
 )
 

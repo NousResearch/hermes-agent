@@ -201,6 +201,41 @@ machine is blocked. Installs without a managed directory are unaffected.
 
 This rule is only as strong as the deployment: see the next section.
 
+## Organization rule: model requests for local-only sessions
+
+`privacy.restricted_inference` decides where a **local-only** session (one
+marked with `hermes sessions local-only <id>`, or any session continuing it)
+may send its transcript for a model reply:
+
+| Value | Effect |
+|---|---|
+| `allow` (default) | No change: local-only sessions use whatever route is configured |
+| `local` | Local-only sessions are only sent to a loopback endpoint (`localhost`, `127.0.0.0/8`, `::1`) or a host listed in `privacy.restricted_destinations` |
+
+```yaml
+privacy:
+  restricted_inference: local
+  restricted_destinations: ["gpu-box.internal:8000"]  # host or host:port
+```
+
+The check runs on every model request a turn builds, including retries and
+fallback routes: a disallowed primary falls through to the next fallback, and
+a disallowed fallback is refused too. When no allowed route is left the turn
+ends with a message naming the rule and its owner, and nothing is sent.
+Sessions without the local-only mark are never affected.
+
+Pinned in the managed `config.yaml`, the value wins over the user's own
+`privacy.restricted_inference`, and the managed `restricted_destinations`
+replace the user's list, so a personal setting can only add restriction. If a
+managed `config.yaml` exists but cannot be read, local-only sessions may only
+reach loopback endpoints until it is fixed; reading and exporting sessions
+locally keep working.
+
+This rule covers the turn's own model requests (and side questions). It does
+not classify content by itself: only sessions someone marked local-only are
+protected. Auxiliary tasks (title generation, compression summaries, vision)
+and the `codex_app_server` runtime are not checked by it yet.
+
 ## Security model and limitations (v1)
 
 - **Enforcement is filesystem permissions only.** If a user has write access to

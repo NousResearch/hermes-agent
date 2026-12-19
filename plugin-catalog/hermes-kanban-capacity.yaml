@@ -1,21 +1,24 @@
 name: hermes-kanban-capacity
 title: Kanban Capacity
 repo: https://github.com/rhgo1749/hermes-kanban-capacity
-sha: 17fa3857daaa9cc58088f27f47a0566dd0f9600e
-description: "Kanban worker capacity dashboard (saved-vs-effective caps, restart labelling, whitelist-guarded writes through the canonical config writer), the zero-LLM-turn /kanban-usage command, and a bounded read-only token usage engine. Disclosure — the dashboard tab edits whitelisted kanban.* worker limits in config.yaml through Hermes' config writer, and the usage report (the /kanban-usage command and kanban_usage_summary tool) reads every profile's kanban and session databases read-only; /kanban-usage --reset stores a usage watermark under plugin-data."
+sha: 5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7
+description: "Kanban worker capacity surface with three views — Capacity (saved-vs-effective caps with regime-aware restart labelling, pool usage and enforcement status), a Usage token report sharing the /kanban-usage engine (board/profile/time scoped on every surface; includes an explicit-scope purge path), and Settings (whitelist-guarded edits of kanban.* worker limits through Hermes' canonical config writer; the caps are top-level Core kanban keys, not plugin settings) — rendered natively in the Webapp/Desktop shell as an opt-in plugin half (Hermes >= 1.0) and as a legacy dashboard tab on older cores (>= 0.23.5), plus the zero-LLM-turn /kanban-usage gateway command, a bounded usage engine, its report tool/skill, a preview-only purge planner tool, and a page-local language selector (ko/zh/ja/en) in the header toolbar. Disclosure — the Settings view edits whitelisted kanban.* worker limits in config.yaml through Hermes' config writer; the usage report reads every profile's kanban and session databases read-only except for the user-driven purge path: the /kanban-usage command (--purge with an explicit --yes) and the dashboard purge controls delete only kanban task_runs rows for an explicit board/profile/time scope (dry-run by default, confirm-gated commits; sessions are guard-protected and never written), and only a full-scope commit there resets the usage watermark that /kanban-usage --reset stores under plugin-data. The kanban_usage_purge tool is preview-only — it reports what a scoped deletion would remove and never deletes (a tool argument is not user approval: confirm:true is rejected with guidance, and the tool path neither commits nor moves the watermark)."
 maintainer: rhgo1749
 tier: community
 category: web
 requires_hermes: ">=0.23.5"
-version: "0.9.1"
-docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/17fa3857daaa9cc58088f27f47a0566dd0f9600e/README.md
+version: "0.13.1"
+docs_url: https://github.com/rhgo1749/hermes-kanban-capacity/blob/5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7/README.md
 screenshots:
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/17fa3857daaa9cc58088f27f47a0566dd0f9600e/docs/images/dashboard.png
-  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/17fa3857daaa9cc58088f27f47a0566dd0f9600e/docs/images/dashboard-mobile.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7/docs/images/webapp-capacity.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7/docs/images/webapp-usage.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7/docs/images/webapp-settings.png
+  - https://raw.githubusercontent.com/rhgo1749/hermes-kanban-capacity/5b7a246edb89f658b4c4d2571fa5255a6eeaf8b7/docs/images/webapp-mobile.png
 readme: true
 capabilities:
   provides_tools:
     - kanban_usage_summary
+    - kanban_usage_purge
   provides_hooks: []
   provides_middleware: []
   requires_env: []

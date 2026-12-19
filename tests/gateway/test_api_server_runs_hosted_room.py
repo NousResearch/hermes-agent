@@ -12,8 +12,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.waiting import async_wait_until
 from hermes_constants import get_hermes_home
-from aiohttp.test_utils import TestClient, TestServer
+from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 
 from gateway.platforms.api_server_runs import _RunStream
 from tests.gateway.test_api_server_runs import (
@@ -753,3 +754,144 @@ class TestHostedRoomRuns:
                 )
             assert rejected.status == 403
             create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_room_grant_run_cannot_choose_memory_scope(self, auth_adapter, tmp_path):
+        """X-Hermes-Session-Key is reserved for API-key callers; a room grant is refused
+        before anything starts, and the same dispatch without the header still runs."""
+        adapter = auth_adapter
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        app = _create_runs_app(adapter)
+        async with TestClient(TestServer(app)) as cli:
+            invitation = await cli.post(
+                "/v1/room-members/invitations",
+                json={
+                    "room_id": "room-1",
+                    "home_install_id": "install-home",
+                    "authority_gateway_id": "gateway-home",
+                    "authority_epoch": 1,
+                    "member_id": "member-reviewer",
+                },
+                headers={"Authorization": "Bearer sk-secret"},
+            )
+            invitation_body = await invitation.json()
+            catalog = invitation_body["catalog"]
+            prompt = "Review."
+            dispatch = {
+                "protocol_version": 2,
+                "room_id": "room-1",
+                "home_install_id": "install-home",
+                "authority_gateway_id": "gateway-home",
+                "authority_epoch": 1,
+                "member_id": "member-reviewer",
+                "target_install_id": catalog["installation_id"],
+                "target_profile": "default",
+                "task_id": "task-room-1",
+                "execution_generation": 1,
+                "source_event_seq": 1,
+                "cancellation_scope_id": "cancel-room-1",
+                "prompt": prompt,
+                "prompt_digest": hashlib.sha256(prompt.encode()).hexdigest(),
+                "capability_digest": catalog["catalog_digest"],
+                "execution_policy_digest": catalog["execution_policy"]["policy_digest"],
+                "trace_id": "trace-room-1",
+            }
+            headers = {
+                "Authorization": f"HermesRoom {invitation_body['grant']}",
+                "Idempotency-Key": "room:task-room-1:1",
+            }
+            with patch.object(adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "ok"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens) = 0
+                create.return_value = agent
+                rejected = await cli.post(
+                    "/v1/runs",
+                    json={"input": prompt, "hosted_room_dispatch": dispatch},
+                    headers={**headers, "X-Hermes-Session-Key": "agent:main:webui:dm:user-42"},
+                )
+                rejected_body = await rejected.json()
+                assert rejected.status == 403
+                assert "X-Hermes-Session-Key" in rejected_body["error"]["message"]
+                assert "X-Hermes-Session-Key" not in rejected.headers
+                assert adapter._run_statuses == {}
+                create.assert_not_called()
+                accepted = await cli.post(
+                    "/v1/runs",
+                    json={"input": prompt, "hosted_room_dispatch": dispatch},
+                    headers=headers,
+                )
+                assert accepted.status == 202
+                assert "X-Hermes-Session-Key" not in accepted.headers
+
+
+class TestRunSessionKeyOutsideRooms:
+    @pytest.mark.asyncio
+    async def test_api_key_run_keeps_its_memory_scope(self, auth_adapter, tmp_path):
+        _use_idempotency_db(auth_adapter, tmp_path / "idem.db")
+        async with TestClient(TestServer(_create_runs_app(auth_adapter))) as cli:
+            with patch.object(auth_adapter, "_create_agent") as create:
+                agent = MagicMock()
+                agent.run_conversation.return_value = {"final_response": "ok"}
+                agent.session_prompt_tokens = agent.session_completion_tokens = (
+                    agent.session_total_tokens) = 0
+                create.return_value = agent
+                started = await cli.post(
+                    "/v1/runs", json={"input": "hi"},
+                    headers={"Authorization": "Bearer sk-secret", "X-Hermes-Session-Key": "webui:chan-1"})
+                assert started.status == 202
+                assert started.headers["X-Hermes-Session-Key"] == "webui:chan-1"
+                await async_wait_until(lambda: create.called, what="agent created")
+            assert create.call_args.kwargs["gateway_session_key"] == "webui:chan-1"
+
+    @pytest.mark.asyncio
+    async def test_run_session_key_refused_when_no_api_key_is_configured(self, tmp_path):
+        adapter = _make_adapter()
+        _use_idempotency_db(adapter, tmp_path / "idem.db")
+        async with TestClient(TestServer(_create_runs_app(adapter))) as cli:
+            with patch.object(adapter, "_create_agent") as create:
+                refused = await cli.post(
+                    "/v1/runs", json={"input": "hi"},
+                    headers={"Authorization": "Bearer any", "X-Hermes-Session-Key": "webui:chan-1"})
+                assert refused.status == 403
+                assert "X-Hermes-Session-Key" in (await refused.json())["error"]["message"]
+                create.assert_not_called()
+                plain = await cli.post("/v1/runs", json={"input": "hi"})
+                assert plain.status == 202
+            assert adapter._run_statuses.keys() == {(await plain.json())["run_id"]}
+
+    @pytest.mark.parametrize("authorization,authenticated", [
+        ("Bearer sk-secret", True), ("Bearer  sk-secret ", True), ("sk-secret", False),
+        ("bearer sk-secret", False), ("Basic sk-secret", False), ("Bearer\tsk-secret", False),
+        ("HermesRoom sk-secret", False), ("", False)])
+    def test_session_key_accepts_exactly_the_credentials_auth_accepts(
+            self, auth_adapter, authorization, authenticated):
+        request = make_mocked_request("POST", "/v1/runs", headers={
+            "Authorization": authorization, "X-Hermes-Session-Key": "webui:chan-1"})
+        assert (auth_adapter._check_auth(request) is None) is authenticated
+        key, error = auth_adapter._parse_session_key_header(request)
+        assert (key == "webui:chan-1") is authenticated
+        assert (error is not None and error.status == 403) is not authenticated
+
+    def test_session_key_follows_the_routed_profiles_api_key(self, tmp_path, monkeypatch):
+        from agent import secret_scope
+        from gateway.platforms.api_server import _api_request_profile
+        worker_home = tmp_path / "profiles" / "worker"
+        worker_home.mkdir(parents=True)
+        (worker_home / ".env").write_text("API_SERVER_KEY=worker-profile-api-key-123456\n", encoding="utf-8")
+        monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: worker_home)
+        adapter = _make_adapter(api_key="default-listener-api-key-123456")
+        secret_scope.set_multiplex_active(True)
+        token = _api_request_profile.set("worker")
+        try:
+            with adapter._profile_scope("worker"):
+                for presented, authenticated in (
+                        ("worker-profile-api-key-123456", True), ("default-listener-api-key-123456", False)):
+                    request = make_mocked_request("POST", "/p/worker/v1/runs", headers={
+                        "Authorization": f"Bearer {presented}", "X-Hermes-Session-Key": "webui:chan-1"})
+                    assert (adapter._check_auth(request) is None) is authenticated
+                    assert (adapter._parse_session_key_header(request)[0] == "webui:chan-1") is authenticated
+        finally:
+            _api_request_profile.reset(token)
+            secret_scope.set_multiplex_active(False)

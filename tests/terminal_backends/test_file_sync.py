@@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from terminal_backends.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files
+from terminal_backends.file_sync import FileSyncManager, SyncEntry, _FORCE_SYNC_ENV, iter_sync_files
 
 
 @pytest.fixture
@@ -26,10 +26,10 @@ def tmp_files(tmp_path):
 
 def _make_get_files(tmp_files, remote_base="/root/.hermes"):
     """Return a get_files_fn that maps local files to remote paths."""
-    mapping = [(hp, f"{remote_base}/{name}") for name, hp in tmp_files.items()]
+    mapping = [SyncEntry(hp, f"{remote_base}/{name}") for name, hp in tmp_files.items()]
 
     def get_files():
-        return [(hp, rp) for hp, rp in mapping if Path(hp).exists()]
+        return [entry for entry in mapping if Path(entry.host_path).exists()]
 
     return get_files
 
@@ -80,7 +80,7 @@ class TestMtimeSkip:
             uploaded.extend(Path(staged).read_text(encoding="utf-8") for staged, _remote in files)
 
         mgr = FileSyncManager(
-            get_files_fn=lambda: [(str(token), "/root/.hermes/token.json")],
+            get_files_fn=lambda: [SyncEntry(str(token), "/root/.hermes/token.json")],
             upload_fn=MagicMock(),
             delete_fn=MagicMock(),
             bulk_upload_fn=bulk_upload,
@@ -107,7 +107,7 @@ class TestMtimeSkip:
             uploaded.extend(Path(staged).read_text(encoding="utf-8") for staged, _remote in files)
 
         mgr = FileSyncManager(
-            get_files_fn=lambda: [(str(token), "/root/.hermes/token.json")],
+            get_files_fn=lambda: [SyncEntry(str(token), "/root/.hermes/token.json")],
             upload_fn=MagicMock(),
             delete_fn=MagicMock(),
             bulk_upload_fn=bulk_upload,
@@ -321,7 +321,7 @@ class TestEdgeCases:
 
         upload = MagicMock()
         mgr = FileSyncManager(
-            get_files_fn=lambda: [(str(f), "/root/.hermes/ephemeral.txt")],
+            get_files_fn=lambda: [SyncEntry(str(f), "/root/.hermes/ephemeral.txt")],
             upload_fn=upload,
             delete_fn=MagicMock(),
         )
@@ -347,7 +347,7 @@ class TestConcurrency:
 
         def get_files():
             return [
-                (str(path), f"/root/.hermes/cache/images/{path.name}")
+                SyncEntry(str(path), f"/root/.hermes/cache/images/{path.name}")
                 for path in sorted(tmp_path.glob("*.png"))
             ]
 
@@ -410,6 +410,7 @@ class TestSyncBackSecurity:
                 {
                     "host_path": str(skill),
                     "container_path": f"{container_base}/skills/skill.py",
+                    "skill_path": "skill.py",
                 }
             ],
         )

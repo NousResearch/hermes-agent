@@ -20,14 +20,18 @@ interface PortalComposerHostProps {
   canSubmit: boolean
   cardWaiting: boolean
   cancelDictation: () => void
+  /** True while an IME owns the editor; the Portal placeholder must stand down. */
+  composing: boolean
   conversation: {
     levelStore: ReadableAtom<number>
+    micLevelStore: ReadableAtom<number>
     muted: boolean
     end: () => Promise<void> | void
     start: () => Promise<void> | void
     stopTurn: () => void
     toggleMute: () => void
     status: ConversationStatus
+    wordsStore: ReadableAtom<string>
   }
   conversationActive: boolean
   dictate: () => void
@@ -41,6 +45,7 @@ interface PortalComposerHostProps {
   onInsertText: (text: string) => void
   onOpenUrlDialog: () => void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onQueue: () => void
@@ -69,15 +74,18 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       canSteer={props.canSteer}
       canSubmit={props.canSubmit}
       cardWaiting={props.cardWaiting}
+      composing={props.composing}
       conversation={{
         active: props.conversationActive,
         levelStore: props.conversation.levelStore,
+        micLevelStore: props.conversation.micLevelStore,
         muted: props.conversation.muted,
         onEnd: props.onEndConversation,
         onStart: props.onStartConversation,
         onStopTurn: props.conversation.stopTurn,
         onToggleMute: props.conversation.toggleMute,
-        status: props.conversation.status
+        status: props.conversation.status,
+        wordsStore: props.conversation.wordsStore
       }}
       dictation={{
         activity: props.voiceActivityState,
@@ -96,6 +104,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       onInsertText={props.onInsertText}
       onOpenUrlDialog={props.onOpenUrlDialog}
       onPickFiles={props.onPickFiles}
+      onPickFilesOrPhotos={props.onPickFilesOrPhotos}
       onPickFolders={props.onPickFolders}
       onPickImages={props.onPickImages}
       onQueue={props.onQueue}

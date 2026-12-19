@@ -50,7 +50,7 @@ def _make_entry(entry_id: str) -> PooledCredential:
 
 def test_empty_pool_logs_once_within_throttle_window(monkeypatch, caplog):
     clock = _FakeClock()
-    monkeypatch.setattr("agent.credential_pool.time.monotonic", clock)
+    monkeypatch.setattr("agent.credential_pool.pool.time.monotonic", clock)
 
     pool = CredentialPool("test", [])
 
@@ -65,7 +65,7 @@ def test_empty_pool_logs_once_within_throttle_window(monkeypatch, caplog):
 
 def test_logs_again_after_throttle_window_elapses(monkeypatch, caplog):
     clock = _FakeClock()
-    monkeypatch.setattr("agent.credential_pool.time.monotonic", clock)
+    monkeypatch.setattr("agent.credential_pool.pool.time.monotonic", clock)
 
     pool = CredentialPool("test", [])
 
@@ -81,7 +81,7 @@ def test_successful_selection_rearms_throttle(monkeypatch, caplog):
     """A recover -> re-exhaust transition must log immediately, even inside the
     window opened by the previous empty stretch (observability of the flip)."""
     clock = _FakeClock()
-    monkeypatch.setattr("agent.credential_pool.time.monotonic", clock)
+    monkeypatch.setattr("agent.credential_pool.pool.time.monotonic", clock)
 
     pool = CredentialPool("test", [])
 

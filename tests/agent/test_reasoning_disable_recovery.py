@@ -121,6 +121,7 @@ class _WireAgent(_Agent):
         # ``_Agent.__getattr__`` fabricates callables for unknown names; wire flags must read False.
         self._ephemeral_reasoning_off = False
         self._reasoning_effort_rejected = False
+        self._reasoning_effort_levels = ()
         self._fast_until = 0.0
         self.service_tier = None
 
@@ -139,18 +140,18 @@ def _wire_reasoning_config(agent):
         return _build_api_kwargs_for_mode(agent, [], [])["reasoning_config"]
 
 
-def _recover(agent, message):
+def _recover(agent, message, retry=None, expect_retry=True):
     from agent.turn_recovery import recover_after_classification
 
     err = _FakeApiError(400, message)
     classified = classify_api_error(err, provider="custom", model=agent.model)
     assert classified.reason == FailoverReason.reasoning_mandatory
-    retry = TurnRetryState()
+    retry = retry if retry is not None else TurnRetryState()
     with patch("hermes_cli.models_reasoning_caps.refresh_reasoning_caps_async", lambda provider: None):
         retry_now, _ = recover_after_classification(
             agent, err, classified, retry, status_code=400, error_context={}, messages=[], api_messages=[],
         )
-    assert retry_now is True
+    assert retry_now is expect_retry
     return agent
 
 
@@ -170,3 +171,98 @@ def test_rejected_reasoning_level_retries_without_the_effort():
     _recover(agent, _REVERSED_400)
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "high"}
     assert any("rejects disabling reasoning" in n for n in agent.notices)
+
+
+# #164122: llama-server checks the level against the model's chat template and lists the ones it
+# accepts. The retry (and every later request on the route) takes the nearest listed level, never
+# a stronger one, instead of dropping reasoning to the template default.
+_LLAMACPP_TEMPLATE_400 = (
+    "Error code: 400 - {'error': {'code': 400, 'message': 'reasoning_effort \"medium\" is not supported "
+    "by the chat template, supported levels: low, high, xhigh', 'type': 'invalid_request_error'}}"
+)
+
+
+def test_rejection_listing_levels_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "medium"}  # the request that 400ed
+    _recover(agent, _LLAMACPP_TEMPLATE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+    assert any("using low (it accepts low, high, xhigh)" in n for n in agent.notices)
+    agent.reasoning_config = {"enabled": True, "effort": "max"}  # a later /reasoning pick on the same route
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
+    agent.reasoning_config = {"enabled": False, "effort": "none"}  # a disable passes through untouched
+    assert _wire_reasoning_config(agent) == {"enabled": False, "effort": "none"}
+    from agent.route_verdicts import reset_route_verdicts
+    agent.reasoning_config = {"enabled": True, "effort": "medium"}
+    reset_route_verdicts(agent)  # another route: the listed levels were that route's, not this one's
+    assert (agent._reasoning_effort_levels, _wire_reasoning_config(agent)) == ((), {"enabled": True, "effort": "medium"})
+
+
+def test_listed_level_is_one_the_entry_clamp_keeps(monkeypatch):
+    """A model whose own level list (managed catalog; a declared one on #164699) lacks a listed level
+    retries at a level both accept: the entry clamp would remap ``low`` back to the rejected ``medium``."""
+    from agent.reasoning_effort import clamp_chat_reasoning
+    monkeypatch.setattr("hermes_cli.local_runtime.capabilities.managed_reasoning_efforts",
+                        lambda provider, base_url, model: ("medium", "high"))
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert clamp_chat_reasoning(_wire_reasoning_config(agent), agent.model, agent.base_url)["effort"] == "medium"  # 400s
+    _recover(agent, _LLAMACPP_TEMPLATE_400.replace("low, high, xhigh", "low, high"))
+    assert clamp_chat_reasoning(_wire_reasoning_config(agent), agent.model, agent.base_url) == {"enabled": True, "effort": "high"}
+
+
+def test_unsupported_levels_list_is_not_read_as_accepted():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort 'high' rejected, unsupported levels: medium, low") == ()
+    assert rejection_listed_efforts("unsupported levels: medium; supported levels: low, high") == ("low", "high")
+
+
+# #165192: vLLM names the accepted levels in a structured ``supported`` list instead of prose.
+_VLLM_TEMPLATE_400 = (
+    "Error code: 400 - {'error': {'message': \"reasoning_effort: 'max' is not a level this model's chat "
+    "template takes. It takes 'low', 'high' and 'xhigh'; 'none' and 'minimal' turn thinking off\", "
+    "'type': 'invalid_request_error', 'param': 'reasoning_effort', 'code': 'unsupported_value', "
+    "'supported': ['none', 'minimal', 'low', 'high', 'xhigh']}}"
+)
+
+
+def test_structured_supported_list_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that 400ed
+    _recover(agent, _VLLM_TEMPLATE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
+    agent.reasoning_config = {"enabled": True, "effort": "medium"}  # a later pick the server lacks
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+
+def test_refused_listed_level_drops_reasoning_once():
+    """A server that lists a level and then refuses it too: the retry at that learned level 400s, so
+    the next one omits the reasoning fields (route default) and the turn answers; nothing after."""
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    retry = TurnRetryState()
+    _wire_reasoning_config(agent)
+    _recover(agent, _VLLM_TEMPLATE_400, retry)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}  # refused as well
+    _recover(agent, _VLLM_TEMPLATE_400, retry)
+    assert _wire_reasoning_config(agent) is None
+    _recover(agent, _VLLM_TEMPLATE_400, retry, expect_retry=False)  # one drop per route visit
+
+
+def test_supported_list_needs_the_json_key_and_whole_level_tokens():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort values not supported: ['max', 'xhigh']") == ()  # the refused ones
+    assert rejection_listed_efforts('{"error": {"supported": ["chat", "low-latency"]}}') == ()
+    assert rejection_listed_efforts("supported levels: low-latency, high") == ("high",)
+    assert rejection_listed_efforts('{"error": {"message": "x", "supported": ["LOW", "high"]}}') == ("low", "high")
+
+
+def test_refused_floor_retry_on_a_learned_route_is_not_dropped():
+    """Levels learned on an earlier turn do not make a floor-effort retry a clamp: once the disable's
+    floor step is refused too, the rung is spent as on main (no drop to the route default)."""
+    agent = _WireAgent({"enabled": True, "effort": "high"})
+    agent._reasoning_effort_levels = ("low", "high")
+    agent._ephemeral_reasoning_off = True
+    retry = TurnRetryState()
+    _wire_reasoning_config(agent)  # the disable that 400s
+    _recover(agent, "Reasoning is mandatory for this endpoint and cannot be disabled", retry)
+    agent._wire_reasoning_config = {"enabled": True, "effort": "low"}  # the floor retry, refused as well
+    _recover(agent, "Reasoning is mandatory for this endpoint and cannot be disabled", retry, expect_retry=False)
+    assert not vars(agent).get("_reasoning_effort_rejected")

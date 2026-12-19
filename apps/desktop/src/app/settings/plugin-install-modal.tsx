@@ -31,12 +31,17 @@ import {
 import { $activeGatewayProfile, $profiles, $profileScope, normalizeProfileKey, profileLabel } from '@/store/profile'
 import { $connection } from '@/store/session'
 
+import { PluginInstallCapabilities } from './plugin-install-capabilities'
 import { PluginInstallDetails } from './plugin-install-details'
 import {
+  capabilityPinMismatch,
+  capabilityReviewMatches,
   installComponents,
   type InstallModalCopy,
   type InstallOutcome,
+  pinInspectionFailure,
   type ProbeResult,
+  reviewedCapabilityConsent,
   reviewedCommit,
   runPluginInstall
 } from './plugin-install-run'
@@ -87,6 +92,13 @@ function probeFailure(probe: null | ProbeResult, fallback: string): null | strin
   return probe && !probe.ok ? (!probe.unavailable && probe.error) || fallback : null
 }
 
+/** The commit a review reads: a catalog pick at its pin, a raw Git source at the pin typed under Advanced (a
+ *  raw pin is reviewed just like a catalog pin, never against the default branch's powers), else its default
+ *  branch. */
+function reviewedRef(request: PluginInstallRequest, pin: string): string | undefined {
+  return request.catalogName ? request.sha : pin || undefined
+}
+
 /** A repository read fine but nothing in it can be installed from here (a desktop-only plugin in the
  *  browser-hosted app): no retry changes that. */
 function nothingInstallable(request: PluginInstallRequest, probe: null | ProbeResult): boolean {
@@ -112,10 +124,10 @@ function ProbeWarnings({ copy, probe }: { copy: InstallModalCopy; probe: null | 
     <div
       className={cn(
         CAPTION,
-        'flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-foreground'
+        'flex items-start gap-2 rounded-lg border border-ds-warning/30 bg-ds-warning/10 px-3 py-2 text-foreground'
       )}
     >
-      <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+      <AlertTriangle aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ds-warning" />
       <span>{warnings.join(' ')}</span>
     </div>
   )
@@ -418,6 +430,26 @@ function SourceMovedNotice({ copy, failure, probe, request, shown }: SourceMoved
   )
 }
 
+/** A review is read on one host and profile: switching either closes it before its powers can be approved
+ *  elsewhere. A running install is already bound to the machine it started on (runPluginInstall's onMachine)
+ *  and keeps its view, hidden or shown, until it ends: closing its request here would make useRunningInstall
+ *  put the request back and bring a background install to the front on the new machine. */
+function useReviewOwner(
+  connection: ReturnType<typeof $connection.get>,
+  activeProfile: ReturnType<typeof $activeGatewayProfile.get>,
+  installing: boolean
+) {
+  const [owner] = useState(() => ({ connection, activeProfile }))
+  const installingRef = useRef(installing)
+  installingRef.current = installing
+
+  useEffect(() => {
+    if (!installingRef.current && (connection !== owner.connection || activeProfile !== owner.activeProfile)) {
+      closePluginInstallRequest()
+    }
+  }, [connection, activeProfile, owner])
+}
+
 /** Read the source again after a refusal. A catalog pick whose pin the backend did not read (native Desktop
  *  inspects it in Electron) also takes the catalog's current pin, or every Install would resend the one the
  *  catalog left; `repin` is that lookup, which Install waits on, and a new pin is read again. */
@@ -524,20 +556,28 @@ function InstallView(props: InstallViewProps) {
   const m = t.settings.plugins.installModal
   const { requestGateway } = useGatewayRequest()
   const navigate = useNavigate()
-  const remote = useStore($connection)?.mode === 'remote'
+  const connection = useStore($connection)
+  const remote = connection?.mode === 'remote'
   const activeProfile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const profileScope = useStore($profileScope)
   const verified = Boolean(request.catalogName)
   const enable = request.enable ?? true
 
+  useReviewOwner(connection, activeProfile, installing)
+
   const [targetProfile, setTargetProfile] = useState(() =>
     normalizeProfileKey(request.profile || activeProfile || profileScope)
   )
 
   // Without Electron's inspection (the browser-hosted app) the backend clones and reads the repository.
-  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, repo =>
-    inspectAgentPlugin(requestGateway, { identifier: repo, catalogName: request.catalogName, profile: targetProfile })
+  const { probe, start, cancel, settled } = usePluginProbe(m.probeUnavailable, (repo, ref) =>
+    inspectAgentPlugin(requestGateway, {
+      identifier: repo,
+      catalogName: request.catalogName,
+      profile: targetProfile,
+      ref
+    })
   )
 
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
@@ -553,27 +593,33 @@ function InstallView(props: InstallViewProps) {
   const [confirmUnreviewed, setConfirmUnreviewed] = useState(false)
   // The agent half installed and the desktop half could not follow it: only a replacement of both proceeds.
   const [partial, setPartial] = useState<null | string>(null)
-  // A catalog pick is read at its pin, which the install checks out: the default branch may lack the plugin.
-  const probeRef = request.catalogName ? request.sha : undefined
-  const startProbe = useCallback(() => start(request.repo, probeRef), [probeRef, request.repo, start])
+  const pin = pinRef.trim().toLowerCase()
+  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
+  const probeRef = reviewedRef(request, pin)
+
+  const startProbe = useCallback(() => {
+    setInstallFailure(null)
+
+    if (!pinInvalid) {
+      start(request.repo, probeRef)
+    }
+  }, [pinInvalid, probeRef, request.repo, start])
+
   const { repin, rereview, reviewAgain } = useReviewAgain(request, startProbe)
 
   useEffect(() => {
     startProbe()
 
     return cancel
-  }, [cancel, startProbe])
+  }, [cancel, startProbe, targetProfile])
 
   const targetInfo = profiles.find(profile => normalizeProfileKey(profile.name) === targetProfile)
   const targetLabel = profileLabel(targetInfo ?? { name: targetProfile })
-  const pin = pinRef.trim().toLowerCase()
-  const pinInvalid = pin !== '' && !COMMIT_SHA_RE.test(pin)
   const nothing = nothingInstallable(request, probe)
+  const pinFailure = pinInspectionFailure(probe, pin, probeFailure(probe, m.probeUnavailable), t.skills.plugins)
 
   // Hidden while a retry runs, so the loader is the only thing on screen.
-  const failure = installing
-    ? null
-    : (installError ?? probeFailure(probe, m.probeUnavailable) ?? (nothing ? m.nothingToInstall : null))
+  const failure = installing ? null : (installError ?? pinFailure ?? (nothing ? m.nothingToInstall : null))
 
   // Retrying reruns an install or a read that failed; it cannot add a capability this environment lacks.
   const retryable = Boolean(installError) || !(probe?.unavailable || nothing)
@@ -593,7 +639,12 @@ function InstallView(props: InstallViewProps) {
       // A catalog pick may click Install while the inspection is still running: wait for it under the loader.
       const [detected] = await Promise.all([settled(), repin])
 
-      if (!detected?.ok) {
+      if (
+        !detected?.ok ||
+        !$pluginInstallRequest.get() ||
+        connection !== $connection.get() ||
+        activeProfile !== $activeGatewayProfile.get()
+      ) {
         return
       }
 
@@ -605,6 +656,10 @@ function InstallView(props: InstallViewProps) {
         return
       }
 
+      if (!capabilityReviewMatches(detected, probe)) {
+        return // A late inspection must be shown before its powers can be approved.
+      }
+
       const outcome = await runPluginInstall(
         {
           request: chosen,
@@ -614,7 +669,8 @@ function InstallView(props: InstallViewProps) {
           force,
           ref: pin || undefined,
           remote,
-          withoutReviewedCommit
+          withoutReviewedCommit,
+          capabilityConsent: reviewedCapabilityConsent(detected)
         },
         { copy: m, navigate, onMachine, requestGateway }
       )
@@ -673,7 +729,7 @@ function InstallView(props: InstallViewProps) {
     force,
     installing,
     partial,
-    pinInvalid,
+    pinInvalid: pinInvalid || capabilityPinMismatch(probe, pin),
     probe,
     rereview,
     uncertain: installUncertain,
@@ -697,6 +753,7 @@ function InstallView(props: InstallViewProps) {
 
         <div className="space-y-3">
           <ProbeWarnings copy={m} probe={probe} />
+          <PluginInstallCapabilities disclosure={probe?.capabilities} />
 
           <Disclosure label={m.advanced} onToggle={() => setAdvancedOpen(open => !open)} open={advancedOpen}>
             <PluginInstallDetails

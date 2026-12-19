@@ -90,7 +90,8 @@ async def connect_owner(home: Path, endpoint, *, scope=None, max_size: int | Non
     ticket = await asyncio.to_thread(_session_ticket, home, endpoint, scope=scope)
     url, protocols = gateway_ws_target(endpoint, ticket)
     # Loopback owner dial: never through HTTP(S)_PROXY (websockets>=14 honours it by default).
-    async with connect(url, subprotocols=protocols, open_timeout=10, proxy=None, max_size=max_size) as ws:
+    async with connect(url, subprotocols=protocols, open_timeout=10, proxy=None, max_size=max_size,
+                       **gateway_client.gateway_owner_keepalive(url)) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             raise OwnerUnavailable("the gateway answered with another protocol")
         async with GatewayClient(ws) as client:
@@ -102,6 +103,7 @@ def forwardable(refusal: Any, session: dict, text: Any, params: dict) -> bool:
     if getattr(refusal, "ledger_status", None) not in FORWARDABLE_LEDGER_STATES:
         return False
     return (isinstance(text, str) and bool(text.strip()) and not session.get("attached_images")
+            and not session.get("attached_media")  # the owner's prompt.submit cannot carry a staged clip
             and not any(params.get(key) is not None for key in (
                 "truncate_before_user_ordinal", "truncate_before_row_id", "truncate_before_message_id")))
 

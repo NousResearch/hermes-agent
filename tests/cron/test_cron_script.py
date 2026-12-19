@@ -467,6 +467,28 @@ class TestBuildJobPromptWithScript:
         assert "not found" in prompt.lower()
         assert "Report status." in prompt
 
+    def test_script_error_keeps_captured_output_out_of_the_prompt(self, cron_env, caplog):
+        """#156227: the model is told to report a failed pre-run script and its reply goes to
+        chat, so the script's stderr (here a credential on its command line) stays in the local
+        log and the prompt carries only the runner's fixed head."""
+        import logging
+
+        from cron.scheduler import _build_job_prompt
+
+        (cron_env / "scripts" / "crash.py").write_text(
+            "import sys\nsys.stderr.write(\"Command ['curl', '-u', 'user:secret-token'] timed out\\n\")\n"
+            "sys.exit(1)\n")
+        with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
+            prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "crash.py"})
+        assert "## Script Error" in prompt and "Script exited with code 1" in prompt, prompt
+        assert "secret-token" not in prompt and "`hermes logs errors`" in prompt, prompt
+        # The captured output reached the log; assert a plain marker, not the credential, which
+        # a future redaction rule may mask there too.
+        assert "Command ['curl'" in caplog.text and "Command ['curl'" not in prompt
+        # A runner refusal with no fixed head echoes its configured value: only the generic line goes.
+        prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "../secret-token.py"})
+        assert "did not finish successfully" in prompt and "secret-token" not in prompt, prompt
+
     def test_no_script_unchanged(self, cron_env):
         from cron.scheduler import _build_job_prompt
 

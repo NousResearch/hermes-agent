@@ -1,11 +1,9 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError, LIVENESS_REPROBE_DELAY_MS } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
-import { LIVENESS_REPROBE_DELAY_MS } from '@/lib/gateway-liveness-policy'
 
 import { deferred } from '../../../test/deferred'
 
-import { createPrimaryRecoveryHandler, createWakeRecovery } from './wake-recovery'
+import { createPrimaryRecoveryHandler, createWakeRecovery, joinInFlightPrimaryReconnect } from './wake-recovery'
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -16,6 +14,15 @@ afterEach(() => {
 })
 
 describe('createWakeRecovery', () => {
+  it('redials for forced recovery even when the joined ordinary dial connected', async () => {
+    const wake = {
+      isReconnecting: vi.fn().mockReturnValueOnce(true).mockReturnValue(false),
+      awaitActiveDial: () => Promise.resolve({ connected: true, reauthError: null })
+    }
+
+    await expect(joinInFlightPrimaryReconnect(wake, { forceRevalidate: true, isCurrent: () => true })).resolves.toBe('redial')
+  })
+
   it('coalesces concurrent probes and rapid wakes during the 3s reprobe delay into one spaced two-strike sequence', async () => {
     let workingSessionCount = 1
     let open = true

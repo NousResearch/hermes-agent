@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
@@ -9,6 +10,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider, ProfileInfo } from '@/types/hermes'
 
 const listOAuthProviders = vi.fn()
+const listCliLoginAccounts = vi.fn()
 const disconnectOAuthProvider = vi.fn()
 const deleteEnvVar = vi.fn()
 const getEnvVars = vi.fn()
@@ -32,6 +34,7 @@ vi.mock(import('@/hermes'), async importOriginal => ({
   deleteEnvVar: (...args: unknown[]) => deleteEnvVar(...args),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
   getEnvVars: (...args: unknown[]) => getEnvVars(...args),
+  listCliLoginAccounts: (...args: unknown[]) => listCliLoginAccounts(...args),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args),
   revealEnvVar: (...args: unknown[]) => revealEnvVar(...args),
   setEnvVar: (...args: unknown[]) => setEnvVar(...args)
@@ -119,10 +122,10 @@ async function renderProvidersSettings() {
   let result: ReturnType<typeof render>
   await act(async () => {
     result = render(
-      <>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
         <ConfirmHost />
-      </>
+      </QueryClientProvider>
     )
   })
 
@@ -168,6 +171,35 @@ describe('ProvidersSettings', () => {
     }
   })
 
+  it('keeps expired accounts visible with their declared plan and sign-in copy', async () => {
+    listOAuthProviders.mockResolvedValue({ providers: [provider('example', false, {
+      flow: 'pkce', name: 'Example plan', plan_notice: 'Plan terms apply', sign_in_label: 'Sign in with Example',
+      status: { email: 'test@gmail.com', expired: true, logged_in: false }, subtitle: 'Using Example'
+    }), provider('other', false)] })
+    await renderProvidersSettings()
+    expect(await screen.findByText('Session expired')).toBeTruthy()
+    for (const text of ['test@gmail.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Example' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('example', 'default')
+  })
+
+  it("keeps a not-connected CLI provider's signed-out accounts, each with its own Sign in again", async () => {
+    // Every pooled account signed out: the provider is no longer connected, yet each account still needs its repair.
+    const claude = provider('claude-cli', false, { cli_login: { accounts: true }, flow: 'external', name: 'Claude' })
+    listOAuthProviders.mockResolvedValue({ providers: [provider('nous', true), claude] })
+    listCliLoginAccounts.mockResolvedValue({
+      accounts: [{ can_sign_in: true, id: 'acc001', label: 'work@example.com', reset_at: null, state: 'signed_out' }],
+      provider: 'claude-cli'
+    })
+    await renderProvidersSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /Connect another provider/ }))
+    expect(await screen.findByText('work@example.com')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('claude-cli', 'default', 'acc001')
+  })
+
   it('uses the settings target for account reads, removal and sign-in', async () => {
     $settingsScopeOverride.set('beta')
 
@@ -183,6 +215,86 @@ describe('ProvidersSettings', () => {
     } finally {
       $settingsScopeOverride.set(null)
     }
+  })
+
+  it('re-reads account state after an API key save', async () => {
+    // Env-backed providers report through the OAuth list: after the key write the
+    // Accounts view must show the new login without remounting the page.
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' })
+    })
+    listOAuthProviders.mockResolvedValueOnce({ providers: [provider('minimax-oauth', false)] })
+    listOAuthProviders.mockResolvedValueOnce({
+      providers: [
+        provider('minimax-oauth', false),
+        provider('nous', true, { status: { email: 'nous@example.com', logged_in: true } })
+      ]
+    })
+
+    const { container, rerender } = render(
+      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+    )
+
+    await screen.findByText('Widget')
+    const input = container.querySelector('input[type="password"]')!
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'fixture-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(2))
+
+    rerender(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    await screen.findByText('nous@example.com')
+  })
+
+  it('keeps an older account read from restoring a credential a newer read shows gone', async () => {
+    // Save → clear fires two account reads. The clear's reply can land first, and the save's
+    // older reply would then put `logged_in` back on a card whose key is already removed.
+    getEnvVars.mockResolvedValue({
+      WIDGET_API_KEY: keyVar({ provider: 'widget', provider_label: 'Widget' })
+    })
+    const reads: Array<(value: { providers: OAuthProvider[] }) => void> = []
+
+    listOAuthProviders.mockImplementation(() => {
+      const { promise, resolve } = Promise.withResolvers<{ providers: OAuthProvider[] }>()
+
+      reads.push(resolve)
+
+      return promise
+    })
+
+    const { container, rerender } = render(
+      <>
+        <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
+        <ConfirmHost />
+      </>
+    )
+
+    await waitFor(() => expect(reads).toHaveLength(1))
+    await act(async () => reads[0]({ providers: [provider('minimax-oauth', false)] }))
+    await screen.findByText('Widget')
+
+    const input = container.querySelector('input[type="password"]')!
+
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'fixture-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(reads).toHaveLength(2))
+
+    fireEvent.click(await screen.findByText('Widget'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove Widget' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(reads).toHaveLength(3))
+
+    // The newer read says the account is signed out; the older, stale one arrives last.
+    await act(async () => reads[2]({ providers: [provider('nous', false)] }))
+    await act(async () =>
+      reads[1]({ providers: [provider('nous', true, { status: { email: 'nous@example.com', logged_in: true } })] })
+    )
+
+    rerender(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />)
+    expect(await screen.findByText('Nous Portal')).toBeTruthy()
+    expect(screen.queryByText('nous@example.com')).toBeNull()
   })
 
   it('keeps an agent-owned provider read, sign-in and removal on that agent', async () => {
@@ -277,14 +389,7 @@ describe('ProvidersSettings', () => {
 
     try {
       const { container } = await act(async () =>
-        render(
-          <ProvidersSettings
-            onClose={vi.fn()}
-            onViewChange={onViewChange}
-            showViewSwitcher
-            view="accounts"
-          />
-        )
+        render(<ProvidersSettings onClose={vi.fn()} onViewChange={onViewChange} showViewSwitcher view="accounts" />)
       )
 
       expect(await screen.findByText('Nous Portal')).toBeTruthy()

@@ -7,6 +7,8 @@ export const zhRedesign: RedesignOverlay = {
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的机器数量、它们的登录与启动方式以及连接是否成功',
     collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和例行任务的数量',
     collectedUsage: '智能体质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
     sending:
@@ -46,8 +48,6 @@ export const zhRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一个 Hermes 安装实例正在使用此智能体。两个实例共享该智能体的设置和数据，因此更改可能发生冲突。你可以继续使用，也可以在更改前关闭另一个实例。',
     errors: {
       gatewayAuthFailed: '此 Hermes 不再接受你保存的登录信息。请打开“机器”重新登录（或粘贴新的访问令牌），然后重试。'
     },
@@ -57,7 +57,7 @@ export const zhRedesign: RedesignOverlay = {
       liveEndedConnectionLost: '实时语音对话连接已断开。',
       liveEndedClosed: '实时语音对话已被服务端关闭。',
       liveDelegationFailed: '无法将请求交给智能体',
-      liveUnavailable: reason => `GPT-Live 语音对话不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音对话不可用：${reason}。已改用语音转文字。`
     },
     native: {
       inputBody: '智能体正在等待你的回应。',
@@ -216,8 +216,9 @@ export const zhRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '机器更新渠道',
         heldBody: (v: string) =>
-          `此版本比稳定版 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的稳定版发布前，Hermes 将保持当前版本。`
+          `此版本比版本 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的版本发布前，Hermes 将保持当前版本。`
       }
     },
     connections: {
@@ -275,9 +276,6 @@ export const zhRedesign: RedesignOverlay = {
       sshDesc: '通过 SSH 连接到一台机器。',
       remoteTitle: '远程机器',
       remoteAuthHint: '托管机器使用 OAuth 或用户名密码；自托管机器也可能使用会话 token。',
-      cloudSavedTitle: '已保存的云机器',
-      cloudSavedDesc: '使用已保存的机器，不更改默认机器。在下方登录以添加实例。在已保存的连接列表中管理名称和登录。',
-      cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
       authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',
@@ -380,7 +378,7 @@ export const zhRedesign: RedesignOverlay = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': '语音对话模式'
+      'voice.voiceChatMode': '通话类型'
     },
     fieldDescriptions: {
       'display.personality': '新对话的默认助手风格。',
@@ -656,6 +654,8 @@ export const zhRedesign: RedesignOverlay = {
       grouping: '机器与智能体',
       aliasHint: '仅更改显示名称；机器和智能体名称保持不变。'
     },
+    hidePinnedDetails: '隐藏智能体和机器',
+    showPinnedDetails: '显示智能体和机器',
     profileRail: '智能体栏',
     nav: {
       cron: '例行任务',
@@ -731,6 +731,9 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngine: '语音对话引擎',
     voiceEngineChained: '语音转文字 + 智能体语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给智能体）',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
@@ -801,7 +804,9 @@ export const zhRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '已移除的机器',
     terminalGatewayRemovedBody: '此终端所在的机器已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。'
+    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此机器上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的机器，此终端暂时无法打开。加载完成后会自动打开。'
   },
   preview: {
     saveScopeChanged: '请切换回原来的连接和智能体以保存此草稿。',
@@ -954,7 +959,8 @@ export const zhRedesign: RedesignOverlay = {
     cwdStagedMessage: '重启桌面后端后，工作目录更改才会应用到当前活跃对话。',
     sessionExported: '对话已导出',
     sessionExportFailed: '无法导出对话',
-    sessionOpenFailed: '无法打开此对话'
+    sessionOpenFailed: '无法打开此对话',
+    sessionReconnectFailed: '无法重新连接此对话'
   },
   tips: {
     items: {

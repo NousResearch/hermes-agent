@@ -3,17 +3,20 @@
 Single-writer stream ownership, delta/reasoning hook fan-out, and interim assistant text dedup.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import contextlib
 import logging
 import re
 import threading
 from typing import Any, Dict, List
 
-from agent.memory_context import fence_recalled_context
+from agent.memory_context import StreamingContextScrubber, fence_recalled_context
+from agent.think_scrubber import StreamingThinkScrubber
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
 from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
 from agent.stream_diag import note_first_output
+from agent.stream_single_writer import REFUSED_WRITER_TOKEN
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
 ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
@@ -101,9 +104,30 @@ def _handoff_hold(agent: Any) -> HandoffStreamHold | None:
     return hold if isinstance(hold, HandoffStreamHold) else None
 
 
-def _feed_handoff_hold(agent: Any, text: str) -> str:
-    hold = _handoff_hold(agent)
+def _feed_handoff_hold(agent: Any, text: str, hold: Any = False) -> str:
+    hold = _handoff_hold(agent) if hold is False else hold
     return hold.feed(text) if hold is not None and text else text
+
+
+# Per-attempt transformation state: each writer claim owns fresh objects of these, published to the agent
+# (turn-start reset, request flush and final settle on the turn thread) and pinned on the claimer's TLS.
+_STREAM_TRANSFORMS = (("_stream_think_scrubber", StreamingThinkScrubber),
+                      ("_stream_context_scrubber", StreamingContextScrubber), ("_stream_handoff_hold", HandoffStreamHold))
+
+
+def _fresh_stream_transforms(agent: Any) -> tuple:
+    _handoff_hold(agent)  # created on first use, as before
+    return tuple(kind() if isinstance(getattr(agent, name, None), kind) else getattr(agent, name, None)
+                 for name, kind in _STREAM_TRANSFORMS)
+
+
+def _stream_transforms(agent: Any) -> tuple:
+    """(think, context, hold) this thread transforms with: its own claim's, else the agent's current ones."""
+    owned = getattr(getattr(agent, "_stream_writer_tls", None), "transforms", None)
+    think, ctx, hold = owned if owned is not None else (
+        getattr(agent, "_stream_think_scrubber", None), getattr(agent, "_stream_context_scrubber", None),
+        _handoff_hold(agent))
+    return think, ctx, hold if isinstance(hold, HandoffStreamHold) else None
 
 
 def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
@@ -140,6 +164,41 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
     return texts
 
 
+def capture_stream_hook_identity(agent: Any) -> dict[str, Any]:
+    """Snapshot ``agent``'s stream-hook payload on the dispatching thread, before the request runs:
+    /stop can return and the next turn begin before a worker emits. Never raises: on failure the
+    request still runs but its hooks are skipped (empty identity), never stamped with a later turn."""
+    try:
+        return agent._stream_hook_base_payload()
+    except Exception:
+        logger.debug("stream hook identity capture failed; skipping this request's hooks", exc_info=True)
+        return {}
+
+
+@contextlib.contextmanager
+def stream_hook_identity(agent: Any, identity: dict[str, Any] | None):
+    """Stamp this thread's stream hooks with ``identity`` (see ``capture_stream_hook_identity``),
+    restoring the enclosing scope on any exit, KeyboardInterrupt included, so no slot outlives it.
+    The writer claim is restored too, identity or not: a request run inline on the turn thread must
+    hand the sink back to the turn's owner, not leave its own (later superseded) claim behind."""
+    tls = getattr(agent, "_stream_writer_tls", None)
+    if not isinstance(tls, threading.local):
+        yield
+        return
+    slots = ("token", "transforms", "hook_identity")
+    prior = {k: v for k, v in vars(tls).items() if k in slots}
+    if isinstance(identity, dict):
+        tls.hook_identity = identity
+    try:
+        yield
+    finally:
+        for key in slots:
+            if key in prior:
+                setattr(tls, key, prior[key])
+            else:
+                vars(tls).pop(key, None)
+
+
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
 
@@ -159,7 +218,14 @@ class StreamDeliveryMixin:
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
         if getattr(self, "_hold_stream", False) or getattr(self, "_hold_silence_reply", False) is True:
             return False
-        results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
+        # Snapshot the sinks BEFORE validating the writer: a new turn retires earlier writers before it
+        # rebinds ``_stream_callback``, so a stale worker either sees itself superseded or holds its own
+        # turn's sink, never the next turn's. No lock: a callback already running cannot be recalled.
+        callbacks = (getattr(self, "stream_delta_callback", None), getattr(self, "_stream_callback", None))
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_deliver_to_stream_callbacks")
+            return False
+        results = [self._call_quietly(cb, text) for cb in callbacks]
         return any(results)
 
     def _enqueue_stream_hook(self, event: str, *, label: str | None = None, **fields: Any) -> None:
@@ -167,7 +233,11 @@ class StreamDeliveryMixin:
         try:
             from agent.plugin_stream_hooks import enqueue_plugin_stream_hook
 
-            enqueue_plugin_stream_hook(event, **self._stream_hook_base_payload(), **fields)
+            # A request bound its identity at dispatch: a late worker never borrows the next turn's.
+            bound = getattr(getattr(self, "_stream_writer_tls", None), "hook_identity", None)
+            if bound == {}:
+                return  # dispatch could not capture a trustworthy identity
+            enqueue_plugin_stream_hook(event, **(bound or self._stream_hook_base_payload()), **fields)
         except Exception:
             logger.debug("%s plugin hook enqueue failed", label or event, exc_info=True)
 
@@ -177,8 +247,10 @@ class StreamDeliveryMixin:
         Flushes the think scrubber's benign tail first, routed through the context scrubber (a span
         straddling the boundary must still be caught), then the context scrubber's own tail.
         """
-        think_scrubber = getattr(self, "_stream_think_scrubber", None)
-        ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
+        if self._stream_writer_superseded():  # a superseded attempt owns nothing shared: reset nothing
+            self._note_dropped_stream_writer("_reset_stream_delivery_tracking")
+            return
+        think_scrubber, ctx_scrubber, hold = _stream_transforms(self)
         # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
         # arrived for this model response (#89647).
         self._native_reasoning_streamed = False
@@ -188,8 +260,8 @@ class StreamDeliveryMixin:
         def deliver(tail: str) -> None:
             # Recorded only once shown (as ``_fire_stream_delta``): a held tail must not become an
             # interrupted turn's untransformed partial final. A still-held handoff head keeps its tail.
-            tail = _feed_handoff_hold(self, tail)
-            if tail and self._deliver_to_stream_callbacks(tail):
+            tail = _feed_handoff_hold(self, tail, hold)
+            if tail and not self._stream_writer_superseded() and self._deliver_to_stream_callbacks(tail):
                 self._record_streamed_assistant_text(tail)
 
         # Flush any benign partial-tag tail held by the think scrubber first (#17924): an innocent '<' at
@@ -208,9 +280,10 @@ class StreamDeliveryMixin:
             deliver(ctx_scrubber.flush())
         # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
         # the display as that response's interim message instead.
-        if (hold := _handoff_hold(self)) is not None:
+        if hold is not None:
             hold.reset()
-        self._current_streamed_assistant_text = ""
+        if not self._stream_writer_superseded():  # superseded mid-flush: the streamed text is the newer attempt's
+            self._current_streamed_assistant_text = ""
 
     @property
     def _current_streamed_assistant_text(self) -> str:
@@ -372,23 +445,65 @@ class StreamDeliveryMixin:
             if not hasattr(self, attr):
                 setattr(self, attr, 0)
 
-    def _claim_stream_writer(self) -> int:
+    def _install_stream_writer(self, admit=None) -> tuple[int, tuple | None]:
+        """Check ``admit``, bump the writer token and publish fresh per-attempt transformation state in ONE
+        ``_stream_writer_lock`` section (attribute stores only: never held across a callback). ``admit`` runs
+        under the writer lock, so callers needing attempt state take their stream-attempt lock FIRST
+        (attempt -> writer is the only nesting). Refused: nothing is published (``REFUSED_WRITER_TOKEN``)."""
+        self._ensure_stream_writer_state()
+        fresh = _fresh_stream_transforms(self)
+        with self._stream_writer_lock:
+            if admit is not None and not admit():
+                return REFUSED_WRITER_TOKEN, None
+            self._stream_writer_token = token = self._stream_writer_token + 1
+            # Text the superseded attempt's hold or scrubbers kept back dies with it; a superseded attempt
+            # still feeding keeps mutating only its own objects.
+            for (name, _kind), obj in zip(_STREAM_TRANSFORMS, fresh):
+                setattr(self, name, obj)
+        return token, fresh
+
+    def _claim_stream_writer_admitted(self, admit) -> int:
+        """``_claim_stream_writer`` gated by the attempt's own ``admit`` (the declared contract callers look for).
+        A subclass overriding only the legacy ``_claim_stream_writer`` keeps it: checked first, then run once."""
+        if getattr(self._claim_stream_writer, "__func__", None) is not StreamDeliveryMixin._claim_stream_writer:
+            return int(self._claim_stream_writer()) if admit() else REFUSED_WRITER_TOKEN
+        return StreamDeliveryMixin._claim_stream_writer(self, admit)
+
+    def _adopt_stream_writer_admitted(self, token: int, admit) -> bool:
+        """Pin an existing claim on THIS thread (a replay on a fresh worker) without a bump: only while ``admit``
+        holds and ``token`` is still the live writer, so it can never displace a newer one; a later claim or
+        retire fences it as usual. Same lock section as a claim; nothing here runs a callback."""
+        self._ensure_stream_writer_state()
+        with self._stream_writer_lock:
+            if token != self._stream_writer_token or not admit():
+                return False
+            transforms = tuple(getattr(self, name, None) for name, _kind in _STREAM_TRANSFORMS)  # published with token
+        self._stream_writer_tls.token, self._stream_writer_tls.transforms = token, transforms
+        return True
+
+    def _claim_stream_writer(self, admit=None) -> int:
         """Claim exclusive ownership of the delta sink for this stream attempt; returns its writer token.
 
         Every attempt (each provider path, each retry) claims right before consuming; claiming bumps
         the shared token, so an earlier attempt still alive on another thread is superseded and its
-        late chunks fenced out. Stored per-thread: a thread that never claimed can never be fenced.
+        late chunks fenced out. Stored per-thread with the attempt's own transformation state: a thread
+        that never claimed can never be fenced. A refused claim leaves the live writer and this thread's
+        TLS untouched (an inline caller thread keeps delivering its own turn).
 
         See #65991.
         """
-        self._ensure_stream_writer_state()
-        # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
-        if (hold := _handoff_hold(self)) is not None:
-            hold.reset()
-        with self._stream_writer_lock:
-            self._stream_writer_token = token = self._stream_writer_token + 1
-        self._stream_writer_tls.token = token
+        token, fresh = self._install_stream_writer(admit)
+        if fresh is not None:
+            self._stream_writer_tls.token, self._stream_writer_tls.transforms = token, fresh
         return token
+
+    def _retire_stream_writer(self) -> None:
+        """Retire every earlier attempt before a new turn exposes its callbacks (its request may sit in
+        transport before claiming). Same install as a claim, but the calling turn thread becomes a
+        non-claimer (never fenced, as in worker mode) instead of an owner."""
+        self._install_stream_writer()
+        for name in ("token", "transforms"):
+            vars(self._stream_writer_tls).pop(name, None)
 
     def _stream_writer_is_current(self, token: int) -> bool:
         """True when ``token`` is still the active writer, so a stream loop can bail the instant it is superseded.
@@ -449,30 +564,37 @@ class StreamDeliveryMixin:
         # stacking blank lines across back-to-back tool iterations.
         prepended_break = bool(getattr(self, "_stream_needs_break", False) and text and text.strip())
         if prepended_break:
-            self._stream_needs_break = False
             text = "\n\n" + text
         if isinstance(text, str):
             # Stateful scrubbers: per-delta regex stripping destroyed downstream state machines when a
             # tag was split across deltas; memory-context spans split across chunks must not leak to
             # the UI. Legacy callers lack the scrubber attributes and get the whole-string fallbacks.
-            think_scrubber = getattr(self, "_stream_think_scrubber", None)
-            # See #5719.
-            scrubber = getattr(self, "_stream_context_scrubber", None)
+            # A claimer transforms with its own attempt's state (#5719): a superseded attempt still inside
+            # feed() never consumes or emits a newer attempt's held partial tag.
+            think_scrubber, scrubber, hold = _stream_transforms(self)
             text = think_scrubber.feed(text) if think_scrubber is not None else self._strip_think_blocks(text)
             # Providers that inline reasoning (MiniMax-M3 <think>…</think>) send no reasoning delta, so the
             # live reasoning pane would stay empty; forward what the scrubber stripped instead (#89647).
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
             if hidden and not getattr(self, "_native_reasoning_streamed", False):
                 self._fire_reasoning_delta(hidden, inline=True)
-            text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
+            text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text), hold)
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).
             if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
                 text = text.lstrip("\n")
+        # Superseded while transforming (a paused feed or inline reasoning callback): publish nothing.
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_stream_delta")
+            return
+        if prepended_break:
+            self._stream_needs_break = False
         if not text:
             return
         note_first_output(self, "text")  # after the think/context scrubbers: hidden text never counts
         delivered = self._deliver_to_stream_callbacks(text)
+        if not delivered and self._stream_writer_superseded():
+            return  # superseded between the transform and the sink: no hook, no record
         self._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
         if delivered:
             self._record_streamed_assistant_text(text)

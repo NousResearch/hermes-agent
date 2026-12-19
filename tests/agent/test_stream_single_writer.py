@@ -30,6 +30,24 @@ def _make_agent():
     return agent
 
 
+def run_in_thread(fn):
+    """Run ``fn`` on its own thread; return its result, re-raise its exception, fail if it hangs."""
+    out = {}
+
+    def target():
+        try:
+            out["value"] = fn()
+        except BaseException as exc:
+            out["error"] = exc
+    t = threading.Thread(target=target)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "worker thread hung"
+    if "error" in out:
+        raise out["error"]
+    return out.get("value")
+
+
 def _chunk(content=None, finish_reason=None, model=None):
     delta = SimpleNamespace(content=content, tool_calls=None, reasoning_content=None, reasoning=None)
     choice = SimpleNamespace(index=0, delta=delta, finish_reason=finish_reason)
@@ -109,6 +127,187 @@ class TestSingleWriterSink:
         assert agent._stream_writer_superseded() is False
         agent._fire_stream_delta("plain")
         assert delivered == ["plain"]
+
+    def test_stream_opening_after_interrupt_does_not_take_the_sink(self):
+        """/stop cancels a request whose stream opens late: that open must not supersede the live writer."""
+        from agent.chat_completion_helpers import _StreamingCall
+        from agent.stream_single_writer import REFUSED_WRITER_TOKEN
+
+        agent = _make_agent()
+        live = []
+        stale = _StreamingCall(agent, {}, None)
+        stale._start_stream_attempt()
+        stale._request_cancelled["value"] = True  # interrupted before its stream opened
+
+        run_in_thread(lambda: live.append(agent._claim_stream_writer()))  # the next request's writer
+        run_in_thread(lambda: stale._chat_stream_created(SimpleNamespace(response=None)))
+
+        assert stale._writer_token == REFUSED_WRITER_TOKEN  # an explicit refusal, never the unfenced 0/None
+        assert agent._stream_writer_token == live[0] and agent._stream_writer_is_current(live[0])
+
+    def test_completed_replay_stopped_mid_reasoning_never_reaches_next_turn(self):
+        """A completed-response replay (5xx recovery or completed-object adoption) claims under its own
+        attempt: the next turn binding while its reasoning callback is paused fences its text."""
+        from agent.chat_completion_helpers import _StreamingCall
+        from agent.turn_context import _bind_turn_identity
+
+        agent = _make_agent()
+        agent.stream_delta_callback = None
+        paused, bound = threading.Event(), threading.Event()
+        shown, returned = [], []
+
+        def reason(_text, *a, **kw):
+            paused.set()
+            assert bound.wait(timeout=5)
+        agent.reasoning_callback = reason
+        call = _StreamingCall(agent, {}, None)
+        attempt = call._start_stream_attempt()
+        message = SimpleNamespace(content="OLD", reasoning_content="PAUSE")
+        final = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        t = threading.Thread(target=lambda: returned.append(call._replay_final_response(final, attempt)))
+        t.start()
+        assert paused.wait(timeout=5)
+        # The next turn binds while this attempt is still admitted (no request-local cancel seen yet):
+        # only the writer claim fences it.
+        _bind_turn_identity(agent, "next-task", shown.append, None, None, None)
+        bound.set()
+        t.join(timeout=5)
+
+        assert not t.is_alive() and returned == [final]  # the receipt survives; only display is fenced
+        assert shown == []
+
+    def test_completed_replay_reaches_display_once_when_admitted(self):
+        """Control: a live replay displays, reuses an earlier claim by its own attempt (no second bump);
+        a replay stopped mid-callback or refused at claim displays nothing but still returns its response."""
+        from agent.chat_completion_helpers import _StreamingCall
+
+        agent = _make_agent()
+        shown = []
+        agent.stream_delta_callback = shown.append
+        agent._stream_callback = None
+        final = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="NEW", reasoning_content=None))])
+        call = _StreamingCall(agent, {}, None)
+        attempt = call._start_stream_attempt()
+        call._writer_token = agent._claim_stream_writer()
+        claimed = agent._stream_writer_token
+
+        assert call._replay_final_response(final, attempt) is final
+        assert shown == ["NEW"] and agent._stream_writer_token == claimed
+
+        stopped = _StreamingCall(agent, {}, None)  # admitted, then /stop lands in its reasoning callback
+        stopped_attempt = stopped._start_stream_attempt()
+        agent.reasoning_callback = lambda *_a, **_kw: stopped._request_cancelled.update(value=True)
+        thinking = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="LATE", reasoning_content="r"))])
+        assert run_in_thread(lambda: stopped._replay_final_response(thinking, stopped_attempt)) is thinking
+        assert shown == ["NEW"]
+        claimed = agent._stream_writer_token
+
+        refused = _StreamingCall(agent, {}, None)
+        refused_attempt = refused._start_stream_attempt()
+        refused._request_cancelled["value"] = True
+        assert run_in_thread(lambda: refused._replay_final_response(final, refused_attempt)) is final
+        assert shown == ["NEW"] and agent._stream_writer_token == claimed
+
+    def test_replay_rechecks_after_first_delta_and_adopts_a_reused_claim_only_while_current(self):
+        """A stop inside ``on_first_delta`` fences reasoning AND text; a claim reused on a fresh worker (no TLS)
+        is adopted without a bump while live, refused after a stop, and never displaces a newer writer."""
+        from agent.chat_completion_helpers import _StreamingCall
+        from agent.stream_single_writer import REFUSED_WRITER_TOKEN
+
+        agent = _make_agent()
+        shown = []
+        agent.stream_delta_callback, agent._stream_callback = shown.append, None
+        agent.reasoning_callback = lambda text, *a, **kw: shown.append(("r", text))
+        final = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="OLD", reasoning_content="PAUSE"))])
+
+        def stop(call):
+            call._request_cancelled["value"] = True
+
+        first = _StreamingCall(agent, {}, lambda: stop(first))
+        assert run_in_thread(lambda: first._replay_final_response(final, first._start_stream_attempt())) is final
+        assert shown == [] and first._stream_attempt_is_active(1)  # accounting stays live on a request-only stop
+
+        def preclaimed():
+            call = _StreamingCall(agent, {}, None)
+            attempt = call._start_stream_attempt()
+            call._writer_token = run_in_thread(agent._claim_stream_writer)  # claimed on the opening thread
+            return call, attempt
+
+        live, live_attempt = preclaimed()
+        token = live._writer_token
+        held = []
+        agent.reasoning_callback = lambda text, *a, **kw: held.append(getattr(agent._stream_writer_tls, "token", None))
+        assert run_in_thread(lambda: live._replay_final_response(final, live_attempt)) is final
+        assert held == [token] and shown == ["OLD"] and agent._stream_writer_token == token  # adopted, no bump
+
+        shown.clear()
+        agent.reasoning_callback = lambda text, *a, **kw: shown.append(("r", text))
+        stopped, stopped_attempt = preclaimed()
+        stop(stopped)
+        assert run_in_thread(lambda: stopped._replay_final_response(final, stopped_attempt)) is final
+        assert shown == [] and stopped._writer_token == REFUSED_WRITER_TOKEN
+
+        overtaken, overtaken_attempt = preclaimed()
+        newer = run_in_thread(agent._claim_stream_writer)  # a newer writer bound; this attempt was never cancelled
+        assert run_in_thread(lambda: overtaken._replay_final_response(final, overtaken_attempt)) is final
+        assert shown == [] and agent._stream_writer_token == newer and overtaken._writer_token == REFUSED_WRITER_TOKEN
+
+    def test_inline_request_hands_the_sink_back_to_the_turn_thread(self):
+        """An inline request claims on the turn thread; leaving its scope (even by raising) restores the
+        thread's prior state, so the turn thread is again a non-claimer that is never fenced."""
+        from agent.stream_delivery import stream_hook_identity
+
+        agent = _make_agent()
+        shown = []
+        agent.stream_delta_callback = shown.append
+        agent._stream_callback = None
+        agent._retire_stream_writer()  # turn bind: this thread is a non-claimer
+        with pytest.raises(RuntimeError):
+            with stream_hook_identity(agent, {"turn_id": "t1"}):
+                agent._claim_stream_writer()
+                assert agent._stream_writer_tls.hook_identity == {"turn_id": "t1"}
+                raise RuntimeError("request failed")
+        run_in_thread(agent._claim_stream_writer)  # a later attempt elsewhere bumps the token
+
+        assert not {"token", "transforms", "hook_identity"} & set(vars(agent._stream_writer_tls))
+        agent._fire_stream_delta("after")
+        assert shown == ["after"]
+
+    def test_stopped_worker_flush_after_new_turn_binds_shows_nothing(self):
+        """A stopped worker holding a partial tag flushes after the next turn bound its callback but
+        before its request claimed: the held prefix must not reach the new turn's display."""
+        from agent.turn_context import _bind_turn_identity
+
+        agent = _make_agent()
+        agent.stream_delta_callback = None
+        shown = []
+        held, bound = threading.Event(), threading.Event()
+
+        def stopped_worker():
+            agent._claim_stream_writer()
+            agent._fire_stream_delta("<thi")  # partial tag: held by the think scrubber
+            held.set()
+            assert bound.wait(timeout=5)
+            agent._reset_stream_delivery_tracking()  # its late error-path reset
+
+        errors = []
+
+        def guarded():
+            try:
+                stopped_worker()
+            except BaseException as exc:  # surfaced below, never lost on the worker thread
+                errors.append(exc)
+
+        t = threading.Thread(target=guarded)
+        t.start()
+        assert held.wait(timeout=5)
+        _bind_turn_identity(agent, "next-task", shown.append, None, None, None)
+        bound.set()
+        t.join(timeout=5)
+
+        assert not t.is_alive() and errors == []
+        assert shown == []
 
 
 class TestSingleWriterLoop:

@@ -26,6 +26,7 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
 from agent.stream_diag import turn_trace_mark
+from agent.stream_single_writer import retire_stream_writer
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
@@ -653,6 +654,9 @@ def _bind_turn_identity(
 ) -> tuple[str, str]:
     """Stage callback/persist overrides on the agent and bind this turn's task and turn
     ids. Returns ``(effective_task_id, turn_id)``."""
+    # Retire the last turn's stream attempts before exposing this turn's callbacks: a stopped worker
+    # (or its paused inline callback) must not write into this turn while our request is still in transport.
+    retire_stream_writer(agent)
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
     agent._persist_user_message_idx = None
     agent._persist_user_message_override = persist_user_message

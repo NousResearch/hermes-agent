@@ -54,7 +54,10 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.stream_single_writer import (AttemptState, admit_attempt_headers, attempt_active_locked, attempt_still_admitted,
+    claim_replay_writer, claim_stream_writer, claim_writer_for_attempt, newer_attempt_open, skip_stale_open, stream_writer_is_current)
+from agent.stream_delivery import capture_stream_hook_identity, stream_hook_identity
+from agent.rate_limit_credits import capture_model_switch_admitted
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
@@ -2452,12 +2455,12 @@ class _BedrockStream:
         self.result = {"response": None, "error": None}
         self.first_delta_fired = False
         self.response_started = False
+        self._retired = False  # set on /stop or stale abort: a late stream open must not claim the writer
         # Liveness for the boto3 worker: ``for event in event_stream`` has NO read timeout,
         # so on_event stamps every event and the poll loop trips a watchdog on a long gap.
         self.started_at = time.time()
         self.last_event = self.started_at
-        # Read (not popped): the worker's own pop inside _open_stream must
-        # still resolve the same region.
+        # Read (not popped): the worker's own pop inside _open_stream must still resolve the same region.
         self.region = api_kwargs.get("__bedrock_region__", "us-east-1")
         # Same patience budget as the OpenAI/Anthropic stale detector.
         self.stale_timeout = _derive_stream_stale_timeout(agent, api_kwargs)
@@ -2483,8 +2486,7 @@ class _BedrockStream:
         return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
-        # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
-        # attempt (one lifecycle boundary).
+        # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay attempt (one lifecycle boundary).
         from agent.bedrock_adapter import normalize_converse_response
         self.agent._disable_streaming = True
         self.agent._safe_print("\n⚠  AWS IAM denied bedrock:InvokeModelWithResponseStream — "
@@ -2504,7 +2506,7 @@ class _BedrockStream:
             writer_token = {"value": None}
 
             def _stream_created(_stream: Any) -> None:
-                writer_token["value"] = claim_stream_writer(agent)
+                writer_token["value"] = claim_stream_writer(agent, lambda: not self._retired)
 
             def _accept_event(_event: Any) -> bool:
                 token = writer_token["value"]
@@ -2551,6 +2553,7 @@ class _BedrockStream:
     def _raise_if_interrupted(self, message: str, worker=None) -> None:
         if not self.agent._interrupt_requested:
             return
+        self._retired = True
         _record_interrupted_provider_wait(
             self.agent, time.time() - self.started_at, response_started=self.response_started)
         if worker is not None:
@@ -2562,6 +2565,7 @@ class _BedrockStream:
         """No event past the stale timeout = wedged stream (the worker would
         block in the event loop forever)."""
         agent = self.agent
+        self._retired = True
         logger.warning("Bedrock stream stale for %.0fs (threshold %.0fs) — no events "
             "received. region=%s model=%s. Aborting call.", stale_elapsed, self.stale_timeout, self.region,
             self._model())
@@ -2605,8 +2609,7 @@ class _BedrockStream:
         return self.result["response"]
 
     def run(self):
-        # Cross-turn stale-stream circuit breaker (#58962), as on the OpenAI/
-        # Anthropic path.
+        # Cross-turn stale-stream circuit breaker (#58962), as on the OpenAI/ Anthropic path.
         _check_stale_giveup(self.agent)
         return _with_stream_emitters(self.agent, self._poll)
 
@@ -2623,8 +2626,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.worker = None  # request thread; None in inline mode
         self.result: dict[str, Any] = {"response": None, "error": None, "partial_tool_names": []}
         self.clients = _RequestClientRegistry(agent)
-        # Request-local cancel flag: the worker recognizes its own interrupt
-        # force-close (RemoteProtocolError) and exits instead of retrying (#6600).
+        # Request-local cancel flag: the worker recognizes its own interrupt force-close (RemoteProtocolError) and exits instead of retrying (#6600).
         self._request_cancelled = {"value": False}
         self.first_delta_fired = {"done": False}
         self.deltas_were_sent = {"yes": False}  # for the partial-delivery fallback
@@ -2632,11 +2634,10 @@ class _StreamingCall(StreamingWaitMonitor):
         # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
         self.last_chunk_time = {"t": time.time()}
         self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
-        # Shared by the socket read timeout (``_stream_timeouts``) and the stale
-        # detector (``_resolve_stale_timeout``); None until resolved.
+        # Shared by the socket read timeout (``_stream_timeouts``) and the stale detector (``_resolve_stale_timeout``); None until resolved.
         self._stream_stale_timeout = None
         self.stream_attempt_lock = threading.Lock()
-        self.stream_attempt_state: dict[str, Any] = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
+        self.stream_attempt_state: AttemptState = {"current": 0, "cancelled": set(), "discarded_chunks": 0, "discarded_bytes": 0}
         self._stale_counted_attempts: set[int] = set()  # breaker counts each attempt once
         self.managed_stream_holder = {"stream": None}
         # Per-attempt: single-writer token, request-local client, raw HTTP response (chat wire).
@@ -2703,10 +2704,9 @@ class _StreamingCall(StreamingWaitMonitor):
         if current:
             logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
-    def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
+    def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:  # accounting: a request-only stop stays active
         with self.stream_attempt_lock:
-            state = self.stream_attempt_state
-            return stream_attempt_id == int(state["current"]) and stream_attempt_id not in state["cancelled"]
+            return attempt_active_locked(self.stream_attempt_state, stream_attempt_id)
 
     def _stream_attempt_was_cancelled(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
@@ -2842,9 +2842,8 @@ class _StreamingCall(StreamingWaitMonitor):
             body = _provider_error_body(
                 {"code": _err_type or "provider_in_stream_error", "message": str(_err_msg or chunk)}, _status)
             raise ProviderStreamError(status_code=_status, body=body, raw_text=f"{_err_type}: {_err_msg}")
-        # Nous Portal usage frames (choices=[] + lastOne=true, no [DONE]) are a
-        # clean terminal, not a drop; relabelled upstreams send 1 / "true".
-        # See #90848.
+        # Nous Portal usage frames (choices=[] + lastOne=true, no [DONE]) are a clean terminal, not a drop; relabelled
+        # upstreams send 1 / "true". See #90848.
         last_one = getattr(chunk, "lastOne", None)
         if last_one is None and isinstance(getattr(chunk, "model_extra", None), dict):
             last_one = chunk.model_extra.get("lastOne")
@@ -2862,14 +2861,16 @@ class _StreamingCall(StreamingWaitMonitor):
         stream_kwargs = bypass_chat_sdk_request_transform(stream_kwargs, request_client)
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
-    def _chat_stream_created(self, raw_stream: Any) -> None:
+    def _chat_stream_created(self, raw_stream: Any, stream_attempt_id: int | None = None) -> None:
+        if newer_attempt_open(self, stream_attempt_id):
+            return  # a stale callback: the newer attempt owns the response slot and the writer
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
-        self.agent._capture_nous_model_switch(response)
+        capture_model_switch_admitted(self.agent, response, admit_attempt_headers(self, stream_attempt_id))
         self.agent._stream_diag_capture_response(self.clients.diag, response)
         self.agent._check_openrouter_cache_status(response)
-        self._writer_token = claim_stream_writer(self.agent)
+        self._writer_token = claim_writer_for_attempt(self, stream_attempt_id)
         self._reabort_if_cancelled(response)
 
     def _reabort_if_cancelled(self, response: Any) -> None:
@@ -2879,8 +2880,8 @@ class _StreamingCall(StreamingWaitMonitor):
         (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
         never a cross-thread close) so the worker unwinds as after a stale kill."""
         with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
+            state = self.stream_attempt_state
+            cancelled = self._request_cancelled["value"] or not attempt_active_locked(state, int(state["current"]))
         if not cancelled:
             return
         self._shutdown_stale_attempt_socket(response)
@@ -2909,8 +2910,7 @@ class _StreamingCall(StreamingWaitMonitor):
             return False
         if not self._writer_still_current("Streaming"):
             return False
-        # Stamp BEFORE Relay processes the chunk so the watchdog can't cancel
-        # a live stream mid-interceptor.
+        # Stamp BEFORE Relay processes the chunk so the watchdog can't cancel a live stream mid-interceptor.
         self.last_chunk_time["t"] = time.time()
         return True
 
@@ -2978,7 +2978,7 @@ class _StreamingCall(StreamingWaitMonitor):
         from agent import relay_llm
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_stream,
             **_relay_stream_identity(self.agent, "provider"), finalizer=relay_response.finalize,
-            on_stream_created=self._chat_stream_created, on_chunk=relay_response.observe,
+            on_stream_created=lambda raw: self._chat_stream_created(raw, stream_attempt_id), on_chunk=relay_response.observe,
             accept_chunk=lambda chunk: self._accept_chat_chunk(stream_attempt_id, chunk),
             completed_response_predicate=lambda value: hasattr(value, "choices"),
             metadata=_relay_stream_metadata(self.agent, "chat_completions"), defer_logical_completion=True))
@@ -3073,8 +3073,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 refusal_parts.append(delta_refusal)
                 note_first_output(self.agent, "refusal")
 
-            # Text (list-of-blocks deltas flattened once); possible echoed SSE is
-            # buffered until it can be judged.
+            # Text (list-of-blocks deltas flattened once); possible echoed SSE is buffered until it can be judged.
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content:
                 content_parts.append(delta_content)
@@ -3114,7 +3113,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if self._stream_attempt_was_cancelled(stream_attempt_id):
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
-            return self._adopt_final_response(stream.final_response)
+            return self._adopt_final_response(stream.final_response, stream_attempt_id)
         response = self._finish_chat_stream(stream, role, content_parts, reasoning_parts, tool_calls_acc,
             "length" if runaway else finish_reason, model_name, usage_obj, flush_pending=_flush_pending_stream_text,
             response_id=response_id, upstream_provider=upstream_provider, reasoning_details=reasoning_details,
@@ -3131,29 +3130,30 @@ class _StreamingCall(StreamingWaitMonitor):
             getattr(self.agent, "log_prefix", ""), channel, self.api_kwargs.get("model", "unknown"),
             getattr(self.agent, "provider", "") or "unknown")
 
-    def _adopt_final_response(self, final_response):
+    def _adopt_final_response(self, final_response, stream_attempt_id: int | None = None):
         """Adapter returned a completed response for ``stream=True``: switch this
         route to non-streaming and replay its content as deltas."""
         logger.info("Streaming request returned a final response object instead of an iterator; "
             "switching %s/%s to non-streaming on this route.", self.agent.provider or "unknown",
             self.agent.model or "unknown")
         self.agent._disable_streaming = True
-        return self._replay_final_response(final_response)
+        return self._replay_final_response(final_response, stream_attempt_id)
 
-    def _replay_final_response(self, final_response):
-        """Replay a completed chat-completions response's reasoning/content as deltas."""
+    def _replay_final_response(self, final_response, stream_attempt_id: int | None = None):
+        """Replay a completed chat-completions response's reasoning/content as deltas (when admitted)."""
         choices = final_response.choices
         message = getattr(choices[0] if isinstance(choices, (list, tuple)) and choices else None, "message", None)
-        if message is not None:
+        if message is not None and claim_replay_writer(self, stream_attempt_id):  # refused: receipt only, no display
             reasoning_text = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None)
             if reasoning_text is None and isinstance(getattr(message, "model_extra", None), dict):
                 reasoning_text = message.model_extra.get("reasoning_content") or message.model_extra.get("reasoning")
-            if isinstance(reasoning_text, str) and reasoning_text:
-                self._emit_reasoning(reasoning_text)
             content = getattr(message, "content", None)
-            if isinstance(content, str) and content:
-                self._fire_first_delta()
-                self.agent._fire_stream_delta(content)  # not _emit_text: deltas_were_sent stays False here
+            for fire, text in (("_fire_reasoning_delta", reasoning_text), ("_fire_stream_delta", content)):
+                if not isinstance(text, str) or not text:
+                    continue
+                self._fire_first_delta()  # fires once; recheck after the spinner callback before either channel
+                if attempt_still_admitted(self, stream_attempt_id):
+                    getattr(self.agent, fire)(text)
         return final_response
 
     @staticmethod
@@ -3179,9 +3179,8 @@ class _StreamingCall(StreamingWaitMonitor):
                             arguments = repaired
                         else:
                             has_truncated_tool_args = True
-                # Parseable JSON does not prove that a dropped stream completed its
-                # action. Treat degenerate argument loops as partial calls too.
-                # A provider-confirmed call may legitimately write repetitive data.
+                # Parseable JSON does not prove that a dropped stream completed its action. Treat degenerate argument
+                # loops as partial calls too. A provider-confirmed call may legitimately write repetitive data.
                 if finish_reason is None and is_repetition_dominated(arguments):
                     logger.warning(
                         "Tool call '%s' has repetition-dominated arguments without a "
@@ -3282,7 +3281,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 "treating as a mid-tool-call stream drop (#80498).")
         return message
 
-    def _call_anthropic(self, request_client):
+    def _call_anthropic(self, request_client, stream_attempt_id: int | None = None):
         """Stream an Anthropic Messages API response; fires delta callbacks but
         returns the native Message from get_final_message(). Runs on the
         per-request ``request_client`` so the watchdog can abort this socket
@@ -3317,12 +3316,13 @@ class _StreamingCall(StreamingWaitMonitor):
             response = self._attempt_stream_response = getattr(raw_stream, "response", None)
             # Snapshot response diagnostics now so they survive a stream dying before the first event.
             self._quiet(lambda: self.agent._stream_diag_capture_response(_diag, response))
-            self._writer_token = claim_stream_writer(self.agent)
+            self._writer_token = claim_writer_for_attempt(self, stream_attempt_id)
             self._reabort_if_cancelled(response)
 
         stream = self._set_managed_stream(relay_llm.stream(self.api_kwargs, _open_anthropic_stream,
             **_relay_stream_identity(self.agent, "anthropic"), finalizer=accumulator.finalize,
-            on_stream_created=_anthropic_stream_created, on_chunk=accumulator.observe,
+            on_stream_created=skip_stale_open(self, stream_attempt_id, _anthropic_stream_created),
+            on_chunk=accumulator.observe,
             accept_chunk=lambda _event: self._writer_still_current("Anthropic streaming"),
             metadata=_relay_stream_metadata(self.agent, "anthropic_messages"), defer_logical_completion=True))
         try:
@@ -3468,13 +3468,12 @@ class _StreamingCall(StreamingWaitMonitor):
             diagnostic=True,
         )
 
-    def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int) -> bool:
+    def _handle_stream_error(self, e: Exception, attempt: int, max_retries: int, stream_attempt_id: int | None = None) -> bool:
         """Classify a failed attempt: True = retry; False = stop with
         ``result["error"]`` set (unless our own interrupt force-closed the
         socket). Runs inside the ``except`` so ``logger.exception`` works."""
         import httpx as _httpx
-        # Our own interrupt force-close: no retry/fallback/"reconnecting" (the
-        # poll loop raises InterruptedError).
+        # Our own interrupt force-close: no retry/fallback/"reconnecting" (the poll loop raises InterruptedError).
         if self._request_cancelled["value"]:
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
             return False
@@ -3540,13 +3539,13 @@ class _StreamingCall(StreamingWaitMonitor):
         else:
             self._maybe_disable_streaming(e)
             logger.exception("Streaming failed before delivery: %s", e)
-            if self._unmask_server_error_with_nonstreaming(e):
+            if self._unmask_server_error_with_nonstreaming(e, stream_attempt_id):
                 return False
         # Propagate to the main retry loop (credential rotation, fallback, backoff).
         self.result["error"] = e
         return False
 
-    def _unmask_server_error_with_nonstreaming(self, e: Exception) -> bool:
+    def _unmask_server_error_with_nonstreaming(self, e: Exception, stream_attempt_id: int | None = None) -> bool:
         """One non-streaming re-issue when a 5xx killed the stream before any delta.
 
         Some gateways validate the request only on their non-streaming path and crash
@@ -3561,9 +3560,9 @@ class _StreamingCall(StreamingWaitMonitor):
         start/end pair (the failed attempt already emitted a terminal end), and a response
         that cannot be replayed propagates ``e``. The probe runs on this worker thread while
         the stream monitor still polls, so its stale check is suspended for the probe's
-        duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop that arrived before
-        this point suppresses the probe entirely — the loop's pre-retry interrupt check owns
-        that decision, so a pending stop must not buy one more request.
+        duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop
+        or request-local cancel known before this point suppresses the probe entirely — the loop's
+        pre-retry interrupt check owns that decision, so a pending stop must not buy one more request.
         True = handled (caller must not overwrite result); False = propagate ``e``.
         """
         if getattr(self.agent, "_interrupt_requested", False):
@@ -3574,8 +3573,8 @@ class _StreamingCall(StreamingWaitMonitor):
         status = _extract_status_code(e)
         if status is None or status < 500 or self.deltas_were_sent["yes"]:
             return False
-        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions"):
-            return False  # replay handles chat-completions shapes only
+        if getattr(self.agent, "api_mode", "") not in ("", "chat_completions") or self._request_cancelled["value"]:
+            return False  # replay handles chat-completions shapes only; a known cancel buys no request
         now = time.monotonic()
         last_probe = self.agent._stream_5xx_probe_ts
         if last_probe is not None and now - last_probe < _STREAM_5XX_PROBE_WINDOW_S:
@@ -3605,10 +3604,9 @@ class _StreamingCall(StreamingWaitMonitor):
         self._quiet(self.agent._buffer_status,
                     "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
         try:
-            # The failed attempt already emitted its terminal on_stream_end(finished=False),
-            # so the recovered delivery opens and closes its OWN stream pair — consumers must
-            # never see deltas after that error event.
-            replayed = _with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+            # The failed attempt already emitted its terminal on_stream_end(finished=False), so the recovered delivery
+            # opens and closes its OWN stream pair — consumers must never see deltas after that error event.
+            replayed = _with_stream_emitters(self.agent, lambda: self._replay_final_response(probe, stream_attempt_id))
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
             logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
@@ -3622,7 +3620,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # Per-request client so the watchdog aborts its socket, not the shared one.
         request_client = self.clients.set_client(
             self.agent._create_request_anthropic_client(reason="anthropic_stream_request"), kind="anthropic_messages")
-        return self._call_anthropic(request_client)
+        return self._call_anthropic(request_client, stream_attempt_id)
 
     def _call(self):
         _max_stream_retries = env_int("HERMES_STREAM_RETRIES", 2)
@@ -3636,7 +3634,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 _stream_attempt += 1
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
-                if self.agent._interrupt_requested:
+                if self._request_cancelled["value"] or self.agent._interrupt_requested:
                     self._cancel_current_stream_attempt("interrupt_before_stream_retry")
                     raise InterruptedError("Agent interrupted before stream retry")
                 try:
@@ -3646,7 +3644,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
-                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
+                    if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries, stream_attempt_id):
                         return
                     if self._route_switched_under_request():
                         self.result["error"] = e
@@ -3665,7 +3663,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _run_call(self):
         try:
-            self._call()
+            with stream_hook_identity(self.agent, getattr(self, "_hook_identity", None)):
+                self._call()
         finally:
             self._call_done.set()
 
@@ -3840,12 +3839,12 @@ class _StreamingCall(StreamingWaitMonitor):
         """Resolve the stale timeout, run the request (worker thread or inline),
         drive the heartbeat/stale/interrupt monitor, then translate the outcome."""
         self._resolve_stale_timeout()
-        # Delegated children and cron turns run the request INLINE (a worker inside
-        # their nested pools wedges before the socket opens) but must still STREAM
-        # (edge proxies kill silent POSTs). Only the poll loop moves to a monitor
+        # Delegated children and cron turns run the request INLINE (a worker inside their nested pools wedges before the
+        # socket opens) but must still STREAM (edge proxies kill silent POSTs). Only the poll loop moves to a monitor
         # thread, which never issues a request, so the no-worker deadlock fix holds.
         self._call_done = threading.Event()
         self._monitor_interrupted = {"yes": False}
+        self._hook_identity = capture_stream_hook_identity(self.agent)  # owner thread, before dispatch
         if should_use_direct_api_call(self.agent):
             self.worker = None
             monitor = threading.Thread(

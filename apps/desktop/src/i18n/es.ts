@@ -1048,7 +1048,7 @@ export const esOverrides = {
         lockedDesc:
           'Detectado. El agente te pedirá desbloquearlo cuando necesite un inicio de sesión, o puedes desbloquearlo ahora.',
         unlockedDesc:
-          'Desbloqueado para esta sesión. Se bloquea automáticamente tras 30 minutos de inactividad o al cerrar Hermes.',
+          'Permanece desbloqueado hasta que selecciones Bloquear o Hermes deje de ejecutarse. Así, las tareas programadas y los chats conservan el acceso. Las sesiones interactivas de 1Password pueden caducar antes.',
         statusLocked: 'Bloqueado',
         statusNotDetected: 'No detectado',
         statusOff: 'Desactivado',
@@ -2488,9 +2488,30 @@ export const esOverrides = {
       clearDirFailed: 'No se pudo limpiar el directorio predeterminado'
     },
     backup: {
-      restoreUnknown:
-        'No se pudo verificar si la restauración terminó. El agente sigue reservado. «Comprobar de nuevo» consulta el estado sin reiniciar la restauración.',
       sourceChanged: 'La dirección de origen cambió o no se pudo verificar. Vuelve a empezar para confirmar el origen antes de la transferencia.',
+      allowAccessTitle: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      allowAccessHelp: 'Ya iniciaste sesión en Nous Portal. Permite una vez que este Hermes abra tus máquinas de Hermes Cloud y aparecerán aquí.',
+      allowAccess: 'Permitir el acceso a tus máquinas de Hermes Cloud',
+      machinesNotListed: 'Todavía no se pudieron listar tus máquinas en la nube.',
+      newAgentTitle: 'Nueva máquina en la nube',
+      pitchTitle: '¿Por qué pasar a Hermes Cloud?',
+      pitchPoints: [
+        'Siempre activo: tus agentes siguen trabajando, respondiendo y ejecutando rutinas cuando este equipo está en reposo o apagado.',
+        'Sin fricciones en la app móvil: chatea con los mismos agentes, con su historial, desde tu teléfono.',
+        'Los mismos agentes en todas partes: escritorio, web y móvil hablan con un solo lugar.',
+        'Tu equipo se queda como está: esto copia tus agentes, no se los lleva.'
+      ],
+      agentsTitle: 'Agentes que copiar',
+      collision: (cloud, name) => `${cloud} ya tiene un agente llamado ${name}. Elige un nombre nuevo para este.`,
+      invalidName: 'Usa minúsculas, dígitos, - y _ (no «default»).',
+      duplicateName: 'Otro agente de aquí ya recibe este nombre.',
+      renameLabel: agent => `Nuevo nombre para ${agent}`,
+      copyAgents: (count, cloud) => `Copiar ${count} ${count === 1 ? 'agente' : 'agentes'} a ${cloud}`,
+      doneAgents: (count, cloud) =>
+        `${count} ${count === 1 ? 'agente está' : 'agentes están'} ahora en ${cloud}, junto a los que ya había.`,
+      signInsAgain: (providers, cloud) =>
+        `Vuelve a iniciar sesión en ${cloud} en ${providers}: los inicios de sesión nunca salen de este equipo.`,
+      notAdded: (name, error) => `No se añadió: ${name}. ${error}`,
       unavailableHere:
         'No disponible para este agente: su configuración vive en una configuración remota en lugar de un archivo de ajustes en su máquina, y la copia de seguridad y la transferencia copian ese archivo.'
     },
@@ -4298,6 +4319,15 @@ export const esOverrides = {
     queueResume: 'Reanudar',
     queueResumeTip: 'La cola se pausó al detener; reanuda el envío de los turnos en cola',
     queueLostNote: 'Turno perdido durante el reinicio',
+    workerChecking: 'Comprobando la ejecución anterior',
+    workerPaused: 'Chat en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerStillPaused: 'Sigue en pausa. Es posible que la ejecución anterior siga en curso.',
+    workerCheckAgain: 'Volver a comprobar',
+    workerInspect: 'Ver progreso',
+    workerLeavePaused: 'Mantener en pausa',
+    workerCheckFailed: 'No se pudo comprobar la ejecución anterior. Este chat sigue en pausa.',
+    workerNoProgress: 'Aún no hay progreso guardado.',
+    workerReadFailed: 'No se pudo leer el progreso guardado.',
     restoreImageDraft: 'Restaurar borrador con imagen',
     queueCancelFailed: 'No se pudo quitar el turno en cola',
     queueLostDiscard: 'Descartar',
@@ -5951,6 +5981,9 @@ export const esOverrides = {
       'Ningún backend conectado reclama todavía este chat antiguo, así que se abrió como transcripción de solo lectura. Su historial está intacto; el envío está desactivado hasta que un backend lo reclame.',
     readOnlyTranscriptSendBlocked:
       'Este chat está abierto como transcripción de solo lectura: el envío está desactivado.',
+    machineUnreachable: machine =>
+      machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
+    sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:
       'No se pudo conectar con esta sesión y se agotaron los reintentos automáticos. Comprueba que el gateway esté en ejecución y vuelve a intentarlo.',

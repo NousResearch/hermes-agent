@@ -932,6 +932,34 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         return installed
 
 
+def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
+                            attempt: dict) -> tuple:
+    """Return the lock entry and any early result for this destination."""
+    from tools.skills_hub import HubLockFile, _skills_dir
+    from tools.skills_hub_install import resolve_install_dir
+
+    try:
+        install_dir = resolve_install_dir(bundle.name, category)
+    except ValueError as exc:
+        _invalid_path(c, bundle, exc)
+        attempt["failure_class"] = "invalid_bundle"
+        return None, (bundle, "failed", False)
+    existing = HubLockFile().get_installed(install_dir.name)
+    target = install_dir.relative_to(_skills_dir().resolve()).as_posix()
+    tracked = existing and existing.get("install_path") == target
+    if not force and not tracked and (install_dir / "SKILL.md").is_file():
+        c.print(f"Error: Hub does not manage the skill at {target!r}. Move it first or use --force "
+                "to replace it and all its files.", markup=False, emoji=False, soft_wrap=True)
+        attempt["failure_class"] = "other"
+        return existing, (bundle, None if existing else "failed", False)
+    if existing:
+        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
+        if not (force or reinstall_existing):
+            c.print("Use --force to reinstall.\n")
+            return existing, (bundle, None, None)
+    return existing, None
+
+
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
                    invalidate_cache: bool, name_override: str, source_id: Optional[str],
                    attempt: Optional[dict] = None, reinstall_existing: bool = False) -> tuple:
@@ -941,7 +969,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     ``failure_class``."""
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
-    from tools.skills_hub import HubLockFile, ensure_hub_dirs, skills_hub_http_session
+    from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
     from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
@@ -989,12 +1017,9 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     if official and not category:
         category = "/".join(bundle.identifier.split("/")[1:-1])
 
-    existing = HubLockFile().get_installed(bundle.name)
-    if existing:
-        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
-        if not (force or reinstall_existing):
-            c.print("Use --force to reinstall.\n")
-            return bundle, None, None
+    existing, refusal = _install_target_refusal(c, bundle, category, force, reinstall_existing, attempt)
+    if refusal is not None:
+        return refusal
     failed = None if existing else "failed"
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}

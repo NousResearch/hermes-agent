@@ -479,6 +479,8 @@ gateway:
     state_yes: "Sim ⚡"
     state_no: "Não"
     queued: "**Seguimentos em fila:** {count}"
+    network_wait: "**Espera de rede registrada:** {since}; prazo original: {deadline}."
+    network_wait_interrupted: "**Turno não resolvido:** espera de rede registrada em {since}."
     platforms: "**Plataformas ligadas:** {platforms}"
   discard:
     nothing: "Nada para descartar: este chat não tem nenhum turno perdido em uma reinicialização."

@@ -32,6 +32,7 @@ __all__ = [
     "REPLACEMENT_PREFIX",
     "RESULT_PREFIX",
     "STEERING",
+    "WAIT_PREFIX",
     "WORKER_PREFIX",
     "check_replaced_input",
     "compact_result",
@@ -208,6 +209,9 @@ def settle_steer_transfers(conn, *, epoch: int, generation: int, transfers, outc
 
 
 REPLACEMENT_PREFIX = 'gateway.queued_replacement.v1.'
+
+#: A claim's recorded network wait (``AdmissionRepository.record_wait``), beside the queued replacement key.
+WAIT_PREFIX = 'gateway.admission.wait.v1.'
 
 
 def replacement_binding(principal_id: str, session_id: str, request_id: str) -> str:

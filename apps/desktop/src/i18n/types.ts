@@ -3292,6 +3292,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueSteer: string
     queueDelete: string
     queueLostNote: string
+    workerChecking: string
+    workerPaused: string
+    workerStillPaused: string
+    workerCheckAgain: string
+    workerInspect: string
+    workerLeavePaused: string
+    workerCheckFailed: string
+    workerNoProgress: string
+    workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
     queueLostDiscard: string
@@ -4681,6 +4690,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    machineUnreachable: (machine: string) => string
+    sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

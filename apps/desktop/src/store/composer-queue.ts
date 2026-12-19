@@ -43,6 +43,8 @@ export interface RemoveQueuedPromptOptions {
 export interface QueuedPromptEntry {
   id: string
   serverStatus?: string
+  /** Owner check window translated once to this viewer's clock. Expiry never releases the hold. */
+  detachedHold?: { deadline: number; duration: number; firstDetectedAt: number }
   /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
   serverControls?: string[]

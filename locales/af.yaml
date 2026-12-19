@@ -479,6 +479,8 @@ gateway:
     state_yes: "Ja ⚡"
     state_no: "Nee"
     queued: "**Opgehoopte opvolge:** {count}"
+    network_wait: "**Netwerkwag aangeteken:** {since}; oorspronklike limiet {deadline}."
+    network_wait_interrupted: "**Onopgeloste beurt:** netwerkwag om {since} aangeteken."
     platforms: "**Verbinde Platforms:** {platforms}"
   discard:
     nothing: "Niks om weg te gooi nie: hierdie klets het geen beurt wat in 'n herbegin verlore is nie."

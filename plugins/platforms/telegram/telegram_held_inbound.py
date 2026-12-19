@@ -5,7 +5,7 @@ import asyncio
 import itertools
 import logging
 import weakref
-from typing import Optional
+from typing import Any, Awaitable, Optional, cast
 
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import cancel_task
@@ -15,6 +15,10 @@ logger = logging.getLogger("plugins.platforms.telegram.adapter")
 # Process-wide, so positions stay comparable when a replacement adapter adopts a predecessor's queue.
 _ARRIVALS = itertools.count()
 _ARRIVAL_ATTR = "_telegram_arrival_seq"
+
+
+async def _no_pause(_delay: float) -> None:
+    """``_flush_buffered``'s pause for a flush that must not yield before it commits."""
 
 
 def _insert_by_arrival(held: list, event: MessageEvent) -> None:
@@ -180,6 +184,18 @@ class TelegramHeldInboundMixin:
                 (self._media_group_events, "media-group-teardown")):
             for key in list(events):  # popped: a batch handed over early is never salvaged twice
                 self._hold_inbound_event(events.pop(key), where=where)
+
+    def _flush_text_batch_now(self, key: str) -> Awaitable[None]:
+        """Take the pending text batch NOW and dispatch it through ``_flush_buffered`` (base's quick path
+        would skip both): it joins the committed chain, so the next batch for ``key`` waits for it, and a
+        cancel before dispatch holds it. Used when a reply's quote conflicts with the batch, and by ``/mute``."""
+        adapter = cast(Any, self)  # the TelegramAdapter this mixes into owns the batch maps and the flush body
+        event = adapter._pending_text_batches.pop(key, None)
+        if event is None:
+            return asyncio.sleep(0)
+        return adapter._flush_buffered(  # no pause: the commit lands in the task's first step, before the next batch's
+            {key: event}, {}, key, 0.0, "text", lambda ev: logger.info("[Telegram] Flushing text batch %s now (%d chars)",
+                                                                         key, len(ev.text or "")), pause=_no_pause)
 
     def _hold_inbound_event(self, event: MessageEvent, *, where: str, schedule: bool = True) -> None:
         """Preserve an inbound event that cannot be dispatched now (PTB already acked the update, so dropping is silent loss).

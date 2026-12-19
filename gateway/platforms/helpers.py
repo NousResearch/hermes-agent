@@ -1422,8 +1422,3 @@ def consume_detached_handler_exception(task: asyncio.Task) -> None:
     exc = task.exception()
     if exc is not None:
         logger.error("Detached fatal-error handler task failed: %s", exc, exc_info=exc)
-
-
-def append_text(existing: Optional[str], new: Optional[str]) -> str:
-    """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
-    return f"{existing}\n{new}" if existing else (new or "")

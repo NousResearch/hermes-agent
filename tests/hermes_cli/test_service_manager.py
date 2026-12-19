@@ -249,6 +249,52 @@ def test_render_finish_script_does_not_restart_on_clean_exit(tmp_path) -> None:
     assert finish_exit(137) == 0   # SIGKILL crash — s6 restarts
 
 
+def test_render_finish_script_records_the_exit_code_and_signal(tmp_path) -> None:
+    """Behavioral: s6 hands ``finish`` $1 = run exit code and $2 = the signal that killed the run
+    script, and nothing else in the stack ever sees $2. Without this line a SIGBUS (7), a reaper's
+    SIGKILL (9) and a ``--replace`` kill are all just the next life's ``exited UNCLEANLY``.
+
+    s6's convention, verified against s6-supervise 2.15 in the container: a signal death passes
+    **$1 = 256** (not 0) and $2 = the signal number — which is why the ``$1 = 0`` no-restart rule
+    below never parks a crashed slot.
+
+    Both sinks are load-bearing: stderr reaches the container stream (kubelet → Loki, next to that
+    ``exited UNCLEANLY`` line), stdout reaches the slot's own s6-log file.
+    """
+    script = tmp_path / "finish"
+    script.write_text(S6ServiceManager._render_finish_script())
+    script.chmod(0o755)
+
+    def run_finish(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["sh", str(script), *args], capture_output=True, text=True, check=False)
+
+    # A signal death: s6 passes 256 as the exit code and the signal number.
+    killed = run_finish("256", "9")
+    assert killed.stdout.strip() == "gateway finish: code=256 signal=9", killed.stdout
+    assert killed.stderr.strip() == "gateway finish: code=256 signal=9", killed.stderr
+    assert killed.returncode == 0, "a SIGKILL crash must still let s6 restart the slot"
+
+    # SIGBUS, the in-container crash signature this instrumentation exists for.
+    busy = run_finish("256", "7")
+    assert busy.stderr.strip() == "gateway finish: code=256 signal=7", busy.stderr
+    assert busy.returncode == 0
+
+    # A plain non-zero exit keeps both restart semantics and the cause line.
+    crashed = run_finish("1", "0")
+    assert crashed.stderr.strip() == "gateway finish: code=1 signal=0", crashed.stderr
+    assert crashed.returncode == 0
+
+    # EX_CONFIG and clean stops are still no-restart, and still named.
+    for code in ("78", "0"):
+        parked = run_finish(code, "0")
+        assert parked.returncode == 125, f"exit {code} must not be restarted"
+        assert parked.stderr.strip() == f"gateway finish: code={code} signal=0", parked.stderr
+
+    # s6 always passes both; a manual invocation must not print a half-empty marker.
+    manual = run_finish()
+    assert manual.stderr.strip() == "gateway finish: code=0 signal=0", manual.stderr
+
+
 
 
 

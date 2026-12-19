@@ -24,7 +24,7 @@ from pathlib import Path
 
 from scripts.code_health import gitio
 from scripts.code_health.compare import compare
-from scripts.code_health.config import in_scope
+from scripts.code_health.config import RULES, in_scope, rule_applies
 from scripts.code_health.measure import Measurer
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
@@ -92,10 +92,14 @@ def replay_one(repo: Path, measurer: Measurer, base: str, head: str) -> list[dic
     base_paths = sorted({c.old for c in changes if c.old and in_scope(c.old)})
     if not head_paths:
         return []
-    measurer.ctx.known_env = gitio.known_env_names(repo, base)
-    measurer.ctx.first_party = gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head)
-    base_m = measurer.measure_base(base, base_paths)
-    head_m = measurer.measure(head, head_paths)
+    head_rules = {r.id for r in RULES if any(rule_applies(r, p) for p in head_paths)}
+    measurer.ctx.known_env = gitio.known_env_names(repo, base) if "HX002" in head_rules else set()
+    measurer.ctx.first_party = (
+        gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head)
+        if "HX018" in head_rules
+        else frozenset()
+    )
+    base_m, head_m = measurer.measure_pair(base, base_paths, head, head_paths, active_rules=head_rules)
     findings = compare(base_m, head_m, changes, gitio.module_moves(repo, head, changes))
     apply_allows(findings, head_m)
     return [asdict(f) for f in findings if f.allowed_reason is None]

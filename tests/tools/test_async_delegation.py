@@ -292,7 +292,7 @@ def test_duplicate_dispatch_after_restart_preserves_the_original(monkeypatch, ca
     assert refused == {"status": "rejected", "reason": "admission_failed", "error": ad.ADMISSION_CONFLICT_ERROR}
     assert not ad.active_count()
     assert [r.getMessage() for r in caplog.records if r.name == ad.logger.name] == [
-        f"Async delegation {unit} refused: the ID is already recorded"]
+        f"Async delegation {unit} refused: an ID of the call is already recorded"]
     assert ad.get_durable_delegation(unit) == saved
     if claimed:
         assert saved["result"] == {"summary": "original"} and saved["delivery_attempts"] == 1

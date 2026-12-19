@@ -209,6 +209,14 @@ def build_gateway_parser(
     _flag(gateway_stop, "--all", help="Stop ALL gateway processes across all profiles")
     _flag(gateway_stop, "-y", "--yes", "--interrupt", dest="interrupt", help=_INTERRUPT_HELP.format(verb="stop"))
 
+    from hermes_cli.gateway_windows_startup import cmd_relaunch_decision
+    relaunch_decision = gateway_subparsers.add_parser(
+        "relaunch-decision", help="(internal) the Windows login item asks whether to launch the gateway")
+    relaunch_decision.add_argument("script", help="the gateway launcher the login item chains")
+    relaunch_decision.add_argument("generation", help="g + the stop generation the login item started with")
+    relaunch_decision.add_argument("phase", help="logon, wait:<lowest generation read> or relaunch")
+    relaunch_decision.set_defaults(func=cmd_relaunch_decision)
+
     gateway_restart = gateway_subparsers.add_parser("restart", help="Restart gateway service")
     _add_system_flag(gateway_restart)
     _flag(gateway_restart, "--all",

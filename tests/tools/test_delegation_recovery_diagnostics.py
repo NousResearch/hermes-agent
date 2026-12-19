@@ -77,7 +77,8 @@ print(json.dumps([q.get_nowait() for _ in range(ad.restore_undelivered_completio
 
 
 @pytest.mark.parametrize("split,missing_writer", [(False, False), (True, False), (True, True)])
-def test_unfinished_delegation_recovery_keeps_transcript_locator(tmp_path, split, missing_writer):
+@pytest.mark.parametrize("isolated", [False, True])
+def test_unfinished_delegation_recovery_keeps_transcript_locator(tmp_path, split, missing_writer, isolated):
     repo = str(Path(__file__).resolve().parents[2])
     handle_path = tmp_path / "dispatch.json"
     env = {**os.environ, "HERMES_HOME": str(tmp_path), "PYTHONPATH": repo,
@@ -134,11 +135,13 @@ assert started.wait(10), "child did not start"
 Path(os.environ["REPRO_HANDLE"]).write_text(json.dumps(handle), encoding="utf-8")
 os._exit(0)
 '''
-    first = subprocess.run([sys.executable, "-c", producer], cwd=owner, env=env,
+    launch = dict(env, TERMINAL_ENV="docker", TERMINAL_CONTAINER_PERSISTENT="false") if isolated else env
+    first = subprocess.run([sys.executable, "-c", producer], cwd=owner, env=launch,
                            text=True, capture_output=True, timeout=30, check=False)
     assert first.returncode == 0, first.stdout + first.stderr
     handle = json.loads(handle_path.read_text(encoding="utf-8"))
-    transcripts = handle["live_transcripts"]
+    transcripts = handle.get("live_transcripts", [])
+    assert bool(transcripts) != isolated
     assert all(Path(path).is_file() for path in transcripts)
     consumer = r'''
 import json, queue
@@ -164,7 +167,10 @@ print(json.dumps([{"event": event, "message": format_process_notification(event)
         paths = event['task_transcripts']
         assert len(paths) <= 1
         for index, path in paths.items():
-            assert path in item['message']
+            assert Path(path).is_file()
+            assert (path in item['message']) != isolated
+            if isolated:
+                assert "tail -f me" not in item['message']
             assert Path(path).name == f'task-{index}.log'
             assert index not in by_index
             by_index[index] = path
@@ -179,4 +185,5 @@ print(json.dumps([{"event": event, "message": format_process_notification(event)
         assert "uncommitted file(s)" in event["git_state_hint"]
         assert event["git_state_hint"] in item["message"]
     assert set(by_index) == ({'1'} if missing_writer else {'0', '1'} if split else {'0'})
-    assert set(by_index.values()) == set(transcripts)
+    if not isolated:
+        assert set(by_index.values()) == set(transcripts)

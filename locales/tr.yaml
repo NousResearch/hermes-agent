@@ -479,6 +479,8 @@ gateway:
     state_yes: "Evet ⚡"
     state_no: "Hayır"
     queued: "**Sıradaki devam:** {count}"
+    network_wait: "**Ağ beklemesi kaydedildi:** {since}; ilk süre sınırı: {deadline}."
+    network_wait_interrupted: "**Sonuçlanmamış tur:** ağ beklemesi kaydedildi: {since}."
     platforms: "**Bağlı platformlar:** {platforms}"
   discard:
     nothing: "Atılacak bir şey yok: bu sohbette yeniden başlatmada kaybolan bir tur yok."

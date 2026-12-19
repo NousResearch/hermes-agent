@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Mapping, NewType, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Literal, Mapping, NewType, NotRequired, Protocol, TypedDict, Unpack, runtime_checkable
 
 from ..authority.admissions import AdmissionId
 from ..authority.vocabulary import OwnerRule
@@ -26,9 +26,13 @@ from .receipts import WorkerReceiptReads
 from .sessions import WorkerSessionVerbs
 
 __all__ = [
+    "UNVERIFIED_CHECK_OFFSETS_S",
     "AdmissionWorkerScope",
     "ChildExecution",
     "ChildReservation",
+    "DetachedHoldVerdict",
+    "DetachedWorkerHold",
+    "DetachedWorkerReservation",
     "WorkerAuxiliaryUsage",
     "WorkerExecutionId",
     "WorkerExecutionRecord",
@@ -109,6 +113,52 @@ class ChildReservation:
     child: ChildExecution | None = None
 
 
+class DetachedWorkerReservation(TypedDict):
+    """Private owner-side listener identity, without a bootstrap or adoption secret."""
+
+    admission_id: AdmissionId
+    execution_id: WorkerExecutionId
+    session_id: SessionId
+    generation: ExecutionGeneration
+    pid: int
+    birth: float
+    socket: str
+    #: A Stop accepted for ``generation`` before a hold this reservation was promoted from.
+    stop_generation: NotRequired[ExecutionGeneration]
+
+
+class DetachedWorkerHold(TypedDict):
+    """Durable hold for a linked detached worker whose liveness check was inconclusive at boot."""
+
+    admission_id: AdmissionId
+    execution_id: WorkerExecutionId
+    session_id: SessionId
+    target_session_id: SessionId
+    generation: ExecutionGeneration
+    pid: int
+    birth: float
+    socket: str
+    first_detected_at: float
+    check_deadline_at: float
+    #: A Stop accepted for ``generation`` before the hold; the promoted reservation keeps it.
+    stop_generation: NotRequired[ExecutionGeneration]
+
+
+# When the owner re-checks an unverified hold, in seconds after it was first detected. The store sets
+# the hold's deadline from the last offset and the gateway schedules its checks from all of them, so
+# both read this one schedule. The deadline only stops automatic checks; it never releases the hold.
+UNVERIFIED_CHECK_OFFSETS_S = (0.0, 1.0, 3.0, 7.0, 15.0, 30.0)
+
+
+@dataclass(frozen=True, slots=True)
+class DetachedHoldVerdict:
+    """Result of re-checking one durable unverified detached-worker hold."""
+
+    status: Literal["alive", "dead", "unverified", "missing"]
+    reservation: DetachedWorkerReservation | None = None
+    check_window_expired: bool = False
+
+
 class WorkerMainUsage(TypedDict, total=False):
     """A ``usage.main`` payload as the worker sends it (agent/turn_usage.py:264, agent/codex_runtime.py:144): any subset of these keys, each absent key absent from the digest."""
 
@@ -160,6 +210,23 @@ class WorkerTurnLease:
 class WorkerExecutionRepository(WorkerSessionVerbs, WorkerCompressionRepository, WorkerCompactionVerbs, WorkerCompressionReads, WorkerDelegationLedger, WorkerReceiptReads, Protocol):
     """The worker execution verbs of one profile's store; the store's ``worker_executions`` repository also implements the six other worker protocols. The runtime check is an assembly diagnostic only."""
 
+    def detached_reservations(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerReservation, ...]:
+        """Read this profile's active detached reservations under the current epoch. No claims or secrets."""
+        ...
+
+    def detached_holds(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerHold, ...]:
+        """Read this profile's active durable holds for detached workers whose liveness was inconclusive."""
+        ...
+
+    def recheck_detached_hold(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId) -> DetachedHoldVerdict:
+        """Re-verify one held detached worker without releasing the hold on inconclusive checks or timeout."""
+        ...
+
+    def record_hold_stop(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration) -> bool:
+        """Record a Stop accepted for ``generation`` while ``lose_reservation`` was writing the hold of ``execution_id``. In one write: epoch fence; the hold must be active, its admission owned by ``epoch`` and its generation equal to ``generation`` (an ``int``, never a ``bool``), else nothing is written and the result is False. True when the hold carries ``stop_generation``, as one ``lose_reservation`` wrote with it would."""
+        ...
+
     def register(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, kind: WorkerKind, adoption_secret: str, require_idle: bool = False) -> WorkerExecutionRecord:
         """Register an execution on ``session_id``.
 
@@ -174,15 +241,19 @@ class WorkerExecutionRepository(WorkerSessionVerbs, WorkerCompressionRepository,
         """
         ...
 
-    def reserve_for_admission(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, principal_id: str, profile_id: str, pid: int, birth: float, secret: str, owner: OwnerRule | None, worker_subject: str | None = None) -> AdmissionWorkerScope:
+    def reserve_for_admission(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, principal_id: str, profile_id: str, pid: int, birth: float, secret: str, owner: OwnerRule | None, worker_subject: str | None = None, detach_socket: str | None = None) -> AdmissionWorkerScope:
         """Reserve a private compute worker for an admission ``epoch`` started (gateway/session_worker_reservation.py:251-293). The caller verifies the process identity (``pid``, ``birth``) and mints ``secret`` before the call.
 
-        In one write: epoch fence; the admission (live or tombstone, else ``not_found``); not ``started`` under ``epoch`` is ``producer_not_started``; a stored principal that does not belong to ``principal_id`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp) is ``permission_denied``; the target's runtime generation differing from the admission's is ``stale_generation`` (a missing target ``not_found``); the physical target is resolved (an invalid binding receipt is ``storage_unavailable``); an existing ``admission-worker:<admission_id>`` execution is ``admission_conflict``; a non-terminal worker on the physical target ``stale_generation``. Then the physical target takes the admission's generation, joins the lineage of every member of the admission's execution (a grouped claim's head and siblings) when it differs from the target, and a ``registered`` compute execution is inserted whose digest is the SHA-256 of ``admission_fingerprint`` over the scope and the principal the worker authenticates as (``worker_subject``, else ``principal_id``). Returns the scope and ``epoch``.
+        In one write: epoch fence; the admission (live or tombstone, else ``not_found``); not ``started`` under ``epoch`` is ``producer_not_started``; a stored principal that does not belong to ``principal_id`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp) is ``permission_denied``; the target's runtime generation differing from the admission's is ``stale_generation`` (a missing target ``not_found``); the physical target is resolved (an invalid binding receipt is ``storage_unavailable``); an existing ``admission-worker:<admission_id>`` execution is ``admission_conflict``; a non-terminal worker on the physical target ``stale_generation``. Then the physical target takes the admission's generation, joins the lineage of every member of the admission's execution (a grouped claim's head and siblings) when it differs from the target, and a ``registered`` compute execution is inserted whose digest is the SHA-256 of ``admission_fingerprint`` over the scope and the principal the worker authenticates as (``worker_subject``, else ``principal_id``). With ``detach_socket``, the same write records the worker's listener and identity without its secret (``gateway.detached_worker.v1.<execution_id>``). Returns the scope and ``epoch``.
         """
         ...
 
-    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId, generation: ExecutionGeneration) -> None:
-        """Revoke a reserved worker whose process was lost (gateway/session_worker_reservation.py:296-317); ``epoch`` is the reservation's. In one write: epoch fence; the admission (``not_found``); not ``started`` under ``epoch`` at ``generation`` is ``stale_generation``; a missing worker or one at another generation or epoch is ``stale_generation``. The worker becomes terminal (read receipts compacted, children retired), the admission and every other started member of its execution (a grouped claim's head and siblings) ``unknown``, and the target's runtime revision moves by one."""
+    def lose_reservation(self, *, epoch: AuthorityEpoch, admission_id: AdmissionId, execution_id: WorkerExecutionId,
+                         generation: ExecutionGeneration, require_exit: bool = False,
+                         stop_generation: ExecutionGeneration | None = None) -> None:
+        """Revoke a reserved worker whose process was lost (gateway/session_worker_reservation.py:296-317); ``epoch`` is the reservation's. In one write: epoch fence; the admission (``not_found``); not ``started`` under ``epoch`` at ``generation`` is ``stale_generation``; a missing worker or one at another generation or epoch is ``stale_generation``. The worker becomes terminal (read receipts compacted, children retired), the admission and every other started member of its execution (a grouped claim's head and siblings) ``unknown``, and the target's runtime revision moves by one.
+
+        A detached worker's declaration is held instead of retired when its liveness cannot be verified, or, with ``require_exit`` (the owner has no handle on it, so a signal it sent proves nothing), while it is still verifiably alive: the hold's re-checks then reattach it or release it once it has exited. A ``stop_generation`` equal to ``generation`` (a Stop the owner accepted for the lost turn) is recorded on the hold and carried onto the reservation it is promoted to, so the Stop survives a restart before the worker reattaches."""
         ...
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:

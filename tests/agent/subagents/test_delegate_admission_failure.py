@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -25,7 +26,7 @@ class _Child:
         self.model = "test-model"
         self._subagent_id = f"sa-{i}"
         self._delegate_role = "leaf"
-        self._delegate_claim = (None, f"sa-{i}", "finished")
+        self._delegate_claim = (None, f"sa-{i}", "finished", False)
         self.close_count = 0
 
     def close(self):
@@ -59,6 +60,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(_Batch, "run_child", run_child)
 
     def execute_inline(unit, **_kwargs):
+        assert all(not getattr(child, "_delegation_unit_id", None) for _, _, child in unit.children)
         state["inline"].append([i for i, _, _ in unit.children])
         return {"results": [{"task_index": i, "status": "completed"} for i, _, _ in unit.children]}
 
@@ -75,7 +77,9 @@ def harness(monkeypatch):
             if outcome == "conflict":
                 return {"status": "rejected", "reason": ADMISSION_FAILED, "error": background.ADMISSION_CONFLICT_ERROR}
             return {"status": "rejected", "reason": ADMISSION_FAILED, "error": _ERROR}
-        monkeypatch.setattr(background, "dispatch_async_delegation_batch", fake_dispatch)
+        from contextlib import nullcontext
+        monkeypatch.setattr(background, "registered_dispatches", lambda *a, **kw: nullcontext(
+            lambda did, runner: fake_dispatch(delegation_id=did, runner=runner)))
 
     state["script"] = script
     return state
@@ -156,6 +160,139 @@ def test_a_conflict_refusal_tells_the_parent_why(harness):
     assert {r["error"] for r in result["refused"]} == {background.ADMISSION_CONFLICT_ERROR}
 
 
+def test_last_unit_collision_prevents_the_whole_split_from_running(harness, monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch, parent, children, writers = _batch(3)
+    batch.live_deleg_id = "split"
+    background._persist_dispatch({"delegation_id": "split-3", "session_key": "original", "dispatched_at": time.time()})
+    saved = background.get_durable_delegation("split-3")
+    monkeypatch.setattr(background, "_get_executor", lambda n: pytest.fail("submitted a partial call"))
+    result = json.loads(_dispatch_background(batch))
+    assert result["reason"] == ADMISSION_FAILED and not harness["inline"]
+    assert saved is not None and background.get_durable_delegation("split-3") == saved
+    assert all(background.get_durable_delegation(f"split-{i}") is None for i in (1, 2))
+    for child, writer in zip(children, writers):
+        _assert_released(parent, child, writer, harness)
+
+
+def test_failed_first_submit_withdraws_the_whole_split_before_inline(harness, monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    batch, *_ = _batch(3)
+    batch.live_deleg_id = "split"
+    ids = [f"split-{i}" for i in (1, 2, 3)]
+    snapshots = []
+
+    def snapshot():
+        return [did for did in ids if background.get_durable_delegation(did) is not None]
+
+    class Refuse:
+        def submit(self, *args):
+            snapshots.append(snapshot())
+            raise RuntimeError("executor shut down")
+
+    def inline(unit, **kwargs):
+        assert all(not getattr(child, "_delegation_unit_id", None) for _, _, child in unit.children)
+        snapshots.append(snapshot())
+        return {"results": []}
+
+    monkeypatch.setattr(background, "_get_executor", lambda n: Refuse())
+    monkeypatch.setattr(batch_mod, "_execute_and_aggregate", inline)
+    assert "SYNCHRONOUSLY" in json.loads(_dispatch_background(batch))["note"]
+    assert snapshots == [ids, []]
+    assert not background.has_live_for_session(parent_session_id=batch.parent_agent.session_id)
+
+
+def test_a_later_unit_runs_inline_only_after_the_split_registration_closes(harness, monkeypatch):
+    events, rounds = [], []
+
+    @contextmanager
+    def registration(units, **_kwargs):
+        rounds.append([unit["delegation_id"] for unit in units])
+
+        def submit(did, _runner):
+            events.append(did)
+            if did == "split-2":
+                return {"status": "rejected", "error": "Failed to schedule async delegation batch: boom"}
+            return {"status": "dispatched", "delegation_id": did}
+        yield submit
+        events.append("closed")
+
+    def inline(unit, **_kwargs):
+        events.append("inline")
+        return {"results": [{"task_index": i, "status": "completed"} for i, _, _ in unit.children]}
+
+    monkeypatch.setattr(background, "registered_dispatches", registration)
+    monkeypatch.setattr(batch_mod, "_execute_and_aggregate", inline)
+    batch, *_ = _batch(3)
+    batch.live_deleg_id = "split"
+
+    result = json.loads(_dispatch_background(batch))
+
+    # No unsubmitted sibling stays registered (nor the retirement fence held) while a fallback runs inline, and the
+    # sibling after it is registered again only once the fallback ends.
+    assert events == ["split-1", "split-2", "closed", "inline", "split-3", "closed"]
+    assert rounds == [["split-1", "split-2", "split-3"], ["split-3"]]
+    assert [u["delegation_id"] for u in result["units"]] == ["split-1", "split-3"]
+    assert [r["task_index"] for r in result["inline_results"]] == [1]
+
+
+def test_a_failed_withdrawal_runs_the_remaining_units_inline(harness, monkeypatch, tmp_path):
+    from concurrent.futures import Future
+    from persistence.sqlite.authority.coordination import SQLiteCoordinationRepository
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(background, "_records", {})  # split-1 is accepted and never started
+    batch, *_ = _batch(3)
+    batch.live_deleg_id = "split"
+    submitted, failed = [], []
+
+    class SecondRefused:
+        def submit(self, fn):
+            submitted.append(fn)
+            if len(submitted) == 2:
+                raise RuntimeError("executor shut down")
+            accepted = Future()
+            accepted.set_result(None)  # releases the worker reservation without running the child
+            return accepted
+
+    delete = SQLiteCoordinationRepository.delete_unscheduled_delegation
+
+    def delete_once(self, *, delegation_id, registration_id):
+        if delegation_id == "split-3" and not failed:
+            failed.append(delegation_id)
+            raise OSError("disk full")
+        return delete(self, delegation_id=delegation_id, registration_id=registration_id)
+
+    monkeypatch.setattr(background, "_get_executor", lambda n: SecondRefused())
+    monkeypatch.setattr(SQLiteCoordinationRepository, "delete_unscheduled_delegation", delete_once)
+
+    result = json.loads(_dispatch_background(batch))
+
+    # split-3 keeps its row, so registering it again would refuse it: it runs inline after split-2 instead.
+    assert failed == ["split-3"] and background.get_durable_delegation("split-3") is not None
+    assert "refused" not in result and len(submitted) == 2
+    assert harness["inline"] == [[1], [2]]
+    assert [u["delegation_id"] for u in result["units"]] == ["split-1"]
+    assert [r["task_index"] for r in result["inline_results"]] == [1, 2]
+
+
+@pytest.mark.parametrize("detached_only", [False, True])
+@pytest.mark.parametrize("count", [1, 3])
+def test_retirement_never_offers_background_work(harness, monkeypatch, detached_only, count):
+    from hermes_cli.backend_retirement import retirement
+
+    monkeypatch.setattr(retirement, "acquire", lambda: False)
+    monkeypatch.setattr(background, "_persist_dispatch", lambda *args: pytest.fail("registered while retiring"))
+    batch, _, children, _ = _batch(count, detached_only=detached_only)
+    result = json.loads(_dispatch_background(batch))
+    if detached_only:
+        assert "retiring" in result["error"] and not harness["inline"]
+        assert all(child.close_count == 1 for child in children)
+    else:
+        assert harness["inline"] == [list(range(count))]
+        assert "retiring" in result["note"] and "SYNCHRONOUSLY" in result["note"]
+
+
 def test_capacity_rejection_still_falls_back_inline(harness):
     harness["script"]("scheduler")
     batch, *_ = _batch(1)
@@ -194,3 +331,26 @@ def test_mid_split_admission_failure_keeps_dispatched_units_and_refuses_the_rest
         _assert_released(parent, children[i], writers[i], harness)
     assert sorted(p[1] for p in harness["hand_backs"]) == ["sa-2", "sa-3"]
     assert [r["task_index"] for r in harness["telemetry"][0]] == [2, 3]
+
+
+@pytest.mark.parametrize("promised", [False, True])
+def test_refused_manual_continue_returns_only_the_original_promise(harness, promised):
+    harness["script"]("fail")
+    batch, parent, (child,), _ = _batch(1)
+    child._delegate_run_origin = "continue"
+    resumable.hold_claim(child, parent, "sa-0", {"state": "resumable", "auto_promised": promised})
+
+    result = json.loads(_dispatch_background(batch))
+
+    assert result["reason"] == ADMISSION_FAILED
+    (hand_back,) = harness["hand_backs"]
+    assert hand_back[-1] is promised
+
+
+def test_missing_start_write_alone_does_not_rearm_a_manual_continue(harness):
+    child = _Child(0)
+    child._delegate_run_origin = "continue"
+    child._delegate_durable = {"pending": object()}
+    resumable.hold_claim(child, _Parent(), "sa-0", {"state": "resumable", "auto_promised": True})
+    assert resumable.release_unstarted(child)
+    assert harness["hand_backs"][0][-1] is None

@@ -53,6 +53,29 @@ def test_delegation_record_validates_identity_and_counters():
                          delivery_state=DeliveryState.PENDING, delivery_attempts=-1, origin_session_id="")
 
 
+def test_split_dispatch_is_one_decision(backend, scope_a, clock):
+    coord = backend.open(scope_a).coordination
+    first, second = DelegationId("first"), DelegationId("second")
+    existing = dispatch(coord, "existing")
+    complete(coord, existing)
+    original = coord.get_delegation(delegation_id=existing)
+
+    def split(last):
+        coord.record_delegation_dispatch(delegation_id=first, task={"task_indexes": [0]},
+                                         origin_session="route", origin_ui_session_id="ui", parent_session_id=SessionId("p"),
+                                         owner=OWNER, dispatched_at=NOW, siblings=((last, {"task_indexes": [1]}),))
+
+    for collision in (existing, first):
+        with pytest.raises(AuthorityRefusal, match="^admission_conflict$"):
+            split(collision)
+        assert not coord.list_inflight_delegations()
+        assert coord.get_delegation(delegation_id=existing) == original
+    split(second)
+    units = {u.delegation_id: u for u in coord.list_inflight_delegations()}
+    assert {did: u.task for did, u in units.items()} == {first: {"task_indexes": [0]}, second: {"task_indexes": [1]}}
+    assert all((u.origin_session, u.parent_session_id, u.owner_pid) == ("route", "p", OWNER.pid) for u in units.values())
+
+
 def test_dispatch_cannot_replace_a_retained_id(backend, scope_a, clock):
     coord = backend.open(scope_a).coordination
     did = dispatch(coord, "d-1")
@@ -356,7 +379,8 @@ def test_retract_only_the_unstarted_registration(backend, scope_a, clock):
 
 
 def test_prune_keeps_bounded_terminal_history(backend, scope_a, clock):
-    # CONTRACT: delivered rows untouched for 7 days go; then terminal rows past 50 go, delivered and oldest first; running rows stay.
+    # CONTRACT: delivered rows untouched for 7 days go; then settled rows past 50 go, delivered first, then oldest
+    # first; running rows and pending completions (outstanding report promises) stay, however many.
     coord = backend.open(scope_a).coordination
     stale = dispatch(coord, "d-stale")
     complete(coord, stale)
@@ -367,13 +391,22 @@ def test_prune_keeps_bounded_terminal_history(backend, scope_a, clock):
         did = dispatch(coord, f"d-t{index:02d}")
         complete(coord, did)
         clock[0] += 1
-    _delivered_after(coord, DelegationId("d-t51"), 1)
+        if index == 0:  # the oldest settled row, dropped
+            assert coord.claim_delivery(delegation_id=did, claim_id="c") is True
+            assert coord.drop_delivery(delegation_id=did, claim_id="c") is True
+        else:
+            _delivered_after(coord, did, 1)
+    pending = [dispatch(coord, f"d-p{index:02d}") for index in range(3)]
+    for did in pending:
+        complete(coord, did)
     coord.prune_delegation_ledger()
     assert coord.get_delegation(delegation_id=stale) is None
     assert coord.get_delegation(delegation_id=running) is not None
-    assert coord.get_delegation(delegation_id=DelegationId("d-t51")) is None
-    assert coord.get_delegation(delegation_id=DelegationId("d-t00")) is None
-    assert coord.get_delegation(delegation_id=DelegationId("d-t01")) is not None
+    assert coord.get_delegation(delegation_id=DelegationId("d-t00")).delivery_state is DeliveryState.DROPPED
+    assert coord.get_delegation(delegation_id=DelegationId("d-t01")) is None
+    assert coord.get_delegation(delegation_id=DelegationId("d-t02")) is None
+    assert coord.get_delegation(delegation_id=DelegationId("d-t03")) is not None
+    assert all(coord.get_delegation(delegation_id=did).delivery_state is DeliveryState.PENDING for did in pending)
 
 
 def test_list_finished_delegations_reads_recent_terminal_rows_by_selector(backend, scope_a, clock):
@@ -418,3 +451,22 @@ def test_delegation_ledger_two_profile_isolation(backend, scope_a, scope_b, cloc
     assert coord_a.claim_delivery(delegation_id=did, claim_id="a") is True
     assert (coord_a.get_delegation(delegation_id=did).state, coord_b.get_delegation(delegation_id=did).state) == ("completed", "error")
     assert coord_a.complete_delivery(delegation_id=did, claim_id="b") is False
+
+
+def test_live_delegation_owners_are_the_active_rows_stamps(backend, scope_a, scope_b, clock):
+    coord = backend.open(scope_a).coordination
+    assert coord.list_active_delegation_owners() == ()
+    dispatch(coord, "d-running")
+    coord.record_delegation_dispatch(delegation_id=DelegationId("d-legacy"), origin_session="route-1", origin_ui_session_id="ui-1",
+                                     parent_session_id=None, dispatched_at=NOW, owner=OwnerStamp(pid=0, started_at=None), task={"goal": "g"})
+    # Each state's row carries its own owner stamp, so the answer shows which states were read.
+    states = ("stalling", "finalizing", "completed", "error", "unknown")
+    for started_at, state in enumerate(states, start=1):
+        row = DelegationId(f"d-{state}")
+        coord.record_delegation_dispatch(delegation_id=row, origin_session="route-1", origin_ui_session_id="ui-1", parent_session_id=None,
+                                         dispatched_at=NOW, owner=OwnerStamp(pid=4242, started_at=started_at), task={"goal": "g"})
+        coord.record_delegation_completion(delegation_id=row, state=state, completed_at=NOW, event={"type": state}, result={})
+    # CONTRACT: the stored owner stamp of every running, stalling or finalizing row, unset values kept, finished rows left out; the caller probes liveness.
+    assert sorted(coord.list_active_delegation_owners(), key=repr) == sorted(
+        [RecordedOwner(4242, 777), RecordedOwner(4242, 1), RecordedOwner(4242, 2), RecordedOwner(0, None)], key=repr)
+    assert backend.open(scope_b).coordination.list_active_delegation_owners() == ()

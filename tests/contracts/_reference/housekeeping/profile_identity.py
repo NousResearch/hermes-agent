@@ -218,5 +218,22 @@ class InMemoryProfileIdentityRepository:
             del heartbeats[key]
         return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns), **self._purge_topics(name, ns))
 
+    def rehome_paths(self, prefixes: Mapping[str, str]) -> int:
+        from tests.contracts._reference.conversation.transcript_store import transcripts_of
+        pairs = [(old, new) for old, new in prefixes.items() if old and new and old != new]
+        changed = 0
+        for transcript in transcripts_of(self._backend, self._backend.scope).values():
+            for row in transcript.rows:
+                content = row.message.content
+                if not isinstance(content, str):
+                    continue
+                rewritten = content
+                for old, new in pairs:
+                    rewritten = rewritten.replace(old, new)
+                if rewritten != content:
+                    row.message = dataclasses.replace(row.message, content=rewritten)
+                    changed += 1
+        return changed
+
 
 register_repository("profile_identity", InMemoryProfileIdentityRepository)

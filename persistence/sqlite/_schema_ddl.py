@@ -704,8 +704,9 @@ WHEN new.role IS NOT old.role
   OR new.tool_call_id IS NOT old.tool_call_id
   OR new.tool_calls IS NOT old.tool_calls
   OR new.tool_name IS NOT old.tool_name
-  OR new.display_kind IS NOT old.display_kind
+  OR (new.display_kind IS NOT old.display_kind AND new.role = 'user')
 BEGIN
+    -- display_kind keys only a user row (steer / handoff): settling a held reply keeps its slot.
     UPDATE messages SET display_identity = NULL, display_order = NULL
     WHERE id = new.id OR (
         session_id = old.session_id AND display_identity = old.display_identity

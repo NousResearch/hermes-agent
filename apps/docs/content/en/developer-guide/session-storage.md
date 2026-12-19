@@ -356,6 +356,22 @@ may create empty WAL/SHM sidecars or update SHM read marks. The read-only contra
 forbids canonical schema/data writes, repair and checkpointing; it does not make
 live SQLite coordination files immutable.
 
+## Making storage changes [#making-storage-changes]
+
+Code outside `persistence/` and `persistence_assembly.py` reaches `state.db` only through the storage interface. Three rules keep it that way:
+
+1. Need data the interface does not expose: add a verb to the interface with a contract test, and implement it in the backend. Never open the file directly.
+2. Tables and triggers belong to the backend. Every store gets them through the upgrade step, not whenever something opens the file.
+3. Before merging a schema change, open a previous-release store with the new code, read-only as well as read-write.
+
+`scripts/ci/check_backend_imports.py` enforces the first rule in CI and in `scripts/check`. A function outside the storage layer fails it when it opens a SQLite connection and names `state.db` (`state-db-connect`); when it runs SQL on a `state.db` table on a connection not known to target another database (`state-db-sql`: a passed-in connection counts, one opened on `kanban.db` does not); or when it reads `sqlite_master` in a file that names `state.db` (`state-db-schema-read`). Each failure names the file, the line and the rule. Tests, eval harnesses under `evals/` and rig harnesses under `scripts/desktop_rig/` are not checked, because they inspect a store from outside on purpose.
+
+The guard reads table names from the backend's `CREATE TABLE` statements, plus `_RUNTIME_TABLES` in the guard for tables whose name is built at run time. When `tests/scripts/test_check_backend_imports.py` reports a table a fresh store creates that the scan misses, add that name to `_RUNTIME_TABLES`.
+
+Files that keep such access until they move onto the storage interface are listed in `scripts/ci/state_db_access_allowlist.tsv`, one `path<TAB>reason` line each. A listed file that no longer reaches `state.db` fails the check until its line is removed.
+
+When the guard flags code that does not touch `state.db`, name the other database where the connection opens: a literal path such as `kanban.db`, or a path helper named for that database, such as `kanban_db_path()`. `gateway.hosted_rooms.default_db_path()` does not count: it returns `shared-state.db`, which the storage layer owns. When the code does read `state.db` and the interface has no verb for it, add the verb. An allowlist line is the exception, and adding one needs a review from a persistence owner.
+
 ## Schema Version and Migrations
 
 Current schema version: **35**

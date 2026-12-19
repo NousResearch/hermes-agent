@@ -50,9 +50,11 @@ import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
+  PortalPanelMoreContextMenu,
   PortalPanelMoreMenu,
   PortalPanelNewTabButton,
-  PortalTabOverflowChip
+  PortalTabOverflowChip,
+  usePortalPanelMoreItems
 } from './portal-tab-overflow'
 import {
   $portalConversationZones,
@@ -173,6 +175,9 @@ function conversationZoneChrome(opts: {
  *    +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
+  // The side panel's ⋮ rows, shared by the dropdown, the tools-cluster right-click,
+  // and the header's empty areas (gapMenu) — one items function for all of them.
+  const panelMenuItems = usePortalPanelMoreItems(options.shown)
   const portal = usePortalShell()
   const advanced = useStore($showsAdvancedChrome)
   const compact = useStore($widthClass) === 'compact'
@@ -234,6 +239,10 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
           <PortalPanelNewTabButton floating />
         </div>
       ),
+      // Right-click on the header's empty areas (gap, padding, spacer) opens the
+      // ⋮ rows at the cursor — the same items the strip's zone menu serves for a
+      // gap press and the tools cluster serves from its own trigger.
+      gapMenu: panelMenuItems,
       hideNewTab: true,
       pinFirstPaneId: OVERVIEW_PANE_ID,
       stripless: true,
@@ -241,10 +250,13 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
           {advanced ? (
-            <>
-              <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
-              <PortalPanelMoreMenu shownPanes={options.shown} />
-            </>
+            /* Right-click the `+` / ⋮ cluster: the ⋮ menu's exact rows at the cursor. */
+            <PortalPanelMoreContextMenu shownPanes={options.shown}>
+              <div className="flex items-center [-webkit-app-region:no-drag]" data-slot="portal-panel-tools">
+                <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
+                <PortalPanelMoreMenu shownPanes={options.shown} />
+              </div>
+            </PortalPanelMoreContextMenu>
           ) : (
             <PortalPanelNewTabButton />
           )}
@@ -628,7 +640,7 @@ function PortalViewMenu() {
         <DropdownMenuLabel className="normal-case tracking-normal">{t.keybinds.categories.view}</DropdownMenuLabel>
         <DropdownMenuItem onSelect={() => right.toggle()}>
           <Codicon name="layout-sidebar-right" />
-          <span className="flex-1">{t.titlebar.showRightSidebar.replace(/^Show\s+/i, '')}</span>
+          <span className="flex-1 [&:lang(en)]:capitalize">{t.rightSidebar.aria}</span>
           {right.open && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => toggleTerminalPane()}>

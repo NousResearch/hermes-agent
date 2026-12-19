@@ -191,6 +191,47 @@ class FreeTierChallengePayload(OpenModel):
     attempt: int = 0
 
 
+class FreeTierNoticePlacement(WireEnum):
+    """Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the
+    composer's place on a chat owned by the connection that sent it."""
+
+    LIMIT_CARD = "limit_card"
+    TRAY = "tray"
+
+
+class FreeTierNoticeTone(WireEnum):
+    NEUTRAL = "neutral"
+    WARNING = "warning"
+    DANGER = "danger"
+    SUCCESS = "success"
+
+
+class FreeTierNotice(Result):
+    """One backend-authored free-tier announcement (trial heads-up, trial ended, payment
+    confirmed). Desktop drops a malformed entry and any link off the Portal origin."""
+
+    id: str
+    placement: FreeTierNoticePlacement
+    title: str
+    body: str | None = None
+    # The compact read-only bar's copy on a chat that already has messages.
+    compact_title: str | None = None
+    compact_body: str | None = None
+    badge: str | None = None
+    tone: FreeTierNoticeTone | None = None
+    cta_label: str | None = None
+    cta_url: str | None = None
+    secondary_cta_label: str | None = None
+    secondary_cta_url: str | None = None
+    dismissible: bool | None = None
+    # Epoch milliseconds; Desktop retires the notice at this instant without another read.
+    expires_at: int | None = None
+    # Cohort gate: shown only when the viewer's assignment for ``experiment`` is a treatment
+    # (or exactly ``experiment_variant`` when set).
+    experiment: str | None = None
+    experiment_variant: str | None = None
+
+
 class FreeTierStatusResult(Result):
     """``available`` = an identity exists AND the tier is on; whether inference runs on it is
     ``setup.runtime_check.free_tier_route``'s question."""
@@ -212,6 +253,8 @@ class FreeTierStatusResult(Result):
     nudge_due_in: int | None = None
     # The same for the connector offer: a guest with no trial that has connected an app.
     connector_nudge_due_in: int | None = None
+    # Optional backend-authored notices; absent from a backend that sends none.
+    notices: list[FreeTierNotice] | None = None
 
 
 method("free_tier.status", params=ProfileParams, result=FreeTierStatusResult,

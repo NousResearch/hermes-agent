@@ -226,7 +226,7 @@ def test_claim_next_lists_and_claims_on_the_store_pool_while_default_is_saturate
         live = types.SimpleNamespace(
             claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
             source=types.SimpleNamespace(platform=Platform.TELEGRAM),
-            detached=False, held_requests=set(), rescan=False, route="r1",
+            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, route="r1",
         )
         async with _saturated_default_pool():
             return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
@@ -348,6 +348,10 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
             threads.append(("list", threading.current_thread().name))
             return [{"admission_id": "adm-1", "request_id": "req-1", "status": "queued", "payload": {"text": "x"}}]
 
+        def queue_hold(self, *, session_id):
+            threads.append(("queue_hold", threading.current_thread().name))
+            return frozenset()
+
         def claim(self, **kwargs):
             threads.append(("claim", threading.current_thread().name))  # claims nothing: the head moved
 
@@ -374,7 +378,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
         live = types.SimpleNamespace(
             claim_gate=asyncio.Lock(), mutation_lock=asyncio.Lock(),
             source=types.SimpleNamespace(platform=Platform.API_SERVER),
-            detached=False, held_requests=set(), rescan=False, route="r1")
+            detached=False, held_requests=set(), hold_successors={}, hold_version=0, rescan=False, route="r1")
         async with _saturated_default_pool():
             return await asyncio.wait_for(SessionAuthority._claim_next(cast(Any, authority), ref, live), 10)
 
@@ -386,7 +390,7 @@ def test_api_turn_reopens_on_the_store_pool_while_default_is_saturated():
             asyncio.run(scenario())
     finally:
         store.executor.shutdown(wait=True)
-    assert [step for step, _ in threads] == ["list", "get", "reopen", "claim"], threads
+    assert [step for step, _ in threads] == ["list", "queue_hold", "get", "reopen", "claim"], threads
     assert _on_store_pool([name for _, name in threads]), threads
 
 

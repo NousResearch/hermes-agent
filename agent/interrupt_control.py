@@ -26,9 +26,13 @@ USER_INTERRUPT_REASONS = frozenset({_REASON_HARD_STOP, _REASON_NEW_MESSAGE, _REA
 _REASON_GATEWAY_SHUTDOWN = "gateway shutdown"
 
 
+def _interrupt_reason(agent) -> Optional[str]:
+    return getattr(agent, "_tool_interrupt_reason", None)
+
+
 def interrupt_issuer(agent) -> Optional[str]:
     """Slug of the system producer behind the pending interrupt, or ``None`` for a human stop."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason or reason in USER_INTERRUPT_REASONS:
         return None
     return str(reason).strip().replace(" ", "_")
@@ -42,7 +46,7 @@ def is_user_stop(agent) -> bool:
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
-        and getattr(agent, "_tool_interrupt_reason", None) == _REASON_HARD_STOP
+        and _interrupt_reason(agent) == _REASON_HARD_STOP
     )
 
 
@@ -76,12 +80,39 @@ def interrupt_skip_wording(agent) -> str:
 
     Derived from the RECORDED reason rather than the call site, so a system-initiated
     abort reads as one instead of asserting a user message that never existed (#130207)."""
-    reason = getattr(agent, "_tool_interrupt_reason", None)
+    reason = _interrupt_reason(agent)
     if not reason:
         return "Turn interrupted"
     if reason in USER_INTERRUPT_REASONS:
         return reason.capitalize()
     return f"Turn aborted — {str(reason).replace('_', ' ')}"
+
+
+def cancellation_cause(agent, *, started: bool, issuer: Optional[str] = None) -> dict[str, str]:
+    """``{issuer, phase}`` for a call cut short. ``issuer`` is the given cause (``timeout`` for a deadline), else the
+    pending interrupt's system producer slug, else ``user``; ``phase`` is ``not_started`` (the call never reached
+    its executor) or ``in_flight`` (it may have acted)."""
+    return {"issuer": issuer or interrupt_issuer(agent) or "user", "phase": "in_flight" if started else "not_started"}
+
+
+def cancellation_metadata(agent, *, started: bool) -> dict[str, Any]:
+    """Who cut a tool call short and when, for its terminal ``post_tool_call``: ``{error_type, error_message,
+    cancellation}`` (``cancellation_cause``). Only the plain user interrupt (Ctrl+C, a bare ``interrupt()``) keeps
+    the legacy ``keyboard_interrupt`` code; another human stop is ``user_interrupt`` and a system producer is never
+    booked as a user action (``tool_interrupted``)."""
+    issuer = interrupt_issuer(agent)
+    if issuer is not None:
+        error_type = "tool_interrupted"
+    elif _interrupt_reason(agent) == _REASON_USER_INTERRUPT:
+        error_type = "keyboard_interrupt"
+    else:
+        error_type = "user_interrupt"
+    what = "interrupted while running; its effects are unknown" if started else "cancelled"
+    return {
+        "error_type": error_type,
+        "error_message": f"Tool execution {what}. {interrupt_skip_wording(agent)}",
+        "cancellation": cancellation_cause(agent, started=started),
+    }
 
 
 def interrupted_during_api_call_reason(agent) -> str:

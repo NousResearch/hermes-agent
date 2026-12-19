@@ -43,6 +43,7 @@ const api = vi.hoisted(() => ({
   getAutomationBlueprints: vi.fn(),
   getCronJobRuns: vi.fn(),
   getCronJobs: vi.fn(),
+  getCronRunPreview: vi.fn(),
   getOwnerCronDeliveryTargets: vi.fn(),
   getPausedCronTarget: vi.fn(),
   pauseCronJob: vi.fn(),
@@ -178,6 +179,8 @@ beforeEach(() => {
   setCronJobs([brief, failing, paused])
   api.getCronJobs.mockResolvedValue([brief, failing, paused])
   api.getCronJobRuns.mockResolvedValue([])
+  // A backend without the run preview (older gateway): Run now starts at once, as it always did.
+  api.getCronRunPreview.mockRejectedValue(new Error('404 Not Found'))
   api.getAutomationBlueprints.mockResolvedValue({ blueprints: [workday, inbox] })
   api.getOwnerCronDeliveryTargets.mockResolvedValue([
     { home_env_var: null, home_target_set: true, id: 'local', name: 'Local (save only)' },
@@ -490,6 +493,76 @@ describe('the Routines page', () => {
     expect(screen.getByText(/^The request timed out\./)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: copy.actions.retry }))
     await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledWith(failing.id, { profile: 'ops' }))
+  })
+
+  describe('Run now shows what a real run will do first', () => {
+    const manifest = {
+      acting_toolsets: ['terminal'],
+      delivery: ['telegram:-100123'],
+      digest: 'd1',
+      model: 'test-model',
+      no_agent: false,
+      profile: 'default',
+      provider: 'openrouter',
+      script: null,
+      toolsets: ['terminal', 'web'],
+      withheld: ['clarify'],
+      workdir: null
+    }
+
+    const preview = (overrides: Partial<HermesApi.CronRunPreview> = {}): HermesApi.CronRunPreview => ({
+      error: null,
+      job_id: brief.id,
+      last_manual_digest: null,
+      last_scheduled_digest: null,
+      manifest,
+      matches_last_scheduled: null,
+      paused: false,
+      ...overrides
+    })
+
+    it('names the audience and tools of a paused routine; Cancel runs nothing, Run once keeps it paused', async () => {
+      api.getCronRunPreview.mockResolvedValue(preview({ job_id: paused.id, paused: true }))
+      api.triggerCronJob.mockResolvedValue(paused)
+      selectRoutine({ id: paused.id, profile: 'default' })
+      renderPage()
+
+      fireEvent.click(screen.getByRole('button', { name: copy.actions.runRoutine }))
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('telegram:-100123')).toBeTruthy()
+      expect(within(dialog).getByText('terminal')).toBeTruthy()
+      expect(within(dialog).getByText(copy.runReview.staysPaused)).toBeTruthy()
+      fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(api.triggerCronJob).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: copy.actions.runRoutine }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: copy.runReview.confirm }))
+      await waitFor(() =>
+        expect(api.triggerCronJob).toHaveBeenCalledWith(paused.id, { profile: 'default' }, { keepPaused: true })
+      )
+    })
+
+    it('asks before the first manual run of a setup, then not again until the setup changes', async () => {
+      api.getCronRunPreview.mockResolvedValue(preview())
+      api.triggerCronJob.mockResolvedValue(brief)
+      selectRoutine({ id: brief.id, profile: 'default' })
+      renderPage()
+
+      fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: copy.runReview.confirm }))
+      await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledTimes(1))
+
+      // Same setup: straight to the run. An edit that changes the setup asks again.
+      fireEvent.click(await screen.findByRole('button', { name: copy.actions.runNow }))
+      await waitFor(() => expect(api.triggerCronJob).toHaveBeenCalledTimes(2))
+      expect(screen.queryByRole('dialog')).toBeNull()
+
+      api.getCronRunPreview.mockResolvedValue(preview({ manifest: { ...manifest, digest: 'd2' } }))
+      fireEvent.click(await screen.findByRole('button', { name: copy.actions.runNow }))
+      expect(await screen.findByRole('dialog')).toBeTruthy()
+      expect(api.triggerCronJob).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('shows what the routine does beside when it runs and where results go', async () => {

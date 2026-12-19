@@ -184,12 +184,51 @@ export function resumeCronJob(jobId: string, scope?: CronOwnerScope): Promise<Cr
   })
 }
 
-export function triggerCronJob(jobId: string, scope?: CronOwnerScope): Promise<CronJob> {
+/** `keepPaused`: run a paused routine once and leave it paused (without it Run now resumes it). */
+export function triggerCronJob(jobId: string, scope?: CronOwnerScope, options?: { keepPaused?: boolean }): Promise<CronJob> {
+  const keepPaused = options?.keepPaused ? `${ownerQuery(scope) ? '&' : '?'}keep_paused=true` : ''
+
   return hermesApi<CronJob>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/trigger${ownerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/trigger${ownerQuery(scope)}${keepPaused}`,
     method: 'POST',
     timeoutMs: CRON_TRIGGER_REQUEST_TIMEOUT_MS
+  })
+}
+
+/** What one run is set up to do (`cron/run_manifest.py`); `toolsets: null` = every tool the agent allows. */
+export interface CronRunManifest {
+  profile: string
+  model: string
+  provider: string
+  toolsets: null | string[]
+  acting_toolsets: null | string[]
+  withheld: string[]
+  workdir: null | string
+  /** `platform:chat[:thread]` per destination, plus `skipped: …` lines; empty = kept in Runs only. */
+  delivery: string[]
+  script: null | string
+  no_agent: boolean
+  digest: string
+}
+
+export interface CronRunPreview {
+  job_id: string
+  paused: boolean
+  manifest: CronRunManifest | null
+  /** The scheduler's own reason this run would fail, instead of a manifest. */
+  error: null | string
+  last_scheduled_digest: null | string
+  last_manual_digest: null | string
+  /** null until a scheduled run has recorded its setup. */
+  matches_last_scheduled: boolean | null
+}
+
+/** What Run now would start with, read without running anything. */
+export function getCronRunPreview(jobId: string, scope?: CronOwnerScope): Promise<CronRunPreview> {
+  return hermesApi<CronRunPreview>({
+    ...cronScoped(scope),
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}/run-preview${ownerQuery(scope)}`
   })
 }
 

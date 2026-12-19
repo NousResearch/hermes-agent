@@ -14,6 +14,12 @@ export const PACKAGE_UPDATE_GATEWAYS_MODULE = 'hermes_cli.windows_package_update
 export const STORE_GATEWAY_EXIT_WAIT_SECONDS = 60
 // Cancel may also wait for a gateway whose stop had begun to exit and start it again.
 const PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS = { pause: 20_000, cancel: 90_000 } as const
+/** The longest a Store update's pause (with its wait for the gateways to exit) may take. */
+export const STORE_PAUSE_TIMEOUT_MS = PACKAGE_UPDATE_GATEWAYS_TIMEOUT_MS.pause + STORE_GATEWAY_EXIT_WAIT_SECONDS * 1000
+/** The longest the Microsoft Store download or install step may take. */
+export const STORE_INSTALL_TIMEOUT_MS = 1_830_000
+/** The relaunch waiter outlives the pause and the install, with a minute to spare for quitting. */
+export const STORE_RELAUNCH_WAITER_SECONDS = Math.ceil((STORE_PAUSE_TIMEOUT_MS + STORE_INSTALL_TIMEOUT_MS) / 1000) + 60
 
 export interface PackageUpdateGatewaysDeps {
   python: string
@@ -86,8 +92,19 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       }
     },
     restore: async () => {
-      await call('cancel', [])
+      const stdout = await call('cancel', [])
       await deps.restore()
+      let gateways: { restarted?: boolean }[] | undefined
+
+      try {
+        gateways = JSON.parse(stdout)?.gateways
+      } catch {
+        gateways = undefined
+      }
+
+      if (!Array.isArray(gateways) || gateways.some(gateway => gateway?.restarted === false)) {
+        throw new Error('A paused Hermes gateway could not be resumed. Restart Hermes to bring it back.')
+      }
     }
   }
 }

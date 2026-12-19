@@ -254,6 +254,9 @@ listener keeps working.
   the footer named, else null), `timestamp` and the stored `row_id`. A later compaction that carries,
   re-wraps or unwraps a summary carrier still shows the older handoff, each once, before the first row
   in the whole transcript that holds it, wherever a page starts.
+  For a completed local cron report, display rows use `role: "assistant"` for an agent's answer and
+  `role: "system"` for script-only output or an older report with no recorded source. The same rule
+  applies to REST message history. Raw `session.resume.messages` keep the stored role for rewind.
   A page holds at most `limit` (1-500, default 100) rows, compaction rows included, plus up to 64 tool
   results of the call at its edge (a row's handoffs and the row itself can fall on two pages, each sent
   once), and at most 2 MiB of JSON, cut between tool groups (a tool result whose call sits on another

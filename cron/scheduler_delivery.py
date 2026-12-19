@@ -1956,7 +1956,8 @@ def _deliver_result(
             from gateway.session_cron import deliver_to_local_chat
             from hermes_constants import get_hermes_home
             local_error = deliver_to_local_chat(get_hermes_home(), target["chat_id"],
-                                                cleaned_delivery_content, diagnostic=for_failure)
+                                                cleaned_delivery_content, diagnostic=for_failure,
+                                                result_source="script" if job.get("no_agent") else "agent")
             delivery_errors.extend([local_error] if local_error else [])
             reached += not local_error
             continue

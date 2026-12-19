@@ -413,7 +413,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'cron_result_source'})
 
 
 def admission_display(payload):
@@ -673,6 +673,13 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     descriptor.update(automation_notification_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))
+    if 'cron_result_source' in event.metadata:
+        source = event.metadata['cron_result_source']
+        parsed = _identities([identity])
+        if (source not in ('agent', 'script') or event.source.platform != Platform.LOCAL
+                or not parsed or len(parsed[0]) != 3 or parsed[0][:2] != ['cron', entry.session_key]):
+            raise AuthorityRefusal('invalid_params')
+        descriptor['cron_result_source'] = source
     if 'completion_wakes_parent' in event.metadata:
         # A failed async delegation: the parent must act on it, so it runs as a turn even when no viewer
         # is attached (gateway/session_completion_notes.py). Only ``True`` is stored, so an older

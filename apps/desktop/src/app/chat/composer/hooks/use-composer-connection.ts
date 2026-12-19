@@ -25,16 +25,25 @@ import { shouldDisableComposerInput } from '../composer-utils'
  *   stays usable with the connection down and the message waits in the chat's
  *   local queue (use-composer-submit, use-composer-queue).
  */
-export function useComposerConnection(gatewayDisabled: boolean, profile: null | string | undefined) {
+export function useComposerConnection(
+  gatewayDisabled: boolean,
+  profile: null | string | undefined,
+  /** This chat's own machine cannot take a send (offline or still dialing).
+   *  Send and its controls are held, but the draft stays editable. */
+  connectionUnusable = false
+) {
   const gatewayState = useStore($gatewayState)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
   return {
     backendTransition,
-    disabled: gatewayDisabled && backendTransition !== 'restarting',
-    inputDisabled: shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open'
+    disabled: (connectionUnusable || gatewayDisabled) && backendTransition !== 'restarting',
+    // A dead or dialing machine must not blur the editor: the draft is the one
+    // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
+    // (the connection atoms still converging) fails closed.
+    inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
+    reconnecting: gatewayState !== 'open' || connectionUnusable
   }
 }
 

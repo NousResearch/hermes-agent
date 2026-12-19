@@ -488,6 +488,8 @@ export const arChat = {
     readOnlyTranscriptBody:
       'لا يوجد بعد خادم متصل يملك هذه المحادثة القديمة، لذا فُتحت كنصّ محفوظ للقراءة فقط. السجل سليم؛ الإرسال معطّل حتى يتبنّاها خادم.',
     readOnlyTranscriptSendBlocked: 'هذه المحادثة مفتوحة كنصّ محفوظ للقراءة فقط — الإرسال معطّل.',
+    machineUnreachable: machine => (machine ? `تعذّر الوصول إلى ${machine}` : 'تعذّر الوصول إلى الجهاز'),
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه الجلسة',
     resumeStrandedTitle: 'تعذّر تحميل هذه الجلسة',
     resumeStrandedBody: 'فشل الاتصال بهذه الجلسة وتوقفت إعادة المحاولة التلقائية. تأكد من تشغيل البوابة، ثم حاول مجددا.',
     poolSlotTimeoutBody:

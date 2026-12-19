@@ -50,6 +50,8 @@ import { $threadScrolledUpBySession } from '@/store/thread-scroll'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 import { useTheme } from '@/themes'
 
+import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
+
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
@@ -63,6 +65,7 @@ import {
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
+import { ComposerConnectionNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -213,6 +216,7 @@ function ComposerStateInput() {
 function ComposerAboveStrip({
   activeQueueSessionKey,
   busy,
+  connection,
   disabled,
   hasComposerPayload,
   onRestoreImage,
@@ -222,6 +226,7 @@ function ComposerAboveStrip({
 }: {
   activeQueueSessionKey: string | null
   busy: boolean
+  connection: ChatConnectionStatus | undefined
   disabled: boolean
   hasComposerPayload: boolean
   onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
@@ -231,6 +236,9 @@ function ComposerAboveStrip({
 }) {
   return (
     <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
+      {connection?.notice && (
+        <ComposerConnectionNotice machine={connection.connectionName} message={connection.notice} onRetry={connection.retry} />
+      )}
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -457,6 +465,7 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
 export function ChatBar({
   busy,
+  connection,
   cwd,
   disabled: gatewayDisabled,
   focusKey,
@@ -596,7 +605,11 @@ export function ChatBar({
   const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
 
   const { t } = useI18n()
-  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
+  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
+    gatewayDisabled,
+    profile,
+    composerConnectionUnusable(connection)
+  )
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
   // while the next chat's runtime is still coming up: the props beside them are
   // still the previous chat's. The input itself stays editable.
@@ -1676,6 +1689,7 @@ export function ChatBar({
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}
             busy={busy}
+            connection={connection}
             disabled={disabled}
             hasComposerPayload={hasComposerPayload}
             onRestoreImage={(text, restored, id) => {

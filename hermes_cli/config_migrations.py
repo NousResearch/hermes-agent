@@ -1090,6 +1090,49 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
 
 
+def _migrate_to_60(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 59 → 60: drop names that are no longer valid toolsets (for example the retired `messaging`
+    # entry) from saved platform_toolsets lists. The resolver accepts configured MCP/plugin toolsets,
+    # so only stale names go; an explicit empty selection is preserved.
+    from hermes_cli.toolset_validation import (
+        is_known_platform_bundle,
+        parse_platform_toolsets_value,
+        saved_toolset_resolver,
+    )
+
+    saved = config.get("platform_toolsets")
+    if not isinstance(saved, dict) or not saved:
+        return
+    resolver = saved_toolset_resolver(config)
+    removed: dict[str, list[str]] = {}
+    for platform, raw in list(saved.items()):
+        toolsets = parse_platform_toolsets_value(raw)
+        if toolsets is None:
+            continue
+        kept: list[Any] = []
+        dropped: list[str] = []
+        for name in toolsets:
+            if (
+                not isinstance(name, str)
+                or not name
+                or resolver(name)
+                or is_known_platform_bundle(platform, name)
+            ):
+                kept.append(name)
+            else:
+                dropped.append(name)
+        if dropped:
+            saved[platform] = kept
+            removed[str(platform)] = dropped
+    if not removed:
+        return
+    config["platform_toolsets"] = saved
+    detail = ", ".join(f"{platform}: {', '.join(names)}" for platform, names in removed.items())
+    _record(results, quiet, f"removed unknown toolsets from platform_toolsets ({detail})",
+            f"  ✓ Removed unknown toolset(s) from platform_toolsets ({detail}). "
+            "Run `hermes tools` to review your selections.")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1252,6 +1295,9 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (58, _migrate_to_58),
     # 58 → 59: a saved deprecated GPT-Live default model follows gpt-live-1.1 (see _migrate_to_59).
     (59, _migrate_to_59),
+    # 59 → 60: saved platform_toolsets lists drop names that are no longer valid toolsets
+    # (legacy `messaging`, etc.) while keeping configured MCP/plugin toolsets (see _migrate_to_60).
+    (60, _migrate_to_60),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1265,7 +1311,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
+#: v60 is in: an unknown toolset name is dead whoever wrote it.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

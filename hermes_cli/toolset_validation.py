@@ -31,6 +31,33 @@ def parse_platform_toolsets_value(value: object) -> Optional[list[str]]:
     return None
 
 
+def remove_platform_toolset_entry(config: dict, platform: str, name: str) -> bool:
+    """Remove every matching ``name`` entry from ``platform_toolsets.<platform>``.
+
+    Legacy string-encoded list values are rewritten as a real list. An explicit
+    empty selection is preserved (``[]`` means no tools for that platform).
+
+    Args:
+        config: Raw user config mapping.
+        platform: Platform key under ``platform_toolsets``.
+        name: Toolset entry to remove.
+
+    Returns:
+        True when at least one entry was removed.
+    """
+    saved = config.get("platform_toolsets")
+    if not isinstance(saved, dict):
+        return False
+    toolsets = parse_platform_toolsets_value(saved.get(platform))
+    if toolsets is None:
+        return False
+    remaining = [item for item in toolsets if item != name]
+    if len(remaining) == len(toolsets):
+        return False
+    saved[platform] = remaining
+    return True
+
+
 def _platform_default_toolset(platform: object) -> str:
     info = PLATFORMS.get(platform)
     return info.default_toolset if info is not None else f"hermes-{platform}"

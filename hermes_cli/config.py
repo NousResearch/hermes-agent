@@ -815,18 +815,17 @@ def _get_nested(config, dotted_key: str):
 
 
 def _unset_nested(config, dotted_key: str) -> bool:
-    """Remove a dotted-path value; True if it existed. Empty dict containers left behind are
-    dropped, while user-authored empty lists and non-empty sibling branches are preserved.
-
-    Same escape-aware, greedy-literal navigation as ``_set_nested`` / ``_get_nested`` (#84064): unsetting an
-    unescaped dotted key removes the real literal entry rather than a phantom sibling.
-    """
-    loc = _locate_nested(config, _split_key_path(dotted_key))
+    """Remove a dotted-path value; True if it existed. A ``platform_toolsets`` leaf may name a list item."""
+    parts = _split_key_path(dotted_key)
+    loc = _locate_nested(config, parts)
     if loc is None:
-        return False
+        if len(parts) != 3 or parts[0] != "platform_toolsets":
+            return False
+        from hermes_cli.toolset_validation import remove_platform_toolset_entry
+        return remove_platform_toolset_entry(config, parts[1], parts[2])
     parents, current, key = loc
     del current[key]
-    # ``parent[part] is current`` for every hop, so each now-empty dict container is dropped.
+    # Empty dict containers left behind are dropped; user-authored empty lists are preserved.
     for parent, part in reversed(parents):
         if current != {}:
             break

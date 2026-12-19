@@ -85,15 +85,17 @@ def active_overrides() -> list[tuple[str, str, Path]]:
 
     root = get_hermes_home() / "plugins"
     out: list[tuple[str, str, Path]] = []
+    here = _norm(root.resolve()) if root.is_dir() else None
     for key, (override, _bundled) in shadowed_bundled_manifests(collect_directory_manifests()).items():
-        if override.path and Path(override.path).parent == root:
+        # Resolved on both sides: on Windows one spelling may be 8.3-short, the other long.
+        if override.path and here is not None and _norm(Path(override.path).resolve().parent) == here:
             out.append((key, "agent", Path(override.path)))
-    agent_dirs = {path for _k, _kind, path in out}
+    agent_dirs = {_norm(path.resolve()) for _k, _kind, path in out}
     dashboards = bundled_dashboard_names()
     for manifest in sorted(root.glob("*/dashboard/manifest.json")) if root.is_dir() else []:
         copy = manifest.parent.parent
         name = _dashboard_name(copy)
-        if name is not None and name in dashboards and copy not in agent_dirs:
+        if name is not None and name in dashboards and _norm(copy.resolve()) not in agent_dirs:
             out.append((name, "dashboard", copy))
     return sorted(out)
 

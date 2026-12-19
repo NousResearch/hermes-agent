@@ -44,6 +44,42 @@ export const frKeptApps: KeptAppsCopy = {
   listFailed: 'Impossible de charger les apps gardées',
   loadFailed: 'Impossible d’ouvrir cette app',
   saveFailed: 'Impossible d’enregistrer les saisies de cette app',
+  issues: {
+    bind: 'Ajouter un bouton d’issue',
+    bindTitle: 'Ajouter un bouton qui crée des issues',
+    bindDescription: (host, agent) =>
+      `Chaque appui crée une issue dans ce dépôt sur ${host}, en tant qu’agent ${agent}, après votre vérification. La page ne peut ni l’activer ni changer sa destination.`,
+    bindConfirm: 'Approuver',
+    labelField: 'Libellé du bouton',
+    repoField: 'Dépôt',
+    composeDescription: (repo, app) =>
+      `Rédigez l’issue pour ${repo}. Rien n’est envoyé avant votre vérification et confirmation. (${app})`,
+    titleField: 'Titre',
+    bodyField: 'Corps',
+    titleRequired: 'Donnez un titre à l’issue',
+    review: 'Vérifier',
+    previewTitle: 'Créer cette issue ?',
+    previewEffect: (repo, host, agent) =>
+      `Crée exactement une issue dans ${repo} sur ${host}, en tant qu’agent ${agent}, avec ce titre et ce corps. Rien d’autre ne change.`,
+    emptyBody: '(vide)',
+    fileConfirm: 'Créer l’issue',
+    filed: (repo, number) => `${repo} #${number} créée`,
+    unknown: repo => `Envoyée à ${repo}, mais sans réponse — vérifiez le dépôt avant de recommencer`,
+    receipts: 'Boutons d’issue',
+    receiptsTitle: 'Boutons d’issue et issues créées',
+    receiptsDescription:
+      'D’après les registres de cet ordinateur, pas de la page. Révoquer un bouton garde ses issues listées.',
+    close: 'Fermer',
+    noButtons: 'Aucun bouton d’issue.',
+    buttonLine: (label, repo, host, status) => `${label} → ${repo} sur ${host} (${status})`,
+    revoke: 'Révoquer',
+    revokeTitle: label => `Révoquer ${label} ?`,
+    revokeDescription: (label, repo) =>
+      `${label} ne créera plus d’issues dans ${repo}. Les issues créées restent listées.`,
+    noReceipts: 'Aucune issue créée.',
+    receiptLine: (title, repo, result, when) => `${title} — ${repo} ${result}, ${when}`,
+    statusUnknown: '(résultat inconnu)'
+  },
   actions: {
     approve: 'Ajouter un bouton',
     approveTitle: 'Ajouter un bouton à cette app',

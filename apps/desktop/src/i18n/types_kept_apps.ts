@@ -42,6 +42,40 @@ export interface KeptAppsCopy {
   saveFailed: string
   /** Host-rendered approved buttons and read-only snapshots of a kept app. */
   actions: KeptAppActionsCopy
+  /** Host-rendered buttons that file one GitHub issue per confirmation (owner only). */
+  issues: KeptAppIssuesCopy
+}
+
+export interface KeptAppIssuesCopy {
+  bind: string
+  bindTitle: string
+  bindDescription: (host: string, agent: string) => string
+  bindConfirm: string
+  labelField: string
+  repoField: string
+  composeDescription: (repo: string, app: string) => string
+  titleField: string
+  bodyField: string
+  titleRequired: string
+  review: string
+  previewTitle: string
+  previewEffect: (repo: string, host: string, agent: string) => string
+  emptyBody: string
+  fileConfirm: string
+  filed: (repo: string, number: number) => string
+  unknown: (repo: string) => string
+  receipts: string
+  receiptsTitle: string
+  receiptsDescription: string
+  close: string
+  noButtons: string
+  buttonLine: (label: string, repo: string, host: string, status: string) => string
+  revoke: string
+  revokeTitle: (label: string) => string
+  revokeDescription: (label: string, repo: string) => string
+  noReceipts: string
+  receiptLine: (title: string, repo: string, result: string, when: string) => string
+  statusUnknown: string
 }
 
 export interface KeptAppActionsCopy {

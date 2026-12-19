@@ -29,6 +29,7 @@ import { notifyError } from '@/store/notifications'
 import { PageCard } from '../redesign/page-section'
 
 import { KeptAppActions } from './kept-app-actions'
+import { KeptAppIssues } from './kept-app-issues'
 
 const SAVE_DELAY_MS = 400
 
@@ -277,6 +278,14 @@ export function KeptAppView({
                     }
                 )
               }
+              owner={owner}
+            />
+          )}
+          {opened && (
+            <KeptAppIssues
+              appId={app.id}
+              appTitle={app.title}
+              key={`${owner.key}:${app.id}:${opened.app.revision}`}
               owner={owner}
             />
           )}

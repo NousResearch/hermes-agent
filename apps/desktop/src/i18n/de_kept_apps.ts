@@ -44,6 +44,43 @@ export const deKeptApps: KeptAppsCopy = {
   listFailed: 'Behaltene Apps konnten nicht geladen werden',
   loadFailed: 'Diese App konnte nicht geöffnet werden',
   saveFailed: 'Die Einträge dieser App konnten nicht gespeichert werden',
+  issues: {
+    bind: 'Issue-Button hinzufügen',
+    bindTitle: 'Button zum Anlegen von Issues hinzufügen',
+    bindDescription: (host, agent) =>
+      `Jeder Klick legt nach deiner Prüfung ein Issue in diesem Repository auf ${host} an, als Agent ${agent}. Die Seite kann ihn weder drücken noch das Ziel ändern.`,
+    bindConfirm: 'Genehmigen',
+    labelField: 'Button-Beschriftung',
+    repoField: 'Repository',
+    composeDescription: (repo, app) =>
+      `Schreibe das Issue für ${repo}. Nichts wird gesendet, bevor du prüfst und bestätigst. (${app})`,
+    titleField: 'Titel',
+    bodyField: 'Text',
+    titleRequired: 'Gib dem Issue einen Titel',
+    review: 'Prüfen',
+    previewTitle: 'Dieses Issue anlegen?',
+    previewEffect: (repo, host, agent) =>
+      `Legt genau ein Issue in ${repo} auf ${host} an, als Agent ${agent}, mit diesem Titel und Text. Sonst ändert sich nichts.`,
+    emptyBody: '(leer)',
+    fileConfirm: 'Issue anlegen',
+    filed: (repo, number) => `${repo} #${number} angelegt`,
+    unknown: repo =>
+      `An ${repo} gesendet, aber keine Antwort erhalten – prüfe das Repository, bevor du es erneut anlegst`,
+    receipts: 'Issue-Buttons',
+    receiptsTitle: 'Issue-Buttons und angelegte Issues',
+    receiptsDescription:
+      'Aus den Aufzeichnungen dieses Computers, nicht der Seite. Beim Widerrufen bleiben angelegte Issues aufgeführt.',
+    close: 'Schließen',
+    noButtons: 'Noch keine Issue-Buttons.',
+    buttonLine: (label, repo, host, status) => `${label} → ${repo} auf ${host} (${status})`,
+    revoke: 'Widerrufen',
+    revokeTitle: label => `${label} widerrufen?`,
+    revokeDescription: (label, repo) =>
+      `${label} legt keine Issues mehr in ${repo} an. Angelegte Issues bleiben aufgeführt.`,
+    noReceipts: 'Noch keine Issues angelegt.',
+    receiptLine: (title, repo, result, when) => `${title} — ${repo} ${result}, ${when}`,
+    statusUnknown: '(Ergebnis unbekannt)'
+  },
   actions: {
     approve: 'Schaltfläche hinzufügen',
     approveTitle: 'Schaltfläche für diese App hinzufügen',

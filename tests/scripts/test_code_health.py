@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import pytest
 from scripts.code_health import gitio, replay
 from scripts.code_health.cli import run
 from scripts.code_health.compare import compare
-from scripts.code_health.measure import Measurer
+from scripts.code_health.measure import Measurer, _executable_lines, _scan_python_comments
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
 
@@ -295,3 +296,12 @@ def test_changed_files_defers_base_tree_listing_without_move_candidates(tmp_path
     head = _commit(repo, {"pkg/a.py": _LEGACY + "\n\n" + _SWALLOW + "\nX = 1\n"})
     monkeypatch.setattr(gitio, "tracked_files", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should stay lazy")))
     assert any(c.new == "pkg/a.py" for c in gitio.changed_files(repo, base, head))
+
+
+def test_executable_lines_handles_multibyte_and_crlf():
+    # Two string statements on one CRLF line where the first contains multibyte UTF-8 characters.
+    src = "'日本語 os.environ.copy()'; 'os.environ.copy()'\r\nx = os.environ.copy()  # comment\r\n"
+    _, spans = _scan_python_comments(src)
+    lines = _executable_lines(src, ast.parse(src), spans)
+    assert "os.environ.copy" not in lines[0]
+    assert "os.environ.copy()" in lines[1] and "comment" not in lines[1]

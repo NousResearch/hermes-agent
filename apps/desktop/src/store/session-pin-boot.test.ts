@@ -13,8 +13,11 @@ const patch = vi.fn<(id: string, pinned: boolean, profile?: null | string) => Pr
   Promise.resolve({ ok: true })
 )
 
+const archive = vi.fn(() => Promise.resolve({ ok: true }))
+
 vi.mock('@/hermes', () => ({
   setApiRequestProfile: () => {},
+  setSessionArchived: () => archive(),
   setSessionPinnedRemote: (id: string, pinned: boolean, profile?: null | string) => patch(id, pinned, profile)
 }))
 
@@ -298,5 +301,41 @@ describe('pin and unpin intent survives a restart', () => {
     await flush()
 
     expect(patch).toHaveBeenCalledWith('a', true, undefined)
+  })
+
+  it('an archive settles a pin whose own write never reached the gateway', async () => {
+    const { $sessions, pinSession } = await bootWithCachedPins([])
+    const chat = row('a', { pinned: false, profile: 'default' })
+    $sessions.set([chat])
+    patch.mockImplementationOnce(() => Promise.reject(new Error('offline')))
+    pinSession('a')
+    await flush()
+    await flush()
+    patch.mockClear()
+
+    const { useArchiveActions } = await import('@/app/session/hooks/use-session-actions/archive-actions')
+    const { createElement } = await import('react')
+    const { renderToString } = await import('react-dom/server')
+    let actions!: ReturnType<typeof useArchiveActions>
+
+    const Harness = () => {
+      actions = useArchiveActions({
+        runtimeIdByStoredSessionIdRef: { current: new Map() },
+        selectedStoredSessionIdRef: { current: null },
+        sessionStateByRuntimeIdRef: { current: new Map() },
+        startFreshSessionDraft: () => {}
+      } as never)
+
+      return null
+    }
+
+    renderToString(createElement(Harness))
+    // The archive carries pinned=false; restoring the chat must not write the older pin.
+    await actions.archiveSession('a')
+    await actions.unarchiveSession('a', { ...chat, archived: true } as never)
+    await flush()
+    await flush()
+
+    expect(patch.mock.calls.map(call => call[1])).not.toContain(true)
   })
 })

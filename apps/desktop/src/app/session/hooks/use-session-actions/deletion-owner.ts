@@ -27,6 +27,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { clearSessionControl } from '@/store/session-control'
+import { forgetPinSyncState } from '@/store/session-pin-sync'
 import { beginSessionMutation, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import {
   profileScopeForSessionOwner,
@@ -294,6 +295,9 @@ function ownerScopedDeletion(
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write (a twin keeps its own).
+    removedIds.filter((id): id is string => Boolean(id && canClearId(id))).forEach(forgetPinSyncState)
+
     // With no twin claiming the id, sweep every scope (#94914: the save-path and delete-path
     // scopes derive from different sources); a twin keeps its own tail.
     if (canClearId(storedSessionId)) {
@@ -410,6 +414,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write.
+    removedIds.filter((id): id is string => Boolean(id)).forEach(forgetPinSyncState)
     dropTranscriptTailEverywhere(storedSessionId)
     // Only after the RPC lands — the optimistic eviction above can roll
     // back, and a rolled-back row must keep its watermark/marker.

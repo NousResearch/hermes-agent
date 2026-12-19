@@ -165,8 +165,12 @@ def test_active_named_profile_subscription_is_delivered(tmp_path, monkeypatch):
 
     assert len(adapter.sent) == 1
     message = adapter.sent[0]["text"]
-    assert tid in message
+    # The live chat gets the human digest: status + title + the reason. The
+    # card id is service detail and belongs in «Логи», not here.
+    assert tid not in message
+    assert "approval" in message
     assert "blocked" in message
+    assert "publishing verified" in message
 
 
 def test_non_dispatch_gateway_claims_only_its_profile_subscriptions(
@@ -212,7 +216,8 @@ def test_non_dispatch_gateway_claims_only_its_profile_subscriptions(
     asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
 
     assert [delivery["chat_id"] for delivery in adapter.sent] == ["writer-chat"]
-    assert owned_tid in adapter.sent[0]["text"]
+    assert owned_tid not in adapter.sent[0]["text"]
+    assert "writer-owned" in adapter.sent[0]["text"]
     assert len(_unseen_terminal_events_for(foreign_tid, "default-chat")) == 1
 
 
@@ -262,7 +267,8 @@ def test_legacy_subscription_requires_confirmed_dispatcher_lock_owner(
         winner_runner._kanban_dispatcher_lock_handle = winner_handle
         asyncio.run(_run_one_notifier_tick(monkeypatch, winner_runner))
         assert [item["chat_id"] for item in winner_adapter.sent] == ["legacy-chat"]
-        assert task_id in winner_adapter.sent[0]["text"]
+        assert task_id not in winner_adapter.sent[0]["text"]
+        assert "legacy done" in winner_adapter.sent[0]["text"]
     finally:
         _release_singleton_lock(loser_handle)
         _release_singleton_lock(winner_handle)
@@ -324,7 +330,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
 
     # First crash delivered.
     assert len(adapter.sent) == 1
-    assert "stopped unexpectedly" in adapter.sent[0]["text"].lower()
+    assert "crashed" in adapter.sent[0]["text"].lower()
 
     # Subscription survives — the cursor advanced past event #1, but the
     # row is still there.
@@ -352,7 +358,7 @@ def test_notifier_redelivers_same_kind_on_dispatch_cycle(tmp_path, monkeypatch):
         f"Second crashed event should also notify; got {len(adapter.sent)} "
         f"deliveries (texts: {[d['text'] for d in adapter.sent]})"
     )
-    assert "stopped unexpectedly" in adapter.sent[1]["text"].lower()
+    assert "crashed" in adapter.sent[1]["text"].lower()
 
 
 def test_notifier_subscription_survives_done_reopen_until_archive(
@@ -427,11 +433,14 @@ def test_notifier_subscription_survives_done_reopen_until_archive(
     runner._active_profile_name = lambda: "reviewer"
     asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
 
-    # The reopen status and second completion each deliver once, while only
-    # completion wakes the exact original session/thread.
-    assert len(adapter.sent) == 3
+    # The reopen status and the second completion land in ONE digest (same
+    # tick, same destination), while only completion wakes the original
+    # session/thread.
+    assert len(adapter.sent) == 2
     assert len(adapter.handled) == 2
     assert all(item["chat_id"] == "origin-chat" for item in adapter.sent)
+    assert "ready" in adapter.sent[1]["text"]
+    assert "corrected completion" in adapter.sent[1]["text"]
     assert adapter.handled[-1].source.thread_id == "origin-thread"
     assert adapter.handled[-1].source.profile == "reviewer"
 
@@ -450,7 +459,7 @@ def test_notifier_subscription_survives_done_reopen_until_archive(
 
     # Archive itself is intentionally silent, but consumes its event and
     # removes the subscription so no later historical event can replay.
-    assert len(adapter.sent) == 3
+    assert len(adapter.sent) == 2
     assert len(adapter.handled) == 2
     conn = kbc.connect()
     try:
@@ -573,7 +582,8 @@ def test_kanban_notifier_isolates_per_subscription_failure(tmp_path, monkeypatch
 
     # The good task must still be delivered despite the bad task failing.
     assert len(adapter.sent) == 1
-    assert tid_good in adapter.sent[0]["text"]
+    assert tid_good not in adapter.sent[0]["text"]
+    assert "good task" in adapter.sent[0]["text"]
 
 
 def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch):
@@ -610,7 +620,9 @@ def test_notifier_delivers_block_loop_detected_triage_ping(tmp_path, monkeypatch
 
     assert len(adapter.sent) == 1, "block_loop_detected must produce a notification"
     text = adapter.sent[0]["text"]
-    assert tid in text
+    assert tid not in text
+    assert "loops forever" in text
+    assert "TRIAGE" in text
     assert "needs credentials" in text
     # Cursor advanced: the event is claimed and not re-delivered.
     conn = kbc.connect()

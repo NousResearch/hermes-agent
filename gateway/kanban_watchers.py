@@ -24,7 +24,7 @@ from gateway.kanban_watchers_common import (
     _to_thread_process_service,
     logger,
 )
-from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+from gateway.kanban_watchers_notifier import _KanbanNotification, _group_deliveries, _notifier_collect
 from gateway.kanban_watchers_dispatcher import (
     _KanbanDispatcher,
     _log_spawn_results,
@@ -112,10 +112,23 @@ class GatewayKanbanWatchersMixin:
                     _notifier_collect, self, _kb,
                     notifier_profile=notifier_profile, gc_due=_gc_due, gc_retention_days=_retention,
                 )
-                for d in deliveries:
-                    await _KanbanNotification(
-                        self, d, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
-                    ).deliver()
+                # One tick's claims for the same destination are ONE batch: a single
+                # human digest and a single wake, not one message per card.
+                for primary_d, member_ds in _group_deliveries(deliveries):
+                    n = _KanbanNotification(
+                        self, primary_d, platform_cls=_Platform,
+                        sub_fail_counts=sub_fail_counts, group=member_ds,
+                    )
+                    await n.deliver()
+                    if not n.group_ok:
+                        continue
+                    # The batch's events are already out; members only settle their
+                    # own cursors (no second ping, no second wake).
+                    for md in member_ds:
+                        await _KanbanNotification(
+                            self, md, platform_cls=_Platform, sub_fail_counts=sub_fail_counts,
+                            skip_ping=True, skip_wake=True,
+                        ).deliver()
             except Exception as exc:
                 logger.warning("kanban notifier tick failed: %s", exc)
             await self._sleep_between_ticks(interval)

@@ -1,0 +1,31 @@
+name: embarko
+title: Embarko
+repo: https://github.com/walkover-mcp/embarko
+sha: 8bc28989e409a5dab0766f637cf9e7257375ba89
+description: >-
+  Publish anything built with AI (HTML pages, websites, reports, dashboards, full apps) to a live
+  URL through Embarko's hosted MCP server (Streamable HTTP, OAuth 2.1): deploy or update an app
+  from its files, read status, logs, deployments and analytics, set env vars, add custom domains,
+  roll back, and rename or delete apps. Portable Agent Plugins v1 package (plugin.json +
+  mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool
+  call goes to mcp.embarko.ai, signed in as the user through Embarko's OAuth sign-in, and acts on
+  that account. Write-capable tools: deploy_app, update_app and app_danger_zone (deletes env vars,
+  domains or whole apps). The package marks the server untrusted, so Hermes asks before each call.
+  Files you deploy are uploaded to Embarko and served publicly at the app's URL. Tool results
+  enter the session context and so reach the user's model provider. Hermes stores and refreshes
+  the OAuth tokens. The tool list comes from the server at run time, so the pinned commit doesn't
+  cover it.
+maintainer: Walkover
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/walkover-mcp/embarko#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add embarko --url https://mcp.embarko.ai/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

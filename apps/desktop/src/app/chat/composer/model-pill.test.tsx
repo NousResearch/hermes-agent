@@ -181,24 +181,60 @@ describe('ModelPill per-surface model label', () => {
   })
 })
 
-// #49340: long model names ("DeepSeek V4 Flash · Med") were truncated with a
-// finite `max-w-*` cap even when the composer row had room to spare. The pill
-// now sizes to its content and only gives width back (shrink + min-w-0) under
-// real space pressure, so the label never clips unless the row is actually
-// out of room.
+// #172952: labels over 32 characters get a bounded width with ellipsis;
+// shorter labels stay content-sized and only yield width under real squeeze
+// pressure (#49340).
 describe('ModelPill width', () => {
-  it('imposes no finite width cap on the label', () => {
-    setCurrentModel('deepseek/deepseek-v4-flash')
+  it('caps only labels over 32 characters while keeping the pill squeezable', async () => {
+    const longModel = 'a'.repeat(33)
+    const atLimit = 'a'.repeat(32)
+    setCurrentModel(longModel)
     $activeSessionId.set(null)
 
-    render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
+    const { unmount } = render(
+      <ModelPill disabled={false} model={modelState({ model: longModel, modelMenuContent: <div /> })} />
+    )
 
-    const pill = screen.getByRole('button')
-    expect(pill.className).not.toMatch(/\bmax-w-/)
-    // The squeeze path (collapse stages) still has to work: the pill must keep
-    // yielding width, not overflow the composer row.
+    const pill = screen.getByTestId('model-pill')
+    const label = pill.querySelector('.portal-composer-model-name')
+    expect(label?.className).toContain('max-w-[32ch]')
+    expect(label?.className).toContain('min-w-0')
+    expect(label?.className).toContain('truncate')
     expect(pill.className).toMatch(/\bmin-w-0\b/)
     expect(pill.className).toMatch(/\bshrink\b/)
+    expect(pill.getAttribute('aria-label')).toContain(longModel)
+    fireEvent.pointerMove(pill, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(longModel)
+    unmount()
+
+    setCurrentModel(atLimit)
+    const { unmount: unmountAtLimit } = render(<ModelPill disabled={false} model={modelState({ model: atLimit })} />)
+
+    const atLimitLabel = screen.getByTestId('model-pill').querySelector('.portal-composer-model-name')
+    expect(atLimitLabel?.className).not.toContain('max-w-[32ch]')
+    expect(atLimitLabel?.textContent).toBe(formatModelPillLabel(atLimit))
+    unmountAtLimit()
+
+    const unicodeAtLimit = '😀'.repeat(32)
+    setCurrentModel(unicodeAtLimit)
+    render(<ModelPill disabled={false} model={modelState({ model: unicodeAtLimit })} />)
+
+    const unicodeAtLimitLabel = screen.getByTestId('model-pill').querySelector('.portal-composer-model-name')
+    expect(unicodeAtLimitLabel?.className).not.toContain('max-w-[32ch]')
+    expect(unicodeAtLimitLabel?.textContent).toBe(formatModelPillLabel(unicodeAtLimit))
+  })
+
+  it('keeps the full name in the accessible name and tooltip when the live menu is unavailable', async () => {
+    const longModel = 'a'.repeat(33)
+    setCurrentModel(longModel)
+    $activeSessionId.set(null)
+
+    render(<ModelPill disabled={false} model={modelState({ model: longModel })} />)
+
+    const pill = screen.getByTestId('model-pill')
+    expect(pill.getAttribute('aria-label')).toContain(longModel)
+    fireEvent.pointerMove(pill, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(longModel)
   })
 })
 

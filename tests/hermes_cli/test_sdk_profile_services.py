@@ -109,7 +109,9 @@ def test_provider_reads_only_its_settings_and_caches_with_the_host(
 
 _RUN = """
 import asyncio
+import gc
 import os
+import weakref
 from hermes_sdk import Plugin, ToolCall
 from hermes_sdk.services import CronExecution, PluginInventory, SpeechSettings
 
@@ -146,8 +148,13 @@ def run_status(ctx: ToolCall, path: str):
     tool = next(item for item in listing.tools if item.name == "run_status")
     run = ctx.session.cron
     assert run is None or isinstance(run, CronExecution)
+    receiver = weakref.ref(take)
+    streamed = media.stream_pcm("hello", take)
+    del take
+    gc.collect()
+    assert receiver() is None, "stream receiver retained after delivery"
     return dict(
-        pid=os.getpid(), streamed=media.stream_pcm("hello", take), chunks=chunks,
+        pid=os.getpid(), streamed=streamed, chunks=chunks,
         voice=[selected.synthesis_provider, selected.voice], heard=media.transcribe(path).text,
         local=media.transcribe_local(path).provider, spoken=open(media.synthesize("hi").paths[0]).read(), images=media.accepts_images(),
         enabled=next(item for item in listing.plugins if item.key == "reporter").enabled,

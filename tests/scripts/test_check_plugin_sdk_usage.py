@@ -121,13 +121,18 @@ def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
         "raise RuntimeError('do not import')\n"
     )
     helper = tmp_path / "helper.py"
-    helper.write_text("import httpx\nfrom hermes_sdk import middleware\n")
+    helper.write_text(
+        "import httpx\nfrom hermes_sdk import middleware, services\n"
+        "from hermes_sdk.providers import BrowserPageBackend\n"
+        "from hermes_sdk.context import TurnSnapshot\nfrom hermes_sdk.memory import MemoryStore\n"
+        "from hermes_sdk.models import ApiEndpoint\nfrom hermes_sdk.terminal import HostSandbox\n"
+    )
     clean = inspect_plugin()
     assert clean.returncode == 0 and not clean.stdout and not clean.stderr
     helper.write_text(
         "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import hermes_cli.plugins_loader\n"
         "from .dashboard import plugin_api\nimport hermes_sdk.plugin\n"
-        "from hermes_sdk import services\nfrom hermes_sdk.providers import Provider, BrowserPageBackend\n"
+        "from hermes_sdk import projection\nfrom hermes_sdk.providers import Provider, identity\n"
         "from hermes_sdk.hooks import E, R, descriptor, lower\n"
         "import importlib as libs\nlibs.import_module('tools.registry')\n"
         "TARGET = 'hermes_constants'\nlibs.import_module(name=TARGET)\n"
@@ -140,9 +145,9 @@ def test_external_plugin_inspection_needs_neither_git_nor_an_import(tmp_path):
         "hermes_cli.plugins_loader",
         "dashboard/plugin_api.py:1 hermes_cli.plugins_state.PluginState",
         "hermes_sdk.plugin",
-        "hermes_sdk.services",
+        "hermes_sdk.projection",
         "hermes_sdk.providers.Provider",
-        "hermes_sdk.providers.BrowserPageBackend",
+        "hermes_sdk.providers.identity",
         "hermes_sdk.hooks.E",
         "hermes_sdk.hooks.R",
         "hermes_sdk.hooks.descriptor",

@@ -299,6 +299,7 @@ export interface OverlayState {
   rewind: null | RewindOverlay
   secret: null | SecretReq
   vaultCode: null | VaultCodeReq
+  vaultForm: boolean
   vaultSaveLogin: null | VaultSaveLoginReq
   vaultUnlock: null | VaultUnlockReq
   sessions: boolean

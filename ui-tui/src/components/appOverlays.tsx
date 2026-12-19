@@ -23,6 +23,7 @@ import { ApprovalPrompt, ClarifyPrompt, ConfirmPrompt } from './prompts.js'
 import { RewindBrowse } from './rewindBrowse.js'
 import { SkillsHub } from './skillsHub.js'
 import { SubscriptionOverlay } from './subscriptionOverlay.js'
+import { VaultForm } from './vaultForm.js'
 import { WidgetGrid, type WidgetGridWidget } from './widgetGrid.js'
 
 const COMPLETION_WINDOW = 16
@@ -244,6 +245,14 @@ export function PromptZone({
           site={overlay.vaultSaveLogin.site}
           t={theme}
         />
+      </PromptCell>
+    )
+  }
+
+  if (overlay.vaultForm) {
+    return (
+      <PromptCell cols={cols} id="vault-form">
+        <VaultForm cols={cols} t={theme} />
       </PromptCell>
     )
   }

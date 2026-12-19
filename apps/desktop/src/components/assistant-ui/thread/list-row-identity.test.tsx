@@ -297,6 +297,29 @@ describe('transcript row identity', () => {
     ).not.toBe(size)
   })
 
+  it('keeps the frame until the last copy of an image leaves the bubble', async () => {
+    const messages = (phase: 'live' | 'bound' | 'stored', second = false) => {
+      const [prompt, answer] = settlingTurn(phase)
+      const url = 'https://example.org/repeated.png'
+      const text = `![first](${url})\n\nBelow${second ? `\n\n![second](${url})` : ''}`
+
+      return [prompt!, { ...answer!, content: [{ type: 'text', text }] }] as ThreadMessage[]
+    }
+    const { container, rerender } = render(<Harness isRunning messages={messages('live', true)} />)
+    const first = await within(container).findByAltText('first')
+    const second = await within(container).findByAltText('second')
+    const frame = (element: HTMLElement) => element.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame(first).style.cssText
+    Object.defineProperties(first, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(first)
+    rerender(<Harness messages={messages('bound')} />)
+    await waitFor(() => expect(second.isConnected).toBe(false))
+    expect(first.isConnected).toBe(true)
+    rerender(<Harness messages={messages('stored')} />)
+    await waitFor(() => expect(first.isConnected).toBe(false))
+    expect(frame(await within(container).findByAltText('first')).style.cssText).toBe(size)
+  })
+
   it('keeps the final image frame when stored history folds earlier narration into the tool reply', async () => {
     const answer = 'Above\n\n![result](https://example.org/steered.png)\n\nBelow'
     const messages = (phase: 'settled' | 'stored') => steeredTurn(phase, 'image', answer)

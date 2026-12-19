@@ -308,8 +308,12 @@ def start_deferred_title_upgrade(agent: Any) -> None:
     start_title_upgrade(upgrade)
 
 
-def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
+def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any, turn_uid: Any = None) -> int:
     """Locate this turn's user message after compaction rebuilt ``messages``.
+
+    With ``turn_uid`` (the ``message_uid`` the turn's user dict was staged with) the answer is identity only:
+    the row holding that uid, whatever text a merge put around it, else -1 (never a text guess, which can pick
+    an identical historical prompt or an older human row behind a merged notice, #140650). Without it:
 
     Prefers the LAST user message whose content exactly matches this turn's text, else
     the last user-originated turn; compaction handoffs are never the fallback.
@@ -324,8 +328,10 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     Compaction handoffs must never become the fallback anchor (#80622) — they are reference-only
     scaffolding, not the active ask.
     """
-    from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
+    from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index, user_originated_turn_view
 
+    if isinstance(turn_uid, str) and turn_uid:
+        return turn_row_index(messages, turn_uid)
     fallback = -1
     for i in range(len(messages) - 1, -1, -1):
         msg = messages[i]
@@ -396,7 +402,9 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     compaction, post-turn micro-compaction): a guessed index or a text match can relabel an
     identical historical prompt and claim its old answer as this turn's. So the producer
     exports the coordinate, computed on the final list, only when the addressed row is this
-    turn's user message verbatim. Otherwise the keys are omitted and hosts fail closed.
+    turn's user message verbatim, or, when the turn's ``message_uid`` is known, the row holding it (identity
+    proves a merged row too; ``current_turn_message_uid`` rides along so the store never re-guesses by text).
+    Otherwise the keys are omitted and hosts fail closed.
 
     A preflight-timeout envelope carries the prior history without this turn's row (#7100), so a
     repeated prompt would resolve to its historical copy: nothing is exported there.
@@ -406,6 +414,14 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
     messages = result.get("messages")
     turn_id = str(getattr(agent, "_current_turn_id", "") or "")
     if not isinstance(messages, list) or not turn_id or user_message is None:
+        return result
+    if isinstance(turn_uid := getattr(agent, "_current_turn_message_uid", None), str) and turn_uid:
+        from session_rules.turns import turn_row_index
+
+        result["current_turn_message_uid"] = turn_uid
+        if (idx := turn_row_index(messages, turn_uid)) >= 0:
+            result["turn_id"] = turn_id
+            result["current_turn_user_idx"] = idx
         return result
     idx = reanchor_current_turn_user_idx(messages, user_message)
     if idx < 0 or idx >= len(messages):
@@ -658,7 +674,7 @@ def _bind_turn_identity(
     """Stage callback/persist overrides on the agent and bind this turn's task and turn
     ids. Returns ``(effective_task_id, turn_id)``."""
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
-    agent._persist_user_message_idx = None
+    agent._persist_user_message_idx = agent._current_turn_message_uid = None
     agent._persist_user_message_override = persist_user_message
     agent._persist_user_message_timestamp = persist_user_timestamp
     agent._persist_user_message_platform_id = persist_user_platform_id
@@ -781,6 +797,8 @@ def _stage_turn_user_message(
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
+    # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
+    agent._current_turn_message_uid = message_uid_or_none(user_msg)
     # CLI input is stamped when staged; gateway input may carry the platform event
     # time. Preserve either value and cover any legacy unstamped handoff.
     stamp_message_timestamp(user_msg, timestamp=persist_user_timestamp)
@@ -933,15 +951,17 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     from session_rules.turns import _handoff_only_content, _durable_content
     from agent.message_metadata import WITHHELD_PROMPT
-    from agent.session_persistence import _content_with_turn_override, _persist_lock
+    from agent.session_persistence import _content_with_turn_override, _persist_lock, _turn_override
+    from session_rules.turns import MERGED_TURN_SPANS
 
-    content = turn_user_msg.get("content")
+    content, spans = turn_user_msg.get("content"), None
     if turn_user_msg.get(COMPRESSED_SUMMARY_METADATA_KEY):
         handoff = flatten_message_text(_handoff_only_content(content)).strip()
         withheld = f"{handoff}\n\n{PRE_LLM_BLOCK_WITHHELD_PROMPT}" if handoff else PRE_LLM_BLOCK_WITHHELD_PROMPT
     else:
-        typed = _content_with_turn_override(turn_user_msg, content, typed)
-        withheld = _content_with_turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT)
+        turn_uid = getattr(agent, "_current_turn_message_uid", None)
+        typed = _content_with_turn_override(turn_user_msg, content, typed, turn_uid)
+        withheld, spans = _turn_override(turn_user_msg, content, PRE_LLM_BLOCK_WITHHELD_PROMPT, turn_uid)
     metadata = turn_user_msg.get("display_metadata")
     metadata = {**(metadata if isinstance(metadata, dict) else {}), WITHHELD_PROMPT: str(_durable_content(typed) or "")}
     # The vetoed text never reaches providers: the typed-ask stamp goes from the dict and (a null merges
@@ -951,6 +971,10 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
     with _persist_lock(agent):
         turn_user_msg["content"] = withheld
         turn_user_msg.pop("api_content", None)
+        if spans is None:
+            turn_user_msg.pop(MERGED_TURN_SPANS, None)
+        else:
+            turn_user_msg[MERGED_TURN_SPANS] = spans
         turn_user_msg["display_metadata"] = metadata
         _db = getattr(agent, "_session_db", None)
         _row_id = turn_user_msg.get("_row_id")

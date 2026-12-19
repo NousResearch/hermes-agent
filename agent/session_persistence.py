@@ -23,7 +23,9 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
+from session_rules.turns import (
+    MERGED_TURN_SPANS, message_uid_or_none, splice_turn_constituent, _durable_content, _is_ephemeral_scaffolding,
+)
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition
 from session_rules.turns import _EPHEMERAL_SCAFFOLDING_FLAGS, _IMAGE_PART_TYPES
@@ -63,9 +65,19 @@ def _override_replaces_content(msg: dict, content: Any, override: Any) -> bool:
     )
 
 
-def _content_with_turn_override(msg: dict, content: Any, override: Any) -> Any:
+def _turn_override(msg: dict, content: Any, override: Any, turn_uid: Any = None) -> tuple[Any, Any]:
+    """``(content, constituent layout or None)`` with only this turn's text replaced. A merged row whose layout
+    names the turn (``turn_uid``) is spliced by identity, so the unanswered rows before it and a snapshot or note
+    merged after it keep their text; an unknown layout keeps the recorded-prefix rule."""
+    spliced = splice_turn_constituent(msg, content, override, turn_uid)
+    return spliced if spliced is not None else (_content_with_turn_override(msg, content, override), None)
+
+
+def _content_with_turn_override(msg: dict, content: Any, override: Any, turn_uid: Any = None) -> Any:
     """Replace only the absorbed current turn, leaving unanswered history intact. The join matches
     ``_merge_consecutive_users``; a row that no longer holds the prefix takes the plain override."""
+    if (spliced := splice_turn_constituent(msg, content, override, turn_uid)) is not None:
+        return spliced[0]
     prefix = msg.get(MERGED_TURN_PREFIX)
     if isinstance(content, str) and isinstance(override, str) and isinstance(prefix, str):
         if content == prefix or content.startswith(prefix + "\n\n"):
@@ -82,7 +94,7 @@ def durable_user_row_content(agent, msg: dict, content: Any, api_content: Any) -
     if _override_replaces_content(msg, content, override):
         if api_content is None and isinstance(content, str) and content != override:
             api_content = content
-        content = _content_with_turn_override(msg, content, override)
+        content = _content_with_turn_override(msg, content, override, getattr(agent, "_current_turn_message_uid", None))
     return content, api_content
 
 
@@ -564,7 +576,12 @@ class SessionPersistenceMixin:
         if not (isinstance(msg, dict) and msg.get("role") == "user"):
             return
         if _override_replaces_content(msg, msg.get("content"), override):
-            msg["content"] = _content_with_turn_override(msg, msg.get("content"), override)
+            msg["content"], spans = _turn_override(
+                msg, msg.get("content"), override, getattr(self, "_current_turn_message_uid", None))
+            if spans:
+                msg[MERGED_TURN_SPANS] = spans
+            else:
+                msg.pop(MERGED_TURN_SPANS, None)
         if timestamp is not None:
             msg["timestamp"] = timestamp
         if platform_id is not None:  # load-bearing for restart drain-window recovery dedup (has_platform_message_id)

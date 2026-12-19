@@ -544,9 +544,33 @@ describe('only reader input changes follow (#171390)', () => {
   // One property over generated interleavings instead of one case per shape: layout (composer
   // growth/shrink, new rows, viewport resizes, anchoring drift, a scroll event delivered after its
   // resize) and stray input (a click on text, Enter outside the timeline) never stop the follow;
-  // only reader input that moved the view up does (a no-op wheel down then a clamp is not).
-  type Op = 'grow' | 'shrink' | 'row' | 'resize' | 'late-scroll' | 'drift' | 'stray' | 'wheel-down-clamp' | 'reader'
-  const OPS: Op[] = ['grow', 'shrink', 'row', 'resize', 'late-scroll', 'drift', 'stray', 'wheel-down-clamp', 'reader']
+  // only reader input that moved the view up does (a no-op wheel down or a stationary scrollbar
+  // click then a clamp is not), and a scrollbar drag back to the end, however slow, follows again.
+  type Op =
+    | 'grow'
+    | 'shrink'
+    | 'row'
+    | 'resize'
+    | 'late-scroll'
+    | 'drift'
+    | 'stray'
+    | 'wheel-down-clamp'
+    | 'thumb-click-clamp'
+    | 'slow-drag'
+    | 'reader'
+  const OPS: Op[] = [
+    'grow',
+    'shrink',
+    'row',
+    'resize',
+    'late-scroll',
+    'drift',
+    'stray',
+    'wheel-down-clamp',
+    'thumb-click-clamp',
+    'slow-drag',
+    'reader'
+  ]
 
   function rng(seed: number) {
     let state = seed >>> 0
@@ -560,6 +584,10 @@ describe('only reader input changes follow (#171390)', () => {
 
   it('follow is lost iff a reader gesture moved the view up; otherwise the end stays in view', async () => {
     const failures: string[] = []
+    // A paused drag outlives any intent window: advance the clock without waiting.
+    let skew = 0
+    const realNow = performance.now.bind(performance)
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skew)
 
     for (let seed = 1; seed <= 24; seed += 1) {
       const next = rng(seed * 7919)
@@ -628,6 +656,34 @@ describe('only reader input changes follow (#171390)', () => {
           viewportClientHeight -= 115
           fireResizeOf(vp, viewportClientHeight)
           scroll()
+        } else if (op === 'thumb-click-clamp') {
+          // thumb.py: a stationary press and release on the scrollbar at the end, then a same-frame
+          // viewport grow/shrink clamp. The press ended without moving anything, so nothing stays armed.
+          act(() => {
+            vp.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+            vp.dispatchEvent(new Event('pointerup', { bubbles: true }))
+          })
+          viewportClientHeight += 115
+          clamp()
+          fireResizeOf(vp, viewportClientHeight)
+          viewportClientHeight -= 115
+          fireResizeOf(vp, viewportClientHeight)
+          scroll()
+        } else if (op === 'slow-drag') {
+          // longdrag.py: drag the scrollbar up, pause longer than any intent window, drag back to the
+          // exact end and release. The press is active throughout, and the release at the end follows.
+          act(() => void vp.dispatchEvent(new Event('pointerdown', { bubbles: true })))
+          act(() => {
+            vp.scrollTop = Math.max(0, vp.scrollTop - 172)
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          skew += 1400
+          act(() => {
+            vp.scrollTop = viewportScrollHeight - viewportClientHeight
+            vp.dispatchEvent(new Event('scroll'))
+          })
+          act(() => void vp.dispatchEvent(new Event('pointerup', { bubbles: true })))
+          readerMoved = false
         } else if (op === 'reader') {
           act(() => {
             vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -300 }))
@@ -651,6 +707,7 @@ describe('only reader input changes follow (#171390)', () => {
       unmount()
     }
 
+    clock.mockRestore()
     expect(failures).toEqual([])
   })
 

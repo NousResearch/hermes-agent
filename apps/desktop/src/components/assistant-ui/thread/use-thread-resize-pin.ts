@@ -294,16 +294,41 @@ export function useThreadResizePin({
 
       touchY = y ?? touchY
     }
-    // A press on the scroller itself (its scrollbar) or the timeline rail moves the
-    // transcript; a click on transcript text does not. A drag (scrollbar, rail,
-    // selection) does, the way it goes.
+    // A press on the scroller itself (its scrollbar) or the timeline rail is an
+    // ACTIVE gesture from pointerdown until it ends (pointerup/cancel, lost
+    // capture): no timer, so a slow or paused drag stays the reader's. While it
+    // is active every scroll is reader movement; when it ends, follow is simply
+    // recomputed (at the end: following, otherwise held) and nothing stays
+    // armed, so a stationary click leaves no intent behind. A press on text that
+    // drags past the slop (a selection drag) moves the view the way it goes.
     let pressedAt: { x: number; y: number } | null = null
+    let activePress = false
     const onPointerIntent = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null
       pressedAt = { x: event.clientX, y: event.clientY }
+      activePress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+    }
+    const onPressEnd = () => {
+      pressedAt = null
 
-      if (target === el || target?.closest?.(TIMELINE_RAIL)) {
-        markReaderInput(el)
+      if (!activePress) {
+        return
+      }
+
+      activePress = false
+
+      if (!loadSettledRef.current || isHistorical || isEditing(el)) {
+        return
+      }
+
+      const metrics = resizeMetrics()
+      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= 1
+
+      if (atEnd && hold.active) {
+        hold.set(false)
+        void scrollToBottom('instant')
+      } else if (!atEnd && !hold.active) {
+        hold.set(true)
       }
     }
     const onDragIntent = (event: PointerEvent) => {
@@ -313,7 +338,7 @@ export function useThreadResizePin({
         return
       }
 
-      if (Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
+      if (!activePress && Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
         markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
       }
     }
@@ -374,9 +399,9 @@ export function useThreadResizePin({
     const trackReader = (next: ThreadScrollRestoreResizeMetrics, top: number): void => {
       const atEnd = next.scrollHeight - next.clientHeight - top <= 1
 
-      if (top < lastTop && !atEnd && readerMoved(el, 'up')) {
+      if (top < lastTop && !atEnd && (activePress || readerMoved(el, 'up'))) {
         hold.set(true)
-      } else if (hold.active && atEnd && top > lastTop && readerMoved(el, 'down')) {
+      } else if (hold.active && atEnd && top > lastTop && (activePress || readerMoved(el, 'down'))) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {
@@ -498,6 +523,11 @@ export function useThreadResizePin({
     // that started inside it keeps going outside.
     document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
     document.addEventListener('pointermove', onDragIntent, { capture: true, passive: true })
+    document.addEventListener('pointerup', onPressEnd, { capture: true, passive: true })
+    document.addEventListener('pointercancel', onPressEnd, { capture: true, passive: true })
+    document.addEventListener('lostpointercapture', onPressEnd, { capture: true, passive: true })
+    // Chromium can end a native scrollbar drag with a mouseup and no pointerup.
+    document.addEventListener('mouseup', onPressEnd, { capture: true, passive: true })
     document.addEventListener('keydown', onKeyIntent, { capture: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
@@ -516,6 +546,10 @@ export function useThreadResizePin({
       el.removeEventListener('touchmove', onTouchIntent)
       document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
       document.removeEventListener('pointermove', onDragIntent, { capture: true })
+      document.removeEventListener('pointerup', onPressEnd, { capture: true })
+      document.removeEventListener('pointercancel', onPressEnd, { capture: true })
+      document.removeEventListener('lostpointercapture', onPressEnd, { capture: true })
+      document.removeEventListener('mouseup', onPressEnd, { capture: true })
       document.removeEventListener('keydown', onKeyIntent, { capture: true })
       observer.disconnect()
     }

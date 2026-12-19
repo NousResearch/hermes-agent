@@ -118,14 +118,10 @@ def describe_profile(profile_name: str, *, overwrite: bool = False, timeout: Opt
     canon = profiles_mod.normalize_profile_name(profile_name)
     if not profiles_mod.profile_exists(canon):  # handles the virtual "default" name
         return DescribeOutcome(canon, False, "profile not found")
-    try:
-        if canon == "default":
-            from hermes_constants import get_hermes_home  # type: ignore
-            profile_dir = Path(get_hermes_home())
-        else:
-            profile_dir = profiles_mod.get_profile_dir(canon)
-    except Exception as exc:
-        return DescribeOutcome(canon, False, f"cannot resolve profile dir: {exc}")
+    # get_profile_dir("default") resolves to the default HERMES_HOME (install root),
+    # NOT the active profile's home (#149281) — same read/write contract as the
+    # metadata readers.
+    profile_dir = profiles_mod.get_profile_dir(canon)
     existing = profiles_mod.read_profile_meta(profile_dir)
     if existing.get("description") and not existing.get("description_auto") and not overwrite:
         return DescribeOutcome(

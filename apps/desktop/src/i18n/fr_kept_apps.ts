@@ -18,6 +18,8 @@ export const frKeptApps: KeptAppsCopy = {
   networkLabel: 'Autoriser l’accès à internet',
   networkHint:
     'Permet à la page de charger des scripts, polices et données depuis le web. Laissez désactivé sauf besoin.',
+  offlineLimit:
+    'Désactivé bloque les requêtes web et les fichiers externes de la page. Cela n’empêche pas la page de naviguer dans son propre cadre ni d’ouvrir une connexion WebRTC : ne gardez que des pages fiables.',
   costNote:
     'Une app gardée n’appelle jamais de modèle et ne s’exécute jamais selon un calendrier : la garder ne coûte rien.',
   sourceNote: 'Son HTML reste un fichier modifiable dans le dossier de cet agent.',

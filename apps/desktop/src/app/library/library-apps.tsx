@@ -23,6 +23,7 @@ import {
   removeKeptApp,
   saveKeptAppEntries
 } from '@/store/kept-apps'
+import { $gatewayReadyAt } from '@/store/live-sync'
 import { notifyError } from '@/store/notifications'
 
 import { PageCard } from '../redesign/page-section'
@@ -41,11 +42,14 @@ export function KeptAppsList({
   const copy = t.artifactPreview.keepApp
   const state = useStore($keptApps)
   const ownerKey = useStore($focusedKeptAppsOwnerKey)
+  const gatewayReadyAt = useStore($gatewayReadyAt)
 
   // Another agent focused: read its list; until it lands, show nothing of the previous agent's.
+  // A gateway that (re)starts answers `gateway.ready`: read again, so a list refused while it
+  // was down fills in without the user pressing Retry.
   useEffect(() => {
     void loadKeptApps()
-  }, [ownerKey])
+  }, [gatewayReadyAt, ownerKey])
 
   const apps = useMemo(
     () => keptAppsFor(state, ownerKey).filter(app => !query || app.title.toLowerCase().includes(query)),
@@ -223,6 +227,7 @@ export function KeptAppView({
           <p>
             {copy.upkeep[app.upkeep]} · {app.network ? copy.networkOn : copy.networkOff} · {copy.revision(app.revision)}
           </p>
+          {!app.network && <p data-slot="kept-app-offline-limit">{copy.offlineLimit}</p>}
         </div>
       </div>
 

@@ -16,6 +16,8 @@ export const zhKeptApps: KeptAppsCopy = {
   statefulHint: '你添加的条目保存在这台电脑上，页面更新后依然保留。',
   networkLabel: '允许访问互联网',
   networkHint: '允许页面从网络加载脚本、字体和数据。除非需要，请保持关闭。',
+  offlineLimit:
+    '关闭后会阻止页面的网络请求和外部文件。但这不能阻止页面在自身框架内跳转或建立 WebRTC 连接，因此只保存你信任的页面。',
   costNote: '已保存的应用从不调用模型，也不会按计划运行，因此保存不产生任何费用。',
   sourceNote: '它的 HTML 会作为可编辑文件保留在此智能体的文件夹中。',
   confirm: '保存应用',

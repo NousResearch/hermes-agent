@@ -19,6 +19,8 @@ export const deKeptApps: KeptAppsCopy = {
   networkLabel: 'Internetzugriff erlauben',
   networkHint:
     'Erlaubt der Seite, Skripte, Schriften und Daten aus dem Web zu laden. Lass es aus, wenn sie das nicht braucht.',
+  offlineLimit:
+    'Aus blockiert Webanfragen und externe Dateien der Seite. Es hindert die Seite nicht daran, ihren eigenen Rahmen umzuleiten oder eine WebRTC-Verbindung zu öffnen – behalte nur Seiten, denen du vertraust.',
   costNote: 'Eine behaltene App ruft nie ein Modell auf und läuft nie nach Zeitplan, das Behalten kostet also nichts.',
   sourceNote: 'Ihr HTML bleibt eine bearbeitbare Datei im Ordner dieses Agenten.',
   confirm: 'App behalten',

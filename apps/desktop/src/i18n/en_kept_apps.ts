@@ -16,6 +16,8 @@ export const enKeptApps: KeptAppsCopy = {
   statefulHint: 'Entries you add are saved on this computer and survive later updates to the page.',
   networkLabel: 'Allow internet access',
   networkHint: 'Lets the page load scripts, fonts and data from the web. Leave off unless it needs them.',
+  offlineLimit:
+    'Off blocks the page’s web requests and outside files. It does not stop the page navigating its own frame or opening a WebRTC connection, so keep only pages you trust.',
   costNote: 'A kept app never calls a model and never runs on a schedule, so keeping it costs nothing.',
   sourceNote: 'Its HTML stays an editable file in this agent’s folder.',
   confirm: 'Keep app',

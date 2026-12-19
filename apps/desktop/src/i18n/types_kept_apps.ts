@@ -15,6 +15,8 @@ export interface KeptAppsCopy {
   statefulHint: string
   networkLabel: string
   networkHint: string
+  /** What "internet off" does not stop; shown wherever the off state is chosen or shown. */
+  offlineLimit: string
   costNote: string
   sourceNote: string
   confirm: string

@@ -123,6 +123,11 @@ export function KeepAppDialog({ existing, html, onClose, open, source, title }: 
             <span className="grid gap-0.5">
               <span className="text-xs font-medium">{copy.networkLabel}</span>
               <span className="text-[0.66rem] leading-4 text-muted-foreground">{copy.networkHint}</span>
+              {!network && (
+                <span className="text-[0.66rem] leading-4 text-muted-foreground" data-slot="keep-app-offline-limit">
+                  {copy.offlineLimit}
+                </span>
+              )}
             </span>
           </label>
           <FieldHint>

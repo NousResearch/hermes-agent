@@ -41,4 +41,20 @@ describe('KeepAppDialog', () => {
     expect(keepApp.mock.calls[0]![0]).toMatchObject({ network: false, title: 'Reading tracker' })
     await waitFor(() => expect(onClose).toHaveBeenCalled())
   })
+
+  it('an update starts from the declined internet choice and says what offline does not stop', () => {
+    const existing = { network: false, title: 'Reading tracker', upkeep: 'stateful' } as never
+
+    const { baseElement } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <KeepAppDialog existing={existing} html="<p>y</p>" onClose={() => {}} open source="s" title="Reading" />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+    expect(baseElement.querySelector('[data-slot="keep-app-offline-limit"]')?.textContent).toContain('WebRTC')
+
+    fireEvent.click(screen.getByRole('checkbox'))
+    expect(baseElement.querySelector('[data-slot="keep-app-offline-limit"]')).toBeNull()
+  })
 })

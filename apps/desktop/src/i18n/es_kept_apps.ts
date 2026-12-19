@@ -17,6 +17,8 @@ export const esKeptApps: KeptAppsCopy = {
   networkLabel: 'Permitir acceso a internet',
   networkHint:
     'Permite que la página cargue scripts, fuentes y datos de la web. Déjalo desactivado salvo que los necesite.',
+  offlineLimit:
+    'Desactivado bloquea las solicitudes web y los archivos externos de la página. No impide que la página navegue su propio marco ni que abra una conexión WebRTC, así que guarda solo páginas de confianza.',
   costNote:
     'Una app guardada nunca llama a un modelo ni se ejecuta según un horario, así que guardarla no cuesta nada.',
   sourceNote: 'Su HTML sigue siendo un archivo editable en la carpeta de este agente.',

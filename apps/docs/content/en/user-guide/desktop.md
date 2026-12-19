@@ -371,7 +371,7 @@ When a chat produces an interactive HTML page (a tracker, a calculator, a small 
 The dialog asks for two choices:
 
 - **What it keeps**: *Static* opens the page as kept every time; *Saves entries* stores what you enter in the page (its `localStorage`) in `data.json` beside it, so entries survive restarts.
-- **Allow internet access** (off by default): while off, the page cannot load scripts, fonts, images or data from the web.
+- **Allow internet access** (off by default): while off, the page cannot load scripts, fonts, images or data from the web. Off is not a security boundary: it does not stop the page navigating its own frame to a web address or opening a WebRTC connection, so keep only pages you trust. The dialog and the open app say so whenever internet is off.
 
 A kept app never calls a model and never runs on a schedule, so keeping it costs nothing. The page runs in a sandboxed frame with scripts only: it cannot reach the app around it, open popups, submit forms or navigate the window. When the chat later produces a new version of the same page, the button reads **Update app**: the page is replaced (every revision is kept under `revisions/`) and saved entries stay as they were. Keep as app is offered in the redesigned shell only.
 

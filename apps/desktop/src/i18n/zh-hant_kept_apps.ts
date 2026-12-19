@@ -16,6 +16,8 @@ export const zhHantKeptApps: KeptAppsCopy = {
   statefulHint: '你新增的項目會儲存在這台電腦上，頁面更新後依然保留。',
   networkLabel: '允許存取網際網路',
   networkHint: '允許頁面從網路載入指令碼、字型和資料。除非需要，請保持關閉。',
+  offlineLimit:
+    '關閉後會封鎖頁面的網路請求與外部檔案。但這無法阻止頁面在自身框架內跳轉或建立 WebRTC 連線，因此只儲存你信任的頁面。',
   costNote: '已儲存的應用程式從不呼叫模型，也不會依排程執行，因此儲存不會產生任何費用。',
   sourceNote: '它的 HTML 會以可編輯檔案保留在此代理程式的資料夾中。',
   confirm: '儲存應用程式',

@@ -85,6 +85,7 @@
     "artifactPreview.keepApp.networkLabel",
     "artifactPreview.keepApp.networkOff",
     "artifactPreview.keepApp.networkOn",
+    "artifactPreview.keepApp.offlineLimit",
     "artifactPreview.keepApp.remove",
     "artifactPreview.keepApp.removeDescription",
     "artifactPreview.keepApp.removeTitle",

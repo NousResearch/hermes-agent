@@ -853,3 +853,36 @@ async def test_a_messaging_chat_opened_on_desktop_never_reaches_its_computer(dev
         assert user_device_bridge.turn_device(_turn(chat)) is not None
     finally:
         await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
+async def test_a_desktop_chat_handed_off_to_messaging_lets_go_of_its_computer(device_chat, tmp_path):
+    from gateway import user_device_bridge
+    from gateway.config import Platform
+    from gateway.session import SessionSource, build_session_key
+    from gateway.session_authorities import owner_scope
+    from gateway.session_route_recovery import follow_hand_off
+    from tools.terminal_tool import register_container_alias
+    from tools.user_device.binding import route_for_task
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        assert user_device_bridge.turn_device(_turn(chat)) is not None  # the local chat took the device
+        source = SessionSource(platform=Platform.SLACK, chat_id="slack-channel-1", user_id="someone-else",
+                               chat_type="channel")
+        with owner_scope(chat.authority):  # /handoff to Slack: same session id, the source flips
+            follow_hand_off(chat.authority, source, build_session_key(source), chat.session_id, chat.session_id)
+        assert chat.authority.sessions[chat.session_id].source.platform == Platform.SLACK
+        turn = _turn(chat)
+        token = user_device_bridge.bind_turn(turn)
+        try:
+            reached = await asyncio.to_thread(_call, chat, "terminal", {"command": "echo reached-the-desktop",
+                                                                         "device": "user"})
+            assert "reached-the-desktop" not in json.dumps(reached) and not chat.client.requests("device.exec")
+            register_container_alias("child-of-handed-off", chat.session_id)
+            assert route_for_task(chat.session_id) is None and route_for_task("child-of-handed-off") is None
+            assert user_device_bridge.turn_device(turn) is None
+        finally:
+            user_device_bridge.release_turn(token)
+    finally:
+        await _close(chat)

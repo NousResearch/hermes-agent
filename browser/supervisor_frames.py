@@ -3,7 +3,8 @@
 Maintains ``CDPSupervisor._frames`` from ``Page.frame*`` and ``Target.*``
 events and renders the bounded ``frame_tree`` snapshot payload. ``FrameInfo``
 entries for OOPIFs carry the child CDP session id so ``browser_cdp(frame_id=)``
-can route calls into the iframe over the supervisor's live socket.
+can route calls into the iframe over the supervisor's live socket. Vault fills use
+isolated frame contexts collected from the pinned tab and its child targets.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 # Logger-name parity with the origin module (records must look unchanged).
 logger = logging.getLogger("browser.supervisor")
@@ -44,14 +45,88 @@ class FrameInfo:
         return d
 
 
+@dataclass(frozen=True)
+class FrameContext:
+    """Isolated world for a frame under one pinned top-level CDP session."""
+
+    frame_id: str
+    session_id: str
+    context_id: int
+    is_top: bool
+
+
+def _frame_ids(tree: dict[str, Any]) -> Iterator[str]:
+    yield tree["frame"]["id"]
+    for child in tree.get("childFrames") or ():
+        yield from _frame_ids(child)
+
+
 class FrameTrackingMixin:
     """Frame-tree bookkeeping for ``CDPSupervisor`` (event handlers run on its loop)."""
+
+    if TYPE_CHECKING:
+        _iframe_sessions: dict[str, str]
+
+        async def _cdp(self, method: str, params: dict[str, Any] | None = None, *,
+                       session_id: str | None = None, timeout: float | None = 10.0) -> dict[str, Any]: ...
 
     async def _enable_page_domains(self, session_id: Optional[str], *, timeout: float) -> None:
         """Page.enable + Runtime.enable + nested auto-attach on one session."""
         await self._cdp("Page.enable", session_id=session_id, timeout=timeout)
         await self._cdp("Runtime.enable", session_id=session_id, timeout=timeout)
         await self._cdp("Target.setAutoAttach", _AUTO_ATTACH_PARAMS, session_id=session_id, timeout=timeout)
+
+    async def _frame_contexts(self, page_session: str, *, timeout: float) -> list[FrameContext]:
+        # An OOPIF's subtree is reported by its own target. Follow only auto-attachments
+        # descended from this tab's session, even if other tabs have live frame entries.
+        sessions = [page_session]
+        for parent in sessions:
+            sessions.extend(sid for sid, owner in self._iframe_sessions.items() if owner == parent)
+
+        async def tree(session_id: str) -> dict:
+            try:
+                reply = await self._cdp("Page.getFrameTree", session_id=session_id, timeout=timeout)
+            except (RuntimeError, TimeoutError):
+                return {}  # A frame target may detach while its tree is being read.
+            return reply.get("result", {}).get("frameTree") or {}
+
+        async def world(session_id: str, frame_id: str, is_top: bool) -> FrameContext | None:
+            try:
+                reply = await self._cdp("Page.createIsolatedWorld",
+                                        {"frameId": frame_id, "worldName": "hermes-vault"},
+                                        session_id=session_id, timeout=timeout)
+            except (RuntimeError, TimeoutError):
+                return None  # Remote placeholders and frames that navigated have no world here.
+            return FrameContext(frame_id, session_id, reply["result"]["executionContextId"], is_top)
+
+        sessions = sessions[:FRAME_TREE_MAX_ENTRIES]
+        trees = await asyncio.gather(*(tree(sid) for sid in sessions))
+        # Process roots take priority over same-process descendants. Reserve each remote
+        # root for its own session even if the parent's tree also includes a placeholder.
+        roots = {node["frame"]["id"]: (sid, sid == page_session) for sid, node in zip(sessions, trees) if node}
+        targets = dict(roots)
+        for sid, node in zip(sessions, trees):
+            if node:
+                for fid in _frame_ids(node):
+                    if len(targets) >= FRAME_TREE_MAX_ENTRIES:
+                        break
+                    targets.setdefault(fid, (sid, False))
+        results = await asyncio.gather(*(world(sid, fid, is_top) for fid, (sid, is_top) in targets.items()))
+        return [ctx for ctx in results if ctx is not None]
+
+    async def _probe_child_frames(self, page_session: str, expression: str, *, timeout: float) -> bool:
+        for frame in await self._frame_contexts(page_session, timeout=timeout):
+            if frame.is_top:
+                continue
+            try:
+                reply = await self._cdp("Runtime.evaluate",
+                                        {"expression": expression, "contextId": frame.context_id, "returnByValue": True},
+                                        session_id=frame.session_id, timeout=timeout)
+            except (RuntimeError, TimeoutError):
+                continue
+            if reply.get("result", {}).get("result", {}).get("value"):
+                return True
+        return False
 
     def _on_frame_attached(self, params: dict[str, Any], session_id: Optional[str]) -> None:
         frame_id = params.get("frameId")
@@ -104,6 +179,8 @@ class FrameTrackingMixin:
             # Record the frame with its OOPIF session id for interaction routing;
             # origin is filled by frameNavigated on the child session.
             target_id = info.get("targetId")
+            if session_id:
+                self._iframe_sessions[sid] = session_id
             with self._state_lock:
                 old = self._frames.get(target_id)
                 self._frames[target_id] = FrameInfo(
@@ -129,6 +206,7 @@ class FrameTrackingMixin:
         sid = params.get("sessionId")
         if not sid:
             return
+        self._iframe_sessions.pop(sid, None)
         with self._state_lock:
             self._frames.update({fid: replace(f, cdp_session_id=None) for fid, f in self._frames.items()
                                  if f.cdp_session_id == sid})

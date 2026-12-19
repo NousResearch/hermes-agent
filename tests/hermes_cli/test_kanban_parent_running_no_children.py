@@ -1,0 +1,169 @@
+"""Regression tests for #172347 — the summary-card (parent) deadlock.
+
+A parent worker creates child cards, unlinks them so the dispatcher can spawn
+them, then keeps heartbeating while it polls for their results. The card stays
+``running``, holds a ``max_in_progress_per_profile`` slot, and the link graph
+is empty — which used to be invisible to ``kanban diagnostics``.
+
+These tests cover:
+1. ``task_graph_contexts`` surfaces ``children_unlinked`` (the ``unlinked``
+   event lives on the CHILD card and survives the link deletion).
+2. ``parent_running_no_children`` fires only for a running, heartbeating card
+   with 0 linked children and >= 1 unlinked child.
+3. The rule stays quiet for the benign shapes (still linked, terminal card,
+   stale heartbeat, no unlinked child).
+"""
+from __future__ import annotations
+
+import time
+
+import pytest
+
+
+@pytest.fixture
+def kb(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    from hermes_cli import kanban_db
+
+    kanban_db.init_db()
+    return kanban_db
+
+
+def _connect():
+    from hermes_cli import kanban_db_connect as kbc
+
+    return kbc.connect()
+
+
+def _task(**overrides):
+    base = {
+        "id": "t_parent01",
+        "title": "summary card",
+        "assignee": "default",
+        "status": "running",
+        "consecutive_failures": 0,
+        "last_failure_error": None,
+        "started_at": 100,
+        "last_heartbeat_at": None,
+    }
+    base.update(overrides)
+    return base
+
+
+# ---------------------------------------------------------------------------
+# task_graph_contexts: children_unlinked
+# ---------------------------------------------------------------------------
+
+
+def test_graph_context_lists_unlinked_children(kb):
+    conn = _connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="default")
+        child = kb.create_task(conn, title="child", parents=[parent], assignee="atlas")
+        before = kb.task_graph_context(conn, parent)
+        assert [c["id"] for c in before["children"]] == [child]
+        assert before["children_unlinked"] == []
+
+        kb.unlink_tasks(conn, parent, child)
+
+        after = kb.task_graph_context(conn, parent)
+        assert after["children"] == []
+        assert [c["id"] for c in after["children_unlinked"]] == [child]
+        assert after["children_unlinked"][0]["status"] == "ready"
+    finally:
+        conn.close()
+
+
+def test_graph_context_children_unlinked_empty_for_unrelated_task(kb):
+    conn = _connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="default")
+        child = kb.create_task(conn, title="child", parents=[parent], assignee="atlas")
+        kb.unlink_tasks(conn, parent, child)
+        other = kb.create_task(conn, title="other", assignee="nova")
+
+        ctx = kb.task_graph_context(conn, other)
+        assert ctx["children"] == []
+        assert ctx["children_unlinked"] == []
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# parent_running_no_children rule
+# ---------------------------------------------------------------------------
+
+
+def _graph(children=(), unlinked=()):
+    return {
+        "parents": [],
+        "children": list(children),
+        "children_unlinked": list(unlinked),
+    }
+
+
+def test_parent_running_no_children_fires():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60, started_at=now - 3600)
+    graph = _graph(unlinked=[
+        {"id": "t_child01", "title": "c1", "status": "done"},
+        {"id": "t_child02", "title": "c2", "status": "running"},
+    ])
+    diags = kd.compute_task_diagnostics(task, [], [], now=now, graph=graph)
+    assert [d.kind for d in diags] == ["parent_running_no_children"]
+    d = diags[0]
+    assert d.severity == "warning"
+    assert d.data["children_unlinked"] == ["t_child01", "t_child02"]
+    assert d.data["children_open"] == ["t_child02"]
+    assert any("hermes kanban complete t_parent01" in (a.payload.get("command") or "")
+               for a in d.actions)
+
+
+def test_parent_running_no_children_silent_when_children_still_linked():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60)
+    graph = _graph(
+        children=[{"id": "t_child01", "title": "c1", "status": "running"}],
+        unlinked=[{"id": "t_child01", "title": "c1", "status": "running"}],
+    )
+    assert kd.compute_task_diagnostics(task, [], [], now=now, graph=graph) == []
+
+
+def test_parent_running_no_children_silent_for_stale_heartbeat():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 2 * 3600)  # past the stale window
+    graph = _graph(unlinked=[{"id": "t_child01", "title": "c1", "status": "todo"}])
+    assert kd.compute_task_diagnostics(task, [], [], now=now, graph=graph) == []
+
+
+def test_parent_running_no_children_silent_without_unlinked_child():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60)
+    assert kd.compute_task_diagnostics(task, [], [], now=now, graph=_graph()) == []
+
+
+def test_parent_running_no_children_silent_when_not_running():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    graph = _graph(unlinked=[{"id": "t_child01", "title": "c1", "status": "done"}])
+    for status in ("todo", "ready", "blocked", "done", "archived"):
+        task = _task(status=status, last_heartbeat_at=now - 60)
+        assert kd.compute_task_diagnostics(task, [], [], now=now, graph=graph) == []
+
+
+def test_parent_running_no_children_silent_without_graph():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60)
+    assert kd.compute_task_diagnostics(task, [], [], now=now) == []

@@ -1,9 +1,91 @@
 """Task graph initialization and atomic decomposition persistence."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
+
+
+def unlinked_children(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[str, list[dict]]:
+    """Cards that were once children of each id and got unlinked.
+
+    ``unlink_tasks`` deletes the ``task_links`` edge but leaves an ``unlinked``
+    event on the CHILD carrying ``{"parent": <parent id>, "child": <child id>}``.
+    A parent worker that unlinked its children so the dispatcher could spawn
+    them therefore has an empty ``children`` bucket while this still names them
+    — the fingerprint of the summary-card deadlock (issue #172347). Matching the
+    exact ``"parent": "<id>"`` JSON fragment keeps the LIKE scan to the requested
+    parents' events before decoding; the join back to ``tasks`` carries the
+    child's live status.
+    """
+    if not parent_ids:
+        return {}
+    by_parent: dict[str, list[dict]] = {pid: [] for pid in parent_ids}
+    clauses = " OR ".join("e.payload LIKE ?" for _ in parent_ids)
+    params = tuple(f'%"parent": "{pid}"%' for pid in parent_ids)
+    seen: set[tuple[str, str]] = set()
+    for row in conn.execute(
+        f"SELECT e.payload AS payload, t.id AS id, t.title AS title, t.status AS status "
+        f"FROM task_events e JOIN tasks t ON t.id = e.task_id "
+        f"WHERE e.kind = 'unlinked' AND ({clauses}) ORDER BY t.id",
+        params,
+    ).fetchall():
+        payload = _json_or(row["payload"], None)
+        if not isinstance(payload, dict):
+            continue
+        parent_id = str(payload.get("parent") or "")
+        if parent_id not in by_parent or (parent_id, str(row["id"])) in seen:
+            continue
+        seen.add((parent_id, str(row["id"])))
+        by_parent[parent_id].append(
+            {"id": row["id"], "title": row["title"], "status": row["status"]}
+        )
+    return by_parent
+
+
+def _json_or(value: Any, default: Any = None) -> Any:
+    """Decode a JSON text column; any decode failure or empty value yields ``default``."""
+    if not value:
+        return default
+    try:
+        return json.loads(value)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return default
+
+
+def graph_contexts(conn: sqlite3.Connection, task_ids: Iterable[str]) -> dict[str, dict]:
+    """Bulk-load compact direct graph state for graph-aware diagnostics.
+
+    ``parents``/``children`` come from the live ``task_links`` graph;
+    ``children_unlinked`` from the ``unlinked`` events written on the CHILD
+    when a parent worker deleted the edge (see ``unlinked_children``).
+    """
+    ordered_ids = list(dict.fromkeys(str(task_id) for task_id in task_ids if task_id))
+    contexts = {
+        task_id: {"parents": [], "children": [], "children_unlinked": []}
+        for task_id in ordered_ids
+    }
+    if not ordered_ids:
+        return contexts
+    placeholders = ",".join("?" for _ in ordered_ids)
+    for bucket, own, other in (
+        ("parents", "child_id", "parent_id"),
+        ("children", "parent_id", "child_id"),
+    ):
+        for row in conn.execute(
+            f"SELECT l.{own} AS owner_id, t.id, t.title, t.status "
+            f"FROM task_links l JOIN tasks t ON t.id = l.{other} "
+            f"WHERE l.{own} IN ({placeholders}) ORDER BY l.{own}, t.id",
+            tuple(ordered_ids),
+        ).fetchall():
+            contexts[row["owner_id"]][bucket].append(
+                {"id": row["id"], "title": row["title"], "status": row["status"]}
+            )
+    for parent_id, children in unlinked_children(conn, ordered_ids).items():
+        contexts[parent_id]["children_unlinked"] = children
+    return contexts
+
 
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,

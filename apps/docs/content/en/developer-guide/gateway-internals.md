@@ -486,7 +486,10 @@ One exception: on Windows it re-renders the gateway launcher scripts (the `.vbs`
 Scheduled Task and the Startup entry run, and the `.cmd` beside it) when they are
 the installer's own for the home whose gateway serves the agent (the multiplexer
 root for a served agent) and the interpreter they name no longer exists, as after
-a Microsoft Store update. The task and the Startup entry themselves
+a Microsoft Store update. On a Microsoft Store install it also re-renders a
+launcher that runs the install's own app execution alias when it no longer
+matches what the install renders: an update replaces the versioned folder its
+`VIRTUAL_ENV` and `PYTHONPATH` name. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
 Before requesting a service start, `ensure` checks its canonical agent directory

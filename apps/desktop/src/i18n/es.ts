@@ -23,6 +23,7 @@ import { esNotices } from './es_notices'
 import { esNotifications } from './es_notifications'
 import { esOnboarding } from './es_onboarding'
 import { esPersonalities } from './es_personalities'
+import { esPluginLoadState } from './es_plugin_load_state'
 import { esPluginPreviewAccess } from './es_plugin_preview_access'
 import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
@@ -2784,6 +2785,7 @@ export const esOverrides = {
       pinnedBadge: (sha: string) => `fijado @ ${sha}`,
       ...esPluginUpdate,
       ...esPluginUpdateAll,
+      ...esPluginLoadState,
       ...esDesktopHalf,
       ...esPluginPreviewAccess,
       uninstall: 'Desinstalar',

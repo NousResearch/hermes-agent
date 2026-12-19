@@ -646,6 +646,7 @@ class PluginsAction(WireEnum):
     install_desktop = "install_desktop"
     remove_desktop = "remove_desktop"
     update = "update"
+    reload = "reload"
     remove = "remove"
     settings = "settings"
     onboarding = "onboarding"
@@ -675,7 +676,8 @@ class PluginsManageParams(ProfileParams):
     the host that serves this client; ``remove_desktop``: ``name``
     (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
-    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
+    security scan returned caution after the user saw the findings); ``reload``: ``key``/``name`` (load the
+    plugin's files as they are on disk now, no reinstall); ``remove``: ``name`` (user installs only);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
     ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
@@ -740,6 +742,12 @@ class PluginServerRow(Result):
     sentence: str
 
 
+class PluginLoadState(WireEnum):
+    current = "current"
+    stale = "stale"
+    failed = "failed"
+
+
 class AgentPluginRow(Result):
     """``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance."""
 
@@ -768,6 +776,13 @@ class AgentPluginRow(Result):
     # Exact tool names this package's own code registered (native + its MCP servers' tools):
     # Desktop renders a plugin's tool-media renderer only for these.
     tools: list[str] = Field(default_factory=list)
+    # ``plugins_revision.load_state``: the code the answering process runs against the files on disk
+    # now. Absent when it has not loaded the plugin (disabled, bundled, pip entry point).
+    load_state: PluginLoadState | None = None
+    loaded_version: str | None = None
+    loaded_digest: str | None = None
+    disk_digest: str | None = None
+    load_error: str | None = None
 
 
 class PluginLiveServer(Result):
@@ -918,6 +933,11 @@ class PluginsManageResult(Result):
     gateway_reloaded: bool | None = None
     # Platforms whose adapter the running gateway rebuilt from the plugin's updated code.
     platforms_restarted: list[str] | None = None
+    # ``reload`` → the plugin's MCP servers this process reconnected so they run the reloaded code.
+    mcp_restarted: list[str] | None = None
+    # ``reload`` → its MCP servers still on their old process here or in the gateway (one borrowed from
+    # another profile's connection, or a reconnect that failed): ``restart_required`` is then true.
+    mcp_unrestarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None

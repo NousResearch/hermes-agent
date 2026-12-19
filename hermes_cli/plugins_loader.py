@@ -26,6 +26,7 @@ from hermes_constants import get_hermes_home, reset_hermes_home_override, set_he
 from registration_lifecycle import replacement_coordinator
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
+from hermes_cli.plugins_revision import UNTRACKED_SOURCES, plugin_revision
 from hermes_cli.plugins_state import _plugin_settings_entry
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -693,6 +694,10 @@ class PluginLoaderMixin:
         """Load one plugin with the manager's home bound as current."""
         from hermes_cli.plugins import LoadedPlugin, PluginContext, _PLUGINS_DEBUG
         loaded = LoadedPlugin(manifest=manifest)
+        if manifest.source not in UNTRACKED_SOURCES:
+            # Read before the import, so the entry names the code this load reads: a lazy first read
+            # after an in-place edit would name the new files while the old module keeps running.
+            plugin_revision(loaded)
         plugin_key = manifest_key(manifest)
         logger.debug(
             "Loading plugin '%s' (source=%s, kind=%s, path=%s)",

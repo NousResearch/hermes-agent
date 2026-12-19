@@ -71,6 +71,7 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
+import { PluginLoadStateBadge, PluginLoadStateNotice, runPluginReload } from './plugin-load-state'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
 import {
@@ -426,6 +427,7 @@ function PackageRow({
   busy,
   onAgentToggle,
   onAgentUpdate,
+  onAgentReload,
   onAgentRemove,
   onDesktopRemove,
   agentControls,
@@ -439,6 +441,7 @@ function PackageRow({
   busy: boolean
   onAgentToggle: (row: AgentPluginRow, enable: boolean) => void
   onAgentUpdate: (row: AgentPluginRow) => void
+  onAgentReload: (row: AgentPluginRow) => void
   onAgentRemove: (row: AgentPluginRow, desktop: null | PluginRecord) => void
   onDesktopRemove: (record: PluginRecord) => void
   agentControls: boolean
@@ -481,6 +484,7 @@ function PackageRow({
               {agent?.version && <span className="text-(--ui-text-quaternary)">v{agent.version}</span>}
               <KindBadge kind={pkg.kind} />
               <ProvenancePill pkg={pkg} />
+              <PluginLoadStateBadge row={agent} />
               {agent?.portable && <Pill>{p.portableBadge}</Pill>}
               {agent?.servers?.map(server => (
                 <Pill data-testid={`server-pill-${server.name}`} key={server.name} tone={SERVER_TONE[server.state]}>
@@ -616,6 +620,8 @@ function PackageRow({
         />
 
         <DesktopHalfRefusalNotice agent={agent} desktop={desktop} />
+
+        <PluginLoadStateNotice busy={busy} onReload={() => agent && onAgentReload(agent)} row={agent} />
 
         {restartNotice}
 
@@ -998,6 +1004,11 @@ export const PluginsTab = memo(function PluginsTab({
     [owner, p, requestGateway, scope]
   )
 
+  const handleAgentReload = useCallback(
+    (row: AgentPluginRow) => void runPluginReload(requestGateway, row, scope, p),
+    [p, requestGateway, scope]
+  )
+
   const installedEntries = useMemo(() => {
     const updateKeys = new Set<string>()
 
@@ -1290,6 +1301,7 @@ export const PluginsTab = memo(function PluginsTab({
           agentControls={agentControls}
           busy={busy}
           key={pkg.key}
+          onAgentReload={handleAgentReload}
           onAgentRemove={handleAgentRemove}
           onAgentToggle={(row, enable) => {
             if (!row.key) {
@@ -1323,6 +1335,7 @@ export const PluginsTab = memo(function PluginsTab({
     [
       agentControls,
       busyKey,
+      handleAgentReload,
       handleAgentRemove,
       handleAgentUpdate,
       handleDesktopRemove,

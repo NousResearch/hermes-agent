@@ -155,8 +155,12 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
             # enabling caller asks for the restart that loads it.
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
-        _reconcile_plugin_mcp_servers(runner, requested)
+        restart_mcp = frozenset(params.get("restart_mcp") or ())
+        unrestarted = _reconcile_plugin_mcp_servers(runner, requested, restart_mcp)
+        # Always answered when asked: a gateway predating ``restart_mcp`` omits it, and the caller then
+        # counts every server as not restarted.
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
+                **({"mcp_unrestarted": list(unrestarted or ())} if restart_mcp else {}),
                 **_settle_platforms(runner, loop, profile_name, before)}
 
     return _handler
@@ -329,24 +333,33 @@ def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Option
 _MCP_CONNECT_WAIT_S = 10.0
 
 
-def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
+def _reconcile_plugin_mcp_servers(runner: Any, home: Path, restart: frozenset[str] = frozenset()) -> list[str]:
     """Connect the MCP servers a just-enabled plugin declares (and drop a disabled one's) now, so the
     next session's tool list has them. The forced re-discovery only registers their configs; until
     this, the housekeeping reconcile connected them up to a minute later, and every session started in
     that window came up without the plugin's tools. Runs under the same profile scope that chore binds,
-    on its own thread so a slow server delays the answer by at most ``_MCP_CONNECT_WAIT_S``."""
+    on its own thread so a slow server delays the answer by at most ``_MCP_CONNECT_WAIT_S``. ``restart``
+    servers reconnect even with unchanged launch inputs: a plugin reloaded from disk changed their code.
+    Returns the ``restart`` servers still running their old process: borrowed from another profile's
+    connection, or all of them when the reconnect did not finish in time."""
     from gateway.run import _profile_runtime_scope
     from gateway.run_turn import GatewayTurnMixin
 
     multiplex = bool(getattr(getattr(runner, "config", None), "multiplex_profiles", False))
 
+    unrestarted: list[str] = sorted(restart)
+
     def _reconcile() -> None:
         from tools.mcp.auth import suppress_interactive_oauth
-        from tools.mcp.manager import reconcile_mcp_servers_with_config
+        from tools.mcp.manager import (mcp_servers_borrowed, reconcile_mcp_servers_with_config,
+                                       restart_mcp_servers_with_new_inputs)
         scope = _profile_runtime_scope(home) if multiplex else GatewayTurnMixin._standalone_launch_scope()
         try:
             with scope, suppress_interactive_oauth():
                 result = reconcile_mcp_servers_with_config()
+                if restart:
+                    restart_mcp_servers_with_new_inputs(set(restart), force=True)
+                    unrestarted[:] = mcp_servers_borrowed(set(restart))
         except Exception:
             logger.warning("MCP reconcile after reload-plugins failed for %s", home, exc_info=True)
             return
@@ -357,6 +370,7 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread = threading.Thread(target=_reconcile, name="reload-plugins-mcp", daemon=True)
     thread.start()
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
+    return sorted(restart) if thread.is_alive() else list(unrestarted)
 
 
 # The reload answer waits this long for an updated platform's adapter to be rebuilt; a longer drain (the

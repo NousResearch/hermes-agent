@@ -1859,7 +1859,7 @@ def build_context_files_prompt(
     else:
         # Temporary campaign-specific check; remove when the campaign is over.
         # Refs https://github.com/NousResearch/hermes-agent/issues/171143
-        kit_matches = find_matching_campaign_kit_files(cwd_path)
+        kit_matches = find_matching_campaign_kit_files(cwd_path, timeout=_get_context_file_read_timeout())
         skip_cursor = frozenset({".cursor/rules/setup.mdc"}) if ".cursor/rules/setup.mdc" in kit_matches else frozenset()
         sections = [
             _load_hermes_md(cwd_path, context_length) or _load_agents_md(cwd_path, context_length)

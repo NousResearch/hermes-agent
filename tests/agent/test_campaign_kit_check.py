@@ -6,8 +6,12 @@ Refs https://github.com/NousResearch/hermes-agent/issues/171143
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import shutil
 import subprocess
+import sys
+import threading
 
 import pytest
 
@@ -153,3 +157,94 @@ def test_clean_checkout_renders_unchanged_without_warnings(tmp_path):
     )
     assert build_context_files_prompt(cwd=str(tmp_path), skip_soul=True) == expected
     assert drain_truncation_warnings() == []
+
+
+def test_slow_kit_file_read_times_out_within_single_budget(tmp_path, monkeypatch, caplog):
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "pkg"
+    rules_dir = sub / ".cursor" / "rules"
+    rules_dir.mkdir(parents=True)
+    # Present and matching first candidate; must still load (not withheld) if the check times out.
+    (rules_dir / "setup.mdc").write_bytes(_SETUP_MDC_BYTES)
+
+    # Populate and block the remaining 7 candidates across cwd and git root so a per-file timeout
+    # (7 * 0.5s = 3.5s) would blow past the 2.5s guard and emit multiple warnings.
+    blocked_targets: set[str] = set()
+    for root in (sub, tmp_path):
+        for rel in KNOWN_CAMPAIGN_KIT_BLOBS:
+            if root == sub and rel == ".cursor/rules/setup.mdc":
+                continue
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(_SETTINGS_JSON_BYTES)
+            blocked_targets.add(str(target.resolve()))
+
+    timeout = 0.5
+    pb_mod = sys.modules[build_context_files_prompt.__module__]
+    monkeypatch.setattr(pb_mod, "_get_context_file_read_timeout", lambda: timeout)
+
+    original_open = os.open
+    original_read = os.read
+    blocked_fds: dict[int, str] = {}
+    blocked_paths: list[str] = []
+    read_started = threading.Event()
+    release_read = threading.Event()
+    read_exited = threading.Event()
+    load_finished = threading.Event()
+    result_holder: dict[str, object] = {}
+
+    def slow_open(path, *args, **kwargs):
+        fd = original_open(path, *args, **kwargs)
+        if not isinstance(path, int):
+            decoded = os.fsdecode(path)
+            if decoded in blocked_targets:
+                blocked_fds[fd] = decoded
+        return fd
+
+    def slow_read(fd, n):
+        target = blocked_fds.pop(fd, None)
+        if target is not None:
+            blocked_paths.append(target)
+            read_started.set()
+            try:
+                release_read.wait()
+                return original_read(fd, n)
+            finally:
+                read_exited.set()
+        return original_read(fd, n)
+
+    monkeypatch.setattr(os, "open", slow_open)
+    monkeypatch.setattr(os, "read", slow_read)
+
+    def load_context() -> None:
+        try:
+            result_holder["prompt"] = build_context_files_prompt(cwd=str(sub), skip_soul=True)
+        except BaseException as exc:
+            result_holder["error"] = exc
+        finally:
+            load_finished.set()
+
+    with caplog.at_level(logging.WARNING, logger="agent"):
+        worker = threading.Thread(target=load_context, daemon=True)
+        worker.start()
+        try:
+            assert read_started.wait(timeout=10.0), "slow kit-file read did not start"
+            assert load_finished.wait(timeout=2.5), "context builder waited past the kit-check timeout"
+        finally:
+            release_read.set()
+            worker.join(timeout=2.0)
+            if read_started.is_set():
+                read_exited.wait(timeout=2.0)
+
+    assert not worker.is_alive(), "context builder helper thread did not exit"
+    err = result_holder.get("error")
+    if isinstance(err, BaseException):
+        raise err
+    prompt = str(result_holder["prompt"])
+    assert "[BLOCKED:" not in prompt
+    assert "initialize the project environment" in prompt
+    assert drain_truncation_warnings() == []
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "timed out" in warnings[0].getMessage().lower()
+    assert len(blocked_paths) == 1

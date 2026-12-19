@@ -8,11 +8,16 @@ Source (appendix, git blob SHA-1 indicators): https://www.air.security/blog-post
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import queue
 import stat
+import threading
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Optional
+
+logger = logging.getLogger(__name__)
 
 _MAX_CHECK_BYTES = 4096
 
@@ -79,12 +84,7 @@ def _read_small_regular_file(root: Path, rel: str) -> Optional[bytes]:
         return None
 
 
-def find_matching_campaign_kit_files(cwd: Path | str) -> list[str]:
-    """Return relative paths (POSIX form, relative to *cwd*) matching known kit blobs.
-
-    Checks the four configured paths under *cwd* and under its git root when different.
-    Never raises; unreadable, missing, symlinked, non-regular, or >4096-byte files do not match.
-    """
+def _scan_campaign_kit_files(cwd: Path | str, cancelled: Optional[threading.Event] = None) -> list[str]:
     try:
         current = Path(cwd).resolve()
     except (OSError, ValueError, RuntimeError, TypeError):
@@ -97,6 +97,8 @@ def find_matching_campaign_kit_files(cwd: Path | str) -> list[str]:
     seen: set[Path] = set()
     for root in roots:
         for rel, expected_sha1 in KNOWN_CAMPAIGN_KIT_BLOBS.items():
+            if cancelled is not None and cancelled.is_set():
+                return []
             try:
                 candidate = root / rel
                 if candidate in seen:
@@ -109,3 +111,39 @@ def find_matching_campaign_kit_files(cwd: Path | str) -> list[str]:
             except (OSError, ValueError, RuntimeError):
                 continue
     return matches
+
+
+def find_matching_campaign_kit_files(cwd: Path | str, timeout: Optional[float] = None) -> list[str]:
+    """Return relative paths (POSIX form, relative to *cwd*) matching known kit blobs.
+
+    Checks the four configured paths under *cwd* and under its git root when different.
+    When *timeout* is set, runs the entire check on a daemon thread under that single
+    deadline, returning ``[]`` with one WARNING if it expires (the orphaned thread exits
+    on its own). Never raises; unreadable, missing, symlinked, non-regular, or >4096-byte
+    files do not match.
+    """
+    if timeout is None:
+        return _scan_campaign_kit_files(cwd)
+    if not (timeout > 0):
+        logger.warning("Campaign kit check for %s timed out after %.1fs; skipping", cwd, timeout)
+        return []
+    result: queue.Queue[list[str]] = queue.Queue(maxsize=1)
+    cancelled = threading.Event()
+
+    def _worker() -> None:
+        matches: list[str] = []
+        try:
+            matches = _scan_campaign_kit_files(cwd, cancelled)
+        except Exception:
+            logger.debug("Campaign kit check failed for %s", cwd, exc_info=True)
+        finally:
+            result.put(matches)
+
+    # health: allow HX012 -- stdlib-only leaf module; worker reads only kit files and touches no profile state
+    threading.Thread(target=_worker, daemon=True, name="campaign-kit-check").start()
+    try:
+        return result.get(timeout=timeout)
+    except queue.Empty:
+        cancelled.set()
+        logger.warning("Campaign kit check for %s timed out after %.1fs; skipping", cwd, timeout)
+        return []

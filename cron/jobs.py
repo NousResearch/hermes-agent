@@ -3187,6 +3187,11 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     recurring jobs; then once due: re-anchor stale cron instants, fast-forward missed recurring
     runs, retire/guard one-shots, and finally stamp the run claim / dispatch record."""
     now = scan.now
+    # A directly woken runner may live in another process, outside this ticker's in-flight
+    # set. Honour its renewable lease BEFORE restoring/stamping slots or repairing schedules;
+    # use the same TTL/dead-owner rules as the fire CAS so crashed owners remain recoverable.
+    if _claim_is_live(job.get("fire_claim"), now, FIRE_CLAIM_TTL_SECONDS):
+        return False
     # Cross-process guard: another process's live one-shot run_claim (younger than TTL) — do NOT
     # re-dispatch. Malformed/future-dated claims (clock/TZ skew) count as stale, never eternally
     # fresh.

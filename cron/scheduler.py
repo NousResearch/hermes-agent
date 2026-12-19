@@ -4042,8 +4042,11 @@ def _process_due_job(job: dict, adapters, loop, verbose: bool) -> bool:
             job["execution_id"], job["id"], f"Fire claim failed: {type(exc).__name__}: {exc}")
         raise
     if not claimed:
+        # A direct wake can win after the due scan. This worker never started: close its
+        # admission receipt without reporting a failed run or touching the actual owner's job.
         finish_execution(
-            job["execution_id"], success=False, error="Fire claim lost; execution was not started.")
+            job["execution_id"], success=False, cancelled=True,
+            error="Fire claim unavailable; execution was not started.")
         return True
     # CAS returns the persisted record; bool fallback only for older test doubles.
     claimed_job = dict(claimed) if isinstance(claimed, dict) else dict(job)

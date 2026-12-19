@@ -2,9 +2,58 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `7644a7bb48fb94797aaf62f435cc22b7731cc696`
+Pinned commit: `6ecdb1f596d3f645d7161aac75080e2d92f5d49d`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `6ecdb1f596d3`
+
+The interval `7644a7bb48fb94797aaf62f435cc22b7731cc696..6ecdb1f596d3f645d7161aac75080e2d92f5d49d` contains **30 non-merge commits** (**30 total** including **0 merge commits**). The individual commit diffs touch **94 commit-file entries** across **31 distinct files** and sum to **`+1,589/-516`**; the net tree delta is **31 files**, **`+1,146/-73`** (**net `+1,073`**), because successive review rounds revise the same turn-policy, projection, persistence, and regression-test paths. Nothing changes under `.rs` files, `skills/`, `optional-skills/`, or `locales/`. No Rust source was changed.
+
+The 30 commits form one turn-identity and compression review series: text-derived lookup gives way to stable row identity and per-turn output attribution, projection retries and candidate publication become isolated, and the final commits preserve the running turn while bounding its collected tool excerpts. The rows below are oldest first and account for every commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `9e0ed7beb6d` | message-id turn anchor | 11 | `+176/-43` | Stages the opening row's message id and uses identity for re-anchoring, persistence override, export, and result selection; records merged constituent spans so only the active turn's portion is rewritten. |
+| `4947a7f87b9` | legacy anchor scope | 4 | `+28/-25` | Keeps the prior text rule only when no row ever carried the staged identity; removes transient merged-span layout during store-only repair so replay does not receive an unknown field. |
+| `efbadb1b4fc` | generated anchor corpus | 1 | `+155/-0` | Test-only: generates merged-turn histories and checks that the anchor stays on the row carrying the active id without rewriting historical text or ids. |
+| `feb950424af` | identity helper layout | 2 | `+5/-8` | Behavior-preserving line folding keeps the identity helpers within file-size caps. |
+| `74b90d0a66a` | declared turn identity | 5 | `+7/-7` | Reads the staged id from a declared runtime field rather than reflection and updates the affected test doubles. |
+| `1a0a011a5c6` | compaction test declaration | 1 | `+1/-0` | Test-only: declares the staged turn id on the mid-turn compaction test double. |
+| `ceb413a0316` | lost-identity fail closed | 6 | `+69/-43` | Stops text fallback after a staged id disappears, treats a restored composite as one unattributed span, and strips transient span metadata from compacted result copies. |
+| `ff0b004fb7d` | lost-identity regression corpus | 1 | `+105/-40` | Test-only: covers lost ids, restored composites, compressed receipts, and a resumed real persistence flow with in-place compaction. |
+| `0f964c25534` | turn-issued id set | 6 | `+62/-8` | Tracks every message id issued during the turn so result selection retains tool work and intermediate replies even when compaction removes the opening row; adds guarded projection preflight. |
+| `3d97e3fe736` | output-retention coverage | 1 | `+63/-4` | Test-only: covers output after a lost opening, id-dropping projections, tool rounds, and context delivery. |
+| `32f50e84fb6` | shrinkable history corpus | 1 | `+59/-41` | Test-only: generates shrinkable turn shapes and repair choices while isolating and closing each example's store. |
+| `ae0b133b99c` | identity-only turn attribution | 8 | `+57/-46` | Removes content-equality rebinding; tags rows produced by the active turn with a scoped token and counts only those rows as turn output, excluding separate flushes and historical rows. |
+| `b836aa9ae6a` | identity collision coverage | 1 | `+52/-24` | Test-only: covers steering text equal to the opener, historical projection tails, separately flushed notices, and id-dropping projections. |
+| `b5957e42762` | corpus size bound | 1 | `+1/-1` | Test-only: caps generated real-runtime examples at 30 to keep the test file within its runtime budget. |
+| `96656f66500` | identity-preserving projection | 11 | `+100/-21` | Retries an id-losing turn-start projection against history alone, preserves the active turn's rows, snapshots the pre-turn refusal boundary, scopes token state, and strips transient bookkeeping from stored rows. |
+| `01e8a2e88b3` | projection lifecycle coverage | 1 | `+94/-38` | Test-only: drives id-preserving, id-dropping, and historical-tail projections through tool rounds, concurrent landing, steering, refusal, and repeated context iterations. |
+| `b221b90a1b7` | compression file layout | 1 | `+2/-3` | Behavior-preserving line folding keeps the compression module within its line cap. |
+| `e8a0469be9c` | active-turn retry scope | 3 | `+23/-6` | Restricts identity-loss retry to a non-empty projection inside its active turn; idle and between-turn compaction retain their prior behavior. |
+| `ca1af9c23e6` | independent token source | 1 | `+2/-0` | Resolves the turn-token generator independently at turn start so it does not depend on shared message-id stamping or landing order. |
+| `8a864771705` | pre-dispatch identity snapshot | 2 | `+26/-11` | Gives projection code a deep copy and reads the staged id and preserved rows only from the pre-dispatch snapshot; rejects an empty history-only result for a non-empty prefix. |
+| `b09f064a631` | projection retry coverage | 1 | `+45/-10` | Test-only: covers in-place id removal, declined retries, clean rollback, and exactly one built-in compression call at turn start. |
+| `d6f42c5fdc4` | single candidate commit | 2 | `+27/-9` | Leaves the caller's list unchanged during attempts, then publishes only the final selected candidate once; guards therefore read real history rather than a discarded recap. |
+| `ff896d8d11b` | candidate publication coverage | 1 | `+18/-3` | Test-only: verifies that same-list and fresh-list summary results commit only the selected candidate and never publish a discarded recap. |
+| `888d9ddaa68` | per-attempt selection state | 2 | `+30/-23` | Carries the in-place selection bit on each attempt so a late cancelled primary cannot change how a fallback candidate is published. |
+| `be685df5227` | late-primary regression | 1 | `+64/-1` | Test-only: proves that a stalled primary returning its input unchanged cannot override the pooled fallback's selected rows. |
+| `4d4a299b0fa` | compression file layout | 1 | `+1/-2` | Behavior-preserving line folding keeps the compression module within its line cap. |
+| `7ffeb010597` | shared legacy anchor | 1 | `+1/-3` | Reuses the shared current-turn index validator for the legacy result anchor instead of duplicating its index checks. |
+| `6ab1c417388` | turn-span extraction | 5 | `+88/-65` | Restores the shared non-steering anchor after rebase and extracts merged-span handling into `session_rules/turn_spans.py`. |
+| `673fd322b87` | publication, excerpts, refusal | 10 | `+199/-21` | Publishes the selected pooled summary, bounds aggregate tool output in a restored unanchored turn, and keeps refusal history separate from an older merged opening row. |
+| `6ecdb1f596d3` | parallel excerpt budget | 2 | `+29/-10` | Divides the running-turn budget across all eligible tool excerpts, including elision-marker overhead, so wide rounds with fixed-size stubs cannot remain over budget. |
+
+### Rust counterpart review
+
+- **Existing anchor and failure guidance.** `TurnAnchor` in `crates/hermes-agent/src/engine.rs:180-205` captures the opening index and storage offset. Around both compression calls, the engine saves the opening row's `created_at` and relocates that user row afterward (`engine.rs:1902-1915` and `engine.rs:2041-2055`), so ordinary index shifts do not use text matching. `failed_turn_slice` and `failed_turn_notice` in `crates/hermes-agent/src/turn_policy.rs:20-63` reject non-user, steering, and out-of-range anchors and scope activity to the selected suffix. Independently, `had_tool_activity` is latched as soon as a response contains calls (`engine.rs:1937-1944`); if compaction loses the opening row, the wrapper still chooses conservative verify-effects guidance. This covers the previously recommended compaction-safe retry-notice behavior.
+- **Identity hardening.** The timestamp is not a unique row id: relocation takes the first user row with an equal `created_at`, and `Message` has no separate message identity field. A small follow-up card is recommended to make relocation collision-proof with a unique active-turn identity and cover equal timestamps plus loss of the opening row. A wholesale port of the per-row token protocol is not recommended for the current design: the anchor feeds failure guidance rather than the upstream persistence-override and result-export surfaces, and `had_tool_activity` already fails conservatively when identity is absent.
+- **Projection attempts and publication.** `ContextCompressor::compress_with_provider` accepts an immutable message slice and returns an owned `CompressionOutcome` (`crates/hermes-agent/src/compressor.rs:555-664`), with one provider attempt and a deterministic fallback. There is no callback-owned mutable list, same-list return contract, history-only retry, or pooled primary/fallback publication in this path. The snapshot, per-attempt bit, and late-primary fixes therefore have no direct Rust counterpart; no card is recommended for them.
+- **Collected tool excerpts.** `prune_old_tool_results` handles only individually oversized results before the recent tail and leaves that tail unchanged (`compressor.rs:1130-1211`). Neither that pass nor the owned summary outcome imposes an aggregate byte budget on a wide running tool round, so the final two commits expose an analogous local risk even though the id-less projection branch itself is absent. A follow-up card is recommended to bound aggregate retained tool-result bytes, divide the allowance across eligible rows with marker overhead included, preserve call/result pairing, and cover many modest results as well as wide rounds.
+- **Other upstream surfaces.** Merged-constituent persistence overrides, response-store projections, idle-compaction retry, and pooled worker sentinels are not present in the three reviewed Rust modules. Their metadata and repair protocols should not be added solely for parity. The new and changed upstream regression tests are Python and are not mirrored here.
+
+Two focused Rust follow-up cards are recommended: collision-proof active-turn re-anchoring and aggregate running-turn tool-excerpt budgeting. No broader identity-token or candidate-publication card is recommended from this range. No Rust source was changed.
 
 ## Synchronization through `7644a7bb48fb`
 

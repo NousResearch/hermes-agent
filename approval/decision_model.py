@@ -85,6 +85,10 @@ _OPTION_ARGS = {
     "stdbuf": frozenset({"-i", "-o", "-e"}),
     "time": frozenset({"-f", "-o", "--format", "--output"}),
 }
+# Options that run another command, write a file or set the clock. A segment carrying one is never
+# read-only, even when the wrapper skip would otherwise read past it to a harmless-looking word.
+_UNSAFE_OPTIONS = frozenset({"-S", "--split-string", "-o", "--output", "-s", "--set"})
+_UNSAFE_OPTION_PREFIXES = ("--split-string=", "--output=", "--set=")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Operators that end one simple command: whatever follows them is another command.
 _CONTROL_TOKENS = frozenset({";", ";;", "&", "&&", "|", "||", "|&", "(", ")", "\n"})
@@ -568,9 +572,12 @@ def read_only_command(command: str, prefixes: list[str]) -> bool:
     are skipped before the executable is compared. A later segment is compared too, so
     ``make && rm -rf build`` is not read-only. A redirection in a segment makes the command not
     read-only unless every target in it is ``/dev/null``, so ``cat notes.txt > /dev/null`` still is,
-    and ``cat notes.txt > notes.bak`` and ``cat secret > cat`` are not. An unquoted backtick or
-    ``$(`` is command substitution: the nested command is never one of the words, so it is not
-    read-only either and the existing gate decides. An empty command or empty *prefixes* is False.
+    and ``cat notes.txt > notes.bak`` and ``cat secret > cat`` are not. A segment carrying
+    ``-S``/``--split-string``, ``-o``/``--output`` or ``-s``/``--set`` in any position is never
+    read-only: those options run another command, write a file or set the clock, so the wrapper
+    skip must not read past them. An unquoted backtick or ``$(`` is command substitution: the
+    nested command is never one of the words, so it is not read-only either and the existing gate
+    decides. An empty command or empty *prefixes* is False.
     """
     wanted = {str(prefix) for prefix in (prefixes or []) if str(prefix)}
     if not wanted or not isinstance(command, str) or not command.strip():
@@ -580,6 +587,11 @@ def read_only_command(command: str, prefixes: list[str]) -> bool:
         return False
     checked = 0
     for segment in _segments(words):
+        # A wrapper or command option that runs or writes makes the whole segment non-read-only,
+        # wherever it sits, since the executable scan may skip straight past it.
+        if any(word in _UNSAFE_OPTIONS or word.startswith(_UNSAFE_OPTION_PREFIXES)
+               for word in segment):
+            return False
         # A redirection writes somewhere: harmless only when that somewhere is ``/dev/null``.
         if not _writes_only_to_dev_null(segment):
             return False

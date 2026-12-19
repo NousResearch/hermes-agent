@@ -244,14 +244,20 @@ class ComputeHost:
                     # (_take_queue_generation), so the session's own latch below must not count it again.
                     self._missed_stops[sid] = self._missed_stops.get(sid, 0) + 1
             for claim in starting:  # a turn still starting up never runs its body
-                claim.cancel("session interrupted", tool_reason=None)
+                claim.cancel("session interrupted", tool_reason=frame.get("tool_reason"))
             if session is None:
                 self._reply("interrupt.ack", sid, request_id, applied=bool(starting),
                             **({"applied_ns": now_ns()} if starting else {}))
                 return
             # In the child the shared helper interrupts the local agent and releases this
             # process's pending clarify Event (the parent only has a metadata mirror).
-            server._interrupt_session_turn(sid, session, advance_queue_generation=stop and not missed)
+            # Forward tool_reason/hook_reason so system stops aren't labeled as user Stop.
+            kwargs: dict[str, Any] = {"advance_queue_generation": stop and not missed}
+            if frame.get("tool_reason") is not None:
+                kwargs["tool_reason"] = frame["tool_reason"]
+            if frame.get("hook_reason") is not None:
+                kwargs["hook_reason"] = frame["hook_reason"]
+            server._interrupt_session_turn(sid, session, **kwargs)
             self._reply("interrupt.ack", sid, request_id, applied=True, applied_ns=now_ns())
         self._guarded(frame, "interrupt.ack", body, applied=False)
 

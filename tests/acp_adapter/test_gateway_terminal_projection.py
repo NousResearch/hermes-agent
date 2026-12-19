@@ -27,6 +27,8 @@ async def complete(agent, admission_id, outcome, text):
 @pytest.mark.asyncio
 @pytest.mark.parametrize('text,visible', [
     ('Operation interrupted: waiting for model response (0.3s elapsed).', ''),
+    ('Operation interrupted: system stop (gateway shutdown).', ''),
+    ('Operation interrupted: stopped by user.', ''),
     ('Partial answer', 'Partial answer'),
 ])
 async def test_cancelled_admission_suppresses_only_interrupt_metadata(text, visible):

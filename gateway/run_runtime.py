@@ -925,7 +925,9 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
     for authority in _authorities(runner):
         try:
             from gateway.session_acp_lifecycle import end_idle_acp_sessions
-            end_idle_acp_sessions(authority)
+            # Off the event loop: every end is a state.db read and write, and the stop's remaining
+            # phases (and every other socket) would wait on the loop meanwhile.
+            await asyncio.to_thread(end_idle_acp_sessions, authority)
         except Exception:
             # Best-effort bookkeeping: a store that cannot answer, or a module that no longer imports
             # (its tree replaced under this process), must not abort the stop sequence.

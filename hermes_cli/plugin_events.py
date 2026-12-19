@@ -32,7 +32,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Callable, Optional
+from dataclasses import dataclass
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable, Optional, Protocol
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,63 @@ _EVENT_RE = re.compile(r"^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$")
 # Set only inside a ``plugins.isolation: host`` process (``hermes_cli/plugin_host_child.py``): sessions
 # live in the gateway process, so a session event crosses the host channel to it.
 _session_event_forwarder: Optional[Callable[[str, str, str, dict], bool]] = None
+
+
+@dataclass(frozen=True, slots=True)
+class SessionSummary:
+    session_id: str
+    title: str | None
+    source: str
+    message_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardServices:
+    plugin_id: str
+
+    def recent_sessions(self, limit: int = 20) -> tuple[SessionSummary, ...]:
+        """List visible sessions under the request's profile, not the profile that imported the router."""
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Session limit must be between 1 and 100")
+        from persistence.conversation.sessions import (
+            INTERNAL_LISTING_SOURCES,
+            SessionOrder,
+            SessionQuery,
+            SessionWindow,
+        )
+        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+        scope = profile_scope()
+        if not store_exists(scope):
+            return ()
+        with open_persistence_reader(scope.profile_dir) as reader:
+            entries = reader.sessions.list_sessions(
+                SessionQuery(exclude_sources=INTERNAL_LISTING_SOURCES, order=SessionOrder.LAST_ACTIVE),
+                SessionWindow(limit),
+                compact_rows=True,
+                include_preview=False,
+            )
+            return tuple(SessionSummary(str(e.session.session_id), e.session.title, e.session.source,
+                                        e.session.message_count) for e in entries)
+
+
+class DashboardBackend(Protocol):
+    def build_router(self, services: DashboardServices) -> APIRouter: ...
+
+
+def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
+    """Accept a backend factory or a legacy router, never both."""
+    from fastapi import APIRouter
+
+    backend: DashboardBackend | None = vars(module).get("dashboard_backend")
+    router = vars(module).get("router")
+    if backend is not None:
+        if router is not None:
+            raise ValueError("Export either dashboard_backend or router")
+        router = backend.build_router(DashboardServices(plugin_id))
+    if not isinstance(router, APIRouter):
+        raise TypeError("Expected a dashboard APIRouter")
+    return router
 
 
 def plugin_event_name(plugin_id: str, event: str, *, kind: str = "event") -> str:

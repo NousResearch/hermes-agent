@@ -3408,6 +3408,10 @@ approvals:
   denial_breaker_threshold: 3   # 0 disables the breaker
 ```
 
+### A denial holds until your next message
+
+When you deny a command, a script or an action, the same chat will not show you that exact operation again until you next send a message (or `/steer` the running turn). If the agent, one of its subagents or a parallel tool call proposes it again, it is refused at once with a note that you already denied it, and no card appears. Background notices, subagent results and other automatic turns do not count as your message. Nothing is ever approved this way: after your next message the operation is asked about as usual. A prompt that timed out or was withdrawn is not remembered as a denial.
+
 ### Deny rules
 
 `approvals.deny` is a list of glob patterns that block matching terminal commands unconditionally — even under `--yolo`, `/yolo`, or `mode: off`. It's the user-editable counterpart to the built-in hardline blocklist:

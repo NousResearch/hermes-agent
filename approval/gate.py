@@ -39,6 +39,7 @@ from approval.floors import (
     _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval import repeat_denials
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -386,6 +387,7 @@ def clear_session(session_key: str) -> None:
                 _session_approved.pop(key, None)
         _session_yolo.discard(session_key)
         _launch_yolo_applied.discard(session_key)
+        repeat_denials.note_user_instruction(session_key)
         from approval.notify_lease import revoke_session_locked
         revoke_session_locked(session_key)
         for entry in _gateway_queues.pop(session_key, []):
@@ -993,6 +995,11 @@ _STOP_COMMAND = (
     "command. Stop the current workflow and wait for the user to respond before "
     "taking any further destructive or irreversible action."
 )
+_REPEAT_DENIED = (
+    "BLOCKED: the user already denied this exact {noun} earlier in this request, so they were not asked "
+    "again. Do NOT retry it, do NOT rephrase it, and do NOT attempt the same outcome another way. Wait "
+    "for the user's next message."
+)
 _STOP_ACTION = (
     " The user has NOT consented to this action. Do NOT retry it, do NOT "
     "rephrase it, and do NOT attempt the same outcome via a different path."
@@ -1100,6 +1107,10 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         logger.warning("approval: %s denied in detached fork %s (pattern: %s)", spec.noun, fork, pattern_key)
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
                        description=description, outcome="blocked", noun=spec.noun)
+    # Before the guardian too: its APPROVE must not overturn the person's own Deny.
+    if repeat_denials.was_denied(ask["session_key"], spec.noun, ask["command"]):
+        return _denied(_REPEAT_DENIED.format(noun=spec.noun), pattern_key=pattern_key, description=description,
+                       outcome="denied", noun=spec.noun, repeat_denial=True)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
@@ -1139,6 +1150,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             breaker = _denial_breaker_addendum(session_key)
         deny_reason = fmt.pop("deny_reason", None)
         extra = {"deny_reason": deny_reason} if "reason" in fmt else {}
+        if outcome == "denied":  # the person said no (not silence, not a withdrawn card)
+            repeat_denials.remember(session_key, spec.noun, command)
         return _denied(template.format(description=description, breaker=breaker, **fmt),
                        pattern_key=pattern_key, description=description,
                        outcome=outcome, noun=spec.noun, **extra)

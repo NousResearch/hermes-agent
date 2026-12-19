@@ -9,6 +9,8 @@ import threading
 from typing import Any, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+from approval.context import get_current_session_key
+from approval.repeat_denials import note_user_instruction
 from tools.context import request_yield as _request_yield
 from tools.context import set_interrupt as _set_interrupt
 
@@ -545,6 +547,8 @@ class InterruptControlMixin:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
+        if text:  # a new instruction: what the person refused before may be asked about again
+            note_user_instruction(get_current_session_key())
         return text
 
     def _drain_leftover_steer(self) -> Optional[str]:

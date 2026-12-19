@@ -116,7 +116,7 @@ def test_the_user_is_told_once_what_was_updated_and_what_needs_review(tmp_path, 
     def tick(rows):
         (tmp_path / "plugin-update-checks" / "last-run").unlink(missing_ok=True)
         cad.run_scheduled_check(run_checks_fn=lambda _d: rows, plugins_dir=tmp_path / "plugins",
-                                apply_updates_fn=apply, config_get=lambda _s, k: None if k == "auto_apply" else 24)
+                                apply_updates_fn=apply, config_get=lambda _s, k: 24 if k == "auto_update_check_hours" else None)
         return claim_kept_notices()
 
     first = tick([_Row("fresh", "1" * 40, "2" * 40), _Row("needs-deps", "3" * 40, "4" * 40)])
@@ -165,3 +165,233 @@ def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypa
     monkeypatch.setattr(skew, "_fingerprint", lambda: "git:main:" + "1" * 40)  # restarted onto it
     gateway._housekeeping_plugin_update_check()
     assert len(checks) == 1
+
+
+@pytest.fixture
+def maintenance_tick(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins_manifest.running_hermes_version", lambda: "1.0.0")
+    return _maintenance_tick
+
+
+def _maintenance_tick(home):
+    from hermes_cli.plugins_cmd import PluginOperationError
+
+    def apply(name):
+        if name == "review":
+            raise PluginOperationError("new dependencies", failure_class="deps_declined")
+        if name == "broken":
+            raise PluginOperationError("fetch failed")
+        return True
+
+    rows = [_Row(name, "v1", "v2") for name in ("fresh", "review", "broken", "future")]
+    rows[-1].min_hermes = ">=2.0.0"
+    (home / "plugin-update-checks" / "last-run").unlink(missing_ok=True)
+    assert cad.run_scheduled_check(run_checks_fn=lambda _: rows, plugins_dir=home / "plugins",
+                                   apply_updates_fn=apply) == rows
+
+
+@pytest.mark.parametrize("value", ['"off"', "off", "null", "true", "[bad]", "invalid"])
+def test_quiet_profile_keeps_operator_records_and_can_resume_reviews(tmp_path, monkeypatch, caplog, value, maintenance_tick):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+    from pm import receipt
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text(f"plugins:\n  auto_update_notifications: {value}\n", encoding="utf-8")
+    keep_startup_notice("unrelated")
+    maintenance_tick(tmp_path)
+    assert claim_kept_notices() == ["unrelated"]
+    assert "fetch failed" in caplog.text and "new dependencies" in caplog.text
+    assert ("plugins.auto_update_notifications" in caplog.text) == (value != '"off"')
+    assert [r["name"] for r in receipt.latest()["plugin_checks"]] == ["fresh", "review", "broken", "future"]
+
+    config.write_text("plugins:\n  auto_update_notifications: actionable\n", encoding="utf-8")
+    assert claim_kept_notices() == []
+    maintenance_tick(tmp_path)
+    warnings = claim_kept_notices()
+    assert len(warnings) == 3
+    assert "review needs your review" in warnings[0]
+    assert "broken could not be applied" in warnings[1]
+    assert "future needs a newer Hermes" in warnings[2]
+    maintenance_tick(tmp_path)
+    assert claim_kept_notices() == []
+
+
+def test_notification_modes_follow_the_bound_profile_and_managed_policy(tmp_path, monkeypatch, maintenance_tick):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.left_core_migration import claim_kept_notices
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    for mode in ("all", "actionable"):
+        home = tmp_path / mode
+        home.mkdir()
+        (home / "config.yaml").write_text(f"plugins:\n  auto_update_notifications: {mode}\n", encoding="utf-8")
+        with bind_profile_scope(home, hydrate_secrets=False):
+            maintenance_tick(home)
+    for mode, count in (("actionable", 3), ("all", 4)):
+        with bind_profile_scope(tmp_path / mode, hydrate_secrets=False):
+            lines = claim_kept_notices()
+            assert len(lines) == count
+            assert ("fresh" in lines[0]) == (mode == "all")
+    (managed / "config.yaml").write_text('plugins:\n  auto_update_notifications: "off"\n', encoding="utf-8")
+    with bind_profile_scope(tmp_path / "all", hydrate_secrets=False):
+        maintenance_tick(tmp_path / "all")
+        assert claim_kept_notices() == []
+
+
+def test_pending_batch_obeys_the_claiming_homes_mode_and_retries_only_failed_enqueues(tmp_path, monkeypatch,
+                                                                                     maintenance_tick):
+    from hermes_cli.left_core_migration import notices
+
+    config = tmp_path / "config.yaml"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    queue = notices._queue_notice
+    with monkeypatch.context() as patch:
+        patch.setattr(notices, "_queue_notice", lambda home, line: "broken" not in line and queue(home, line))
+        maintenance_tick(tmp_path)
+
+    config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "other"))
+    assert notices._claim_notices(tmp_path) == []
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config.write_text("plugins: {auto_update_notifications: actionable}\n", encoding="utf-8")
+    pending = notices.claim_kept_notices()
+    assert len(pending) == 2 and "review" in pending[0] and "newer Hermes" in pending[1]
+    maintenance_tick(tmp_path)
+    retried = notices.claim_kept_notices()
+    assert len(retried) == 1 and "broken" in retried[0]
+
+
+def test_unreadable_policy_never_releases_pending_update_details(tmp_path, monkeypatch, caplog, maintenance_tick):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)
+    for folder in (managed, tmp_path):
+        config = folder / "config.yaml"
+        config.write_text("plugins: [broken", encoding="utf-8")
+        keep_startup_notice("unrelated")
+        assert claim_kept_notices() == ["unrelated"]
+        assert "plugins.auto_update_notifications" in caplog.text
+        config.unlink()
+    assert len(claim_kept_notices()) == 4
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("layer", ["profile", "managed"])
+def test_dangling_policy_link_holds_updates_until_restored(tmp_path, monkeypatch, maintenance_tick, layer):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)
+    target = tmp_path / "policy.yaml"
+    target.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    folder = managed if layer == "managed" else tmp_path
+    (folder / "config.yaml").symlink_to(target)
+    assert claim_kept_notices() == []
+    target.unlink()
+    assert keep_startup_notice("unrelated")
+    assert claim_kept_notices() == ["unrelated"]
+    target.write_text("plugins: {auto_update_notifications: actionable}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 3
+    target.write_text("plugins: {auto_update_notifications: all}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 1
+    assert claim_kept_notices() == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("replacement", ["dangling-link", "file"])
+def test_broken_managed_directory_holds_updates_until_restored(tmp_path, monkeypatch, maintenance_tick, replacement):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    target = tmp_path / "policy"
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)  # No managed directory: the default queues all four notices.
+    target.mkdir()
+    config = target / "config.yaml"
+    config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    managed.symlink_to(target, target_is_directory=True)
+    assert claim_kept_notices() == []
+
+    moved = target.rename(tmp_path / "moved")
+    if replacement == "file":
+        managed.unlink()
+        managed.write_text("not a directory", encoding="utf-8")
+    assert keep_startup_notice("unrelated")
+    assert claim_kept_notices() == ["unrelated"]
+
+    managed.unlink()
+    moved.rename(managed)
+    assert claim_kept_notices() == []
+    (managed / "config.yaml").write_text("plugins: {auto_update_notifications: all}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 4
+    assert claim_kept_notices() == []
+
+
+def test_managed_policy_edit_during_claim_does_not_release_updates(tmp_path, monkeypatch, maintenance_tick):
+    from hermes_cli import managed_scope
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)
+    config = managed / "config.yaml"
+    config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    load = managed_scope.load_managed_config
+
+    def edit_after_read(**kwargs):
+        policy = load(**kwargs)
+        if policy:
+            config.write_text("plugins: [broken", encoding="utf-8")
+        return policy
+
+    assert keep_startup_notice("unrelated")
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_scope, "load_managed_config", edit_after_read)
+        assert claim_kept_notices() == ["unrelated"]
+    assert config.read_text(encoding="utf-8-sig") == "plugins: [broken"
+    assert claim_kept_notices() == []
+    config.unlink()
+    assert len(claim_kept_notices()) == 4
+    assert claim_kept_notices() == []
+
+
+def test_pending_failure_waits_for_a_claim_with_current_policy(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from agent import safe_worker_policy
+    from hermes_cli.left_core_migration import notices
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    failure = ("Plugin update for demo could not be applied; nothing was changed. "
+               "Run `hermes plugins update demo` in a terminal. (fetch failed)")
+    assert notices.keep_startup_notice(failure)
+    assert notices.keep_startup_notice("unrelated")
+    lock = notices._notices_locked
+    config = tmp_path / "config.yaml"
+
+    @contextmanager
+    def lock_after_policy_change(home):
+        config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+        with lock(home) as path:
+            yield path
+
+    with monkeypatch.context() as patch:
+        patch.setattr(notices, "_notices_locked", lock_after_policy_change)
+        assert notices.claim_kept_notices() == ["unrelated"]
+    with monkeypatch.context() as patch:
+        patch.setattr(safe_worker_policy, "worker_config_snapshot", dict)
+        assert notices.claim_kept_notices() == []
+    config.write_text("plugins: {auto_update_notifications: actionable}\n", encoding="utf-8")
+    assert notices.claim_kept_notices() == [failure]

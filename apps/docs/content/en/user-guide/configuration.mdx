@@ -2558,6 +2558,24 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 
 **Speed fallback hierarchy:** provider-specific speed (e.g. `tts.edge.speed`) → global `tts.speed` → `1.0` default. Set the global `tts.speed` to apply a uniform speed across all providers, or override per-provider for fine-grained control.
 
+## Automatic plugin update notices
+
+Set `plugins.auto_update_notifications` in the profile's `config.yaml` to control
+[plugin update notices](./features/plugins.md) across all interfaces.
+
+```yaml
+plugins:
+  auto_update_notifications: "off"
+```
+
+- `all` (default) reports successful updates and problems.
+- `actionable` hides successes. Chats can still show review requests, required Hermes upgrades and failure details.
+- `"off"` hides all automatic plugin update notices. Operators can still check gateway logs and update receipts.
+
+Quote `"off"` so YAML reads a string. Invalid values, including booleans, log a
+warning and suppress these notices. Previously queued notices wait until allowed.
+This setting leaves `plugins.auto_apply` and `plugins.auto_update_check_hours` unchanged.
+
 ## Display Settings
 
 ```yaml

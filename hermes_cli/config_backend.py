@@ -531,6 +531,26 @@ def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     return _ExplicitFile(path), path.parent
 
 
+def read_policy_layer(backend: ConfigBackend, home: Path) -> dict:
+    """Read fresh policy. Only a missing directory entry permits the file default."""
+    if isinstance(backend, FileBackend):
+        try:
+            backend.config_path(home).lstat()
+        except FileNotFoundError:
+            # Missing config is a default only inside a usable directory. A broken
+            # directory link also reports ENOENT for every file beneath it.
+            if not home.is_dir():
+                raise
+            return {}
+    # Once an entry exists, even ENOENT on open (a dangling link or a race) is a failure.
+    doc = backend.read_user_doc(home)
+    if doc is None:
+        return {}
+    if not isinstance(doc, dict):
+        raise TypeError("config.yaml root is not a mapping")
+    return doc
+
+
 def read_config_doc(config_path: PathLike) -> Any:
     """Parsed root of a config file (None when empty); raises like ``open`` + ``fast_safe_load``."""
     backend, home = _route(config_path)

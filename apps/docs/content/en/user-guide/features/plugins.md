@@ -487,7 +487,7 @@ scheduled check applies the same catalog re-pins and tracked Git pulls on its
 own. To turn it off, run `hermes plugins auto-update off` (or use the
 **Auto-update** switch on the Desktop Plugins tab, or set
 `plugins.auto_apply: false`); plugins then only update when you run
-`hermes plugins update`. A value you set explicitly is kept. The next chat
+`hermes plugins update`. A value you set explicitly is kept. By default, the next chat
 you open, in any app, starts with a one-time notice naming each plugin that
 was updated (old → new commit), and each one that needs your review with the
 command to run. Both routes
@@ -533,6 +533,27 @@ own Update action is: its MCP servers and skills reach open chats now, its
 Python tools load in new sessions. Two
 updates of the same plugin never run at once: the second one is refused and
 changes nothing.
+
+To keep automatic updates on and skip success messages, set this in the profile's `config.yaml`:
+
+```yaml
+plugins:
+  auto_update_notifications: actionable
+```
+
+With `actionable`, the next visible turn can still show plugin names, review
+requests, Hermes version requirements and failure details. For a profile that
+serves end users, use `"off"` instead. Operators can check the gateway logs for
+apply results and the plugin check receipts in `logs/update_receipts/` for the
+versions checked. Hermes does not forward these notices to a private chat.
+
+The setting covers every interface on the profile. A stricter setting holds
+previously queued notices until the mode allows them again. Sessions that
+ignore the profile config or use a frozen copy leave these notices for a turn
+that can read the current setting. Hermes skips new notices that the mode hides.
+A pending review can still appear on a later check
+after you re-enable notices. Set `all` to restore the default. Manual commands,
+security checks and consent requirements stay the same.
 
 `hermes update` can move catalog pins. Installed catalog plugins stay on their
 old pin until updated, so the update names them for every agent and asks

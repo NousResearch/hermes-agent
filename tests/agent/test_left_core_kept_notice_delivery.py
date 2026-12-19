@@ -69,3 +69,22 @@ def test_a_cli_turn_prints_what_another_process_kept(home):
     agent = _start_and_run_a_turn(Agent("cli"))
     assert agent.printed == [KEPT]
     assert lcm_notices._claim_notices(home) == []
+
+
+def test_mode_change_holds_pending_automatic_notices_only(home):
+    success = "✓ Plugins updated automatically: demo (a → b). Turn this off with `hermes plugins auto-update off`."
+    review = ("Plugin update for wide plugin needs your review; nothing was changed. "
+              "Run `hermes plugins update wide plugin` in a terminal. (new tool)")
+    for message in (success, review, "Plugin update for demo was requested manually"):
+        assert lcm_notices.keep_startup_notice(message)
+
+    def chat(mode):
+        (home / "config.yaml").write_text(f'plugins:\n  auto_update_notifications: "{mode}"\n', encoding="utf-8")
+        notices = []
+        _start_and_run_a_turn(Agent("telegram", notice_callback=notices.append))
+        return [notice.text for notice in notices]
+
+    assert chat("off") == [KEPT, "Plugin update for demo was requested manually"]
+    assert chat("actionable") == [review]
+    assert chat("all") == [success]
+    assert chat("all") == []

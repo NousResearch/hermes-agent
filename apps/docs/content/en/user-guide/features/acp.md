@@ -331,6 +331,12 @@ ACP mode uses the same Hermes configuration as the CLI:
 - `~/.hermes/skills/`
 - `~/.hermes/state.db`
 
+Your skills show up in the editor's `/` menu next to the built-in commands,
+including a trusted project's own skills (`skills.trusted_project_dirs`) when the
+session's folder is inside that project. Typing `/<skill-name> <what to do>`
+loads the skill before the turn, as it does in the CLI. A skill named like a
+built-in command never replaces it.
+
 Provider resolution uses Hermes' normal runtime resolver, so ACP inherits the currently configured provider and credentials. Hermes also advertises a terminal auth method (`--setup`) for first-run ACP clients; this opens Hermes' interactive model/provider setup.
 
 ### Service-tier picker

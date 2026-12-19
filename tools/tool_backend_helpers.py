@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import UnscopedSecretError, current_secret_scope, get_secret, is_multiplex_active
+from hermes_cli.managed_scope import load_managed_config
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -262,12 +263,23 @@ def selection_config_keys() -> frozenset[str]:
 
 
 def _raw_section(section: str) -> dict[str, Any] | None:
-    """The RAW (unmerged) config.yaml mapping for ``section``, or None."""
+    """The mapping actually written for ``section`` (no schema defaults), or None: the user's
+    config.yaml with the administrator's managed scope over it. A managed provider pin replaces the
+    user's choice, including a legacy ``use_gateway``."""
     try:
         from hermes_cli.config import read_raw_config_readonly
         cfg = read_raw_config_readonly() or {}
         raw = cfg.get(section) if isinstance(cfg, dict) else None
-        return raw if isinstance(raw, dict) else None
+        raw = raw if isinstance(raw, dict) else None
+        pinned = load_managed_config().get(section)
+        if not isinstance(pinned, dict):
+            return raw
+        merged = dict(raw or {})
+        name_keys = _SELECTION_NAME_KEYS.get(section, _DEFAULT_NAME_KEYS)
+        if any(key in pinned for key in name_keys):
+            for key in ("use_gateway", *name_keys):
+                merged.pop(key, None)
+        return {**merged, **pinned}
     except Exception:
         return None
 

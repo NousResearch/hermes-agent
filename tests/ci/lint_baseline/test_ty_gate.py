@@ -18,6 +18,60 @@ def _isolate_ty_config(tmp_path, monkeypatch):
         monkeypatch.setenv(name, str(tmp_path))
 
 
+def test_local_gate_reuses_only_the_matching_base_and_rechecks_uncommitted_edits(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    repo, base = _init_repo(tmp_path)
+    _, ty_bin = _make_fake_tools(tmp_path)
+    monkeypatch.setattr(lint_baseline, "resolve_ty", lambda repo: [ty_bin])
+    scans = []
+    run_ty = lint_baseline._run_ty
+
+    def record_scan(cwd, *args, **kwargs):
+        scans.append("head" if cwd.samefile(repo) else "base")
+        return run_ty(cwd, *args, **kwargs)
+
+    monkeypatch.setattr(lint_baseline, "_run_ty", record_scan)
+    gate = ["--repo", str(repo), "ty-gate", "--base"]
+    mod = repo / "pkg/mod.py"
+    mod.write_text("OK = 1\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, base]) == 0
+    mod.write_text("BAD = 1  # PLANTED_TY\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, base]) == 1
+    assert scans.count("base") == 1
+    assert scans.count("head") == 2
+
+    _git(repo, "commit", "-qam", "new baseline includes the error")
+    mod.write_text("# shifted\nBAD = 1  # PLANTED_TY\n", encoding="utf-8")
+    assert lint_baseline.main([*gate, "HEAD"]) == 0
+    assert scans.count("base") == 2
+
+
+def test_local_gate_bypasses_warm_cache_with_external_ty_settings(tmp_path, monkeypatch):
+    _isolate_ty_config(tmp_path, monkeypatch)
+    repo, base = _init_repo(tmp_path)
+    _, ty_bin = _make_fake_tools(tmp_path)
+    monkeypatch.setattr(lint_baseline, "resolve_ty", lambda repo: [ty_bin])
+    scan = Mock(wraps=lint_baseline._run_ty)
+    monkeypatch.setattr(lint_baseline, "_run_ty", scan)
+    (repo / "pkg/mod.py").write_text("OK = 1\n", encoding="utf-8")
+    gate = ["--repo", str(repo), "ty-gate", "--base", base]
+    assert lint_baseline.main(gate) == 0
+
+    config = tmp_path / "ty/ty.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("[rules]\ninvalid-assignment = 'ignore'\n", encoding="utf-8")
+    scan.reset_mock()
+    assert lint_baseline.main(gate) == 0
+    assert scan.call_count == 2
+    explicit = config.rename(tmp_path / "explicit.toml")
+    for name, value in (("TY_CONFIG_FILE", str(explicit)), ("TY_UV", "1")):
+        scan.reset_mock()
+        monkeypatch.setenv(name, value)
+        assert lint_baseline.main(gate) == 0
+        assert scan.call_count == 2
+        monkeypatch.delenv(name)
+
+
 def test_local_gate_includes_advisory_test_diagnostics_on_both_sides(tmp_path, monkeypatch):
     _isolate_ty_config(tmp_path, monkeypatch)
     monkeypatch.setenv("UV_OFFLINE", "1")

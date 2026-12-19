@@ -228,8 +228,11 @@ def cancel(record: Path) -> dict:
 
     try:
         recorded = json.loads(record.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {"gateways": []}  # nothing was paused, or an earlier cancel settled it all
     except (OSError, ValueError):
-        return {"gateways": []}
+        # Unreadable: what it names (the marker, a stopped gateway) may still stand.
+        return {"gateways": [], "error": "record_unreadable", "marker_withdrawn": False}
     fence_left = None
     if isinstance(fence := recorded.pop("fence", None), str):
         # First: while the pause's update marker stands, ``gateway ensure`` starts nothing.

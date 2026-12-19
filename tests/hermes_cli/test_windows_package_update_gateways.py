@@ -372,3 +372,11 @@ def test_cancel_keeps_the_record_of_a_gateway_it_could_not_start_again(tmp_path,
 
     assert release.cancel(record)["gateways"][0] == {"pid": 41, "cancelled": False, "restarted": False}
     assert [g["pid"] for g in json.loads(record.read_text(encoding="utf-8-sig"))["gateways"]] == [41]
+
+
+def test_cancel_of_an_unreadable_record_reports_the_marker_may_still_stand(tmp_path):
+    record = tmp_path / "pause.json"
+    record.mkdir()  # reads fail like a record another process holds open
+
+    assert release.cancel(record)["marker_withdrawn"] is False
+    assert release.cancel(tmp_path / "missing.json") == {"gateways": []}

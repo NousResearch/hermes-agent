@@ -523,17 +523,29 @@ class GatewayAuthorizationMixin:
 
     async def _resume_candidates_when_prepared(self, homes, candidates) -> None:
         """Startup auto-resume for owners whose allowlist was cold: prepare *homes* off the loop, then
-        run the usual synchronous pass over the same *candidates* and wait for the turns it started."""
+        run the usual synchronous pass over candidates whose homes succeeded and wait for their turns."""
         import asyncio
-        from gateway.profile_scope_prefetch import prefetched_profile_scopes
+        from agent.prepared_scopes import remember_prepared
+        from gateway.profile_scope_prefetch import _clear_last_prepared, prepare_profile_scope
         from hermes_cli.config_backend import ConfigBackendUnavailable
         tasks: list = []
-        try:
-            async with prefetched_profile_scopes(homes):
-                self._schedule_resume_pending_sessions(candidates=candidates, started=tasks)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        except ConfigBackendUnavailable:
-            logger.warning("Deferred startup auto-resume aborted: config backend unavailable", exc_info=True)
-            return
+        failed_homes: set = set()
+        with contextlib.ExitStack() as stack:
+            for home in dict.fromkeys(h for h in homes if h is not None):
+                try:
+                    secrets, terminal, generation = await prepare_profile_scope(Path(home))
+                except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- skip failed home instead of hydrating inline or crashing loop
+                    _clear_last_prepared(home)
+                    failed_homes.add(home)
+                    logger.warning("Deferred startup auto-resume skipped for %s: scope preparation failed", home, exc_info=True)
+                    continue
+                stack.enter_context(remember_prepared(home, (secrets, terminal), generation))
+            runnable = [
+                e for e in candidates
+                if (src := self._restored_source(e)) is None or self._authorization_home_for_source(src) not in failed_homes
+            ] if failed_homes else candidates
+            if runnable:
+                self._schedule_resume_pending_sessions(candidates=runnable, started=tasks)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def _authorization_home_for_source(self, source: SessionSource):

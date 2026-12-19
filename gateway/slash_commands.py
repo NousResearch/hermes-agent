@@ -577,7 +577,16 @@ class GatewaySlashCommandsMixin(
             if fallback_keys == sibling_keys
             else "stop_command_chat_scope"
         )
+        expected_fallback = {k: self._running_agents.get(k) for k in fallback_keys}
         if fallback_keys and await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            # Re-verify each selected run is still the same live object after the auth await.
+            fallback_keys = [
+                k for k in fallback_keys
+                if expected_fallback[k] is not None and self._running_agents.get(k) is expected_fallback[k]
+            ]
+        else:
+            fallback_keys = []
+        if fallback_keys:
             if deferred_fallback_ids:
                 self._revoke_slash_confirm_for_stop(event, *fallback_keys, expected_ids=deferred_fallback_ids)
             processes |= chat_process_ids(fallback_keys)  # their runs are live: no later turn holds them

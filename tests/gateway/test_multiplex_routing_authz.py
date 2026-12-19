@@ -382,13 +382,13 @@ def test_off_loop_refresh_config_backend_unavailable_does_not_crash_loop_and_cle
 
 @pytest.mark.platforms("posix")  # the real secrets.command provider resolves nothing on Windows
 def test_async_auth_does_not_admit_on_stale_policy_when_preparation_fails(mux, monkeypatch):
-    """When async preparation fails with ConfigBackendUnavailable, prefetched_profile_scopes clears
-    _LAST_PREPARED so authorize_prepared cannot admit on a stale snapshot."""
+    """When async preparation fails with ConfigBackendUnavailable, authorize_prepared clears
+    _LAST_PREPARED and fails closed (returns False) without hydrating inline on the event loop."""
     from gateway import profile_scope_prefetch as prefetch
     from hermes_cli import env_loader
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
-    team_b, _source, _pulls = _vault_allowlist(mux, monkeypatch)
+    team_b, source, _pulls = _vault_allowlist(mux, monkeypatch)
 
     async def _run():
         async with prefetch.prefetched_profile_scopes([team_b]):
@@ -400,7 +400,8 @@ def test_async_auth_does_not_admit_on_stale_policy_when_preparation_fails(mux, m
             raise ConfigBackendUnavailable("remote backend unavailable")
 
         monkeypatch.setattr(prefetch, "prepare_profile_scope", _boom)
-        async with prefetch.prefetched_profile_scopes([team_b]):
-            assert prefetch._last_prepared(team_b) is None
+        verdict = await prefetch.authorize_prepared(mux.runner, source)
+        assert verdict is False
+        assert prefetch._last_prepared(team_b) is None
 
     asyncio.run(_run())

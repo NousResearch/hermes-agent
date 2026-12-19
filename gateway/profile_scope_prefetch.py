@@ -34,8 +34,19 @@ logger = logging.getLogger("gateway.run")
 # (``invalidate_env_file_cache``) before its pull, and a synchronous on-loop check made while that pull
 # runs binds this instead of waiting on it (#152902); the refresh it starts replaces it.
 _LAST_PREPARED: dict[str, tuple] = {}
+_LAST_EPOCH: dict[str, int] = {}
 _REFRESHING: dict[str, asyncio.Task] = {}
 _LAST_LOCK = threading.Lock()
+
+
+def _clear_last_prepared(profile_home: Any) -> None:
+    """Drop any cached fallback policy for *profile_home* and bump its epoch so an older in-flight
+    preparation cannot repopulate it out of order. Best-effort on un-keyable paths."""
+    with contextlib.suppress(Exception):
+        key = hermes_home_key(Path(profile_home))
+        with _LAST_LOCK:
+            _LAST_PREPARED.pop(key, None)
+            _LAST_EPOCH[key] = _LAST_EPOCH.get(key, 0) + 1
 
 
 async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> tuple:
@@ -46,10 +57,14 @@ async def prepare_profile_scope(profile_home: Path, *, fresh: bool = False) -> t
     generation = scope_generation()
     prepared = None if fresh else prepared_for(profile_home)
     if prepared is None:
+        key = hermes_home_key(profile_home)
+        with _LAST_LOCK:
+            epoch = _LAST_EPOCH.get(key, 0)
         prepared = await asyncio.to_thread(
             prepare_profile_runtime_scope, Path(profile_home), _load_profile_secret_scope, _profile_runtime_scope)
         with _LAST_LOCK:
-            _LAST_PREPARED[hermes_home_key(profile_home)] = prepared
+            if _LAST_EPOCH.get(key, 0) == epoch and scope_generation() == generation:
+                _LAST_PREPARED[key] = prepared
     return (*prepared, generation)
 
 
@@ -68,8 +83,7 @@ def _refresh_off_loop(profile_home: Path) -> None:
         try:
             await prepare_profile_scope(Path(profile_home), fresh=True)
         except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- background refresh must never crash the shared loop
-            with _LAST_LOCK:
-                _LAST_PREPARED.pop(key, None)
+            _clear_last_prepared(profile_home)
             logger.debug("Off-loop refresh of %s failed; cleared stale policy", profile_home, exc_info=True)
 
     with _LAST_LOCK:
@@ -121,8 +135,18 @@ def _on_loop() -> bool:
 async def authorize_prepared(runner: Any, source: Any, check: Optional[Any] = None) -> Any:
     """``runner._is_user_authorized_for_source(source)`` (or *check()*) for an async entry: the
     transport profile's scope is prepared off the loop first, so the event waits for a cold or reloading
-    pull and is then judged on the fresh policy, never refused for it."""
-    async with prefetched_profile_scopes([runner._authorization_home_for_source(source)]):
+    pull and is then judged on the fresh policy, never refused for it. If preparation fails, fails
+    closed without falling back to inline on-loop hydration or a stale snapshot."""
+    home = runner._authorization_home_for_source(source)
+    if home is None:
+        return check() if check is not None else runner._is_user_authorized_for_source(source)
+    try:
+        secrets, terminal, generation = await prepare_profile_scope(Path(home))
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- fail closed off-loop; never pull inline or propagate SystemExit
+        _clear_last_prepared(home)
+        logger.debug("Off-loop authorization preparation for %s failed; refusing", home, exc_info=True)
+        return None if check is not None else False
+    with remember_prepared(home, (secrets, terminal), generation):
         return check() if check is not None else runner._is_user_authorized_for_source(source)
 
 
@@ -147,8 +171,7 @@ async def prefetched_profile_scopes(profile_homes: Iterable[Any], *, launch: boo
             try:
                 secrets, terminal, generation = await prepare_profile_scope(Path(home), fresh=fresh)
             except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- the body's own bind meets it where it is handled
-                with _LAST_LOCK:
-                    _LAST_PREPARED.pop(hermes_home_key(home), None)
+                _clear_last_prepared(home)
                 logger.debug("Off-loop scope preparation for %s failed; the body binds it inline", home, exc_info=True)
                 if fresh:  # nor may the record this re-read replaces answer for it instead
                     stack.enter_context(remember_prepared(home, None, scope_generation()))

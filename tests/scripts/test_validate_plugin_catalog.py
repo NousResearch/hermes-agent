@@ -397,3 +397,27 @@ def test_directory_mode_all_valid_exits_zero(tmp_path):
     )
     result = run_validator(str(tmp_path))
     assert result.returncode == 0, result.stdout + result.stderr
+
+def test_component_manifest_shape_is_validated(tmp_path):
+    good = {**VALID_ENTRY, "components": {
+        "sha": VALID_ENTRY["sha"],
+        "skills": [{"name": "triage", "path": "skills/triage/SKILL.md", "summary": "Sort issues."}],
+        "hooks": ["pre_tool_call"],
+    }}
+    assert run_validator(str(write_entry(tmp_path, good))).returncode == 0
+
+    for bad in (
+        {"sha": "abc"},
+        {"sha": VALID_ENTRY["sha"], "skills": [{"name": "x", "path": "../escape.md"}]},
+        {"sha": VALID_ENTRY["sha"], "rules": "RULES.md"},
+        {"sha": VALID_ENTRY["sha"], "mcp_servers": [3]},
+    ):
+        result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "components": bad})))
+        assert result.returncode == 1, bad
+
+
+def test_component_manifest_for_another_commit_warns(tmp_path):
+    entry = {**VALID_ENTRY, "components": {"sha": "1" * 40, "hooks": []}}
+    result = run_validator(str(write_entry(tmp_path, entry)))
+    assert result.returncode == 0
+    assert "components.sha" in result.stdout + result.stderr

@@ -450,6 +450,8 @@ hermes plugins adopt my-plugin               # track a self-cloned plugin dir (r
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
 ```
 
+In Desktop, a catalog plugin's page has a **What's inside** section. It lists the skills, hooks, MCP servers and rules that the catalog entry declares (see `components` in `plugin-catalog/README.md`). You can preview a listed skill or rule file as plain text without installing or running anything. A kind the entry does not list shows as *not listed (unknown)*, which is different from *none*. If the list was written for an older commit than the one the catalog installs, Desktop shows a link to the changes and holds the install until you confirm you reviewed them.
+
 ### Update checks and provenance
 
 Hermes records Git install source and revision in `.install-metadata.json`.

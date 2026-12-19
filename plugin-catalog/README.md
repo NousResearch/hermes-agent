@@ -249,7 +249,26 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []           # uppercase variable names ([A-Z][A-Z0-9_]*), not plugin.yaml mappings
+components:                  # optional; what the plugin bundles, shown on its Desktop catalog page
+  sha: <40-hex commit sha>   # the commit this inventory was read at (normally the pin above)
+  skills:                    # {name, path, summary?}; path is relative to subdir
+    - name: triage
+      path: skills/triage/SKILL.md
+      summary: Sort incoming issues by severity.
+  hooks: [pre_tool_call]
+  mcp_servers: []            # [] = it has none
+  rules: []                  # {name, path, summary?}, like skills
 ```
+
+`components` lets someone see what a plugin bundles before installing it. The
+Desktop catalog page lists each kind and can preview a listed skill or rule
+file from the repository at `components.sha` as plain text. It never imports or
+runs the plugin to do this. A kind you leave out shows as **not listed (unknown)**.
+An empty list shows as **none**. When a pin bump moves `sha` without updating
+`components.sha`, the validator warns. Desktop then marks the list as written for
+an older version, links the compare view and holds catalog installs until the
+user confirms they reviewed the change. The install review still reads the
+plugin at the pin and shows what it actually registers.
 
 `tier` says who stands behind an entry. `official`: maintained by NousResearch.
 `verified`: verified by the Nous team to come from the company that makes what

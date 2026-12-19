@@ -6,13 +6,15 @@ import ast
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from scripts.code_health import gitio, replay
+from scripts.code_health import basecache, gitio, replay, ruff_runner, ts_measure
 from scripts.code_health.cli import run
 from scripts.code_health.compare import compare, module_renames
+from scripts.code_health.config import RULES, rule_applies
 from scripts.code_health.measure import Measurer, _executable_lines, _scan_python_comments
 from scripts.code_health.report import apply_allows
 from scripts.code_health.ruff_runner import resolve_ruff
@@ -318,3 +320,136 @@ def test_module_renames_trie_handles_overlapping_prefixes():
     assert renamed("import approval.context") == "import tools.approval_context"
     assert renamed("path = 'terminal_backends/environment.py'") == "path = 'tools/environments/base.py'"
     assert renamed("path = 'terminal_backends/x.py'") == "path = 'tools/environments/x.py'"
+
+
+def test_measure_pair_matches_serial_measure_and_active_rule_filter(tmp_path):
+    repo, base = _repo(tmp_path)
+    head = _commit(repo, {
+        "pkg/a.py": _LEGACY + "\n\n" + _SWALLOW + "\n\ndef added():\n    return 1\n",
+        "pkg/b.py": "import subprocess\n\n\ndef run(cmd):\n    try:\n        return subprocess.run(cmd)\n    except Exception:\n        pass\n",
+    })
+    measurer = Measurer(repo, resolve_ruff(repo), known_env=set(), first_party=frozenset())
+    changes = gitio.changed_files(repo, base, head)
+    base_paths = sorted({c.old for c in changes if c.old})
+    head_paths = sorted({c.new for c in changes if c.new})
+    head_rules = {r.id for r in RULES if any(rule_applies(r, p) for p in head_paths)}
+
+    s_base = measurer.measure_base(base, base_paths)
+    s_head = measurer.measure(head, head_paths)
+    p_base, p_head = measurer.measure_pair(base, base_paths, head, head_paths, active_rules=head_rules)
+
+    assert compare(p_base, p_head, changes) == compare(s_base, s_head, changes)
+    assert set(p_head["pkg/a.py"].units) == set(s_head["pkg/a.py"].units)
+    assert list(p_head["pkg/b.py"].hits.items()) == list(s_head["pkg/b.py"].hits.items())
+
+
+def test_parallel_ruff_chunks_and_ts_shards_match_single_batch(tmp_path, monkeypatch):
+    repo, _ = _repo(tmp_path)
+    py_files = {f"pkg/m{i}.py": f"def f{i}(x):\n    try:\n        return x + {i}\n    except Exception:\n        pass\n"
+                for i in range(5)}
+    _commit(repo, py_files)
+    ruff = resolve_ruff(repo)
+    paths = sorted(py_files)
+    single = ruff_runner.run_ruff(ruff, repo, paths)
+    monkeypatch.setattr(ruff_runner, "_CHUNK", 2)
+    chunked = ruff_runner.run_ruff(ruff, repo, paths)
+    assert chunked == single
+
+    if shutil.which("node") is not None:
+        manifest = {"devDependencies": {"typescript": ts_measure.pinned_typescript(REPO)}}
+        ts_files = {f"web/m{i}.ts": f"export function f{i}(x: number): number {{\n  return x > {i} ? x : 0\n}}\n"
+                    for i in range(4)}
+        _commit(repo, {**ts_files, "package.json": json.dumps(manifest)})
+        ts_paths = sorted(ts_files)
+        single_ts = ts_measure.measure_ts(repo, repo, ts_paths)
+        monkeypatch.setattr(ts_measure, "_SHARD_MIN_FILES", 2)
+        monkeypatch.setattr(ts_measure, "_SHARD_TARGET_FILES", 1)
+        sharded_ts = ts_measure.measure_ts(repo, repo, ts_paths)
+        assert sharded_ts == single_ts
+
+
+@pytest.mark.platforms("linux")
+def test_fork_parallel_measure_pair_matches_serial_in_clean_process(tmp_path):
+    repo, base = _repo(tmp_path)
+    # 24 head files >= _FORK_MIN_PY exercises `_run_forked` in a single-threaded child process.
+    files = {f"pkg/f{i}.py": f"def fn{i}(x):\n    return x + {i}\n" for i in range(23)}
+    files["pkg/bad.py"] = _SWALLOW.replace("other", "fresh")
+    head = _commit(repo, files)
+    script = (
+        f"import json, sys; sys.path.insert(0, {str(REPO)!r}); "
+        "from pathlib import Path; "
+        "from scripts.code_health import gitio, measure, ruff_runner; "
+        "from scripts.code_health.compare import compare; "
+        f"repo = Path({str(repo)!r}); base, head = {base!r}, {head!r}; "
+        "changes = gitio.changed_files(repo, base, head); "
+        "bp = sorted({c.old for c in changes if c.old}); "
+        "hp = sorted({c.new for c in changes if c.new}); "
+        "assert measure._can_fork_parallel(len(hp) + len(bp)); "
+        "m = measure.Measurer(repo, ruff_runner.resolve_ruff(repo), known_env=set(), first_party=frozenset()); "
+        "fork_calls = []; orig_fork = m._run_forked; "
+        "m._run_forked = lambda *a, **kw: (fork_calls.append(1), orig_fork(*a, **kw))[1]; "
+        "pb, ph = m.measure_pair(base, bp, head, hp); "
+        "assert len(fork_calls) == 1; "
+        "measure._FORK_MIN_PY = 10_000; "
+        "sb, sh = m.measure_pair(base, bp, head, hp); "
+        "assert len(fork_calls) == 1; "
+        "assert compare(pb, ph, changes) == compare(sb, sh, changes); "
+        "assert sorted(p for p in ph if ph[p].lines) == hp; "
+        "print('OK')"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], cwd=repo, capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0 and proc.stdout.strip() == "OK", proc.stdout + proc.stderr
+
+
+def test_cli_basecache_reuses_complete_base_without_narrow_rule_poisoning(tmp_path, monkeypatch, capsys):
+    # A narrow run (only tests/ on head, deleting a prod file on base) populates basecache; a later
+    # run touching that same prod file must reuse the cached entry without missing production rules
+    # (HX001) or bogus HX002 hits from an empty known_env set.
+    repo, _ = _repo(tmp_path)
+    base = _commit(repo, {
+        "pkg/mod.py": (
+            "import os\n\n"
+            "def existing_env():\n    return os.getenv('HERMES_EXISTING')\n\n"
+            "def old_home():\n    return os.path.expanduser('~/.hermes/data')\n"
+        ),
+        "tests/test_mod.py": "def test_ok():\n    assert True\n",
+    })
+    head_narrow = _commit(repo, {
+        "pkg/mod.py": None,
+        "tests/test_mod.py": "def test_ok():\n    assert 1 == 1\n",
+    })
+    _git(repo, "checkout", "-q", base)
+    head_prod = _commit(repo, {
+        "pkg/mod.py": (
+            "import os\n\n"
+            "def existing_env():\n    return os.getenv('HERMES_EXISTING')\n\n"
+            "def old_home():\n    pass\n    return os.path.expanduser('~/.hermes/data')\n"
+        ),
+    })
+
+    cache_root = tmp_path / "cache"
+    monkeypatch.setenv("HERMES_CHECK_CACHE_DIR", str(cache_root))
+
+    # Run 1 (cold): head only touches tests/ (neither HX001 nor HX002 applies to head_paths),
+    # while base_paths includes pkg/mod.py.
+    assert run(repo, base, head_narrow, as_json=True) == 0
+    capsys.readouterr()
+
+    # Verify the cached base entry for pkg/mod.py has HX001 (not filtered out) and no bogus HX002.
+    fp = gitio.first_party_names(repo, base) | gitio.first_party_names(repo, head_prod)
+    key = basecache.engine_digest(repo, sorted(fp))
+    _, cached, missing = basecache.load_base(repo, base, ["pkg/mod.py"], key)
+    assert missing == [] and "pkg/mod.py" in cached
+    cached_rules = {h.rule for h in cached["pkg/mod.py"].hits}
+    assert "HX001" in cached_rules and "HX002" not in cached_rules
+
+    # Run 2 (warm): reuses cached pkg/mod.py (no measure_pair call) and produces zero findings.
+    pair_calls: list[int] = []
+    orig_pair = Measurer.measure_pair
+    monkeypatch.setattr(
+        Measurer, "measure_pair",
+        lambda self, *a, **kw: (pair_calls.append(1), orig_pair(self, *a, **kw))[1],
+    )
+    assert run(repo, base, head_prod, as_json=True) == 0
+    assert json.loads(capsys.readouterr().out) == []
+    assert pair_calls == []

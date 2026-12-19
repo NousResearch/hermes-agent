@@ -3,12 +3,22 @@
 from __future__ import annotations
 
 import ast
+import gc
 import io
-import tokenize
 import json
+import multiprocessing
+import os
 import re
+import signal
+import sys
 import tempfile
+import threading
+import tokenize
 import warnings
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
@@ -17,10 +27,13 @@ from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applie
 from scripts.code_health.gitio import read_files
 from scripts.code_health.model import FileMeasure, Unit
 from scripts.code_health.py_ast import tree_index
-from scripts.code_health.ruff_runner import run_ruff
-from scripts.code_health.ts_measure import measure_ts
+from scripts.code_health.ruff_runner import RuffFile, run_ruff
+from scripts.code_health.ts_measure import measure_ts, resolve_typescript
 
 _PATTERNS_FILE = Path("scripts/ci/profile_scope_patterns.json")
+_FORK_MIN_PY = 24
+_FORK_TIMEOUT_S = 900.0
+_MAX_PY_WORKERS = 12
 
 
 def _regex_rules(repo: Path) -> list[tuple[str, re.Pattern[str], re.Pattern[str] | None]]:
@@ -126,98 +139,325 @@ def _executable_lines(
     return "".join(lines).splitlines()
 
 
+@dataclass
+class _Side:
+    root: Path
+    contents: dict[str, str]
+    applies: Callable
+    py: list[str]
+    ts: list[str]
+
+
+_PyTask = tuple[int, str, str, Callable]
+_LocalHit = tuple[str, str, int]
+_PyResult = tuple[int, str, FileMeasure, py_structure.ScopeIndex | None, list[_LocalHit]]
+_FORK_TASKS: list[_PyTask] = []
+_FORK_CTX: py_rules.Ctx | None = None
+_FORK_REGEX: list[tuple[str, re.Pattern[str], re.Pattern[str] | None]] = []
+
+
+def _available_cpus() -> int:
+    if hasattr(os, "process_cpu_count"):
+        return os.process_cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return len(os.sched_getaffinity(0)) or 1
+        except OSError:
+            pass
+    return os.cpu_count() or 1
+
+
+def _can_fork_parallel(py_count: int) -> bool:
+    # Restrict fork to Linux: Windows lacks fork, and macOS frameworks can crash after fork().
+    if py_count < _FORK_MIN_PY or not sys.platform.startswith("linux") or _available_cpus() <= 1:
+        return False
+    # Never fork from a multi-threaded process (e.g. inside pytest or a threaded caller).
+    if threading.active_count() > 1:
+        return False
+    return "fork" in multiprocessing.get_all_start_methods()
+
+
+def _python_local(
+    path: str,
+    text: str,
+    ctx: py_rules.Ctx,
+    regex_rules: list[tuple[str, re.Pattern[str], re.Pattern[str] | None]],
+    applies: Callable,
+) -> tuple[FileMeasure, py_structure.ScopeIndex | None, list[_LocalHit]]:
+    fm = FileMeasure(path, lines=text.splitlines())
+    fm.metrics["FILE_LINES"] = len(fm.lines)
+    fm.comments, comment_spans = _scan_python_comments(text)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(text)
+    except SyntaxError as exc:
+        fm.error = f"does not parse: {exc.msg} (line {exc.lineno})"
+        return fm, None, []
+    scopes = py_structure.measure_structure(fm, tree)
+    local_hits: list[_LocalHit] = []
+    active_ast = [(rule_id, checker) for rule_id, checker in py_rules.CHECKERS.items()
+                  if applies(RULES_BY_ID[rule_id], fm.path)]
+    if active_ast:
+        rules_tree = py_rules.canonical_tree(tree)
+        for rule_id, checker in active_ast:
+            for row in sorted(set(checker(rules_tree, ctx))):
+                local_hits.append((rule_id, scopes.scope(row), row))
+    else:
+        rules_tree = tree
+    _collect_regex_hits(fm.path, scopes, text, rules_tree, regex_rules, applies, comment_spans, local_hits)
+    return fm, scopes, local_hits
+
+
+def _collect_regex_hits(
+    path: str,
+    scopes: py_structure.ScopeIndex,
+    text: str,
+    tree: ast.Module,
+    regex_rules: list[tuple[str, re.Pattern[str], re.Pattern[str] | None]],
+    applies: Callable,
+    comment_spans: list[tuple[int, int, int]] | None,
+    out: list[_LocalHit],
+) -> None:
+    code_lines: list[str] | None = None
+    for rule_id, pattern, path_re in regex_rules:
+        if not applies(RULES_BY_ID[rule_id], path):
+            continue
+        if path_re and not path_re.search(original_path(path)):
+            continue
+        if code_lines is None:
+            code_lines = _executable_lines(text, tree, comment_spans)
+        for index, line in enumerate(code_lines, start=1):
+            if pattern.search(line):
+                out.append((rule_id, scopes.scope(index), index))
+
+
+def _attach_ruff(
+    fm: FileMeasure,
+    scopes: py_structure.ScopeIndex | None,
+    local_hits: list[_LocalHit],
+    ruff_file: RuffFile | None,
+    applies: Callable,
+) -> None:
+    if scopes is None:
+        return
+    if ruff_file is None or ruff_file.errors:
+        fm.error = "ruff could not measure it: " + "; ".join((ruff_file.errors if ruff_file else ["no result"])[:3])
+    else:
+        _own_complexity(fm, ruff_file.cc_by_line)
+        for code, row in ruff_file.hits:
+            if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
+                fm.add_hit(code, scopes.scope(row), row)
+    # Record AST and regex hits after ruff hits to preserve original insertion order.
+    for rule_id, scope, row in local_hits:
+        fm.add_hit(rule_id, scope, row)
+
+
+def _fork_worker_init() -> None:
+    # Short-lived forked worker: let the parent handle Ctrl-C cleanly and skip cyclic GC before exit.
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    gc.disable()
+
+
+def _fork_py_worker(task_idx: int) -> _PyResult:
+    assert _FORK_CTX is not None
+    side_idx, path, text, applies = _FORK_TASKS[task_idx]
+    fm, scopes, local_hits = _python_local(path, text, _FORK_CTX, _FORK_REGEX, applies)
+    # Parent already holds the source text; drop lines before pickling back over the pipe.
+    fm.lines = []
+    return side_idx, path, fm, scopes, local_hits
+
+
+def _materialize(stack: ExitStack, repo: Path, tree: str | None, contents: dict[str, str]) -> Path:
+    if tree is None:
+        return repo
+    tmp = stack.enter_context(tempfile.TemporaryDirectory(prefix="code-health-"))
+    root = Path(tmp)
+    for path, text in contents.items():
+        dest = root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        # newline="": the blob's own line endings, so ruff's line numbers match the
+        # AST's (Windows text mode would turn a CRLF blob into CR CR LF).
+        dest.write_text(text, encoding="utf-8", newline="")
+    return root
+
+
+def _base_applies(active_rules: set[str] | frozenset[str] | None) -> Callable:
+    if active_rules is None:
+        return rule_applies_after_a_move
+
+    def applies(rule, path: str) -> bool:
+        return rule.id in active_rules and rule_applies_after_a_move(rule, path)
+
+    return applies
+
+
 class Measurer:
     def __init__(self, repo: Path, ruff: list[str], known_env: set[str],
-                 first_party: frozenset[str]) -> None:
+                 first_party: frozenset[str], *, ts_dir: Path | None = None) -> None:
         self.repo = repo
         self.ruff = ruff
         self.ctx = py_rules.Ctx(known_env=known_env, first_party=first_party)
         self.regex_rules = _regex_rules(repo)
+        self.ts_dir = ts_dir
 
     def measure(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
         return self._measure(tree, paths, rule_applies)
 
-    def measure_base(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
+    def measure_base(
+        self,
+        tree: str | None,
+        paths: list[str],
+        *,
+        active_rules: set[str] | frozenset[str] | None = None,
+    ) -> dict[str, FileMeasure]:
         """The base side of a comparison: hits are counted outside a rule's ``include`` scope too
-        (``rule_applies_after_a_move``)."""
-        return self._measure(tree, paths, rule_applies_after_a_move)
+        (``rule_applies_after_a_move``). When ``active_rules`` is given, rules that apply to no
+        head file are skipped because they can never match a head finding."""
+        return self._measure(tree, paths, _base_applies(active_rules))
 
-    def _measure(self, tree: str | None, paths: list[str], applies) -> dict[str, FileMeasure]:
+    def measure_pair(
+        self,
+        base: str | None,
+        base_paths: list[str],
+        head: str | None,
+        head_paths: list[str],
+        *,
+        active_rules: set[str] | frozenset[str] | None = None,
+    ) -> tuple[dict[str, FileMeasure], dict[str, FileMeasure]]:
+        """Measure base and head together so ruff, TypeScript, and Python AST work overlap."""
+        scoped_base = [path for path in base_paths if in_scope(path)]
+        scoped_head = [path for path in head_paths if in_scope(path)]
+        if scoped_base and scoped_head and (base is not None or head is not None):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_base = pool.submit(read_files, self.repo, base, scoped_base)
+                f_head = pool.submit(read_files, self.repo, head, scoped_head)
+                base_contents, head_contents = f_base.result(), f_head.result()
+        else:
+            base_contents = read_files(self.repo, base, scoped_base)
+            head_contents = read_files(self.repo, head, scoped_head)
+        with ExitStack() as stack:
+            base_root = _materialize(stack, self.repo, base, base_contents)
+            head_root = _materialize(stack, self.repo, head, head_contents)
+            sides = [
+                self._make_side(base_root, base_contents, _base_applies(active_rules)),
+                self._make_side(head_root, head_contents, rule_applies),
+            ]
+            results = self._measure_sides(sides)
+            return results[0], results[1]
+
+    def _measure(self, tree: str | None, paths: list[str], applies: Callable) -> dict[str, FileMeasure]:
         scoped = [path for path in paths if in_scope(path)]
         contents = read_files(self.repo, tree, scoped)
-        if tree is None:
-            return self._measure_in(self.repo, contents, applies)
-        with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
-            root = Path(tmp)
-            for path, text in contents.items():
-                dest = root / path
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                # newline="": the blob's own line endings, so ruff's line numbers match the
-                # AST's (Windows text mode would turn a CRLF blob into CR CR LF).
-                dest.write_text(text, encoding="utf-8", newline="")
-            return self._measure_in(root, contents, applies)
+        with ExitStack() as stack:
+            root = _materialize(stack, self.repo, tree, contents)
+            return self._measure_sides([self._make_side(root, contents, applies)])[0]
 
-    def _measure_in(self, root: Path, contents: dict[str, str], applies) -> dict[str, FileMeasure]:
-        result = {path: FileMeasure(path, lines=text.splitlines()) for path, text in contents.items()}
+    @staticmethod
+    def _make_side(root: Path, contents: dict[str, str], applies: Callable) -> _Side:
         py = sorted(p for p in contents if in_scope(p) == "py")
         ts = sorted(p for p in contents if in_scope(p) == "ts")
-        ruff_out = run_ruff(self.ruff, root, py) if py else {}
-        for path in py:
-            self._python(result[path], contents[path], ruff_out.get(path), applies)
-        ts_out = measure_ts(self.repo, root, ts) if ts else {}
-        for path in ts:
-            self._typescript(result[path], ts_out.get(path))
-        return result
+        return _Side(root=root, contents=contents, applies=applies, py=py, ts=ts)
 
-    def _python(self, fm: FileMeasure, text: str, ruff_file, applies) -> None:
-        fm.metrics["FILE_LINES"] = len(fm.lines)
-        fm.comments, comment_spans = _scan_python_comments(text)
-        try:
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", SyntaxWarning)
-                tree = ast.parse(text)
-        except SyntaxError as exc:
-            fm.error = f"does not parse: {exc.msg} (line {exc.lineno})"
-            return
-        scopes = py_structure.measure_structure(fm, tree)
-        if ruff_file is None or ruff_file.errors:
-            fm.error = "ruff could not measure it: " + "; ".join((ruff_file.errors if ruff_file else ["no result"])[:3])
-        else:
-            _own_complexity(fm, ruff_file.cc_by_line)
-            for code, row in ruff_file.hits:
-                if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
-                    fm.add_hit(code, scopes.scope(row), row)
-        active_ast = [(rule_id, checker) for rule_id, checker in py_rules.CHECKERS.items()
-                      if applies(RULES_BY_ID[rule_id], fm.path)]
-        if active_ast:
-            rules_tree = py_rules.canonical_tree(tree)
-            for rule_id, checker in active_ast:
-                for row in sorted(set(checker(rules_tree, self.ctx))):
-                    fm.add_hit(rule_id, scopes.scope(row), row)
-        else:
-            rules_tree = tree
-        self._regex(fm, scopes, text, rules_tree, applies, comment_spans)
+    def _measure_sides(self, sides: list[_Side]) -> list[dict[str, FileMeasure]]:
+        # Resolve TypeScript once before parallel workers or threads so npm cache install never races.
+        resolved_ts = self.ts_dir
+        if resolved_ts is None and any(side.ts for side in sides):
+            resolved_ts = resolve_typescript(self.repo)
+            self.ts_dir = resolved_ts
 
-    def _regex(
+        py_tasks: list[_PyTask] = [
+            (idx, path, side.contents[path], side.applies)
+            for idx, side in enumerate(sides)
+            for path in side.py
+        ]
+        # Largest files first so multi-core pools fill all CPUs at t=0 (LPT scheduling).
+        py_tasks.sort(key=lambda item: (-len(item[2]), item[0], item[1]))
+
+        ext_jobs: list[tuple[str, int, Path, list[str]]] = []
+        for idx, side in enumerate(sides):
+            if side.py:
+                ext_jobs.append(("ruff", idx, side.root, side.py))
+            if side.ts:
+                ext_jobs.append(("ts", idx, side.root, side.ts))
+
+        def _exec_ext(job: tuple[str, int, Path, list[str]]) -> tuple[str, int, dict]:
+            kind, side_idx, root, paths = job
+            if kind == "ruff":
+                return kind, side_idx, run_ruff(self.ruff, root, paths)
+            return kind, side_idx, measure_ts(self.repo, root, paths, ts_dir=resolved_ts)
+
+        ruff_outs: dict[int, dict[str, RuffFile]] = {}
+        ts_outs: dict[int, dict[str, dict]] = {}
+        py_results: list[_PyResult]
+
+        if _can_fork_parallel(len(py_tasks)):
+            py_results = self._run_forked(py_tasks, ext_jobs, _exec_ext, ruff_outs, ts_outs)
+            for side_idx, path, fm, _, _ in py_results:
+                fm.lines = sides[side_idx].contents[path].splitlines()
+        else:
+            py_results = self._run_threaded(py_tasks, ext_jobs, _exec_ext, ruff_outs, ts_outs)
+
+        out: list[dict[str, FileMeasure]] = [{} for _ in sides]
+        for side_idx, path, fm, scopes, local_hits in py_results:
+            side = sides[side_idx]
+            _attach_ruff(fm, scopes, local_hits, ruff_outs.get(side_idx, {}).get(path), side.applies)
+            out[side_idx][path] = fm
+        for side_idx, side in enumerate(sides):
+            ts_data = ts_outs.get(side_idx, {})
+            for path in side.ts:
+                fm = FileMeasure(path, lines=side.contents[path].splitlines())
+                self._typescript(fm, ts_data.get(path))
+                out[side_idx][path] = fm
+        return out
+
+    def _run_forked(
         self,
-        fm: FileMeasure,
-        scopes,
-        text: str,
-        tree: ast.Module,
-        applies,
-        comment_spans: list[tuple[int, int, int]] | None,
-    ) -> None:
-        code_lines: list[str] | None = None
-        for rule_id, pattern, path_re in self.regex_rules:
-            if not applies(RULES_BY_ID[rule_id], fm.path):
-                continue
-            if path_re and not path_re.search(original_path(fm.path)):
-                continue
-            if code_lines is None:
-                code_lines = _executable_lines(text, tree, comment_spans)
-            for index, line in enumerate(code_lines, start=1):
-                if pattern.search(line):
-                    fm.add_hit(rule_id, scopes.scope(index), index)
+        py_tasks: list[_PyTask],
+        ext_jobs: list[tuple[str, int, Path, list[str]]],
+        exec_ext: Callable,
+        ruff_outs: dict[int, dict[str, RuffFile]],
+        ts_outs: dict[int, dict[str, dict]],
+    ) -> list[_PyResult]:
+        global _FORK_TASKS, _FORK_CTX, _FORK_REGEX
+        _FORK_TASKS, _FORK_CTX, _FORK_REGEX = py_tasks, self.ctx, self.regex_rules
+        workers = min(_available_cpus(), _MAX_PY_WORKERS, max(2, len(py_tasks) // 4))
+        chunksize = max(1, len(py_tasks) // (workers * 6))
+        ctx = multiprocessing.get_context("fork")
+        try:
+            with ctx.Pool(processes=workers, initializer=_fork_worker_init) as pool:
+                async_res = pool.map_async(_fork_py_worker, range(len(py_tasks)), chunksize=chunksize)
+                if ext_jobs:
+                    with ThreadPoolExecutor(max_workers=len(ext_jobs)) as ext_pool:
+                        for kind, side_idx, data in ext_pool.map(exec_ext, ext_jobs):
+                            (ruff_outs if kind == "ruff" else ts_outs)[side_idx] = data
+                return async_res.get(timeout=_FORK_TIMEOUT_S)
+        finally:
+            _FORK_TASKS, _FORK_CTX, _FORK_REGEX = [], None, []
+
+    def _run_threaded(
+        self,
+        py_tasks: list[_PyTask],
+        ext_jobs: list[tuple[str, int, Path, list[str]]],
+        exec_ext: Callable,
+        ruff_outs: dict[int, dict[str, RuffFile]],
+        ts_outs: dict[int, dict[str, dict]],
+    ) -> list[_PyResult]:
+        if not ext_jobs:
+            return [
+                (side_idx, path, *_python_local(path, text, self.ctx, self.regex_rules, applies))
+                for side_idx, path, text, applies in py_tasks
+            ]
+        with ThreadPoolExecutor(max_workers=len(ext_jobs)) as ext_pool:
+            futures = [ext_pool.submit(exec_ext, job) for job in ext_jobs]
+            py_results = [
+                (side_idx, path, *_python_local(path, text, self.ctx, self.regex_rules, applies))
+                for side_idx, path, text, applies in py_tasks
+            ]
+            for fut in futures:
+                kind, side_idx, data = fut.result()
+                (ruff_outs if kind == "ruff" else ts_outs)[side_idx] = data
+            return py_results
 
     @staticmethod
     def _typescript(fm: FileMeasure, data: dict | None) -> None:

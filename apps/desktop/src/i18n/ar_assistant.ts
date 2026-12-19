@@ -64,6 +64,7 @@ export const arAssistant = {
       worked: 'عمل',
       workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
+      reviewGroup: count => `${count} مراجعات للتحسين الذاتي`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
       copy: 'نسخ',
@@ -71,6 +72,11 @@ export const arAssistant = {
       moreActions: 'إجراءات إضافية',
       branchNewChat: 'تفريع إلى محادثة جديدة',
       react: 'تفاعل',
+      reply: 'رد',
+      replyingTo: author => `الرد على ${author}`,
+      replyTargetUser: 'أنت',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'إلغاء الرد',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {
         auth: 'خطأ في المصادقة',
@@ -269,6 +275,10 @@ export const arAssistant = {
       errorChooseModelLink: 'اختيار نموذج آخر',
       errorRetryAtResetShort: time => `إعادة المحاولة عند ${time}`,
       errorRateLimitResetBody: (provider, time) => `بلغت حد الطلبات في ${provider}. يُعاد ضبطه عند ${time}.`,
+      errorRateLimitQuotaTitle: provider => `بلغت حد الاستخدام في ${provider}`,
+      errorRateLimitQuotaResetBody: provider =>
+        `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
+      errorResolvedNote: title => `${title} · تم الحل، وصل رد لاحق.`,
       errorRetry: 'إعادة المحاولة',
       errorSwitchToModel: (model, note) => (note ? `التبديل إلى ${model} (${note})` : `التبديل إلى ${model}`),
       errorSwitchModelFailed: 'تعذر تبديل النموذج',
@@ -297,6 +307,8 @@ export const arAssistant = {
       filesChanged: count => `${count} ملفات تم تغييرها`,
       reviewChanges: 'مراجعة',
       readAloudFailed: 'فشلت القراءة بصوت عال',
+      saidAloud: 'قيل بصوت عال',
+      youSaid: 'قلت:',
       preparingAudio: 'جار تجهيز الصوت',
       stopReading: 'إيقاف القراءة',
       readAloud: 'قراءة بصوت عال',
@@ -360,13 +372,14 @@ export const arAssistant = {
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
       device: {
-        title: 'هل تريد التشغيل على حاسوبك؟',
-        allowOnce: 'السماح مرة واحدة',
-        allowSession: 'السماح لهذه المحادثة',
-        deny: 'رفض',
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
-        sendFailed: 'تعذر إرسال إجابتك'
+        askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
+        askBody:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        allow: 'السماح',
+        deny: 'عدم السماح',
+        askFailed: 'تعذّر حفظ إجابتك'
       }
     },
     clarify: {

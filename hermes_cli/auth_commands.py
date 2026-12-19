@@ -658,9 +658,13 @@ def auth_list_command(args) -> None:
 
 def _print_external_login_notice() -> None:
     """One line telling the user why no Codex CLI / Claude Code login shows up when adoption is off."""
-    from agent.credential_sources import EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled
+    from agent.credential_sources import (
+        EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE, adopt_external_logins_enabled, cli_login_served_by)
     if not adopt_external_logins_enabled():
         print(EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE)
+    elif served_by := cli_login_served_by("claude_code"):
+        print(f"anthropic: the Claude Code login is used by {served_by}, not borrowed for this provider. "
+              "Run `hermes auth add anthropic` to give it a login of its own.")
 
 
     _print_oauth_heal_notices()
@@ -684,7 +688,13 @@ def auth_remove_command(args) -> None:
     if removed is None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
     print(f"Removed {provider} credential #{index} ({removed.label})")
+    for line in release_removed_source(provider, removed):
+        print(line)
 
+
+def release_removed_source(provider: str, removed) -> list[str]:
+    """Clean up and suppress the source a removed pool row came from, so the next load does not seed it
+    back; the lines to tell the user."""
     from agent.credential_sources import find_removal_step
     canonical = _normalize_provider(provider)
     if canonical != provider:
@@ -692,24 +702,21 @@ def auth_remove_command(args) -> None:
         # canonical pool, so clearing it would sign the working credential out. Only the row goes,
         # and the source is suppressed under the alias key alone so the alias pool's reload does
         # not seed it back.
-        if find_removal_step(canonical, removed.source) is not None:
-            auth_mod.suppress_credential_source(provider, removed.source)
-            print(f"Left {removed.source} in place: {canonical} still reads it.")
-        return
+        if find_removal_step(canonical, removed.source) is None:
+            return []
+        auth_mod.suppress_credential_source(provider, removed.source)
+        return [f"Left {removed.source} in place: {canonical} still reads it."]
 
     # Every credential source Hermes reads from (env vars, external OAuth files, auth.json blocks,
     # custom config) has a RemovalStep in agent.credential_sources; it does the source-specific
     # cleanup while suppression + user-facing output are centralised here.
     step = find_removal_step(provider, removed.source)
     if step is None:  # unregistered source, e.g. "manual": nothing external to clean up
-        return
+        return []
     result = step.remove_fn(provider, removed)
-    for line in result.cleaned:
-        print(line)
     if result.suppress:
         auth_mod.suppress_credential_source(provider, removed.source)
-    for line in result.hints:
-        print(line)
+    return [*result.cleaned, *result.hints]
 
 
 def auth_reset_command(args) -> None:

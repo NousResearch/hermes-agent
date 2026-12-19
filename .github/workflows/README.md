@@ -126,7 +126,8 @@ did not select it. In release mode a skipped required job **fails** the gate
   skip.
 - Jobs that need R2 read the secret into job `env` and skip their steps when
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
-  `archive-inputs`, the `canary-release` R2 prune, and
+  `archive-inputs`, the `canary-release` R2 prune, `deploy-site` →
+  `publish-catalog-feeds`, and
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
@@ -156,16 +157,29 @@ starts no `workflow_run` workflow when it completes. This is why:
 CI jobs measured when right-sizing, a halving of the cores was kept only where the job got
 less than 15% slower (a second halving, 16 → 8, was tried only for jobs under 10% at the
 first); `catalog-tests` and `docs-site-checks` moved anyway (each added under a minute).
-The only GitHub-hosted
-labels are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
+GitHub-hosted labels
+are the org-created Windows arm64 larger runners (`windows-latest-8-core-arm`,
 `windows-latest-16-core-arm`, `windows-latest-32-arm-core`): Blacksmith has no Windows arm64
-runners. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
+runners. Jobs that launch the installed MSIX exe (the x64 MSIX smoke in
+`desktop-bundle-smoke.yml` and the x64 packaged-bundle leg in `install-e2e-windows-bundled.yml`,
+which runs the Windows signed-package acceptance) run on the standard `windows-2025`: a
+Blacksmith Windows runner can deny `CreateProcess` on `C:\Program Files\WindowsApps\...\*.exe`
+(`Access is denied.`). `tests/ci/test_msix_launch_runners.py` keeps them there. The arm64 OS tests run on 16 cores and the arm64 PM bundle on 8: most of their time
 is setup or a native build that does not scale with cores.
 No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 (manifest lists, alias promotion) set up buildx with `docker/setup-buildx-action`
 and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
 fallback builder marks docker.io plain-HTTP, so the manifest PUT is redirected into a
 GET and the commit 404s.
+Image builds (`docker.yml` build, `sandbox-image.yml` build) pass one `cache-key` per
+variant and architecture for every event. Blacksmith sticky disks are repo-wide per key,
+so this relies on the org's sticky-disk **Branch Protection** (dashboard → Caching):
+only default-branch push, schedule and `workflow_dispatch` jobs commit a disk, and a pull
+request builds on a private clone that Blacksmith discards when the job ends.
+PR checks can use a key before the workflow that names it merges, so a key first used
+while protection was off may hold a PR-written snapshot: give the disk a new key (bump
+the `image-vN` segment) rather than trusting it, unless protection was on from its
+first use.
 
 ---
 
@@ -381,7 +395,8 @@ tags stay until someone deletes them; no job here deletes anything.
 To request a preview, review the PR's head commit, then comment `/preview <sha>` on the open PR
 (forks included), where `<sha>` is that commit's full 40-character SHA in lowercase, as GitHub's
 copy button gives it. The comment must be exactly `/preview`, one space and the SHA, with nothing
-else: no other text or link, no space or line break before or after it. The commit must be the
+else: no other text or link and no space or line break before it. Spaces or line breaks after the
+SHA are ignored, so pressing Enter before posting is fine. The commit must be the
 PR's head when `auth` reads it: an older commit of the PR, or any commit that is not the PR's,
 builds nothing. If you are an active `all-of-nous` member, the workflow replies once: "Preview
 build started …" with the commit and run link, and edits that same comment when the run ends
@@ -406,7 +421,7 @@ workflow never overwrites a tag it finds (see L11 for the remaining race). A run
 |---|---|---|
 | `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks that a newly created comment by a user (not a bot) on attempt 1 is `/preview` and the full SHA, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and that the named commit is the PR's head SHA (else no build, and the head for `notify`'s reply). |
 | `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
-| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `ack`, `notify`, `finish` | `pull-requests: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
 | `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
@@ -549,7 +564,8 @@ merge:
 |---|---|---|
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
-| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json` and `plugin-stars.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
+| `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Uploads `apps/docs` (no Git history, so no page dates) as the `hermes-docs` production deployment (`hermesagent.com/docs`) and lets Vercel build it, since Vercel's own builds receive the microfrontends routing and a CI token cannot read it. Signs in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 
 ---
@@ -560,8 +576,8 @@ merge:
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
-| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
-| `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
+| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `hermes-assets.nousresearch.com/api/skills-index.json` (the copy clients read first) is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
+| `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |
 | `osv-scanner.yml` | Mondays 09:00 | dispatch | OSV scan of `uv.lock`, `pnpm-lock.yaml` and the nested `package-lock.json` files. Results go to the Security tab. Advisory (does not fail on vulnerabilities). Intentionally not per-PR. |
@@ -615,7 +631,9 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 - **Flow:** the same three calls `stable-release.yml` makes for its `ci`,
   `install-e2e` and `windows-live` lanes, with the same inputs, permissions
   and secrets (none), on the dispatched commit.
-- **Effect:** reporting only; nothing is published.
+- **Effect:** reporting only; nothing is published. Its calls save Actions caches in the
+  dispatched ref's scope, so `commit` must be in that ref's history; test an unmerged
+  commit from its own branch (`--ref <branch>`).
 - **Manual:** `gh workflow run canary-e2e.yml -f commit=<sha>`.
 
 ### Stable releases
@@ -783,13 +801,14 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `ci.yaml` | CI | PR, main, dispatch, call | stable, canary-e2e |
 | `codeql-canaries.yml` | CodeQL canaries | cron Mon 09:45, PR (paths), dispatch | none |
 | `codeql.yml` | CodeQL | cron Mon 07:45, dispatch, call | codeql-canaries |
+| `deploy-docs-vercel.yml` | Deploy Docs (Vercel) | main (paths), dispatch | none |
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
 | `desktop-deps-warm.yml` | Desktop dependency cache warm | cron 6 h, main (paths), dispatch | none |
 | `docker-preview.yml` | Docker preview image | issue_comment (created) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
-| `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
+| `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site, Deploy Docs (Vercel)), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |
 | `e2e-desktop-core.yml` | E2E Desktop core | R | ci |
 | `e2e-desktop-update.yml` | E2E Desktop update | R | ci |

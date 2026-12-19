@@ -191,6 +191,16 @@ class _DrainedAwaitableStore:
         self._aio = aio
         self._gate = gate
 
+    async def call(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        from persistence.core.aio import AwaitableStore
+        if isinstance(self._aio, AwaitableStore):
+            return await self._gate.run_in_executor(self._aio._store.executor, _complete_verb, fn, args, kwargs)
+        self._gate.acquire()
+        try:
+            return await self._aio.call(fn, *args, **kwargs)
+        finally:
+            self._gate.release()
+
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._aio, name)
         if name.startswith("_"):

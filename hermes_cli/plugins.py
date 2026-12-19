@@ -217,11 +217,17 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # pre_background_review: once per AUTOMATIC memory/skill review (never /refine), after the fork is
+    # built and before its first request. Kwargs: model, provider (the fork's resolved runtime; no
+    # fallback chain), routed, parent_model, parent_provider, review_memory, session_id, platform.
+    # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
+    # memory-only (skill_manage undispatchable). Fail-open.
+    "pre_background_review",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -245,6 +251,7 @@ class LoadedPlugin:
     # (agent_init_plugin_deps); None until then, () once satisfied. A rediscovery builds fresh entries.
     missing_dependencies: Optional[tuple[str, ...]] = None
     dependencies_read_on: Optional[tuple[str, ...]] = None  # the sys.path that verdict was read under
+    revision: Optional[str] = None  # plugins_revision.plugin_revision: its code as this load read it
 
 
 def _resolve_hook_callback_timeout() -> float:

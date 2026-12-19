@@ -367,6 +367,12 @@ export function rememberMediaImageFailure(key: string): void {
   rememberMediaImage(key, 'broken')
 }
 
+/** A path the gateway can only resolve against a session (`attachments/clip.m4a`): no scheme,
+ *  drive, root or home prefix. */
+function isSessionRelativePath(path: string): boolean {
+  return !/^(?:[a-z][a-z\d+.-]*:|[\\/~])/i.test(path.trim())
+}
+
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
@@ -405,7 +411,9 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
 
     // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
     // that owner's backend before reading the clip from this disk or its gateway.
-    return via?.connectionId?.trim() || isRemoteGateway() ? mediaGatewayStreamUrl(path, via) : mediaStreamUrl(path)
+    return via?.connectionId?.trim() || isRemoteGateway()
+      ? mediaGatewayStreamUrl(path, via, session && isSessionRelativePath(path) ? sessionId : undefined)
+      : mediaStreamUrl(path)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -440,7 +448,9 @@ export function mediaExternalUrl(path: string): string {
 // connections intentionally expose no static token to the renderer, so a bare
 // HTTPS source cannot authenticate reliably. The custom protocol keeps secrets
 // out of renderer URLs while forwarding Range requests to /api/files/stream.
-export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string {
+// `sessionId` (only with the profile that owns the session) lets the gateway
+// resolve a session-relative path, which it refuses without one (#167008).
+export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
   const conn = $connection.get()
   const ownerConnectionId = owner?.connectionId?.trim() || undefined
   const ownerProfile = owner?.profile?.trim() || undefined
@@ -452,7 +462,8 @@ export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string 
 
     const scope = [
       connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',
-      profile ? `profile=${encodeURIComponent(profile)}` : ''
+      profile ? `profile=${encodeURIComponent(profile)}` : '',
+      sessionId ? `sessionId=${encodeURIComponent(sessionId)}` : ''
     ]
       .filter(Boolean)
       .join('&')

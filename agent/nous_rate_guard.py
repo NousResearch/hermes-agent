@@ -54,6 +54,8 @@ class NousCooldown:
     reset_at: float
     org_id: Optional[str] = None
     billing_url: Optional[str] = None
+    # The free tier's lifetime allowance is spent (``free_trial_used``): the copy says so, not "wait".
+    trial_used: bool = False
 
     def free_plan_fields(self, agent: Any) -> dict:
         if not self.org_id or _request_org(agent) != self.org_id or not _free_model(agent):
@@ -150,6 +152,9 @@ def record_nous_rate_limit(
         reset_at = now + default_cooldown
 
     state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
+    refusal = error_context.get("welcome_refusal") if isinstance(error_context, dict) else None
+    if anonymous and isinstance(refusal, dict) and refusal.get("reason") == "free_trial_used":
+        state["trial_used"] = True
     try:
         atomic_write_text(_state_path(anonymous=anonymous), json.dumps(state))
         logger.info("Nous rate limit recorded: resets in %.0fs (at %.0f)", reset_at - now, reset_at)
@@ -167,7 +172,8 @@ def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
             return None
         remaining = state.get("reset_at", 0) - time.time()
         if remaining > 0:
-            return NousCooldown(state["reset_at"], state.get("org_id"), state.get("billing_url"))
+            return NousCooldown(state["reset_at"], state.get("org_id"), state.get("billing_url"),
+                                state.get("trial_used") is True)
         with contextlib.suppress(OSError):
             os.unlink(path)
         return None
@@ -230,6 +236,8 @@ def is_long_welcome_rate_limit(error_context: Any) -> bool:
     if not isinstance(error_context, dict):
         return False
     refusal = error_context.get("welcome_refusal")
+    if isinstance(refusal, dict) and refusal.get("reason") == "free_trial_used":
+        return True  # a spent trial never refills, whatever the wait
     if not isinstance(refusal, dict) or refusal.get("reason") != "rate_limited":
         return False
     return _safe_float(refusal.get("retry_after"), 0.0) >= WELCOME_LONG_WAIT_SECONDS

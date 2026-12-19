@@ -43,12 +43,13 @@ export const esApproval: Partial<ApprovalCopy> = {
       'El sitio se añade a los sitios permitidos de este perfil. Hermes no volverá a preguntar por él en ningún chat.'
   },
   device: {
-    title: '¿Ejecutar en tu ordenador?',
-    allowOnce: 'Permitir una vez',
-    allowSession: 'Permitir en este chat',
-    deny: 'Denegar',
     badge: 'Tu ordenador',
     badgeHint: 'Se ejecutó en tu ordenador, no en la máquina del agente.',
-    sendFailed: 'No se pudo enviar tu respuesta'
+    askTitle: (agent, machine) => `¿Dejar que ${agent} en ${machine} use este ordenador?`,
+    askBody:
+      'Podrá ejecutar comandos, editar archivos y usar apps aquí, con tus aprobaciones de comandos habituales. «No permitir» lo desactiva para ese agente; puedes volver a activarlo desde su página.',
+    allow: 'Permitir',
+    deny: 'No permitir',
+    askFailed: 'No se pudo guardar tu respuesta'
   }
 }

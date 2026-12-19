@@ -1,5 +1,6 @@
 import type {
   AppHandoffStatus,
+  CliLoginAccount,
   ConfigSchemaResponse,
   CustomEndpointsResponse,
   CustomEndpointUpdate,
@@ -372,12 +373,35 @@ export function disconnectOAuthProvider(
   })
 }
 
-export function startOAuthLogin(providerId: string, profile?: ProfileScope): Promise<OAuthStartResponse> {
+/** `account` is for an external CLI's sign-in only: `new` adds an account, a pool row id signs it in again. */
+export function startOAuthLogin(
+  providerId: string,
+  profile?: ProfileScope,
+  account?: string
+): Promise<OAuthStartResponse> {
   return window.hermesDesktop.api<OAuthStartResponse>({
     ...capabilityScoped(profile),
     path: `/api/providers/oauth/${encodeURIComponent(providerId)}/start`,
     method: 'POST',
-    body: {}
+    body: account ? { account } : {}
+  })
+}
+
+export function listCliLoginAccounts(
+  providerId: string,
+  profile?: ProfileScope
+): Promise<{ accounts: CliLoginAccount[]; provider: string }> {
+  return window.hermesDesktop.api<{ accounts: CliLoginAccount[]; provider: string }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts`
+  })
+}
+
+export function removeCliLoginAccount(providerId: string, entryId: string, profile?: ProfileScope) {
+  return hermesApi<{ ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/providers/oauth/${encodeURIComponent(providerId)}/accounts/${encodeURIComponent(entryId)}`,
+    method: 'DELETE'
   })
 }
 

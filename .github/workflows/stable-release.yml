@@ -654,8 +654,9 @@ jobs:
     # Starts at admit time from the published OLD; the leg waits for transitions-win32 itself
     # (by its check run) before it reads the NEW manifest that job stages at matrix.manifest.
     needs: [admit, windows-baseline]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && needs.windows-baseline.outputs.baseline != 'none'
+    # Without a published stable baseline there is no OLD package to upgrade from, and an OLD
+    # without the package-update drain (#168133) cannot update in-app (not-applicable).
+    if: fromJSON(needs.admit.outputs.jobs)['windows-packaged'] && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
     permissions:
       contents: read
       actions: read
@@ -689,7 +690,7 @@ jobs:
     needs: [admit, windows-baseline, windows-packaged]
     if: >-
       always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['windows-packaged-wait']
-      && needs.windows-baseline.result == 'success' && needs.windows-baseline.outputs.baseline != 'none'
+      && needs.windows-baseline.result == 'success' && !contains(fromJSON('["none", "not-applicable"]'), needs.windows-baseline.outputs.baseline)
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
@@ -1308,12 +1309,13 @@ jobs:
     # publish-canary and the ordered publication pass in complete (which also waits for
     # publication, publish-docker and the packaged smokes), plus the Linux feed and evidence
     # jobs. always() so a red run still purges what it did overwrite. A stable run purges when
-    # a bundle publication ran (even red: it may have overwritten objects) or when complete went
-    # green: its sequencer pass also finishes older releases and repairs Linux feeds on runs
-    # that publish no bundles (Docker-only). A canary publishes only through publish-canary.
-    # Otherwise nothing was published and nothing is purged.
-    needs: [admit, publish-bundles, publish-canary, publish-linux-updater, stage-linux-evidence,
-            complete]
+    # a bundle publication ran (even red: it may have overwritten objects), or when publication
+    # or complete went green: complete's sequencer pass runs once publication passed, also
+    # finishes older releases and repairs Linux feeds on runs that publish no bundles
+    # (Docker-only), and can fail after it moved them. A canary publishes only through
+    # publish-canary. Otherwise nothing was published and nothing is purged.
+    needs: [admit, publication, publish-bundles, publish-canary, publish-linux-updater,
+            stage-linux-evidence, complete]
     if: >-
       always() && !cancelled()
       && needs.admit.result == 'success'
@@ -1321,6 +1323,7 @@ jobs:
           && contains(fromJSON('["success", "failure"]'), needs.publish-canary.result)
           || needs.admit.outputs.policy == 'stable'
           && (contains(fromJSON('["success", "failure"]'), needs.publish-bundles.result)
+              || needs.publication.result == 'success'
               || needs.complete.result == 'success'))
     # A purge failure must not redden the release: the sequencer reads this run's conclusion
     # to decide whether to rerun it, and the published bytes are already correct in R2.

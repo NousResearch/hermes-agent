@@ -1,7 +1,10 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
@@ -20,6 +23,7 @@ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $selectedStoredSessionId,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
@@ -1313,6 +1317,36 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/index-network/intent/1')
     })
 
+    it('fronts the main pane when hermes://open/<id> names the chat main already holds (#168305)', () => {
+      let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
+      desktopWindow.hermesDesktop = {
+        ...desktopWindow.hermesDesktop,
+        onDeepLink: (cb: (payload: { kind: string; name: string; params: Record<string, string> }) => void) => {
+          deepLink = cb
+
+          return () => undefined
+        },
+        signalDeepLinkReady: vi.fn()
+      } as unknown as Window['hermesDesktop']
+
+      // Main holds the chat, but a Bot Chat tab sits in front of it in the same group.
+      $selectedStoredSessionId.set('thread-x')
+      $layoutTree.set(group(['workspace', 'session-tile:bot-chat'], { active: 'session-tile:bot-chat', id: 'main' }))
+
+      try {
+        render({ profileReady: true, sessions: [] })
+        deepLink?.({ kind: 'open', name: 'thread-x', params: {} })
+
+        const tree = $layoutTree.get()
+
+        expect(navigate).toHaveBeenCalledWith('/thread-x')
+        expect(tree?.type === 'group' ? tree.active : null).toBe('workspace')
+      } finally {
+        $layoutTree.set(null)
+        $selectedStoredSessionId.set(null)
+      }
+    })
+
     it('routes hermes://mcp/install to the pending-install dialog, not navigation', () => {
       let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
       desktopWindow.hermesDesktop = {
@@ -1349,6 +1383,25 @@ describe('useDesktopIntegrations', () => {
       expect(openPluginInstallRequest).not.toHaveBeenCalled()
       expect(navigate).not.toHaveBeenCalled()
     })
+  })
+
+  it('quotes blueprint slot values for the slash parser without losing backslashes', async () => {
+    render({ profileReady: true, resumeLastSession: false })
+    const deepLink = vi.mocked(window.hermesDesktop.onDeepLink!).mock.calls[0]![0]
+    const inserts: string[] = []
+    const unsubscribe = onComposerInsertRequest(({ text }) => inserts.push(text))
+
+    try {
+      const params = { path: 'My Docs\\', tag: 'a\\"b', dir: 'C:\\Docs', label: 'a"b', owner: "O'Neil", time: '08:00' }
+
+      act(() => deepLink({ kind: 'blueprint', name: 'daily', params }))
+      await waitFor(() => expect(inserts).toHaveLength(1))
+      expect(inserts[0]).toBe(
+        String.raw`/blueprint daily path="My Docs\\" tag="a\\\"b" dir="C:\\Docs" label="a\"b" owner="O'Neil" time=08:00`
+      )
+    } finally {
+      unsubscribe()
+    }
   })
 
   describe('catalog install deep links', () => {

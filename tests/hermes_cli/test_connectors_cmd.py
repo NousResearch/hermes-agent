@@ -46,11 +46,12 @@ def portal(monkeypatch):
     return calls
 
 
-def test_rename_parses_app_name_and_new_name():
+def test_rename_parses_app_name_and_new_name(portal):
     args = _parse("connectors", "rename", "gmail", "work", "--to", "home")
 
     assert (args.connectors_action, args.app, args.name, args.to) == ("rename", "gmail", "work", "home")
-    assert args.func is cmd_connectors
+    assert args.func(args) == 0
+    assert portal == [("conn-work", "home")]
 
 
 def test_rename_targets_the_named_account(portal, capsys):

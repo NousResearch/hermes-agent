@@ -150,8 +150,7 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     reads a marked home's file too, because "not read here" must not pass for "holds nothing".
 
     Memoised per path on the file's exact bytes (see the cache comment above). Always
-    returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
-    external secrets over it).
+    returns a fresh dict, so a caller may change what it gets back.
     """
     key = str(env_path)
     if not for_overwrite_check and profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):

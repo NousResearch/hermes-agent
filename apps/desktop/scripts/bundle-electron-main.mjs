@@ -77,6 +77,12 @@ export async function bundleElectronMain({ source, out, stamp, dev = false }) {
       }
     }
   }
+  const callbackFonts = ['Oswald', 'Mona Sans'].map(family => {
+    const file = join(source, 'apps/desktop/src/fonts', `${family.replace(' ', '')}.ttf`)
+    const data = readFileSync(file).toString('base64')
+    return `@font-face { font-family: "${family}"; font-weight: 100 900; src: url(data:font/ttf;base64,${data}); }`
+  }).join('\n')
+  define.__HERMES_CALLBACK_FONTS__ = JSON.stringify(callbackFonts)
   const common = {
     absWorkingDir: join(source, 'apps/desktop'),
     bundle: true,

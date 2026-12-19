@@ -204,11 +204,73 @@ const noInlineRender = {
   }
 }
 
+function attributeHasTargetBlank(attr) {
+  const val = attr?.value
+
+  if (!val) {
+    return false
+  }
+
+  if (val.type === 'Literal') {
+    return val.value === '_blank'
+  }
+
+  if (val.type === 'JSXExpressionContainer') {
+    const expr = val.expression
+
+    if (expr?.type === 'Literal') {
+      return expr.value === '_blank'
+    }
+
+    if (expr?.type === 'ConditionalExpression') {
+      return (
+        (expr.consequent?.type === 'Literal' && expr.consequent.value === '_blank') ||
+        (expr.alternate?.type === 'Literal' && expr.alternate.value === '_blank')
+      )
+    }
+  }
+
+  return false
+}
+
+const noBareTargetBlank = {
+  meta: {
+    type: 'problem',
+    messages: {
+      bare: 'Do not render a bare `<a target="_blank">` without an `onClick` handler: Electron denies `setWindowOpenHandler` popups unconditionally (window-open-policy.ts). Route clicks through `handleExternalAnchorClick` or `<ExternalLink>` from `@/lib/external-link`.'
+    },
+    schema: []
+  },
+  create(context) {
+    return {
+      JSXOpeningElement(node) {
+        if (node.name?.type !== 'JSXIdentifier' || node.name.name !== 'a') {
+          return
+        }
+
+        const attrs = node.attributes ?? []
+        const targetAttr = attrs.find(a => a.type === 'JSXAttribute' && a.name?.name === 'target')
+
+        if (!attributeHasTargetBlank(targetAttr)) {
+          return
+        }
+
+        const hasOnClick = attrs.some(a => a.type === 'JSXAttribute' && a.name?.name === 'onClick')
+
+        if (!hasOnClick) {
+          context.report({ node, messageId: 'bare' })
+        }
+      }
+    }
+  }
+}
+
 export default {
   meta: { name: 'hermes-desktop' },
   rules: {
     'no-portal-arbitrary': noPortalArbitrary,
     'no-atom-mirrored-ref': noAtomMirroredRef,
-    'no-inline-render': noInlineRender
+    'no-inline-render': noInlineRender,
+    'no-bare-target-blank': noBareTargetBlank
   }
 }

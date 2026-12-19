@@ -35,7 +35,7 @@ _SCALAR_WORDS = {
 # String-valued settings whose documented values still include the legacy YAML booleans
 # (``updates.pre_update_backup``: true -> full, false -> off). ``config set`` writes ``true``/``false``
 # there as booleans, not as the quoted strings the YAML writer would otherwise emit (#137183).
-_LEGACY_BOOLEAN_CONFIG_KEYS = frozenset({"updates.pre_update_backup"})
+_LEGACY_BOOLEAN_CONFIG_KEYS = frozenset({"updates.pre_update_backup", "compression.codex_responses_native"})
 
 
 def _legacy_boolean_word(key: str, value: str) -> Optional[bool]:

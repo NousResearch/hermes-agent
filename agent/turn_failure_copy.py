@@ -9,6 +9,7 @@ trailing "Provider said:" / "Details:" line.
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
@@ -528,26 +529,56 @@ def declared_login_command(profile: Any) -> str:
     login_args = tuple(getattr(profile, "login_args", ()) or ())
     if profile is None or not login_args:
         return ""
-    from hermes_cli.auth_external_process import external_process_command, resolve_external_process_command
+    from hermes_cli.auth_external_process import external_process_command_and_path
 
-    command = external_process_command(profile)
-    binary = resolve_external_process_command(command) or command
-    return render_login_command([binary, *(str(part) for part in login_args)]) if binary else ""
+    command, resolved = external_process_command_and_path(profile)
+    binary = resolved or command
+    login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
+    return render_login_command([binary, *(str(part) for part in login_args)], env=login_env) if binary else ""
 
 
-def render_login_command(argv: list[str]) -> str:
-    """``argv`` as one line a user can paste into their shell, or "" when no single line would run."""
+def render_login_command(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` (after ``env`` assignments) as one line a user can paste into this host's shell, or "" when
+    no single line would run (see ``login_command_line``)."""
     import sys
 
-    if sys.platform == "win32":
-        # No POSIX quotes on Windows, and a quoted path runs in cmd.exe but not PowerShell (it needs `&`): keep the fallback.
-        import subprocess
+    return login_command_line(argv, env, windows=sys.platform == "win32")
 
-        line = subprocess.list2cmdline(argv)
-        return "" if line.startswith('"') else line
-    import shlex
 
-    return shlex.join(argv)
+def login_command_line(argv: list[str], env: Optional[dict] = None, *, windows: bool) -> str:
+    """``render_login_command`` with the platform as data.
+
+    POSIX: ``NAME=value cmd args`` (shell-quoted). Windows: no POSIX quotes, and a quoted path runs in
+    cmd.exe but not PowerShell (it needs ``&``), so a spaced path with no env is "" (the caller's fallback,
+    valid in both shells). Env assignments exist in only one form per shell; Windows gets PowerShell's,
+    the default terminal shell there, because dropping them signs the CLI's default login in instead."""
+    if not windows:
+        import shlex
+
+        prefix = "".join(f"{name}={shlex.quote(str(value))} " for name, value in (env or {}).items())
+        return prefix + shlex.join(argv)
+    if env:
+        return powershell_command_line(argv, env)
+    import subprocess
+
+    line = subprocess.list2cmdline(argv)
+    return "" if line.startswith('"') else line
+
+
+def powershell_command_line(argv: list[str], env: Optional[dict] = None) -> str:
+    """``argv`` as one PowerShell line: ``$env:NAME='value'; & '<exe>' args`` (``&`` runs a quoted path).
+
+    Single-quoted literals, because PowerShell expands ``$`` and backticks inside double quotes, so a
+    ``C:\\Users\\Jane $Dev`` path would otherwise run a different path."""
+    def _literal(value: object) -> str:
+        return "'" + str(value).replace("'", "''") + "'"
+
+    def _arg(value: object) -> str:
+        text = str(value)
+        return text if re.fullmatch(r"[\w\-./:\\=@]+", text) else _literal(text)
+
+    assignments = "".join(f"$env:{name}={_literal(value)}; " for name, value in (env or {}).items())
+    return f"{assignments}& {' '.join([_literal(argv[0]), *map(_arg, argv[1:])])}"
 
 
 def external_cli_relogin_command(slug: str) -> str:
@@ -602,6 +633,11 @@ def nonretryable_copy(
     ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
     re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
+    display = (getattr(classified, "error_context", None) or {}).get("display_message")
+    if isinstance(display, str) and display.strip():
+        # The provider worded the refusal and its next step itself (a CLI plugin naming the exact install or
+        # sign-in command for THIS profile's login): shown as is, so every surface says what the provider says.
+        return display.strip()
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 

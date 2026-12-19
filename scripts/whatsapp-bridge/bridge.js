@@ -39,6 +39,12 @@ import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
 import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
 import {
+  buildPersistablePollRecord,
+  createPollPersistence,
+  isAuthorizedPollUpdate,
+  resolvePollCreationMessage,
+} from './poll_persistence.js';
+import {
   addMentions,
   buildPollPayload,
   createCloseBackoff,
@@ -273,6 +279,7 @@ function emitDebugEvent(payload) {
 }
 
 mkdirSync(SESSION_DIR, { recursive: true });
+const pollPersistence = createPollPersistence({ sessionDir: SESSION_DIR });
 
 // Build LID → phone reverse map from session files (lid-mapping-{phone}.json)
 function buildLidMap() {
@@ -350,7 +357,7 @@ function logPollUpdateDiagnostic({ sourcePath, pollId, pollCreation, pollUpdates
   } catch {}
 }
 
-function enqueuePollUpdateEvent({ key, update, selectedOptions, aggregation }) {
+function enqueuePollUpdateEvent({ key, update, selectedOptions, aggregation, candidateChatIds = [] }) {
   const chatId = normalizeWhatsAppId(key?.remoteJid || update?.pollUpdates?.[0]?.pollUpdateMessageKey?.remoteJid || '');
   const senderId = normalizeWhatsAppId(
     key?.participant
@@ -361,10 +368,11 @@ function enqueuePollUpdateEvent({ key, update, selectedOptions, aggregation }) {
     || update?.pollUpdates?.[0]?.pollCreationMessageKey?.id
     || update?.pollUpdates?.[0]?.pollUpdateMessageKey?.id
     || '';
-  // Only surface votes on polls Hermes itself created (tracked when
-  // /send-poll returns). Arbitrary human polls in a group chat must not
-  // inject agent-visible messages on every vote.
-  if (!pollId || !recentlySentIds.has(pollId)) {
+  // Only surface votes on polls Hermes itself created (tracked in memory and
+  // persisted encrypted across bridge restarts when /send-poll returns).
+  // Arbitrary human polls in a group chat must not inject agent-visible
+  // messages on every vote.
+  if (!isAuthorizedPollUpdate({ pollId, chatId, candidateChatIds, recentlySentIds, pollPersistence })) {
     if (WHATSAPP_DEBUG) {
       try { writeJsonLine({ event: 'ignored', reason: 'foreign_poll_update', pollId }); } catch {}
     }
@@ -496,9 +504,15 @@ async function startSocket() {
     // Successes are counted where libsignal decrypts, not from upserts (Baileys also upserts local notices).
     makeSignalRepository: (...args) => decryptHealth.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args)),
     // Required for Baileys 7.x: without this, incoming messages that need
-    // E2EE session re-establishment are silently dropped (msg.message === null)
+    // E2EE session re-establishment are silently dropped (msg.message === null).
+    // Return persisted poll creation messages when present so retries and poll
+    // decryption paths have the original message secret across restarts.
     getMessage: async (key) => {
-      // We don't maintain a message store, so return a placeholder.
+      const persisted = pollPersistence.get(key);
+      if (persisted?.message) {
+        return persisted.message;
+      }
+      // We don't maintain a full message store, so return a placeholder.
       // This is enough for Baileys to complete the retry handshake.
       return { conversation: '' };
     },
@@ -615,7 +629,18 @@ async function startSocket() {
       if (update?.status !== undefined) enqueueDeliveryStatus({ key, update });
       if (!update?.pollUpdates) continue;
       const pollCreationId = key?.id || update.pollUpdates?.[0]?.pollCreationMessageKey?.id;
-      const pollCreation = messageStore.get(pollCreationId);
+      const pollCandidateChatIds = [
+        key?.remoteJid,
+        update.pollUpdates?.[0]?.pollCreationMessageKey?.remoteJid,
+        update.pollUpdates?.[0]?.pollUpdateMessageKey?.remoteJid,
+      ];
+      const pollCreation = resolvePollCreationMessage({
+        pollId: pollCreationId,
+        chatId: pollCandidateChatIds[0] || '',
+        candidateChatIds: pollCandidateChatIds,
+        messageStore,
+        pollPersistence,
+      });
       let aggregation = [];
       let pollUpdates = update.pollUpdates;
       try {
@@ -658,7 +683,13 @@ async function startSocket() {
         selectedOptions,
         aggregation,
       });
-      enqueuePollUpdateEvent({ key, update: { ...update, pollUpdates }, selectedOptions, aggregation });
+      enqueuePollUpdateEvent({
+        key,
+        update: { ...update, pollUpdates },
+        selectedOptions,
+        aggregation,
+        candidateChatIds: pollCandidateChatIds,
+      });
     }
   });
 
@@ -819,7 +850,14 @@ async function startSocket() {
           remoteJid: chatId,
           participant: senderId,
         };
-        const pollCreation = messageStore.get(pollKey.id);
+        const pollCandidateChatIds = [pollKey.remoteJid, chatId, msg.key?.remoteJidAlt];
+        const pollCreation = resolvePollCreationMessage({
+          pollId: pollKey.id,
+          chatId: pollKey.remoteJid || chatId,
+          candidateChatIds: pollCandidateChatIds,
+          messageStore,
+          pollPersistence,
+        });
         let aggregation = [];
         let pollUpdates = [pollUpdateMessage];
         try {
@@ -867,6 +905,7 @@ async function startSocket() {
           update: { pollUpdates },
           selectedOptions,
           aggregation,
+          candidateChatIds: pollCandidateChatIds,
         });
         continue;
       }
@@ -1188,15 +1227,39 @@ app.post('/send-poll', async (req, res) => {
     return res.status(400).json({ error: 'chatId, question, and options are required' });
   }
 
+  let payload;
   try {
-    const payload = buildPollPayload({ question, options, selectableCount });
-    const sent = await sendWithTimeout(chatId, payload);
-    trackSentMessageId(sent);
-    rememberSentMessage(sent, payload);
-    res.json({ success: true, messageId: sent?.key?.id });
+    payload = buildPollPayload({ question, options, selectableCount });
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    return res.status(400).json({ error: err.message });
   }
+
+  let sent;
+  try {
+    sent = await sendWithTimeout(chatId, payload);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+
+  if (!sent?.key?.id) {
+    return res.status(500).json({ error: 'Poll delivery may have occurred, but provider returned no message id' });
+  }
+
+  try {
+    pollPersistence.save(buildPersistablePollRecord(sent, payload, chatId));
+  } catch (err) {
+    // Delivery already succeeded on the socket; fail closed and report uncertainty rather than plain success.
+    console.error('[bridge] failed to persist poll creation material:', err.message);
+    return res.status(500).json({
+      error: `Poll delivery may have occurred (messageId: ${sent.key.id}), but persisting poll material failed: ${err.message}`,
+      deliveryUncertain: true,
+      messageId: sent.key.id,
+    });
+  }
+
+  trackSentMessageId(sent);
+  rememberSentMessage(sent, payload);
+  res.json({ success: true, messageId: sent.key.id });
 });
 
 // Send native WhatsApp location pin

@@ -218,13 +218,18 @@ def _daemon_name_shared(cache_key: str, session_info: dict[str, Any]) -> bool:
                for k, info in _bs()._active_sessions.items())
 
 
-def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
+def _daemon_current_targets(
+    daemons: list[tuple[str, ...]], owner: Optional[str] = None
+) -> set[str]:
     if not daemons:
         return set()
     targets: set[str] = set()
     for daemon in daemons:
-        for owner in _bu_cli().driven_daemon_owners(daemon):
-            env = browser_harness_dirs.daemon_env({"BH_OWNER": owner}, daemon)
+        owners = _bu_cli().driven_daemon_owners(daemon)
+        if owner is not None:
+            owners = [o for o in owners if o == owner]
+        for o in owners:
+            env = browser_harness_dirs.daemon_env({"BH_OWNER": o}, daemon)
             if tid := browser_harness_dirs.harness_current_target(env, timeout=1.0):
                 targets.add(tid)
     return targets
@@ -273,7 +278,10 @@ def _remember_supervisor_target(cache_key: str, session_info: dict[str, Any]) ->
 
 
 def _live_session_targets(cache_key: str, session_info: dict[str, Any]) -> set[str]:
-    targets = _daemon_current_targets(_daemons_for_session(cache_key, session_info))
+    owner = session_info.get("owner_task_id") or _bs().owner_task_id(cache_key)
+    targets = _daemon_current_targets(
+        _daemons_for_session(cache_key, session_info), owner=owner
+    )
     if tid := _supervisor_driven_target(cache_key, session_info):
         targets.add(tid)
     return targets

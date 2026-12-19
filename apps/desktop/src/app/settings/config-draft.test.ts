@@ -17,12 +17,28 @@ const draft = (baseline: Record<string, unknown>, removals: ConfigSettingsDraft[
   version: 2,
   savedVersion: 0,
   removals,
+  ownedKeys: [],
+  ownedIntent: {},
   queue: Promise.resolve()
 })
 
 beforeEach(() => vi.mocked(saveHermesConfig).mockReset().mockResolvedValue({ ok: true }))
 
 describe('saveDraftSnapshot', () => {
+  it('never sends a backend-owned key, whatever the snapshot holds for it', async () => {
+    // A snapshot taken while a pick was in flight, or after one was refused, may hold any value.
+    const pending = {
+      ...draft({ stt: { provider: 'local', language: '' } }, [{ path: ['stt', 'provider'], version: 2 }]),
+      ownedKeys: ['stt.provider']
+    }
+
+    await saveDraftSnapshot(pending, 2, { stt: { provider: 'groq', language: 'en' } }, 'failed')
+
+    expect(saveHermesConfig).toHaveBeenCalledWith({ stt: { language: 'en' } }, 'research', { unset: [] })
+    // The baseline keeps what the backend has for it.
+    expect(pending.baseline).toEqual({ stt: { provider: 'local', language: 'en' } })
+  })
+
   it('sends a Delete even when the baseline never held the entry', async () => {
     // After an import that left `personalities` out, the file keeps entries the baseline lacks;
     // a later create + delete of one of those names must still remove it from disk.

@@ -90,11 +90,12 @@ afterEach(() => {
   $connection.set(null)
 })
 
-it('labels the untouched default profile as Hermes without changing its id', () => {
-  expect(profileLabel({ name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
-  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
-  expect(profileLabel({ name: 'research' })).toBe('research')
+it('names an untouched default after its machine, or Hermes on a generic one', () => {
+  expect(profileLabel({ name: 'default' }, 'Spark')).toBe('Spark')
+  expect(profileLabel({ name: 'default' }, 'This device')).toBe('Hermes')
+  expect(profileLabel({ name: 'default' }, '10.0.0.5:9119')).toBe('Hermes')
+  // An explicit display name still wins over the machine name.
+  expect(profileLabel({ display_name: 'Home', name: 'default' }, 'Spark')).toBe('Home')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {
@@ -131,6 +132,24 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
 
     // Best-effort: boot/reconnect resyncs later; we must not null it out here.
     expect($connection.get()?.mode).toBe('local')
+  })
+
+  it('logs the profile name as data and keeps the descriptor error separate', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('backend unreachable')
+    getConnection.mockRejectedValue(error)
+
+    try {
+      await ensureGatewayProfile('team-%s')
+
+      expect(warn).toHaveBeenCalledWith(
+        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
+        'team-%s',
+        error
+      )
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('does not churn $connection when the target is already the active profile', async () => {
@@ -263,6 +282,19 @@ describe('refreshProfiles shared rail list (#49289)', () => {
     expect($profiles.get().map(profile => profile.name)).toEqual(['default'])
   })
 
+  it('publishes the unfinished profile deletes the backend lists beside its profiles', async () => {
+    const { $unfinishedProfileDeletes, refreshProfiles } = await import('./profile')
+    const gone = { message: 'Deletion of profile gone did not finish', name: 'gone', path: '/p/gone' }
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)], unfinished_deletes: [gone] })
+
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([gone])
+
+    vi.mocked(getProfiles).mockResolvedValueOnce({ profiles: [profile('default', true)] })
+    await refreshProfiles()
+    expect($unfinishedProfileDeletes.get()).toEqual([])
+  })
+
   it('recovers from transient failures and writes the returned profile list (#70679)', async () => {
     // Global remote mode: the refresh fires while the remote HTTP proxy is still
     // routing, so the first attempts fail and a later one succeeds. The retry
@@ -391,7 +423,7 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     ['newSessionInProfile', newSessionInProfile]
   ])('%s to another profile does not root the fresh draft in the old project', (_name, open) => {
     enterDefaultProfileProject()
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect(resolveNewSessionCwd()).toBe('')
 
     // The gateway swap is async: the old profile's project tree is still loaded
     // when the fresh draft resolves its cwd.
@@ -401,11 +433,12 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     expect(resolveNewSessionCwd()).not.toBe('/work/app1')
   })
 
-  it('keeps the entered project when the draft stays on the active profile', () => {
+  it('keeps the entered project scope, but a new chat still starts in Home', () => {
     enterDefaultProfileProject()
 
     newSessionInProfile('default')
 
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect($projectScope.get()).toBe('p_app1')
+    expect(resolveNewSessionCwd()).toBe('')
   })
 })

@@ -4,7 +4,6 @@ import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { useAgentSettingsCopy } from '@/app/agent-settings/copy'
-import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
@@ -73,11 +72,11 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
+    'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
-    'settings.gateway.cloudSignedInDesc',
-    'settings.gateway.cloudSignedOutMessage',
     'settings.gateway.authSignedInPassword',
     'settings.gateway.authSignedInOauth',
     'settings.gateway.tokenTitle',
@@ -147,8 +146,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.webappOauthPaste.placeholder',
     'messaging.relayLink.title',
     'messaging.relayLink.managed',
-    'messaging.relayLink.managedNote',
-    'settings.backup.gatewayDown'
+    'messaging.relayLink.managedNote'
   ),
   // A routine HAS a schedule; "cron" names the expression syntax its input accepts.
   ...keep(
@@ -199,7 +197,6 @@ function redesignCopyModules(): Record<string, unknown> {
     discovery: discoveryCopy('en'),
     firstTime: firstTimeCopy('en'),
     hiddenAgent: hook(useHiddenAgentCopy),
-    history: hook(useHistoryCopy),
     newSession: hook(useNewSessionCopy),
     overviewActions: hook(useOverviewActionsCopy),
     pageFrame: hook(usePageFrameCopy),
@@ -270,7 +267,26 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'preview.web.remoteLoopback',
     'prompts.vaultUnlockDesc',
     'prompts.vaultSaveDesc'
-  )
+  ),
+  // Hermes Cloud calls what it hosts "machines" in both shells: the product's own noun.
+  ...keep(
+    'a Hermes Cloud machine, the product noun',
+    'settings.connections.kindCloudDesc',
+    'settings.connections.cloudAddHint',
+    'shell.gatewayMenu.cloudMachine',
+    'settings.backup.intro',
+    'settings.backup.transferHelp',
+    'settings.backup.chooseAgent',
+    'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
+    'settings.backup.noAgentsTitle',
+    'settings.backup.allowAccessTitle',
+    'settings.backup.allowAccessHelp',
+    'settings.backup.allowAccess'
+  ),
+
+  // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
+  'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }
 
 describe('redesign terminology', () => {

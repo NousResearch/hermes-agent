@@ -26,7 +26,9 @@ class _CancelledPreparation(Exception):
 
 class _TerminalSlot:
     def __init__(self, batch, parsed, index):
+        from agent.tool_dispatch_helpers import _TerminalPostClaim
         self.batch, self.parsed, self.index = batch, parsed, index
+        self.post_claim = _TerminalPostClaim()
         self.ready = threading.Event()
         self.release = threading.Event()
         self.future: Any = None
@@ -74,11 +76,12 @@ class _TerminalSlot:
 
     def run(self):
         from agent import tool_executor as te
+        from agent.tool_dispatch_helpers import _bound_post_claim
         token = _slot.set(self)
         pc, batch = self.parsed, self.batch
         ref = pc.ref(batch.task_id)
         try:
-            with te._registered_tool_worker(batch.agent) as tid:
+            with te._registered_tool_worker(batch.agent) as tid, _bound_post_claim(self.post_claim):
                 self.tids.append(tid)
                 self.check_cancelled()
                 dispatch = te._resolve_sequential_dispatch(batch.agent, ref, batch.messages)
@@ -86,6 +89,7 @@ class _TerminalSlot:
                     batch.agent, **ref.middleware_kwargs(), execute=dispatch.execute,
                     scope_block=pc.scope_block, display_index=self.index + 1,
                     authorization_gate=batch.authorization_gate,
+                    emit_tool_start=dispatch.emit_tool_start,
                 )
         finally:
             self.ready.set()
@@ -159,7 +163,8 @@ def bind_prepared_dispatch(dispatch):
     """A middleware-owned thread must not lose the batch's execution barrier."""
     slot = _slot.get()
     if slot is None:
-        return dispatch
+        from agent.tool_dispatch_helpers import _bind_worker_dispatch
+        return _bind_worker_dispatch(dispatch)
     from agent.tool_executor import _registered_tool_worker
 
     owner_tid = threading.get_ident()
@@ -187,6 +192,17 @@ def bind_prepared_dispatch(dispatch):
         return invoke(*args, **kwargs)
 
     return once
+
+
+def claim_skipped_post(tool_call) -> bool:
+    """Preparation can time out before take_prepared_call while a slot's worker is still in a pre-hook that
+    may later block the call. Claim its one terminal report without releasing the slot."""
+    batch = _batch.get()
+    if batch is not None:
+        for slot in batch.slots:
+            if slot.parsed.tool_call is tool_call:
+                return slot.post_claim.claim()
+    return True
 
 
 def take_prepared_call(call_id):
@@ -276,6 +292,11 @@ def validate_prepared_terminal(args):
             raise RuntimeError("Terminal arguments changed after approval preparation; command was not started")
 
 
+def _is_non_agent_device(args) -> bool:
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    return remote_device_name(args) is not None
+
+
 def terminal_approval_runs(agent, calls):
     """Keep nonterminal barriers, but batch adjacent terminals in mixed segments."""
     from itertools import groupby
@@ -283,7 +304,7 @@ def terminal_approval_runs(agent, calls):
 
     def is_terminal(call):
         pc = _parse_tool_call(agent, call, flatten_probe=True)
-        return pc.name == "terminal" and pc.parse_error is None
+        return pc.name == "terminal" and pc.parse_error is None and not _is_non_agent_device(getattr(pc, "args", None))
 
     for _, run in groupby(calls, key=is_terminal):
         yield list(run)
@@ -299,10 +320,11 @@ def terminal_approval_batch(agent, calls, messages, task_id):
         yield
         return
     parsed = [_parse_tool_call(agent, call, flatten_probe=True) for call in calls]
-    # Never prepare across a nonterminal barrier; leave mixed segments and
-    # malformed calls with the established sequential path.
+    # Never prepare across a nonterminal barrier; leave mixed segments, non-agent
+    # device calls (whose env_type and [machine: ...] approval label are resolved in
+    # device_dispatch), and malformed calls with the established sequential path.
     ids = [pc.ref(task_id).call_id for pc in parsed]
-    if (any(pc.name != "terminal" or pc.parse_error is not None for pc in parsed)
+    if (any(pc.name != "terminal" or pc.parse_error is not None or _is_non_agent_device(getattr(pc, "args", None)) for pc in parsed)
             or not all(ids) or len(set(ids)) != len(ids)):
         yield
         return

@@ -80,6 +80,7 @@ def step_migrate_config() -> dict:
     )
     from hermes_cli.config_migrations import (
         SUPPORT_FLOOR_VERSION,
+        migration_due,
         support_floor_message,
     )
     from hermes_cli.config_migrations_browser import agent_browser_env_pending
@@ -88,7 +89,7 @@ def step_migrate_config() -> dict:
     stamp_missing_config()  # a missing config.yaml reads as current below
     stamp, latest_ver = read_config_version_stamp()
     current_ver = 0 if stamp is None else stamp
-    if current_ver >= latest_ver:
+    if not migration_due(current_ver, latest_ver):
         return {"ok": True, "skipped": "up-to-date"}
     if current_ver < SUPPORT_FLOOR_VERSION and not (stamp is None and agent_browser_env_pending()):
         # migrate_config() refuses sub-floor configs and leaves the file

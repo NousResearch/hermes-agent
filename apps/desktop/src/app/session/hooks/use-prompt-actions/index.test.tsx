@@ -1,9 +1,9 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-import type { GatewayEventName } from '@hermes/shared'
+import { type GatewayEventName, JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages, getSession } from '@/hermes'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
@@ -112,7 +112,7 @@ describe('durable submit acknowledgement', () => {
     const entries = new Map<string, string>()
     const previous = window.hermesDesktop
     // The private-file journal accepts the preparation write, then the disk fills before retirement.
-    window.hermesDesktop = { ...previous, preparedSubmissions: {
+    window.hermesDesktop = { ...previous, notify: vi.fn(async () => true), preparedSubmissions: {
       read: async () => JSON.stringify(Object.fromEntries([...entries].map(([key, entry]) => [key, JSON.parse(entry)]))),
       update: async (key, entry) => {
         if (entry === null) {throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' })}
@@ -392,7 +392,7 @@ describe('Stop and shared-owner execution', () => {
     send('message.start')
     expect(handle!.state().busy).toBe(true)
     await handle!.cancelRun()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     send('message.start')
     send('message.delta', 1, 4, { text: 'stopped tail' })
     expect(handle!.state()).toMatchObject({ interrupted: true, busy: false })
@@ -5089,7 +5089,7 @@ describe('usePromptActions cancelRun', () => {
     await handle!.cancelRun()
 
     expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBeUndefined()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
   })
 })
 
@@ -5631,11 +5631,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
   })
 
   it('refuses a slash command sent alongside an attachment instead of silently degrading to a chat message (#81798)', async () => {
-    // The attachment's refText gets prepended ahead of the typed text by
-    // buildContextText, so the merged wire text no longer starts with "/".
-    // Before the fix, submitText's attachment-count gate silently fell through
-    // to a normal prompt.submit — /goal (and every other slash command) with an
-    // attachment vanished into a regular chat message with no feedback.
+    // A status query cannot deliver a file; never turn it into a plain chat message.
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'slash.exec') {
         throw new Error('slash.exec must never be called when an attachment is present')
@@ -5653,7 +5649,7 @@ describe('usePromptActions send from a window behind the stored transcript', () 
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
 
-    const ok = await handle!.submitText('/goal align with the handoff doc', {
+    const ok = await handle!.submitText('/status', {
       attachments: [
         {
           id: 'file:handoff.md',

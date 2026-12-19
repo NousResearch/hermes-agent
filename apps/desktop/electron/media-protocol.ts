@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
+import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
 
 const STREAMABLE_MEDIA_EXTENSIONS = [
@@ -28,6 +29,7 @@ interface MediaProtocolTarget {
   filePath: string
   mode: MediaProtocolMode
   profile?: string
+  sessionId?: string
 }
 
 export interface MediaRemoteScope {
@@ -36,11 +38,13 @@ export interface MediaRemoteScope {
 }
 
 export interface MediaRemoteConnection {
-  authMode?: 'oauth' | 'token'
+  authMode?: 'native' | 'oauth' | 'token'
   baseUrl: string
+  gatewayEndpoint?: GatewayEndpoint
   headers?: Record<string, string>
   mode?: 'local' | 'remote'
   token?: null | string
+  sharedPrimary?: boolean
   sharedRemote?: boolean
 }
 
@@ -71,8 +75,9 @@ function parseMediaProtocolTarget(rawUrl: string): MediaProtocolTarget {
 
   const connectionId = url.searchParams.get('connectionId')?.trim() || undefined
   const profile = url.searchParams.get('profile')?.trim() || undefined
+  const sessionId = url.searchParams.get('sessionId')?.trim() || undefined
 
-  return { connectionId, filePath, mode, profile }
+  return { connectionId, filePath, mode, profile, sessionId }
 }
 
 /**
@@ -134,7 +139,7 @@ export function mediaRequestHeaders(source: Headers): Headers {
   return forwarded
 }
 
-export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?: string): string {
+export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?: string, sessionId?: string): string {
   const normalizedBase = baseUrl.replace(/\/+$/, '')
   const url = new URL(`${normalizedBase}/api/files/stream`)
 
@@ -161,6 +166,11 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
 
   if (profile) {
     url.searchParams.set('profile', profile)
+  }
+
+  // The gateway resolves a session-relative clip (`attachments/…`) only against its session.
+  if (sessionId) {
+    url.searchParams.set('session_id', sessionId)
   }
 
   return url.toString()
@@ -190,9 +200,12 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
     const headers = mediaRequestHeaders(request.headers)
 
-    if (target.mode === 'stream') {
+    const streamLocal = async (): Promise<Response> => {
+      // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
+      const filePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
+
       try {
-        const resolvedPath = await dependencies.resolveLocalFile(target.filePath)
+        const resolvedPath = await dependencies.resolveLocalFile(filePath ?? '')
 
         if (!isStreamableMediaPath(resolvedPath)) {
           return new Response('Unsupported media type', { status: 415 })
@@ -204,20 +217,28 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       }
     }
 
+    if (target.mode === 'stream') {
+      return streamLocal()
+    }
+
     try {
       const connection = await dependencies.resolveRemoteConnection({
         connectionId: target.connectionId,
         profile: target.profile
       })
 
+      // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
+      // resolves to this machine reads the clip from local disk.
       if (connection.mode !== 'remote') {
-        return new Response('Remote media backend unavailable', { status: 404 })
+        return await streamLocal()
       }
 
+      // Shared backends serve every profile, so the clip names its owner's profile per request.
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
-        connection.sharedRemote ? target.profile : undefined
+        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
+        target.sessionId
       )
 
       // The gateway's configured extra headers (access-proxy gates) travel on
@@ -249,6 +270,22 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
             return response
           }
         })
+      }
+
+      if (connection.gatewayEndpoint) {
+        // Attached host gateways mint a single-use grant per Range/HEAD request.
+        const nativeHeaders = await nativeGatewayHttpHeaders(
+          { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint },
+          endpoint,
+          undefined,
+          method
+        )
+
+        for (const [name, value] of Object.entries(nativeHeaders)) {
+          headers.set(name, value)
+        }
+
+        return await dependencies.fetchRemote(endpoint, headers, method)
       }
 
       if (!connection.token) {

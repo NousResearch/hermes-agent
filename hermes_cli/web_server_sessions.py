@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Dict, Optional
 
+from persistence.conversation.sessions import SessionCountQuery
+
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -489,10 +491,17 @@ def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_pre
     return dict(
         sources=(source,) if source else (tuple(sources) if sources else None),
         exclude_sources=tuple(exclude_sources or ()), cwd_prefix=cwd_prefix, min_message_count=min_message_count,
-        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents)
+        include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents,
+        include_hidden=False)
 
 
-def _session_rows(store, *, limit: int, offset: int = 0, order_by_last_active: bool = False,
+def _session_count(store, **filters) -> int:
+    """Count the full listing, not just the rows in the current window."""
+    query = SessionCountQuery(**_listing_filters(**filters), exclude_children=True)
+    return store.sessions.count_sessions(query)
+
+
+def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
                   compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow

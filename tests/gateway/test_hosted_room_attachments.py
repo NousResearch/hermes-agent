@@ -116,6 +116,7 @@ def test_orphan_sweep_serializes_with_concurrent_canonical_blob_commit(
     monkeypatch,
 ):
     store = HostedRoomAttachmentStore(storage_handle(tmp_path))
+    store.prepare()  # the sweep is a step of a prepared file: its schema exists
     entered_sweep = threading.Event()
     release_sweep = threading.Event()
     writer_done = threading.Event()

@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional, Protocol, runtime_checkable
@@ -297,6 +297,10 @@ class SessionBindingRepository(Protocol):
         """Every id holding a creation receipt, in store order."""
         ...
 
+    def acp_session_ids(self) -> list[SessionId]:
+        """Ids that can hold an ACP policy receipt, read from the indexed ``sessions`` table: rows created as ``source='acp'`` and rows a peer refresh relabelled ``source='local'`` that keep ``created_source='acp'``, and open legacy ``source='local'`` rows with no ``created_source`` that hold a receipt. A candidate is only a lookup key; the receipt's own policy still decides."""
+        ...
+
     def list_lineages(self) -> list[LocalLineage]:
         """Every receipt's owner and lineage; undecodable receipts, non-string owners and non-list lineages are skipped and non-string members dropped."""
         ...
@@ -343,6 +347,10 @@ class SessionBindingRepository(Protocol):
 
     def history_binding(self, session_id: SessionId) -> Optional[str]:
         """The stored import-binding text of ``session_id`` exactly as written (compact JSON ``[profile_id, subject]``), or None."""
+        ...
+
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        """``history_binding`` of every id in ``session_ids`` in one read: each id is a key, None when unbound."""
         ...
 
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:

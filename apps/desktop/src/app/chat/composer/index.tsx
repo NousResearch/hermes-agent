@@ -67,6 +67,7 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
+import { onMultilineEnter, submitOnModEnter, submitOnPlainEnter } from './enter-wiring'
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -85,11 +86,8 @@ import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
-import { useComposerSubmit } from './hooks/use-composer-submit'
-import { $composerEnterSends } from '@/store/composer-prefs'
-
-import { onMultilineEnter, submitOnModEnter, submitOnPlainEnter } from './enter-wiring'
 import { useComposerSendGestures } from './hooks/use-composer-send-gestures'
+import { useComposerSubmit } from './hooks/use-composer-submit'
 import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -104,7 +102,7 @@ import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
-import { enterLocked, pausedReplyControls } from './paused-reply'
+import { pausedReplyControls } from './paused-reply'
 import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
@@ -1570,10 +1568,10 @@ export function ChatBar({
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
         {...blurCompositionHandlers}
+        onBlur={() => gestures.cancelPress()}
         onCut={handleCut}
         onDragOver={handleInputDragOver}
         onDrop={handleInputDrop}
-        onBlur={() => gestures.cancelPress()}
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}

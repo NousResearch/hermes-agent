@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type { RefObject } from 'react'
-import { useCallback, useEffect, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useState } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { $composerSendPrefs } from '@/store/composer-prefs'
@@ -104,7 +104,7 @@ export interface ComposerSendGestures {
   resolvePress: (input: ResolvePressInput) => ComposerPressIntent
   sendGrace: ReturnType<typeof useComposerSendGrace>
   /** The composer's key-up handler: ours, then the editor's own. */
-  handleEditorKeyUp: (event: import('react').KeyboardEvent<HTMLDivElement>) => void
+  handleEditorKeyUp: (event: KeyboardEvent<HTMLDivElement>) => void
 }
 
 /**
@@ -356,7 +356,7 @@ export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, 
   /** A press the pause rule deferred commits when the key comes up: it can no
    *  longer become a hold, so nothing else was going to send it. */
   const handleEditorKeyUp = useCallback(
-    (event: import('react').KeyboardEvent<HTMLDivElement>) => {
+    (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === 'Enter') {
         commitDeferredPause()
       }

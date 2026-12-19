@@ -32,12 +32,12 @@ import {
 } from '@/store/keybinds'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { ComposerSendSettings } from './composer-send-settings'
 import { HudModifierSettings } from './hud-modifier-settings'
 import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
 import { ScreenshotSettings } from './screenshot-settings'
 import { SettingsCard, SettingsDisclosure, SettingsFooter, SettingsGroup, SettingsOverview } from './settings-card'
 import { SETTING_IDS, settingSearchTargets } from './settings-manifest'
-import { ComposerSendSettings } from './composer-send-settings'
 import { SettingsPageSearchEmpty, SettingsPageSearchField } from './settings-page-search'
 import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'

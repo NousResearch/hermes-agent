@@ -1,13 +1,12 @@
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { KeyboardEvent } from 'react'
 
 import { $composerEnterSends, $composerSendPrefs } from '@/store/composer-prefs'
 
-import { SLASH_COMMAND_RE } from '@hermes/shared'
-
-import { liveComposerDraft } from './composer-utils'
 import { composerPressInput } from './composer-send-policy'
-import { enterLocked } from './paused-reply'
+import { liveComposerDraft } from './composer-utils'
 import type { ComposerSendGestures } from './hooks/use-composer-send-gestures'
+import { enterLocked } from './paused-reply'
 
 export interface ModEnterDeps {
   busy: boolean

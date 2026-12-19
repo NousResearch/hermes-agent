@@ -51,6 +51,7 @@ export {
   type Rgb,
   toHex
 } from './color'
+export * from './composer-send'
 export {
   createCronTriggerController,
   type CronTriggerController,
@@ -248,4 +249,3 @@ export {
   type ResolveGatewayWsUrlDeps,
   type WebSocketAuthParam
 } from './websocket-url'
-export * from './composer-send'

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
-import { $composerEnterSends, setComposerEnterSends } from '@/store/composer-prefs'
+import { setComposerEnterSends } from '@/store/composer-prefs'
 
 import type { QueueEditState } from './composer-utils'
 import type { useComposerBranch } from './hooks/use-composer-branch'
@@ -47,7 +47,7 @@ vi.mock('@assistant-ui/react', async importOriginal => {
       // The real Input is the editable node: keep the ref and the live text, or
       // the composer reads an empty editor (the ref is how it sees the draft).
       Input: ({ children, ref, ...rest }: PropsWithChildren<Record<string, unknown> & { ref?: unknown }>) => (
-        <div ref={ref as never} contentEditable suppressContentEditableWarning {...rest}>
+        <div contentEditable ref={ref as never} suppressContentEditableWarning {...rest}>
           {children}
         </div>
       ),

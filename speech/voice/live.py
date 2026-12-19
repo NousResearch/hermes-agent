@@ -56,17 +56,19 @@ from typing import Any, Optional
 
 from agent.codex_headers import codex_cloudflare_headers
 from agent.credential_pool import (
-    AUTH_TYPE_OAUTH, STATUS_DEAD, CredentialPool, PooledCredential, credential_pool_entry_serves_endpoint,
-    get_pool_strategy, load_pool, model_cooldown_until, read_credential_pool,
+    AUTH_TYPE_OAUTH, STATUS_DEAD, CredentialPool, PooledCredential,
+    get_pool_strategy, hydrate_pool_rows, load_pool, model_cooldown_until, read_credential_pool,
 )
 from agent import credential_pool_bound_refresh
 from agent.credential_pool_model_cooldowns import FEATURE_SCOPE
-from agent.credential_pool_selection import eligible_pool_entries, pick_pool_entry
+from agent.credential_pool_selection import _serving, eligible_pool_entries, pick_pool_entry
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 from agent.voice_turn_route import voice_instructions
 from hermes_cli import auth_codex, nous_account
+from hermes_cli.auth import is_source_suppressed
 from hermes_cli.auth_constants import AuthError, CODEX_RATE_LIMITED_CODE
+from hermes_cli.config_store import without_config_backups
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_constants import get_hermes_home
 from speech.voice import live_auth
@@ -144,14 +146,12 @@ def _next_login(pool: CredentialPool, base_url: str, *, read_only: bool = False,
                 tried: Optional[set[str]] = None, deadline: Optional[float] = None) -> Optional[_PoolLogin]:
     """Only ChatGPT sign-ins on the same route. Refresh and count just the row we will dial."""
     entries = pool.entries()
-    rows = [e for e in entries if e.auth_type == AUTH_TYPE_OAUTH and e.last_status != STATUS_DEAD
-            and credential_pool_entry_serves_endpoint(e, base_url)]
+    # A canonical row inherits model.base_url; a row with an explicit gateway stays bound to it.
+    routed = _serving(entries, base_url, as_called=auth_codex._codex_pool_route_base_url)
+    rows = [e for e in routed if e.auth_type == AUTH_TYPE_OAUTH and e.last_status != STATUS_DEAD]
     # The single-credential cooldown policy counts the whole pool, not just this route.
     ids = {e.id for e in rows}.difference(tried or ())
     available = eligible_pool_entries(entries, model=_VOICE_SCOPE, ids=ids)
-    if not available and not tried and any(
-            model_cooldown_until(e, _VOICE_SCOPE) or e.last_error_code == 429 for e in rows):
-        raise _QuotaUnavailable(_QUOTA_NOTICE)
     strategy = get_pool_strategy(pool.provider)
     while available:
         row = pick_pool_entry(available, strategy)
@@ -161,6 +161,9 @@ def _next_login(pool: CredentialPool, base_url: str, *, read_only: bool = False,
         if row is not None:
             return _PoolLogin(row.runtime_api_key, base_url, live_auth.KIND_SUBSCRIPTION, SOURCE_CHATGPT,
                               pool=pool, entry=row)
+    # The last candidate can disappear during refresh. A known quota is still not a sign-out.
+    if not tried and any(model_cooldown_until(e, _VOICE_SCOPE) or e.last_error_code == 429 for e in rows):
+        raise _QuotaUnavailable(_QUOTA_NOTICE)
     return None
 
 
@@ -169,27 +172,35 @@ def _commit_login(pool: CredentialPool, row: PooledCredential, base_url: str,
     try:
         if deadline is not None and deadline - time.monotonic() < live_auth.MIN_ATTEMPT_S:
             return None
-        if credential_pool_bound_refresh.refresh_bound_entry(pool, row.id) is None:
+        if credential_pool_bound_refresh.refresh_bound_entry(pool, row.id, codex_deadline=deadline) is None:
             return None
         if deadline is not None and deadline - time.monotonic() < live_auth.MIN_ATTEMPT_S:
             return None
-        entry = pool.commit(row.id, model=_VOICE_SCOPE, endpoint_url=base_url)
+        entry = pool.commit(row.id, model=_VOICE_SCOPE, endpoint_url=base_url,
+                            as_called=auth_codex._codex_pool_route_base_url)
         return entry if entry and entry.auth_type == AUTH_TYPE_OAUTH else None
     except (AuthError, httpx.HTTPError, OSError) as exc:
         logger.warning("GPT-Live: a pooled ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
 
 
+def _preview_codex_pool() -> CredentialPool:
+    """Include a saved sign-in even before its first call, without load_pool's writes or grant healing."""
+    provider = "openai-codex"
+    raw = read_credential_pool(provider)
+    entries = [PooledCredential.from_dict(provider, row) for row in raw]
+    hydrate_pool_rows(provider, entries, {row["id"] for row in raw if row.get("id")})
+    return CredentialPool(provider, entries)
+
+
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
-        rows = read_credential_pool("openai-codex")
-        if rows:
-            # load_pool can seed or persist rows. A status poll must not touch the store.
-            pool = (CredentialPool("openai-codex", [PooledCredential.from_dict("openai-codex", r)
-                                                   for r in rows if isinstance(r, dict)])
-                    if read_only else load_pool("openai-codex"))
+        pool = _preview_codex_pool() if read_only else load_pool("openai-codex")
+        if pool.entries():
             return _next_login(pool, auth_codex._codex_pool_route_base_url(), read_only=read_only)
+        if is_source_suppressed("openai-codex", "device_code"):
+            return None
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
     except (AuthError, httpx.HTTPError, OSError) as exc:
         if isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE:
@@ -304,6 +315,7 @@ def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dic
     return "\n\n".join([LIVE_PERSONA, *(extra for extra in extras if extra)])
 
 
+@without_config_backups()
 def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     """Non-secret readiness of the GPT-Live engine for this profile. Never returns a credential."""
     live = _live_section(voice)

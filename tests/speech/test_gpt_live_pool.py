@@ -18,14 +18,15 @@ def _login(name, **changes):
             "access_token": f"fixture-{name}", **changes}
 
 
+class _Answer(io.BytesIO):
+    headers = {"Location": "/v1/live/rtc_test"}
+
+
 @pytest.fixture
 def calls(monkeypatch):
     write_credential_pool("openai-codex", [_login("a"), _login("b", priority=1)])
     monkeypatch.setattr(live, "_live_section", lambda *_: {"auth": "subscription", "api_key": "fixture-paid"})
     seen = []
-
-    class Answer(io.BytesIO):
-        headers = {"Location": "/v1/live/rtc_test"}
 
     def vendor(req, timeout):
         assert req.full_url.startswith("https://chatgpt.com/backend-api/codex/realtime/calls?")
@@ -35,7 +36,7 @@ def calls(monkeypatch):
             body = {"voice_limit_message": {"description_markdown": "Voice is unavailable until usage resets in 15 minutes."}}
             headers = Message()
             raise urllib.error.HTTPError(req.full_url, 429, "quota", headers, io.BytesIO(json.dumps(body).encode()))
-        return Answer(b"v=0\r\nanswer")
+        return _Answer(b"v=0\r\nanswer")
 
     monkeypatch.setattr(live, "open_credentialed_url", vendor)
     return seen
@@ -159,12 +160,122 @@ def test_refresh_failure_on_second_login_keeps_the_voice_refusal(calls, monkeypa
 
     refresh = credential_pool_bound_refresh.refresh_bound_entry
 
-    def unavailable(pool, row):
+    def unavailable(pool, row, **kwargs):
         if row == "b":
             raise httpx.ConnectError("login service unavailable")
-        return refresh(pool, row)
+        return refresh(pool, row, **kwargs)
 
     monkeypatch.setattr(credential_pool_bound_refresh, "refresh_bound_entry", unavailable)
     with pytest.raises(RuntimeError, match="voice allowance"):
         live.create_webrtc_session("offer")
     assert calls == ["a"]
+
+
+@pytest.mark.parametrize("preference", ["subscription", "auto"])
+def test_cached_voice_limit_survives_an_unavailable_second_login(monkeypatch, calls, preference):
+    from agent import credential_pool_bound_refresh
+
+    write_credential_pool("openai-codex", [
+        _login("a", model_cooldowns={"feature:gpt-live": time.time() + 900}), _login("b", priority=1)])
+    monkeypatch.setattr(credential_pool_bound_refresh, "refresh_bound_entry", lambda *_, **kw: None)
+    monkeypatch.setattr(live, "_live_section", lambda *_: {"auth": preference, "api_key": "fixture-paid"})
+
+    def paid(req, timeout):
+        assert req.host == "api.openai.com"  # never dial the already cooling subscription
+        calls.append(req.host)
+        return io.BytesIO(b'{"session":{"id":"api"}}')
+
+    monkeypatch.setattr(live, "open_credentialed_url", paid)
+    if preference == "subscription":
+        with pytest.raises(RuntimeError, match="quota"):
+            live.create_webrtc_session("offer")
+        assert calls == []
+    else:
+        notice = live.create_webrtc_session("offer")["auth_fallback"]
+        assert (notice["from"], notice["to"], notice["reason"]) == ("subscription", "api_key", "quota")
+        assert calls == ["api.openai.com"]
+
+
+def test_model_proxy_accepts_canonical_logins_but_not_other_routes(calls, monkeypatch):
+    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL
+    from hermes_constants import get_hermes_home
+
+    proxy = "https://codex-proxy.example.test/backend-api/codex"
+    monkeypatch.delenv("HERMES_CODEX_BASE_URL", raising=False)
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "openai-codex", "default": "gpt-5.5", "base_url": proxy}}))
+    write_credential_pool("openai-codex", [
+        _login("a", base_url="https://other.invalid"), _login("b", priority=1, base_url=DEFAULT_CODEX_BASE_URL)])
+
+    def through_proxy(req, timeout):
+        assert req.full_url.startswith(proxy + "/realtime/calls?")
+        calls.append(req.get_header("Authorization"))
+        return _Answer(b"v=0\r\nanswer")
+
+    monkeypatch.setattr(live, "open_credentialed_url", through_proxy)
+    assert live.gpt_live_status({})["available"]
+    live.create_webrtc_session("offer")
+    assert calls == ["Bearer fixture-b"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_status_previews_a_saved_sign_in_and_start_remembers_its_limit(calls, other):
+    from hermes_cli import auth_codex
+
+    auth_codex._save_codex_tokens({"access_token": "fixture-a", "refresh_token": "fixture-refresh"})
+    rows = [_login("gateway", auth_type="api_key")] if other else []
+    write_credential_pool("openai-codex", rows, removed_ids=["a", "b"])
+    before = read_credential_pool("openai-codex")
+    assert live.gpt_live_status({})["available"]
+    assert read_credential_pool("openai-codex") == before
+    with pytest.raises(RuntimeError, match="voice allowance"):
+        live.create_webrtc_session("offer")
+    assert not live.gpt_live_status({})["available"]
+    with pytest.raises(RuntimeError, match="quota"):
+        live.create_webrtc_session("offer")
+    assert calls == ["a"]
+
+
+def test_renewing_the_next_login_cannot_take_a_fresh_timeout(calls, monkeypatch):
+    import base64
+
+    import httpx
+
+    from hermes_cli import auth_codex
+
+    expired = base64.urlsafe_b64encode(b'{"exp": 1}').decode().rstrip("=")
+    write_credential_pool("openai-codex", [_login("a"), _login(
+        "b", priority=1, access_token=f"e30.{expired}.sig", refresh_token="fixture-refresh")])
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    vendor = live.open_credentialed_url
+    timeouts = []
+
+    def slow_first(req, timeout):
+        nonlocal now
+        if not calls:
+            now += timeout - 6
+        return vendor(req, timeout=timeout)
+
+    def renew(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"access_token": "fixture-b", "refresh_token": "fixture-next"})
+
+    monkeypatch.setattr(live, "open_credentialed_url", slow_first)
+    monkeypatch.setattr(auth_codex, "_codex_http_client",
+                        lambda **kw: httpx.Client(transport=httpx.MockTransport(renew), **kw))
+    live.create_webrtc_session("offer")
+    assert calls == ["a", "b"]
+    assert len(timeouts) == 1 and 0 < timeouts[0] <= 6
+
+
+def test_preview_and_start_respect_a_removed_singleton(calls):
+    from hermes_cli import auth, auth_codex
+
+    auth_codex._save_codex_tokens({"access_token": "fixture-a", "refresh_token": "fixture-refresh"})
+    auth.suppress_credential_source("openai-codex", "device_code")
+    write_credential_pool("openai-codex", [], removed_ids=["a", "b"])
+    assert not live.gpt_live_status({})["available"]
+    with pytest.raises(live.MissingLiveCredential):
+        live.create_webrtc_session("offer")
+    assert calls == []

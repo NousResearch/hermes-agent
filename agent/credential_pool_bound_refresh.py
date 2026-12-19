@@ -99,12 +99,14 @@ def _forget_removed_row(pool: Any, entry: PooledCredential) -> None:
         pool._current_id = None
 
 
-def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = True) -> Optional[PooledCredential]:
+def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = True,
+                        codex_deadline: Optional[float] = None) -> Optional[PooledCredential]:
     """The bound row, renewed in place when near expiry; ``None`` when it is gone (here or in the
     store) or benched.
 
     ``None`` means "keep the key in hand": the reactive 401/429 recovery owns benched rows.
-    The cursor is never moved, so the caller keeps its binding.
+    The cursor is never moved, so the caller keeps its binding. ``codex_deadline`` is a monotonic
+    deadline for a Codex renewal during a time-limited retry.
     """
     def read_login(row: PooledCredential) -> Optional[dict]:
         if pool.provider == "anthropic" and row.source == "claude_code":
@@ -127,6 +129,11 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
         entry = available(entry, claude_code_creds)
         if entry is None or not entry.refresh_token or not pool._entry_needs_refresh(entry):
             return entry
+        options = {}
+        if codex_deadline is not None and pool.provider == "openai-codex":
+            if not _accepts_keyword(pool._refresh_entry, "codex_deadline"):
+                return None  # an older pool cannot bound the renewal
+            options["codex_deadline"] = codex_deadline
         # A v1.0.4 pool can outlive an in-place update and import this helper lazily. Take its
         # reentrant locks around the check and call; retrying a TypeError could spend the grant twice.
         if not _accepts_keyword(pool._refresh_entry, "recheck"):
@@ -138,4 +145,4 @@ def refresh_bound_entry(pool: Any, credential_id: str, *, allow_post: bool = Tru
                     return current
                 return pool._refresh_entry(current, force=False, allow_post=allow_post)
         return pool._refresh_entry(entry, force=False, allow_post=allow_post,
-                                   recheck=lambda row: available(row, read_login(row)))
+                                   recheck=lambda row: available(row, read_login(row)), **options)

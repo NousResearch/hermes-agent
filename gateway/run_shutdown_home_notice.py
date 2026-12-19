@@ -19,6 +19,13 @@ HOME_NOTICE_SENT = "sent"
 HOME_NOTICE_MUTED = "muted"
 
 
+def lifecycle_metadata(platform_value: str, metadata: Optional[dict]) -> Optional[dict]:
+    """Mobile push needs an explicit kind so translated notices don't become chat sessions."""
+    if platform_value == "push":
+        return {**(metadata or {}), "kind": "system"}
+    return metadata
+
+
 def settle_home_online_notice_debt(runner) -> None:
     """Make the next boot's "Gateway online" match this stop's "shutting down".
 

@@ -32,6 +32,7 @@ from websockets.sync.client import connect
 
 
 def _repo() -> Path:
+    """The fixture the CLI (`hermes -w`) and gateway (`/api/git/worktree/add`) legs use too."""
     base = Path(tempfile.mkdtemp(prefix="rig-wt-includes-"))
     repo = base / "demo-repo"
     repo.mkdir()
@@ -42,33 +43,43 @@ def _repo() -> Path:
 
     git("init", "-q", "-b", "main")
     (repo / "settings.json").write_text('{"tracked": true}\n', encoding="utf-8")
-    (repo / ".gitignore").write_text("local.cfg\n.env\n.worktrees/\n", encoding="utf-8")
+    (repo / "gen").write_text("tracked file at HEAD\n", encoding="utf-8")
+    (repo / ".gitignore").write_text("local.cfg\n.env\n.worktrees/\nconfig/\nextlink\n", encoding="utf-8")
     git("add", ".")
     git("commit", "-q", "-m", "init")
+    # Main checkout local state (synthetic values only).
     (repo / "settings.json").write_text('{"local edit": true}\n', encoding="utf-8")
     (repo / "local.cfg").write_text("x=1\n", encoding="utf-8")
     (repo / ".env").write_text("TOKEN=synthetic-not-a-secret\n", encoding="utf-8")
-    (base / "outside.txt").write_text("outside the repo\n", encoding="utf-8")
-    # A folder holding a listed secret, and an innocent-named alias of that folder: neither may
-    # expose config/.env while its own box stays unchecked.
     (repo / "config").mkdir()
-    (repo / "config" / ".env").write_text("TOKEN=synthetic-nested\n", encoding="utf-8")
     (repo / "config" / "app.json").write_text("{}\n", encoding="utf-8")
-    (repo / "cfg").symlink_to("config")
-    # Links nested inside other listed folders: assets/deep/env-link -> config/.env, and a chain
-    # tools/via -> hop, hop/conf -> config. Neither folder may expose config/.env either.
-    (repo / "assets" / "deep").mkdir(parents=True)
-    (repo / "assets" / "logo.txt").write_text("logo\n", encoding="utf-8")
-    (repo / "assets" / "deep" / "env-link").symlink_to("../../config/.env")
-    (repo / "hop").mkdir()
-    (repo / "hop" / "conf").symlink_to("../config")
-    (repo / "tools").mkdir()
-    (repo / "tools" / "via").symlink_to("../hop")
+    outside = base / "outside"
+    outside.mkdir()
+    (outside / "data.txt").write_text("outside the repo\n", encoding="utf-8")
+    (repo / "extlink").symlink_to(outside)
+    # `gen` is a file at HEAD but a folder in the main checkout: placing gen/seed.txt fails.
+    git("rm", "-q", "--cached", "gen")
+    (repo / "gen").unlink()
+    (repo / "gen").mkdir()
+    (repo / "gen" / "seed.txt").write_text("seed\n", encoding="utf-8")
     (repo / ".worktreeinclude").write_text(
-        "local.cfg\n.env\nsettings.json\n../outside.txt\nconfig\ncfg\nconfig/.env\nassets\ntools\n"
+        "local.cfg\n.env\nsettings.json\nconfig\nextlink\n../outside/data.txt\ngen/seed.txt\n"
         "fixtures/required.db\n?fixtures/optional.db\n",
         encoding="utf-8")
     return repo
+
+
+# What the user can see after creating: the toast region's text, and the sidebar badge.
+_VISIBLE_NOTICES = """(() => {
+  const regions = [...document.querySelectorAll('[role=region]')]
+    .filter(r => /notif/i.test(r.getAttribute('aria-label') || ''))
+  const shown = el => { const b = el.getBoundingClientRect(); return b.width > 0 && b.height > 0 &&
+    getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).opacity !== '0' }
+  const toasts = regions.flatMap(r => [...r.querySelectorAll('[role=alert],[role=status],[data-slot=alert]')])
+    .filter(shown).map(t => t.innerText.replace(/\\s+/g, ' ').trim())
+  return { regions: regions.length, toasts: [...new Set(toasts)],
+           regionText: regions.filter(shown).map(r => r.innerText.replace(/\\s+/g, ' ').trim()) }
+})()"""
 
 
 class _Film:
@@ -186,14 +197,16 @@ def _pass(leg, film: _Film, repo: Path, branch: str, approve: bool) -> None:
     leg.record(f"{branch}_local_cfg_copied", (wt / "local.cfg").exists())
     leg.record(f"{branch}_tracked_kept",
                (wt / "settings.json").read_text(encoding="utf-8-sig") == '{"tracked": true}\n')
-    leg.record(f"{branch}_traversal_blocked", not (repo / ".worktrees" / "outside.txt").exists())
-    # Reachable through any placed folder or alias = the unchecked nested secret leaked.
-    leg.record(f"{branch}_nested_env_reachable",
-               any((wt / sub / ".env").exists() for sub in ("config", "cfg")))
-    leg.record(f"{branch}_deep_link_env_reachable",
-               (wt / "assets" / "deep" / "env-link").exists() or (wt / "tools" / "via" / "conf" / ".env").exists())
-    leg.record(f"{branch}_safe_folder_files",
-               sorted(p.name for p in (wt / "config").glob("*")) if (wt / "config").exists() else [])
+    leg.record(f"{branch}_config_linked", (wt / "config").is_symlink())
+    leg.record(f"{branch}_extlink_placed", (wt / "extlink").exists() or (wt / "extlink").is_symlink())
+    leg.record(f"{branch}_outside_copied", (repo / ".worktrees" / "outside").exists())
+    leg.record(f"{branch}_gen_seed_placed", (wt / "gen" / "seed.txt").exists())
+    notices = leg.eval(_VISIBLE_NOTICES)
+    leg.record(f"{branch}_notices", notices)
+    text = " ".join(notices.get("toasts") or notices.get("regionText") or [])
+    leg.record(f"{branch}_notice_missing_visible", "fixtures/required.db" in text)
+    leg.record(f"{branch}_notice_failed_visible", "gen/seed.txt" in text)
+    leg.record(f"{branch}_notice_held_visible", ".env" in text)
 
 
 def run(leg):
@@ -208,6 +221,7 @@ def run(leg):
     try:
         _pass(leg, film, repo, "skip", approve=False)
         time.sleep(3)
+        leg.eval("(async () => { (await import('/src/store/notifications.ts')).clearNotifications(); return true })()")
         _pass(leg, film, repo, "approve", approve=True)
     finally:
         film.close()

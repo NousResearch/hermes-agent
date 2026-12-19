@@ -30,7 +30,9 @@ export async function previewWorktreeInputs(
 
 // The new tree is a valid checkout but may lack the ignored inputs its tests
 // need (`.worktreeinclude`): say which are absent, which were held back, and
-// which failed to be placed (a failed write never passes silently).
+// which failed to be placed (a failed write never passes silently). Persistent:
+// creating the tree opens a fresh chat, whose `clearNotifications()` would
+// otherwise wipe the notice before it paints; the user dismisses it.
 export function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
   const items = includes ?? []
   const paths = (match: (item: HermesWorktreeInclude) => boolean) => items.filter(match).map(item => item.path)
@@ -41,7 +43,7 @@ export function notifyWorktreeInputs(includes?: HermesWorktreeInclude[]): void {
     ['sidebar.projects.worktreeInputsFailed', paths(item => item.action === 'skip' && item.reason === 'failed')]
   ] as const) {
     if (list.length) {
-      notify({ kind: 'warning', message: translateNow(key, list.join(', ')) })
+      notify({ kind: 'warning', message: translateNow(key, list.join(', ')), persistent: true })
     }
   }
 }

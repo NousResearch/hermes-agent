@@ -1344,11 +1344,11 @@ class TestDoctorXaiOAuthStatus:
     MiniMax rows that were already printed above it.
     """
 
-    def _run(self, monkeypatch, tmp_path, *, xai_auth_fn) -> str:
+    def _run(self, monkeypatch, tmp_path, *, xai_auth_fn, config_yaml: str = "memory: {}\n") -> str:
         """Run doctor with a controlled xAI auth callable; return stdout."""
         home = tmp_path / ".hermes"
         home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
+        (home / "config.yaml").write_text(config_yaml, encoding="utf-8")
         project = tmp_path / "project"
         project.mkdir(exist_ok=True)
 
@@ -1420,8 +1420,88 @@ class TestDoctorXaiOAuthStatus:
         def _raise():
             raise RuntimeError("simulated xAI status failure")
 
-        out = self._run(monkeypatch, tmp_path, xai_auth_fn=_raise)
+        out = self._run(
+            monkeypatch, tmp_path,
+            xai_auth_fn=_raise,
+            config_yaml="model:\n  provider: xai-oauth\n",
+        )
+        assert "Hermes Doctor" in out
+        assert "simulated xAI status failure" not in out
+
+
+class TestDoctorAuthProviderFiltering:
+    """Regression for #169685: only show configured or non-anonymous/errored OAuth providers."""
+
+    def _run_auth_section(self, monkeypatch, tmp_path, *, config_yaml: str, statuses: dict) -> str:
+        home = tmp_path / ".hermes"
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(config_yaml, encoding="utf-8")
+
+        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
+        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
+
+        from hermes_cli import auth as _auth_mod
+        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: statuses.get("nous", {"logged_in": False}))
+        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: statuses.get("openai-codex", {"logged_in": False}))
+        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", lambda: statuses.get("minimax-oauth", {"logged_in": False}))
+        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", lambda: statuses.get("xai-oauth", {"logged_in": False}))
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_mod._check_auth_providers(False)
+        return buf.getvalue()
+
+    def test_skips_unconfigured_oauth_and_anonymous_nous(self, monkeypatch, tmp_path):
+        out = self._run_auth_section(
+            monkeypatch, tmp_path,
+            config_yaml="model:\n  provider: gemini\nfallback_providers:\n  - provider: minimax\n  - provider: xai\n",
+            statuses={
+                "nous": {"logged_in": False, "auth_method": "anonymous", "free_tier": True},
+                "openai-codex": {"logged_in": True},
+                "minimax-oauth": {"logged_in": False},
+                "xai-oauth": {"logged_in": False},
+            },
+        )
         assert "Auth Providers" in out
+        assert "OpenAI Codex auth" in out
+        assert "(not logged in)" not in out
+        assert "Nous Portal auth" not in out
+        assert "MiniMax OAuth" not in out
+        assert "xAI OAuth" not in out
+
+    def test_omits_section_when_no_oauth_providers_apply(self, monkeypatch, tmp_path):
+        out = self._run_auth_section(
+            monkeypatch, tmp_path,
+            config_yaml="model:\n  provider: minimax\n",
+            statuses={},
+        )
+        assert out == ""
+
+    def test_shows_configured_routing_oauth_providers_and_aliases(self, monkeypatch, tmp_path):
+        out = self._run_auth_section(
+            monkeypatch, tmp_path,
+            config_yaml=(
+                "model:\n  provider: gemini\n"
+                "fallback_providers:\n  - provider: minimax-portal\n"
+                "auxiliary:\n  vision:\n    provider: grok-oauth\n"
+                "delegation:\n  provider: chatgpt\n"
+            ),
+            statuses={},
+        )
+        assert "Auth Providers" in out
+        assert "MiniMax OAuth" in out
+        assert "xAI OAuth" in out
+        assert "OpenAI Codex auth" in out
+        assert "Nous Portal auth" not in out
+
+    def test_shows_unconfigured_provider_with_auth_error(self, monkeypatch, tmp_path):
+        out = self._run_auth_section(
+            monkeypatch, tmp_path,
+            config_yaml="model:\n  provider: gemini\n",
+            statuses={"nous": {"logged_in": False, "relogin_required": True, "error": "session expired"}},
+        )
+        assert "Nous Portal auth" in out
+        assert "(not logged in)" in out
 
 
 # ---------------------------------------------------------------------------

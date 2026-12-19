@@ -49,7 +49,7 @@ export function keepPreviousGeneration(previous, next) {
       continue
     }
     try {
-      copyFileSync(from, to, constants.COPYFILE_EXCL)
+      copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
       kept.push(name)
     } catch (error) {
       if (error?.code === 'EEXIST') continue // a new file stood there after all
@@ -78,8 +78,10 @@ export async function buildWebapp({ source, workspace, out }) {
   ]))
   const inputs = buildInputs(source, 'webapp')
   // The workspace is what compiles; a stale mirror must not publish under a current receipt.
-  if (sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
-    throw new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
+  if (workspace !== source && sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
+    const err = new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
+    err.code = 'EWEBAPPMIRROR'
+    throw err
   }
   const { build } = await import(pathToFileURL(workspaceTool(workspace, app, 'vite')).href)
   // Webapp-only, so not in vite.config.ts (Electron's build); from the workspace, like the rest of what compiles.

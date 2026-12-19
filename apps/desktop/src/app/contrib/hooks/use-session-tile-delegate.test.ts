@@ -1054,7 +1054,7 @@ describe('useSessionTileDelegate resumeTile', () => {
     vi.mocked(getOlderSessionMessages).mockReset()
   })
 
-  it('drops the optimistic user prompt on a warm truncated tile refresh using the active stream tool calls', async () => {
+  it.each([true, false])('keeps one stream on a truncated tile refresh (prior reply: %s)', async prior => {
     const sub = '11111111-2222-4333-8444-555555555555'
     const stream = {
       id: 'assistant-stream-trunc',
@@ -1067,8 +1067,8 @@ describe('useSessionTileDelegate resumeTile', () => {
     }
     const initial = {
       ...createClientSessionState('stored-trunc', [
-        { id: 'r-10', role: 'assistant', rowId: 10, parts: [textPart('prev')] },
-        { id: `user-${sub}`, role: 'user', parts: [textPart("run the release checks")] },
+        ...(prior ? [{ id: 'r-10', role: 'assistant' as const, rowId: 10, parts: [textPart('prev')] }] : []),
+        { id: `user-${sub}`, role: 'user', parts: [textPart('run the release checks')] },
         stream
       ]),
       busy: true,
@@ -1108,8 +1108,89 @@ describe('useSessionTileDelegate resumeTile', () => {
 
     await sessionTileDelegate()!.resumeTile('stored-trunc', { refreshTranscript: true })
     const refreshed = states.current.get('rt-trunc')!
-    expect(refreshed.messages.some(message => message.id === `user-${sub}`)).toBe(false)
     vi.mocked(getOlderSessionMessages).mockReset()
+    expect(refreshed.messages.some(message => message.id === `user-${sub}`)).toBe(false)
+    expect(refreshed.messages.map(message => message.id)).toEqual([stream.id])
+    expect(refreshed.messages[0]).toMatchObject({ pending: true, parts: stream.parts })
+  })
+
+  it('guards unanchored truncated tile merge on waiting results, user rows, ambiguity, and prose-only rows', async () => {
+    const sub = '11111111-2222-4333-8444-555555555555'
+    const runCase = async (
+      streamParts: ClientSessionState['messages'][number]['parts'],
+      messages: Record<string, unknown>[],
+      idSuffix: string
+    ) => {
+      const stream = { id: `assistant-stream-${idSuffix}`, role: 'assistant' as const, pending: true, parts: streamParts }
+      const initial = {
+        ...createClientSessionState(`stored-${idSuffix}`, [
+          { id: `user-${sub}`, role: 'user', parts: [textPart('run the release checks')] },
+          stream
+        ]),
+        busy: true,
+        streamId: stream.id
+      }
+      const states = { current: new Map<string, ClientSessionState>([[`rt-${idSuffix}`, initial]]) }
+      const update = vi.fn((_id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.current.get(_id)!)
+        states.current.set(_id, next)
+
+        return next
+      })
+      vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+        session_id: `stored-${idSuffix}`,
+        messages,
+        pagination: { limit: 120, offset: 0, order: 'latest', returned: messages.length, has_more: false }
+      } as never)
+      vi.mocked(getOlderSessionMessages).mockResolvedValue({ session_id: `stored-${idSuffix}`, messages: [] } as never)
+      renderTile(vi.fn(), {
+        runtimeIdByStoredSessionIdRef: { current: new Map([[`stored-${idSuffix}`, `rt-${idSuffix}`]]) },
+        sessionStateByRuntimeIdRef: states,
+        updateSessionState: update
+      })
+      await sessionTileDelegate()!.resumeTile(`stored-${idSuffix}`, { refreshTranscript: true })
+      vi.mocked(getOlderSessionMessages).mockReset()
+
+      return states.current.get(`rt-${idSuffix}`)!.messages
+    }
+
+    const c1Done = { type: 'tool-call' as const, toolCallId: 'c1', toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' }
+    const c2Wait = { type: 'tool-call' as const, toolCallId: 'c2', toolName: 'terminal', args: {}, argsText: '{}' }
+    const c2Done = { ...c2Wait, result: 'done' }
+    const storedTool = (id: number, callId: string, result: string) => [
+      { id, role: 'assistant', content: '', timestamp: id, tool_calls: [{ id: callId, type: 'function', function: { name: 'terminal', arguments: '{}' } }] },
+      { id: id + 1, role: 'tool', content: result, tool_call_id: callId, tool_name: 'terminal', timestamp: id + 1 }
+    ]
+
+    // 1. Backfills finished REST result when WS still shows c2 waiting.
+    const backfilled = await runCase([c1Done, c2Wait], storedTool(200, 'c2', 'done'), 'bf')
+    expect(backfilled.map(message => message.id)).toEqual(['assistant-stream-bf'])
+    expect(backfilled[0].parts).toEqual([c1Done, expect.objectContaining({ toolCallId: 'c2', result: 'done' })])
+
+    // 2. Does not merge into an unanchored fold when persisted still carries a user row.
+    const withUser = await runCase(
+      [c1Done, c2Done],
+      [{ id: 190, role: 'user', content: 'earlier prompt', timestamp: 190 }, ...storedTool(200, 'c2', 'done')],
+      'usr'
+    )
+    expect(withUser.filter(message => message.role === 'assistant').map(message => message.id)).toEqual([
+      expect.not.stringContaining('assistant-stream-'),
+      'assistant-stream-usr'
+    ])
+
+    // 3. Does not merge arbitrarily when two separate folds on the prompt-less page match.
+    const ambiguous = await runCase(
+      [c1Done, c2Done],
+      [...storedTool(200, 'c1', 'ok'), { id: 205, role: 'system', content: 'notice', timestamp: 205 }, ...storedTool(210, 'c2', 'done')],
+      'amb'
+    )
+    expect(ambiguous.filter(message => message.id === 'assistant-stream-amb')).toHaveLength(1)
+    expect(ambiguous.filter(message => message.role === 'assistant')).toHaveLength(3)
+
+    // 4. Does not promote an unanchored older prose-identical row into stream.id by ordinal.
+    const prose = await runCase([textPart('Done.')], [{ id: 150, role: 'assistant', content: 'Done.', timestamp: 150 }], 'prose')
+    expect(prose.filter(message => message.id === 'assistant-stream-prose')).toHaveLength(1)
+    expect(prose.some(message => message.rowId === 150 && message.id !== 'assistant-stream-prose')).toBe(true)
   })
 
   it('anchors a warm tile stream by submissionId when the same prompt text appears twice', async () => {

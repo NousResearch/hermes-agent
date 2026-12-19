@@ -1,9 +1,9 @@
 name: acp-delegation
 title: ACP Delegation
 repo: https://github.com/anpicasso/hermes-acp-delegation
-sha: b8d24f5f4ebd8f40360866ba9a1e8539f02a18ee
+sha: e5eabf085a9bbb70b1dd8bc2b158a801c9081ab0
 subdir: plugin
-version: "6.0.0"
+version: "6.1.0"
 requires_hermes: ">=1.0.4"
 maintainer: anpicasso
 tier: community
@@ -17,10 +17,11 @@ description: >-
   eligible action without human review. Live discovery starts a temporary agent,
   may change its settings and can send `/usage` to check quota. Use the `acp` backend
   for model discovery or Advanced Delegation's `model_map` for named routes.
-docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/b8d24f5f4ebd8f40360866ba9a1e8539f02a18ee/README.md
+docs_url: https://github.com/anpicasso/hermes-acp-delegation/blob/e5eabf085a9bbb70b1dd8bc2b158a801c9081ab0/README.md
 known_issues:
   - Requires a local terminal, in-process plugins and trusted, separately configured ACP agents.
-  - Hermes may stop long turns as idle even when ACP activity is visible in `list`.
+  - Without streaming, including on legacy placeholder-key routes, ACP progress does not reset the Hermes idle timer.
+  - Text-only `/model` listings may show transport names without models. Interactive pickers hide them.
   - Local logs can contain sensitive diagnostics from unexpected agent exits even after redaction.
   - Previews depend on the agent's tool updates and may reveal sensitive paths or command names.
 capabilities:

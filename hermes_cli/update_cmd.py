@@ -835,8 +835,9 @@ def _reconcile_diverged_checkout(git_cmd, branch: str, pre_pull_sha, *, target_r
         print(
             f"  ⚠ Checkout is on custom branch '{_cur_branch}' — "
             f"merging origin/{branch} instead of resetting so local commits survive...")
-        # Best-effort safety tag as a recovery anchor.
-        _git_run(git_cmd, ["tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
+        # Best-effort safety tag as a recovery anchor. Always lightweight: a user's tag.gpgSign
+        # would make it a signed tag that waits on an editor for its message (hangs on a TTY).
+        _git_run(git_cmd, ["-c", "tag.gpgSign=false", "tag", f"pre-update-{_time.strftime('%Y%m%d-%H%M%S')}"])
         if _git_run(git_cmd, ["merge", "--no-edit", merge_ref]).returncode != 0:
             _git_run(git_cmd, ["merge", "--abort"])
             print("✗ Merge conflict between local commits and upstream — update stopped, nothing was changed.")

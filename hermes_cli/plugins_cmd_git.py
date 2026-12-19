@@ -230,7 +230,12 @@ def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
     clone_timeout = _pc()._clone_timeout_seconds()
     partial = ["--filter=blob:none"] if subdir else []
     no_checkout = ["--no-checkout"] if revision or subdir else []
-    clone_args = ["clone", "--depth", "1", *partial, *no_checkout, git_url, str(tmp_clone)]
+    # Git for Windows misreads drive-letter file URIs when MSYS path conversion
+    # is disabled. Keep the native path as origin so later fetches work too.
+    local_uri = re.fullmatch(r"file:///([a-zA-Z]:/[^?#]*)", git_url, re.IGNORECASE) if os.name == "nt" else None
+    clone_source = urllib.parse.unquote(local_uri.group(1)).replace("/", "\\") if local_uri else git_url
+    no_local = ["--no-local"] if local_uri else []  # keep file-URI shallow-clone semantics
+    clone_args = ["clone", "--depth", "1", *no_local, *partial, *no_checkout, clone_source, str(tmp_clone)]
     try:
         result = _pc()._run_plugin_git(git_exe, tmp_clone.parent, *clone_args, auth_url=git_url,
                                  timeout=clone_timeout)

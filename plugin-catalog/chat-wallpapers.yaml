@@ -1,0 +1,38 @@
+name: chat-wallpapers
+title: Chat Wallpapers
+repo: https://github.com/BobaFetch/hermes-plugins
+sha: 8dffa0c185d23836e8b10adf255c925f4065c69d
+subdir: chat-wallpapers
+description: >-
+  Per-profile chat background wallpapers for Hermes Desktop with a directional --ui-bg-chrome
+  readability scrim, native folder picker, agent tools, and CLI. Paints the focused chat panel
+  ([data-chat-surface]) and switches artwork automatically by active profile (with optional '*'
+  global fallback), rather than applying one window-wide background.
+  Disclosure — stores images and config.json machine-wide under <machine_hermes_root>/chat-wallpapers/
+  (e.g. ~/.hermes/chat-wallpapers/) rather than per-profile plugin-data/ so every local profile,
+  agent tool, and CLI command shares one registry; reads only folders you explicitly grant via
+  ctx.files and caches metadata in ctx.storage; falls back to window.hermesDesktop.api targeting
+  the local default profile's mounted /api/plugins/chat-wallpapers/* routes when a focused profile's
+  gateway does not have the backend mounted. No external network calls, no background processes, no
+  shell commands, no credentials, no telemetry.
+maintainer: BobaFetch
+tier: community
+category: desktop
+requires_hermes: ">=0.22.1"
+docs_url: https://github.com/BobaFetch/hermes-plugins/blob/8dffa0c185d23836e8b10adf255c925f4065c69d/chat-wallpapers/README.md
+version: "0.1.0"
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/BobaFetch/hermes-plugins/8dffa0c185d23836e8b10adf255c925f4065c69d/chat-wallpapers/docs/screenshots/settings.png
+  - https://raw.githubusercontent.com/BobaFetch/hermes-plugins/8dffa0c185d23836e8b10adf255c925f4065c69d/chat-wallpapers/docs/screenshots/reina.png
+  - https://raw.githubusercontent.com/BobaFetch/hermes-plugins/8dffa0c185d23836e8b10adf255c925f4065c69d/chat-wallpapers/docs/screenshots/yoru.png
+  - https://raw.githubusercontent.com/BobaFetch/hermes-plugins/8dffa0c185d23836e8b10adf255c925f4065c69d/chat-wallpapers/docs/screenshots/hina.png
+capabilities:
+  provides_tools:
+    - chat_wallpaper_list
+    - chat_wallpaper_get
+    - chat_wallpaper_set
+    - chat_wallpaper_clear
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

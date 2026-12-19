@@ -299,7 +299,8 @@ def _get_category_from_path(skill_path: Path) -> Optional[str]:
 # The file is still read on every call (fresh data); cache only the SHA-256 digest, not the skill body. ``parsers`` pins the parser
 # functions in effect so a monkeypatched parser never sees another parser's cached output.
 _PARSE_MEMO: dict = {}
-_PARSE_MEMO_MAX = 4096
+# Two entries per SKILL.md. A cap below one full scan empties the memo during every scan.
+_PARSE_MEMO_MAX = 32768
 _PARSE_MEMO_LOCK = threading.Lock()
 _PARSE_MEMO_GEN = 0
 

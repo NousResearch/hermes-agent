@@ -96,18 +96,22 @@ def test_handler_defined_results_remain_opaque(probe):
 
 
 @pytest.mark.parametrize("sequential", [False, True])
-def test_timeout_does_not_claim_whether_the_handler_started(sequential):
+@pytest.mark.parametrize("dispatched", [False, True])
+def test_timeout_respects_dispatch_fence_and_retry_policy(sequential, dispatched):
     ref = SimpleNamespace(name=NAME, args={}, trace=[], emit_post=Mock())
     agent = SimpleNamespace(_interrupt_requested=False)
     if sequential:
         result = tool_executor._abandoned_sequential_result(
             agent, ref, "timed out", tool_executor._ToolTimeoutResult,
-            tool_executor._TerminalPostClaim(), status="timeout").result
+            dispatched=dispatched, report=True, status="timeout").result
         assert isinstance(result, tool_executor._ToolTimeoutResult)
     else:
-        result, _, disposition = tool_executor._unfinished_tool_result(agent, ref, timed_out=True, timeout_s=1)
-        assert disposition == "unknown"
-    assert "timed out" in failure(result, "EXECUTION_UNKNOWN", None)
+        result, _, disposition = tool_executor._unfinished_tool_result(agent, ref, timed_out=True, timeout_s=1, started=dispatched)
+        assert disposition == ("unknown" if dispatched else "none")
+    if dispatched:
+        assert "timed out" in failure(result, "EXECUTION_UNKNOWN", None)
+    else:
+        assert "timed out" in failure(result, "TOOL_NOT_STARTED", False)
     ref.emit_post.assert_called_once()
 
 

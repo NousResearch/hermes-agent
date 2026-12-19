@@ -331,6 +331,14 @@ def step_provision_runtimes() -> dict:
     return {"ok": True, "refreshed": refreshed}
 
 
+def step_rebuild_plugin_dependencies() -> dict:
+    """Store updates start a new install key with no plugin packages (#168426): see
+    :mod:`hermes_cli.plugin_deps_rebuild` (one rebuild per install, owed until verified)."""
+    from hermes_cli import plugin_deps_rebuild
+
+    return plugin_deps_rebuild.step()
+
+
 # ---------------------------------------------------------------------------
 # step registries — boot_bootstrap gates each list with the matching record
 # ---------------------------------------------------------------------------
@@ -343,6 +351,7 @@ HOME_STEPS: tuple = (
     ("drop_live_plugin_catalog", step_drop_live_plugin_catalog),
     ("expose_cli", expose_cli),
     ("install_default_plugins", step_install_default_plugins),
+    ("rebuild_plugin_dependencies", step_rebuild_plugin_dependencies),
 )
 
 # Startup skill syncing belongs to each entry point. Boot bootstrap must
@@ -378,10 +387,17 @@ def main(argv: list | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="hermes_cli.post_update")
-    parser.add_argument("--scope", choices=("home", "machine", "all"), default="all")
+    parser.add_argument("--scope", choices=("home", "machine", "all", "plugin-deps"), default="all")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.scope == "plugin-deps":
+        from hermes_logging import setup_logging
+
+        setup_logging(mode="cli")  # detached, no terminal: the outcome lands in agent.log / errors.log
+        from hermes_cli import plugin_deps_rebuild
+
+        return 0 if plugin_deps_rebuild.rebuild().get("ok") else 1
 
     selected: list = []
     if args.scope in ("home", "all"):

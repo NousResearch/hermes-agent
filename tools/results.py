@@ -1318,3 +1318,11 @@ def execution_unknown(message: str, *, started: bool | None = None) -> str:
     """Lost outcome. Unknown start (null) must never be interpreted as safe to replay."""
     return tool_error(message, code="EXECUTION_UNKNOWN", execution_started=started,
                       hint="Check the actual state before proceeding. Do not automatically repeat this action.")
+
+
+def worker_failure(message: str, tool_name: str, *, dispatched: bool) -> str:
+    """The dispatch fence can rule out execution, but crossing it does not prove invocation."""
+    if not dispatched:
+        return tool_error(message, code="TOOL_NOT_STARTED", execution_started=False,
+                          hint="Check why dispatch stopped before requesting a new call.")
+    return execution_unknown(message)

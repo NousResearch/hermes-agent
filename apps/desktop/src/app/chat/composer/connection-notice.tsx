@@ -1,0 +1,38 @@
+import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
+import { AlertCircle } from '@/lib/icons'
+
+/**
+ * Compact status above the composer while this chat's machine cannot answer.
+ * It never covers the transcript: the chat stays painted, the draft stays
+ * editable, and only Send (and its controls) are held.
+ */
+export function ComposerConnectionNotice({
+  machine,
+  message,
+  onRetry
+}: {
+  machine: null | string
+  /** The connection's own line when it has one (a failed resume is not always an
+   *  unreachable machine); otherwise the machine-unreachable copy. */
+  message?: null | string
+  onRetry?: (() => void) | undefined
+}) {
+  const { t } = useI18n()
+
+  return (
+    <div
+      className="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-border/65 bg-(--composer-fill) px-2.5 py-1 text-xs text-destructive backdrop-blur-[0.75rem] [-webkit-backdrop-filter:blur(0.75rem)]"
+      data-slot="composer-connection-notice"
+      role="status"
+    >
+      <AlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">{message || t.desktop.machineUnreachable(machine ?? '')}</span>
+      {onRetry && (
+        <Button className="h-6 shrink-0 px-2 text-xs" onClick={onRetry} size="sm" type="button" variant="outline">
+          {t.desktop.resumeRetry}
+        </Button>
+      )}
+    </div>
+  )
+}

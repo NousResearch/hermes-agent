@@ -81,6 +81,14 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
                      "Never requeues the lost input.")
 
 
+class PromptRecheckDetachedHoldResult(Result):
+    status: Literal['alive', 'dead', 'unverified']
+
+
+canonical_method("prompt.recheck_detached_hold", params=PromptResolveUnknownParams, result=PromptRecheckDetachedHoldResult,
+                 doc="Check a held execution after automatic checks end. Never discard or retry its input.")
+
+
 # ── session ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -519,6 +527,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,

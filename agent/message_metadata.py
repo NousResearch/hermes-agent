@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
-from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
-    INFLIGHT_TASK_RESTATEMENT, _display_metadata_str, index_tool_call_uids, message_uid_or_none, mint_uid, resolve_tool_call_uid,
-    withheld_prompt_text,
+    ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
+    RETIRED_DURABLE_ROWS, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
+    _display_metadata_str, index_tool_call_uids, resolve_tool_call_uid, stamp_message_uid, withheld_prompt_text,
 )
 
 
@@ -27,31 +30,17 @@ RESTORED_FROM_STORE = "_restored_from_store"
 # Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
 TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
-# Unanswered text a merged user row held before the current turn was absorbed
-# (session_rules.turns._merge_consecutive_users); the persist override keeps it.
-# It repeats the row's own content, so pricing it would double the estimate.
-MERGED_TURN_PREFIX = "_merged_turn_prefix"
-# The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
-# every host copy of that logical message (in-place compaction generation, rotation child, concurrent-tail
-# clone, replace re-issue, rewrite in place). Unlike ``_row_id`` (a physical id re-issued per copy, opt-in on
-# restore) it is restored unconditionally, so context engines can key on it across restarts and boundaries.
-MESSAGE_UID = "message_uid"
-# The merge witness on a consecutive-user merge survivor: the ``message_uid`` of each absorbed row, in
-# absorption order (the uid sibling of ``_absorbed_row_ids``; persisted as ``messages.absorbed_message_uids``).
-# The survivor keeps the FIRST constituent's uid.
-ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
-# Per-occurrence tool-call identity. Provider tool-call ids repeat (Hermes mints deterministic ``call_<12hex>``
-# ids for identical calls, and models reuse ids), so an assistant row carries ``{provider id: uid}`` for its
-# ``tool_calls`` (``messages.tool_call_uids``) and its tool-result rows carry the matching uid
-# (``messages.tool_call_uid``). The provider-facing ``id`` is untouched; these never reach the wire.
-TOOL_CALL_UIDS = "_tool_call_uids"
+
 TOOL_CALL_UID = "_tool_call_uid"
+# The producing turn's token on a row the agent appends during that turn (in memory only): a flush collects the uid
+# of a row into ``_current_turn_uids`` only when it carries the current turn's token, never by position or text.
+_CURRENT_TURN_TOKEN: ContextVar[Optional[str]] = ContextVar("hermes_current_turn_token", default=None)
 PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     # Membership is the real contract, NOT the leading underscore: the chat-completions transport happens
     # to sweep underscore keys, but turn_context.py pops this set from every outgoing copy and a strict
     # backend 400s on any key it does not know.
     {"timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id",
-     MERGED_TURN_PREFIX, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
+     MERGED_TURN_PREFIX, MERGED_TURN_SPANS, TURN_TOKEN, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
      # The alternation repair's row counts: an in-place compaction reads them off the live dict.
      MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS}
 ) | REPAIR_BOOKKEEPING_FIELDS
@@ -88,20 +77,6 @@ def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> No
     message[DATA_USE] = list(requires)
     _set_display_metadata_key(message, DATA_USE, list(requires))
 
-
-# What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
-# ``content`` is the withheld placeholder, so every reader that hands transcript text to a model (wire
-# replay, compaction, session_search, memory providers, background review) only ever sees that; transcript
-# views render this key instead (agent/turn_context.py::_withhold_blocked_prompt).
-WITHHELD_PROMPT = "withheld_prompt"
-PRE_LLM_BLOCK_WITHHELD_PROMPT = "[Message withheld: a pre_llm_call policy hook blocked it.]"
-
-
-# The ask of a multimodal turn (the text of its persisted parts: image-path hints, not ``[screenshot]``), kept inside
-# ``display_metadata`` when the turn's injected context (recalled memory, ``pre_llm_call`` and gateway notes)
-# is appended to ``content`` as a text part: the DB stores that content as one flattened string, so nothing
-# else can tell the ask from the injection.
-TYPED_ASK = "typed_ask"
 
 
 def stamp_typed_ask(message: MutableMapping[str, Any], text: str) -> None:
@@ -198,20 +173,6 @@ def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
     if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):
         return msg
     return {k: v for k, v in msg.items() if k not in PERSISTENCE_ONLY_MESSAGE_FIELDS}
-
-
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert or earlier when a caller hands the dict out before
-    its row exists (the turn's incoming user message), and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
 
 
 # Producer-owned provenance for the compressor's standalone in-flight-task restatement
@@ -350,5 +311,35 @@ def append_message(
     timestamp: Optional[float] = None,
 ) -> _Message:
     """Stamp and append one live transcript message."""
-    messages.append(stamp_message_timestamp(message, timestamp=timestamp))
+    messages.append(tag_turn_row(stamp_message_timestamp(message, timestamp=timestamp)))
+    return message
+
+
+def begin_turn_token(agent: Any) -> None:
+    """A fresh token for the turn ``agent`` starts; rows it appends on this thread carry it (``append_message``)."""
+    from session_rules.turns import mint_uid
+
+    agent._current_turn_token = token = mint_uid()
+    _CURRENT_TURN_TOKEN.set(token)
+
+
+@contextmanager
+def turn_token_scope() -> Generator[None, None, None]:
+    """Scope the running turn's token (``begin_turn_token``) to one turn: the enclosing value is restored after."""
+    outer = _CURRENT_TURN_TOKEN.set(_CURRENT_TURN_TOKEN.get())
+    try:
+        yield
+    finally:
+        _CURRENT_TURN_TOKEN.reset(outer)
+
+
+def current_turn_token() -> Optional[str]:
+    """The token of the turn running on this thread (captured by code that appends from worker threads)."""
+    return _CURRENT_TURN_TOKEN.get()
+
+
+def tag_turn_row(message: Any, token: Optional[str] = None) -> Any:
+    """``message`` marked as produced by the running turn (``token`` or this thread's); a row keeps the first mark."""
+    if (token := token or _CURRENT_TURN_TOKEN.get()) and isinstance(message, MutableMapping):
+        message.setdefault(TURN_TOKEN, token)
     return message

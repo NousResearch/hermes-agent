@@ -6,7 +6,9 @@
  * delivered over `i18n.catalog` (source `backend`). Every registration is
  * PARTIAL: it merges over the bundled catalog for that id (or English for a
  * new language) via `mergeTranslations`; a pack string sitting where English
- * has a function is wrapped into a positional `{0}`/`{1}` formatter.
+ * has a function is wrapped into a positional `{0}`/`{1}` formatter, and its
+ * `<key>#<case>` lines (plural forms, optional parts) select among templates
+ * by the language's plural rules (`messageFromCases`).
  *
  * Resolution order for one id: bundled <id> (or en) → the redesigned shell's
  * wording overlay when this window renders that shell (`./redesign`) →
@@ -340,7 +342,7 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
       if (layer) {
         value = mergeTranslations<Translations>(
           value,
-          adaptStringOverrides(value, layer) as TranslationOverride<Translations>
+          adaptStringOverrides(value, layer, locale) as TranslationOverride<Translations>
         )
       }
     }

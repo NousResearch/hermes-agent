@@ -7,6 +7,7 @@ import {
   formatPositional,
   LOCALE_ENDONYMS,
   mergeTranslations,
+  parseMessageCase,
   RTL_LOCALES,
   splitSlotTemplate,
   type TranslationOverride,
@@ -68,6 +69,96 @@ describe('adaptStringOverrides', () => {
 
     expect(adapted.a).toBe(fn)
     expect(adapted.b).toBe('y')
+  })
+})
+
+describe('message cases (`<key>#<case>`)', () => {
+  const english = { files: (n: number) => (n === 1 ? '1 file' : `${n} files`), note: 'Note' }
+
+  const adapt = (cases: Record<string, string>, locale: string) =>
+    adaptStringOverrides(english, cases, locale) as { files: (n: unknown) => string } & Record<string, unknown>
+
+  it("selects a form by the pack language's CLDR plural category, exact numbers first", () => {
+    const ru = adapt(
+      { 'files#0:one': '{0} файл', 'files#0:few': '{0} файла', 'files#*': '{0} файлов', 'files#0=0': 'Нет файлов' },
+      'ru'
+    )
+
+    expect([0, 1, 2, 5, 11, 21, 22, 25, 111].map(n => ru.files(n))).toEqual([
+      'Нет файлов',
+      '1 файл',
+      '2 файла',
+      '5 файлов',
+      '11 файлов',
+      '21 файл',
+      '22 файла',
+      '25 файлов',
+      '111 файлов'
+    ])
+    expect(ru.files('3')).toBe('3 файла')
+  })
+
+  it('treats undefined, null, empty text and false as `none` and anything else as present', () => {
+    const base = { switchTo: (model: string, note?: null | string) => (note ? `${model} (${note})` : model) }
+
+    const de = adaptStringOverrides(
+      base,
+      { 'switchTo#1:none': 'Zu {0} wechseln', 'switchTo#*': 'Zu {0} wechseln ({1})' },
+      'de'
+    ) as typeof base
+
+    expect([undefined, null, ''].map(note => de.switchTo('Opus', note))).toEqual(Array(3).fill('Zu Opus wechseln'))
+    expect(de.switchTo('Opus', 'schnell')).toBe('Zu Opus wechseln (schnell)')
+  })
+
+  it('picks the most specific case whatever order the pack lists them in', () => {
+    const base = { result: (n: number, ms: null | number) => `${n} results${ms === null ? '' : ` in ${ms}ms`}` }
+    const cases = {
+      '*': '{0} Ergebnisse in {1}ms',
+      '0=1': '1 Ergebnis in {1}ms',
+      '1:none': '{0} Ergebnisse',
+      '0=1&1:none': '1 Ergebnis'
+    }
+
+    for (const order of [Object.entries(cases), Object.entries(cases).reverse()]) {
+      const lines = Object.fromEntries(order.map(([k, v]) => [`result#${k}`, v]))
+      const de = adaptStringOverrides(base, lines, 'de') as typeof base
+
+      expect([de.result(1, null), de.result(1, 4), de.result(3, null), de.result(3, 4)]).toEqual([
+        '1 Ergebnis',
+        '1 Ergebnis in 4ms',
+        '3 Ergebnisse',
+        '3 Ergebnisse in 4ms'
+      ])
+    }
+  })
+
+  it('renders the message below for a call no case covers and ignores malformed cases', () => {
+    const de = adapt({ 'files#0=1': '1 Datei', 'files#0>1': '{0} Dateien', 'files#count:one': 'x' }, 'de')
+
+    expect(de.files(1)).toBe('1 Datei')
+    expect(de.files(3)).toBe('3 files')
+  })
+
+  it('layers cases over a template string of the same key and leaves no case key in the catalog', () => {
+    const fr = adapt({ files: '{0} fichiers', 'files#0=1': '1 fichier', 'note#*': 'ignored' }, 'fr')
+
+    expect([fr.files(1), fr.files(0), fr.files(4)]).toEqual(['1 fichier', '0 fichiers', '4 fichiers'])
+    expect(Object.keys(fr).sort()).toEqual(['files'])
+    expect(mergeTranslations(english, fr as never).note).toBe('Note')
+  })
+
+  it('parses only the documented conditions', () => {
+    expect(parseMessageCase('*')).toEqual([])
+    expect(parseMessageCase('0=-1&2:none&1:few')).toEqual([
+      { arg: 0, kind: 'exact', value: -1 },
+      { arg: 2, kind: 'none' },
+      { arg: 1, kind: 'category', category: 'few' }
+    ])
+
+    for (const bad of ['', '0', '0:plural', '0=1.5', 'a=1', '0=1&', '0:one|1:none']) {
+      expect(parseMessageCase(bad)).toBeNull()
+    }
   })
 })
 

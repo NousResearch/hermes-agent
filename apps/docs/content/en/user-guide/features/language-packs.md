@@ -126,6 +126,25 @@ When the manifest declares `provides_locales`, the plugin loader registers every
   as strings with **positional** placeholders: `"{0} of {1} sessions"`. Any other TUI or Desktop entry
   shows `{…}` as typed, so it keeps only the placeholders its English text has. Which entries are which
   is exported to `locales/_placeholders.tui.json` and `locales/_placeholders.desktop.json`.
+- A Desktop function whose wording depends on its arguments (plural forms, an optional part) can
+  instead be written as **cases**, one line per wording, `<key>#<case>`:
+
+  ```yaml
+  cron.count#0:one: "{0} задание"
+  cron.count#0:few: "{0} задания"
+  cron.count#*: "{0} заданий"
+  assistant.thread.errorSwitchToModel#1:none: "Zu {0} wechseln"
+  assistant.thread.errorSwitchToModel#*: "Zu {0} wechseln ({1})"
+  ```
+
+  A case is `*` (the default) or conditions on the call arguments joined by `&`: `0=1` (argument 0
+  is the number 1), `0:few` (a [CLDR plural category](https://cldr.unicode.org/index/cldr-spec/plural-rules)
+  of the pack's language: `zero`, `one`, `two`, `few`, `many`, `other`) or `1:none` (argument 1 is
+  empty, missing or false). A call takes the case with the most conditions that all hold, exact
+  numbers before categories. If nothing matches, Desktop uses the plain template for that key,
+  then the underlying translation or English. Desktop versions without case
+  support ignore these lines and keep showing English for that entry, so write cases with a `*`
+  line rather than a plain `<key>` string that would read wrong for some counts.
 - When downloading community translations, Hermes drops unknown keys and incompatible placeholders
   before caching. If a surface has no keys in common with English, Hermes keeps the previous cache.
 

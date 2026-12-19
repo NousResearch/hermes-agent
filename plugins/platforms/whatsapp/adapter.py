@@ -536,22 +536,36 @@ async def _authenticated_bridge_health(session, base_url: str, token: str, timeo
             return True, None
 
 
+def _probe_whatsapp_node() -> tuple[bool, bool]:
+    """Check Node.js availability for WhatsApp → ``(ok, retryable_if_failed)``.
+
+    A missing binary is a permanent setup problem (``retryable=False``); a ``TimeoutExpired``
+    from ``node --version`` on a loaded host is transient (``retryable=True``) so reconnect
+    keeps retrying instead of evicting WhatsApp (#166243)."""
+    _node = find_node_executable("node")
+    if not _node:
+        from pm import lazy_installs_allowed
+
+        # Let connect prepare a missing runtime, but never install during discovery.
+        return lazy_installs_allowed(), False
+    try:
+        proc = subprocess.run(  # ty: ignore[no-matching-overload]  # _RUN_TEXT kwargs dict
+            [_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False,
+        )
+        return proc.returncode == 0, False
+    except subprocess.TimeoutExpired:
+        return False, True
+    except (OSError, subprocess.SubprocessError):
+        return False, False
+
+
 def check_whatsapp_requirements() -> bool:
     """
     Check if WhatsApp dependencies are available.
 
     WhatsApp requires a Node.js bridge for most implementations.
     """
-    _node = find_node_executable("node")
-    if not _node:
-        from pm import lazy_installs_allowed
-
-        # Let connect prepare a missing runtime, but never install during discovery.
-        return lazy_installs_allowed()
-    try:
-        return subprocess.run([_node, "--version"], timeout=5, env=with_hermes_node_path(), **_RUN_TEXT, check=False).returncode == 0
-    except Exception:
-        return False
+    return _probe_whatsapp_node()[0]
 
 
 def _import_aiohttp():
@@ -944,9 +958,24 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             logger.warning("[%s] %s", self.name, exc)
             self._set_fatal_error("whatsapp_web_version_invalid", str(exc), retryable=False)
             return False
+        node_ok, node_retryable = _probe_whatsapp_node()
+        if not node_ok:
+            if node_retryable:
+                logger.warning("[%s] Node.js version probe timed out; will retry.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_probe_timeout",
+                    "Node.js version check timed out — retrying automatically.",
+                    retryable=True,
+                )
+            else:
+                logger.warning("[%s] Node.js not found. WhatsApp requires Node.js.", self.name)
+                self._set_fatal_error(
+                    "whatsapp_node_missing",
+                    "Node.js is not installed — install Node.js and re-run `hermes gateway`.",
+                    retryable=False,
+                )
+            return False
         checks = (
-            (check_whatsapp_requirements, ("[%s] Node.js not found. WhatsApp requires Node.js.", self.name),
-             "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),
             (bridge_path.exists, ("[%s] Bridge script not found: %s", self.name, bridge_path),
              "whatsapp_bridge_missing", f"WhatsApp bridge script missing at {bridge_path}."),
             (creds_path.exists, ("[%s] WhatsApp is enabled but not paired (no creds.json at %s). Pair from the dashboard or run "

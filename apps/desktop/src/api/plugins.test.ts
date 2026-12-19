@@ -114,6 +114,30 @@ describe('pluginSocket credentials and refusals (PLG-1)', () => {
     dispose()
   })
 
+  it('dials an auth-proxy remote without an empty ?token= and keeps a captured token when present', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    let connection = { authMode: 'proxy', baseUrl: 'https://proxy.invalid', token: '' }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { getConnection: vi.fn(async () => connection) }
+    })
+
+    const dispose = pluginSocket('kanban', '/events', () => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.all.map(socket => socket.url)).toEqual(['wss://proxy.invalid/api/plugins/kanban/events'])
+    dispose()
+
+    connection = { authMode: 'proxy', baseUrl: 'https://proxy.invalid', token: 'captured' }
+    const second = pluginSocket('kanban', '/events', () => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(FakeSocket.all.map(socket => socket.url)).toEqual([
+      'wss://proxy.invalid/api/plugins/kanban/events',
+      'wss://proxy.invalid/api/plugins/kanban/events?token=captured'
+    ])
+    second()
+  })
+
   it('stays on polling when main mints no local URL', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeSocket)

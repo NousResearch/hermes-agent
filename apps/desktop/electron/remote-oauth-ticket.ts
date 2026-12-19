@@ -1,6 +1,6 @@
 import { makeNousCloudBackendDownError } from './backend-health'
 import { isCloudMachineNotRunning, isCloudSignInRequired } from './cloud-auth-errors'
-import { gatewayTicketFailure, gatewayTicketTransportMessage } from './connection-config'
+import { gatewayTicketFailure, gatewayTicketTransportMessage, isCookieAuthMode } from './connection-config'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 
 interface RemoteOauthTicketDeps {
@@ -9,9 +9,9 @@ interface RemoteOauthTicketDeps {
 }
 
 // Roster dials use this same mint path before readiness; the ordinary 10s
-// deadline can discard a healthy OAuth source while its cold session warms.
+// deadline can discard a healthy cookie-auth source while its cold session warms.
 export function rosterSourceEnumerationTimeoutMs(connection: { kind?: string; authMode?: string }): number {
-  return (connection.kind === 'remote' || connection.kind === 'cloud') && connection.authMode === 'oauth'
+  return (connection.kind === 'remote' || connection.kind === 'cloud') && isCookieAuthMode(connection.authMode)
     ? 30_000
     : 10_000
 }

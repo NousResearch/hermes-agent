@@ -16,6 +16,8 @@ interface RegistryGatewayWsUrlDependencies {
   mintTicket: (baseUrl: string, headers?: Record<string, string>, wake?: boolean) => Promise<string>
   buildTicketUrl: (baseUrl: string, ticket: string) => string
   rememberHeaders: (wsUrl: string, headers?: Record<string, string>) => void
+  /** Remember the exact WebSocket URL main handed to the renderer (auth-proxy cookie allowlist). */
+  rememberIssuedUrl?: (wsUrl: string) => void
 }
 
 interface RemoteRequestDetails {
@@ -139,6 +141,7 @@ export function attachRemoteRequestHeaderListener(
 
 export function createRemoteWsHeaderStore(limit = 100) {
   const headersByUrl = new Map<string, Record<string, string>>()
+  const issuedUrls = new Set<string>()
 
   const remember = (wsUrl: string, headers: Record<string, string> = {}) => {
     if (!wsUrl || Object.keys(headers).length === 0) {
@@ -172,7 +175,41 @@ export function createRemoteWsHeaderStore(limit = 100) {
     return headers
   }
 
-  return { headersFor, remember }
+  const rememberIssuedUrl = (wsUrl: string) => {
+    if (!wsUrl) {
+      return
+    }
+
+    const key = String(wsUrl)
+
+    issuedUrls.delete(key)
+    issuedUrls.add(key)
+
+    while (issuedUrls.size > limit) {
+      const oldest = issuedUrls.values().next().value
+
+      if (!oldest) {
+        break
+      }
+
+      issuedUrls.delete(oldest)
+    }
+  }
+
+  const isIssuedUrl = (wsUrl: string): boolean => {
+    const key = String(wsUrl)
+
+    if (!issuedUrls.has(key)) {
+      return false
+    }
+
+    issuedUrls.delete(key)
+    issuedUrls.add(key)
+
+    return true
+  }
+
+  return { headersFor, isIssuedUrl, remember, rememberIssuedUrl }
 }
 
 /** Lower-cased header names this session injected, keyed by webRequest id. */
@@ -263,6 +300,7 @@ export function createRegistryGatewayWsUrlHandler(dependencies: RegistryGatewayW
 
     const finalWsUrl = registryGatewayWsUrl(connection, wsUrl)
 
+    dependencies.rememberIssuedUrl?.(finalWsUrl)
     dependencies.rememberHeaders(finalWsUrl, connection.headers)
 
     return finalWsUrl

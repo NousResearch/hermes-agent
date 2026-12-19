@@ -600,4 +600,66 @@ describe('createMediaProtocolHandler', () => {
     expect((await handler(request('hermes-media://remote/%2Ftmp%2Fclip.mp4'))).status).toBe(401)
     expect(deps.fetchRemote).not.toHaveBeenCalled()
   })
+
+  it('sends proxy media through the cookie session with manual redirects and the optional session token', async () => {
+    const deps = dependencies({
+      resolveRemoteConnection: vi.fn(async () => ({
+        authMode: 'proxy' as const,
+        baseUrl: 'https://gateway.test',
+        headers: { 'CF-Access-Client-Id': 'client-id' },
+        mode: 'remote' as const,
+        token: 'webapp-token'
+      }))
+    })
+
+    const response = await createMediaProtocolHandler(deps)(
+      request('hermes-media://remote/%2Ftmp%2Fclip.mp4', { Range: 'bytes=0-1023' })
+    )
+
+    expect(response.status).toBe(206)
+    expect(deps.fetchRemote).not.toHaveBeenCalled()
+    const [, headers, method, options] = vi.mocked(deps.fetchRemoteWithCookies).mock.calls[0]
+    expect(headers.get('cf-access-client-id')).toBe('client-id')
+    expect(headers.get('x-hermes-session-token')).toBe('webapp-token')
+    expect(headers.get('range')).toBe('bytes=0-1023')
+    expect(method).toBe('GET')
+    expect(options).toEqual({ redirect: 'manual' })
+  })
+
+  it('omits the proxy session token header when none was captured and maps redirects to a 401 reauth status', async () => {
+    const deps = dependencies({
+      resolveRemoteConnection: vi.fn(async () => ({
+        authMode: 'proxy' as const,
+        baseUrl: 'https://gateway.test',
+        mode: 'remote' as const,
+        token: null
+      })),
+      fetchRemoteWithCookies: vi.fn(async () => new Response('sign-in page', { status: 302 }))
+    })
+
+    const response = await createMediaProtocolHandler(deps)(request('hermes-media://remote/%2Ftmp%2Fclip.mp4'))
+
+    expect(response.status).toBe(401)
+    const [, headers, , options] = vi.mocked(deps.fetchRemoteWithCookies).mock.calls[0]
+    expect(headers.get('x-hermes-session-token')).toBeNull()
+    expect(options).toEqual({ redirect: 'manual' })
+  })
+
+  it('maps a proxy 401/403 media response to the auth status', async () => {
+    for (const status of [401, 403]) {
+      const deps = dependencies({
+        resolveRemoteConnection: vi.fn(async () => ({
+          authMode: 'proxy' as const,
+          baseUrl: 'https://gateway.test',
+          mode: 'remote' as const,
+          token: null
+        })),
+        fetchRemoteWithCookies: vi.fn(async () => new Response('expired', { status }))
+      })
+
+      const response = await createMediaProtocolHandler(deps)(request('hermes-media://remote/%2Ftmp%2Fclip.mp4'))
+
+      expect(response.status).toBe(status)
+    }
+  })
 })

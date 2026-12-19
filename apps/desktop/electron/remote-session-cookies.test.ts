@@ -42,6 +42,11 @@ describe('originKeyFor', () => {
     expect(originKeyFor('ftp://gw.example.com')).toBeNull()
     expect(originKeyFor('not a url')).toBeNull()
   })
+
+  it('maps ws(s) URLs to their http(s) origin', () => {
+    expect(originKeyFor('wss://gw.example.com/api/ws?token=t')).toBe('https://gw.example.com')
+    expect(originKeyFor('ws://localhost:8734/api/ws')).toBe('http://localhost:8734')
+  })
 })
 
 describe('cookiePathMatches', () => {
@@ -69,6 +74,22 @@ describe('RemoteSessionCookieStore', () => {
     expect(store.cookieHeaderFor(LEGACY, 'https://other.example.com/api')).toBeNull()
     // Partition-scoped: the same origin on a different jar sees nothing.
     expect(store.cookieHeaderFor(CONN_A, 'https://gw.example.com/api/auth/ws-ticket')).toBeNull()
+  })
+
+  it('serves proxy cookies to ws(s) URLs on the same origin', () => {
+    const store = new RemoteSessionCookieStore()
+
+    store.record(LEGACY, 'https://gw.example.com/', 'ProxySession=abc; Path=/; HttpOnly')
+
+    expect(store.cookieHeaderFor(LEGACY, 'wss://gw.example.com/api/ws?token=t')).toBe('ProxySession=abc')
+    expect(store.cookieHeaderFor(LEGACY, 'ws://gw.example.com/api/ws')).toBeNull()
+  })
+  it('scopes ws cookies to the path like http requests', () => {
+    const store = new RemoteSessionCookieStore()
+    store.record(CONN_A, 'https://gw.example.com/hermes/', 'ProxySession=scoped; Path=/hermes')
+
+    expect(store.cookieHeaderFor(CONN_A, 'wss://gw.example.com/hermes/api/ws')).toBe('ProxySession=scoped')
+    expect(store.cookieHeaderFor(CONN_A, 'wss://gw.example.com/other/api/ws')).toBeNull()
   })
 
   it('keeps same-origin sub-path gateways on separate partitions apart (A→B→A)', () => {

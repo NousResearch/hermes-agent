@@ -42,7 +42,7 @@ Each entry is a *connection*:
 | Kind | What it is | Auth |
 |---|---|---|
 | **Local** | "The Hermes runtime managed by this app." | automatic |
-| **Remote machine** | "A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet." | session token or sign-in |
+| **Remote machine** | "A machine running Hermes reachable over HTTP(S) — LAN, Tailscale, or the internet." | session token, sign-in, or auth proxy |
 | **SSH** | "A Hermes install reached over SSH." The app opens the tunnel and attaches to the host's gateway (starting it if needed) | SSH key + per-request gateway tickets |
 | **Hermes Cloud** | "A hosted instance discovered through your Hermes Cloud account." | portal sign-in |
 
@@ -130,7 +130,8 @@ authentication; manage sign-in from the registered connection controls.
        listener (default port `9120`, or an HTTPS URL fronted by Tailscale
        Serve / Cloudflare Tunnel — e.g. `https://homelab.tailnet.ts.net` or
        `http://homelab.lan:9120`). Reverse-proxy path prefixes work.
-     - **Authentication** — choose **Session token** (the default) or **Sign in**:
+     - **Authentication** — choose **Session token** (the default), **Sign in**,
+       or **Auth proxy**:
        - **Session token** — paste the dashboard session token from the
          remote machine. When editing, *"Leave blank to keep the saved
          token."*
@@ -142,6 +143,23 @@ authentication; manage sign-in from the registered connection controls.
          window for the username and password. If probing fails or returns no
          providers, the label remains **Sign in with your identity provider**.
          The form itself never has username/password fields.
+       - **Auth proxy** — for a gateway behind a forward-auth proxy (Authentik,
+         Cloudflare Access, oauth2-proxy, and similar). Click **Sign in** to
+         open the gateway in an embedded Electron window and complete the
+         proxy's login. Desktop keeps the proxy cookies for that gateway (a
+         private cookie partition for secondary connections; the primary
+         connection and the single remote configured in Settings share the
+         legacy cookie jar). When the signed-in Webapp page publishes its own
+         session token (`window.__HERMES_SESSION_TOKEN__` or the
+         `hermes.webapp.session.v1:*` `sessionStorage` key), Desktop
+         optionally captures it for API and WebSocket auth; gated or
+         gateway-hosted Webapps may not publish one, in which case the proxy
+         must inject the upstream credential and proxy cookies alone
+         authenticate requests. No app password or extra headers are required.
+         **Sign out** clears that connection's proxy session cookies and
+         in-memory cookie mirror, drops its saved captured token, clears the
+         host's cookies from the shared legacy jar, and clears the
+         identity-provider session in a private partition.
    - *SSH only:*
      - **SSH host** — one composite field in `user@host:22` form (user and
        port optional). Your SSH key is used. Over the tunnel the app gets
@@ -433,7 +451,11 @@ the desktop app itself last. See
   headers. Sign-in (OAuth) credentials, keyed by connection, are in
   `gateway-connection-tokens.json` next to it. Both are owner-only (0600)
   files, written by the Electron main process and by the Webapp's server,
-  which share them; the renderer and plugins never see token bytes.
+  which share them; the renderer and plugins never see token bytes. Auth proxy
+  connections keep their proxy session cookies in Electron's cookie jar — a
+  private cookie partition for secondary connections, while the primary
+  connection and the single remote configured in Settings share the legacy
+  jar — not in these files.
 - **Secrets are plain text inside those files.** File permissions are the
   protection: the Webapp's server has to read the credentials, so they are not
   run through the OS keychain. A secret an older build encrypted with the
@@ -473,7 +495,10 @@ plugin's multi-machine roster is the reference consumer.
   from this machine. Check that the Hermes gateway is running with the Webapp
   listener enabled (`hermes webapp --status`) on the remote host, your
   Tailscale Serve / Cloudflare Tunnel / TLS reverse proxy is forwarding to it,
-  and (for token auth) the token is current. Re-run **Test** after fixing.
+  and (for token auth) the token is current. For an **Auth proxy** connection,
+  sign in again so Desktop refreshes the proxy session cookie; testing from
+  the Webapp also needs a captured Hermes session token. Re-run **Test** after
+  fixing.
 - **An agent shows but won't open** — run **Test** on its connection. The
   WebSocket leg failing while HTTP passes usually means a proxy, firewall, or
   gateway auth/origin guard is blocking `/api/ws`.

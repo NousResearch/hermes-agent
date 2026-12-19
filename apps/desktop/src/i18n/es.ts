@@ -1957,6 +1957,11 @@ export const esOverrides = {
       authSignedInOauth: 'Este gateway usa OAuth. Ya iniciaste sesión; la sesión se actualiza automáticamente.',
       authNeedsPassword: 'Este gateway usa usuario y contraseña. Inicia sesión para autorizar esta app de escritorio.',
       authNeedsOauth: provider => `Este gateway usa OAuth. Inicia sesión con ${provider} para autorizar esta app.`,
+      authProxy: 'Proxy de autenticación',
+      authProxyDesc:
+        'Inicia sesión a través de tu proxy de autenticación (Authentik, Cloudflare Access, oauth2-proxy y similares).',
+      authProxySignedIn: 'Sesión iniciada a través de tu proxy de autenticación.',
+      authProxyNeedsSignIn: 'Inicia sesión a través de tu proxy de autenticación.',
       tokenTitle: 'Token de sesión',
       tokenDesc: 'Token de sesión del dashboard usado para REST y WebSocket. Déjalo vacío para conservar el guardado.',
       existingToken: value => `Token existente ${value}`,
@@ -4732,6 +4737,11 @@ export const esOverrides = {
     authTitle: 'Autenticación',
     authNeedsOauth: provider => `Inicia sesión con ${provider} antes de probar este gateway.`,
     authSignedIn: 'Inicio de sesión en el navegador completado.',
+    authProxy: 'Proxy de autenticación',
+    authProxyDesc:
+      'Inicia sesión a través de tu proxy de autenticación (Authentik, Cloudflare Access, oauth2-proxy y similares).',
+    authProxySignedIn: 'Sesión iniciada a través de tu proxy de autenticación.',
+    authProxyNeedsSignIn: 'Inicia sesión a través de tu proxy de autenticación.',
     connected: 'Conectado',
     signIn: 'Iniciar sesión',
     signInWith: provider => `Iniciar sesión con ${provider}`,

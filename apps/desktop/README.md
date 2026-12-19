@@ -167,7 +167,8 @@ authentication and discovery differ, not the renderer feature model.
 
 When no usable local runtime or saved remote connection exists, the first-run
 screen offers **Connect to existing Hermes** before starting the local installer.
-Desktop probes the gateway to discover token or OAuth authentication, requires a
+Desktop probes the gateway to discover token or OAuth authentication (or accepts
+an explicit **Auth proxy** sign-in through a forward-auth proxy), requires a
 successful HTTP and WebSocket connection test, and saves the connection using
 the same encrypted Desktop configuration used by Settings. A saved remote
 connection bypasses this choice on later launches. The regular Desktop build
@@ -203,6 +204,25 @@ Desktop applies these headers only to matching remote gateway requests, treats
 `https` and `wss` as the same gateway origin for WebSocket upgrades, and drops
 transport- or Hermes-managed header names such as `Authorization`, `Cookie`,
 `Host`, `Origin`, `Referer`, and `X-Hermes-Session-Token`.
+
+For an interactive forward-auth proxy (Authentik, Cloudflare Access,
+oauth2-proxy, and similar), choose **Auth proxy** as the remote connection's
+authentication (`"authMode": "proxy"` in the connection registry). Enter the
+gateway URL and click **Sign in**: an embedded window opens the gateway so the
+proxy login can complete, then Desktop keeps the proxy session cookies for that
+gateway (a private cookie partition for secondary connections; the primary
+connection and the single remote configured in Settings share the legacy cookie
+jar). When the signed-in Webapp page publishes its own session token
+(`window.__HERMES_SESSION_TOKEN__` or the `hermes.webapp.session.v1:*`
+`sessionStorage` key), Desktop optionally captures it for API and WebSocket
+requests; gated or gateway-hosted Webapps may not publish one, in which case
+the proxy must inject the upstream credential and proxy cookies alone
+authenticate requests. No static app password or extra headers are required.
+**Sign out** clears that connection's proxy session cookies and in-memory
+cookie mirror, drops its saved captured token, clears the host's cookies from
+the shared legacy jar, and clears the identity-provider session in a private
+partition. Works with saved connections, the connection registry, and
+Settings.
 
 Projects are the workspace abstraction. A project may own multiple folders,
 repositories, worktrees, and sessions; a bare new chat remains detached unless

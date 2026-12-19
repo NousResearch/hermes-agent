@@ -218,6 +218,46 @@ test.each(authCases)(
   }
 )
 
+test('proxy transport maps a redirect to an auth-proxy sign-in rejection', async (): Promise<void> => {
+  const baseUrl: string = await serve((_request: http.IncomingMessage, response: http.ServerResponse): void => {
+    response.writeHead(302, { Location: 'https://idp.example/login' })
+    response.end('<html>sign in</html>')
+  })
+  const showSaveDialog = vi.fn(async (): Promise<GatewaySaveDialogResult> => ({
+    canceled: false,
+    filePath: path.join(directory, 'report.pdf')
+  }))
+
+  await expect(
+    downloadViaTokenToFile(`${baseUrl}/download`, 'webapp-token', context, { showSaveDialog }, { proxySession: true })
+  ).rejects.toMatchObject({
+    message: '401: Auth proxy sign-in required (HTTP 302).',
+    statusCode: 401
+  })
+  expect(showSaveDialog).not.toHaveBeenCalled()
+  expect(await fs.promises.readdir(directory)).toEqual([])
+})
+
+test('proxy transport omits X-Hermes-Session-Token when no token was captured', async (): Promise<void> => {
+  const received: Deferred<http.IncomingHttpHeaders> = deferred<http.IncomingHttpHeaders>()
+  const baseUrl: string = await serve((request: http.IncomingMessage, response: http.ServerResponse): void => {
+    received.resolve(request.headers)
+    response.end('payload')
+  })
+  const destination: string = path.join(directory, 'proxy.bin')
+
+  await expect(
+    downloadViaTokenToFile(`${baseUrl}/download`, null, context, saveDialog(destination), {
+      proxySession: true,
+      remoteHeaders: { Cookie: 'ProxySession=1' }
+    })
+  ).resolves.toEqual({ saved: true, path: destination })
+
+  const headers: http.IncomingHttpHeaders = await received.promise
+  expect(headers.cookie).toBe('ProxySession=1')
+  expect(headers['x-hermes-session-token']).toBeUndefined()
+})
+
 interface FixtureSession {
   partition: string
 }

@@ -96,6 +96,49 @@ describe('resolveOauthPartition (#92183 per-connection cookie jars)', () => {
     expect(resolveOauthPartition('https://gw-t.example.com', { registry: reg })).toBe(LEGACY_OAUTH_PARTITION)
   })
 
+  it('clears a proxy remote’s private jar and shared host cookies on removal', () => {
+    const proxy = remote('proxy-a', 'https://gw.example.com', { authMode: 'proxy' })
+    const before = registry('local', [proxy])
+
+    expect(oauthJarsToClearOnRemoval('proxy-a', before, before)).toEqual([
+      { partition: connectionOauthPartition('proxy-a'), url: 'https://gw.example.com', scope: 'all' },
+      { partition: LEGACY_OAUTH_PARTITION, url: 'https://gw.example.com', scope: 'host' }
+    ])
+  })
+
+  it('gives a non-primary auth-proxy registry remote its own partition; primary stays legacy', () => {
+    const secondary = registry('local', [
+      remote('proxy-a', 'https://gw-a.example.com', { authMode: 'proxy' }),
+      remote('proxy-b', 'https://gw-b.example.com', { authMode: 'proxy' })
+    ])
+
+    const a = resolveOauthPartition('https://gw-a.example.com/api/status', { registry: secondary })
+    const b = resolveOauthPartition('https://gw-b.example.com/api/status', { registry: secondary })
+
+    expect(a).not.toBe(LEGACY_OAUTH_PARTITION)
+    expect(b).not.toBe(LEGACY_OAUTH_PARTITION)
+    expect(a).not.toBe(b)
+
+    const primary = registry('proxy-a', [
+      remote('proxy-a', 'https://gw-a.example.com', { authMode: 'proxy' }),
+      remote('proxy-b', 'https://gw-b.example.com', { authMode: 'proxy' })
+    ])
+
+    expect(resolveOauthPartition('https://gw-a.example.com/api/status', { registry: primary })).toBe(
+      LEGACY_OAUTH_PARTITION
+    )
+    expect(resolveOauthPartition('https://gw-b.example.com/api/status', { registry: primary })).toContain('proxy-b')
+  })
+
+  it('matches ws(s) request URLs to the same cookie-auth partition as their http(s) origin', () => {
+    const reg = registry('local', [remote('proxy-a', 'https://gw-a.example.com', { authMode: 'proxy' })])
+
+    expect(resolveOauthPartition('wss://gw-a.example.com/api/ws?token=t', { registry: reg })).toBe(
+      resolveOauthPartition('https://gw-a.example.com/api/ws?token=t', { registry: reg })
+    )
+    expect(resolveOauthPartition('ws://gw-a.example.com/api/ws', { registry: reg })).toBe(LEGACY_OAUTH_PARTITION)
+  })
+
   it('falls back to the legacy partition for unmatched, portal, and malformed inputs', () => {
     const reg = registry('local', [remote('conn-a', 'https://gw-a.example.com')])
 
@@ -221,6 +264,34 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     expect(got).not.toBe(LEGACY_OAUTH_PARTITION)
   })
 
+  it('honors a pending draft shape when an existing entry switches to proxy or cloud before saving', () => {
+    const reg = registry('local', [
+      { id: 'local', kind: 'local' },
+      remote('tok-1', 'https://gw.example.com', { authMode: 'token' }),
+      remote('oauth-1', 'https://cloud.example.com', { authMode: 'oauth' })
+    ])
+
+    // token → proxy: the saved entry will ride a private jar.
+    expect(
+      resolveOauthPartition('https://gw.example.com', {
+        registry: reg,
+        connectionId: 'tok-1',
+        pendingAuthMode: 'proxy',
+        pendingKind: 'remote'
+      })
+    ).toBe(connectionOauthPartition('tok-1'))
+
+    // oauth remote → cloud: cloud entries keep the legacy portal jar.
+    expect(
+      resolveOauthPartition('https://cloud.example.com', {
+        registry: reg,
+        connectionId: 'oauth-1',
+        pendingAuthMode: 'oauth',
+        pendingKind: 'cloud'
+      })
+    ).toBe(LEGACY_OAUTH_PARTITION)
+  })
+
   it('keeps the primary, the local entry, cloud, and token-auth identities on the legacy jar', () => {
     const reg = registry('conn-a', [
       { id: 'local', kind: 'local' },
@@ -279,6 +350,7 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
 
     const shapes = [
       ['remote', 'oauth'],
+      ['remote', 'proxy'],
       ['remote', 'token'],
       ['cloud', 'oauth']
     ] as const
@@ -302,6 +374,20 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
 
       expect(loginJar).toBe(readJar)
     }
+  })
+
+  it('keeps a pending proxy draft whose URL IS the v1 remote on the legacy jar (migration)', () => {
+    const reg = registry('local', [{ id: 'local', kind: 'local' }])
+
+    const got = resolveOauthPartition('https://gw-a.example.com', {
+      registry: reg,
+      connectionId: 'proxy-mig-draft',
+      pendingAuthMode: 'proxy',
+      pendingKind: 'remote',
+      v1RemoteUrl: 'https://gw-a.example.com'
+    })
+
+    expect(got).toBe(LEGACY_OAUTH_PARTITION)
   })
 
   it('keeps a pending cloud draft on the legacy shared jar (portal cascade)', () => {

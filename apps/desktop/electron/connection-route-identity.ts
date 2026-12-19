@@ -80,7 +80,7 @@ function routeIdentity(route: StoredRoute): null | string {
       headers: canonicalHeaders(route.headers),
       kind: route.kind,
       org: route.kind === 'cloud' ? String(route.org || '').trim() : '',
-      token: authMode === 'token' ? (route.token ?? null) : null,
+      token: authMode === 'oauth' ? null : (route.token ?? null),
       url: normalizeRemoteBaseUrl(route.url)
     })
   } catch {

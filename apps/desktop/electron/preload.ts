@@ -300,6 +300,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   getBootProgress: () => ipcRenderer.invoke('hermes:boot-progress:get'),
   getConnectionConfig: profile => ipcRenderer.invoke('hermes:connection-config:get', profile),
+  // The window's ACTIVE route config (registry-scoped rows included), not the
+  // legacy v1 connection.json the profile getter reads.
+  getWindowConnectionConfig: () => ipcRenderer.invoke('hermes:connection-config:window'),
   transferSource: profile => ipcRenderer.invoke('hermes:transfer-source', profile),
   saveConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:save', payload),
   applyConnectionConfig: payload => ipcRenderer.invoke('hermes:connection-config:apply', payload),
@@ -346,7 +349,10 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // read (not the legacy shared jar an unsaved URL would fall back to).
   oauthLoginConnectionConfig: (remoteUrl, options) =>
     ipcRenderer.invoke('hermes:connection-config:oauth-login', remoteUrl, options),
-  oauthLogoutConnectionConfig: remoteUrl => ipcRenderer.invoke('hermes:connection-config:oauth-logout', remoteUrl),
+  // `options` carries the same draft/saved identity as login so logout clears the
+  // connection's actual cookie partition (and its private IdP cookies).
+  oauthLogoutConnectionConfig: (remoteUrl, options) =>
+    ipcRenderer.invoke('hermes:connection-config:oauth-logout', remoteUrl, options),
   // Hermes Cloud: one system-browser sign-in powers discovery + silent
   // per-agent sign-in (portal token exchange).
   cloud: {

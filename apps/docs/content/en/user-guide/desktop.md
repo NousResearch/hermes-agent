@@ -771,6 +771,7 @@ The connection has two halves: on the remote host you protect the gateway Webapp
 - **Sign-in — Nous Portal OAuth (recommended).** Authenticate through your Nous account via **Hermes Desktop** (**Settings → Providers** + **Settings → Machines → Web access → My own URL**) or the CLI (`hermes auth add nous` + `hermes webapp register --public-url`), and manage or revoke registered Webapp clients anytime at [Nous Portal (`/local-dashboards`)](https://portal.nousresearch.com/local-dashboards). A [self-hosted OIDC provider](./features/webapp-auth.md#self-hosted-oidc) works the same way if your organization requires its own IdP.
 - **Transport — Tailscale Serve or Cloudflare Tunnel (recommended safe methods).** Keep `webapp.host` on loopback `127.0.0.1` (port `9120`) and terminate HTTPS through **Tailscale Serve** (private tailnet HTTPS) or **Cloudflare Tunnel** (your own domain, no open router ports). A TLS-terminating reverse proxy (Caddy, nginx, Traefik) works the same way.
 - **Username/password basic auth is discouraged.** It uses a single shared password with no MFA or external IdP; use it only as a last resort on an offline or isolated LAN where OAuth/OIDC is unavailable, and never on an internet-facing host.
+- **Auth proxy — when a forward-auth proxy fronts the gateway.** Authentik forward auth, Cloudflare Access, oauth2-proxy, and similar proxies can authenticate requests before they reach Hermes. Choose **Auth proxy** in Desktop's **Authentication** to sign in through the proxy's own login window.
 
 :::danger[Never directly port-forward Hermes without SSL/TLS]
 A signed-in remote backend can read and write your `.env` (API keys, secrets) and run agent commands. **Never directly port-forward port `9120` to the public internet without a TLS-terminating reverse proxy or tunnel (SSL/TLS) in place.** Always keep `webapp.host` on `127.0.0.1:9120` behind **Tailscale Serve**, **Cloudflare Tunnel**, or a TLS reverse proxy paired with **Nous Portal OAuth**.
@@ -817,8 +818,8 @@ There are two ways in, both under **Settings → Machines**.
    `https://<your-hostname>` (no port when using Tailscale Serve or Cloudflare
    Tunnel; `http://<backend-host>:9120` on a trusted LAN; reverse-proxy path
    prefixes such as `/hermes` work).
-2. Under **Authentication**, choose **Session token** (the default) or **Sign in**.
-   These are the only two controls; the form has no username or password fields.
+2. Under **Authentication**, choose **Session token** (the default), **Sign in**,
+   or **Auth proxy**. The form has no username or password fields.
    - **Session token** — paste the dashboard session token used for REST and
      WebSocket access. When editing a saved connection, leave the field blank
      to keep its existing token.
@@ -830,6 +831,25 @@ There are two ways in, both under **Settings → Machines**.
      **Sign in with `<provider>`** (e.g. *Sign in with Nous Research*), which
      runs that provider's browser sign-in. If the probe fails or returns no
      providers, the label stays **Sign in with your identity provider**.
+   - **Auth proxy** — sign in through a forward-auth proxy in front of the
+     gateway (Authentik, Cloudflare Access, oauth2-proxy, and similar). Enter
+     the **Machine URL** and click **Sign in**; an embedded Electron window
+     opens your gateway so you can complete the proxy's login. Once the proxy
+     session is established, Desktop keeps the proxy cookies for that gateway
+     (a private cookie partition for secondary connections; the primary
+     connection and the single remote configured in Settings share the legacy
+     cookie jar). When the signed-in Webapp page publishes its own session
+     token (`window.__HERMES_SESSION_TOKEN__` or the
+     `hermes.webapp.session.v1:*` `sessionStorage` key), Desktop optionally
+     captures it for API and WebSocket auth; gated or gateway-hosted Webapps
+     may not publish one, in which case the proxy must inject the upstream
+     credential and proxy cookies alone authenticate requests. No app password
+     or extra headers are required. **Sign out** clears that connection's
+     proxy session cookies and in-memory cookie mirror, drops its saved captured
+     token, clears the host's cookies from the shared legacy jar, and clears
+     the identity-provider session in a private partition. Works for saved
+     connections in the registry and for the primary remote connection in
+     **Settings → Machines**.
 3. Complete sign-in when using the **Sign in** option, then click
    **Save connection**. Use **Test** on the saved row to verify both its HTTP
    and WebSocket legs.
@@ -838,7 +858,9 @@ There are two ways in, both under **Settings → Machines**.
 replaces the app's own backend instead of adding a saved connection. Enter the
 **Remote URL**; the app probes it and shows the matching control by itself (a
 **Sign in** / **Sign in with `<provider>`** button for a gated backend, or a
-**Session token** field), then **Test remote** and **Save and reconnect**.
+**Session token** field). If the gateway sits behind a forward-auth proxy, pick
+**Auth proxy** under **Authentication** and click **Sign in**; then
+**Test remote** and **Save and reconnect**.
 
 For a non-interactive setup, set **both** `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN` before launching the app. That pair connects with session-token auth and overrides the saved connection; the Machines panel shows an **env override** badge and its connection controls are read-only, so there is no in-app sign-in in this mode. Setting only the URL is an error.
 
@@ -856,6 +878,7 @@ Saved connections belong to the whole app, and switching agents does not change 
 - **The sign-in label says “Sign in with your identity provider”** — provider probing failed or the machine advertised no providers. This is a display fallback, not an authentication bypass: the backend still requires sign-in, and the app keeps the generic identity-provider sign-in path instead of guessing that the machine uses password auth. Check the URL and reachability, then retry.
 - **Expected a username/password prompt** — pick **Sign in** (not **Session token**), and check that the entered machine advertises only password-based providers (for the built-in provider, `/api/status` includes `"basic"` in `auth_providers`). The action then stays the generic **Sign in**, which opens the backend's `/login` page in an app window. If any advertised provider is not password-based, the provider-labelled sign-in path is used.
 - **Signed out on every restart** — set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a stable value (or run `hermes webapp password`, which writes a persistent signing secret to `config.yaml`). Without it the token-signing key is regenerated per boot, invalidating all sessions.
+- **Auth proxy sign-in or test fails** — confirm the embedded window can reach the gateway URL and finishes on the Hermes Webapp rather than a proxy error page, then sign in again. Testing an Auth proxy connection from the Webapp requires a captured Hermes session token, so sign in from Desktop first; **Sign out** clears that connection's proxy session cookies and mirror, the host's cookies in the shared legacy jar, the identity-provider session in a private partition, and its saved captured token.
 - **Connection refused / times out** — the backend bound to `127.0.0.1` (the default) or a firewall/VPN is blocking the port. Bind to `0.0.0.0` or the tailscale IP and open the port to your trusted network.
 
 For all remote sign-in providers (Nous Portal OAuth, username/password, deployment session tokens, self-hosted OIDC, and `webapp.public_url`), see [Webapp Authentication](./features/webapp-auth.md); the env vars are catalogued under [Environment Variables → Webapp & Hermes Desktop](../reference/environment-variables.md#web-dashboard--hermes-desktop).

@@ -2,9 +2,11 @@
 ``hermes:connections:test`` runs, from the serving gateway's side.
 
 The HTTP leg is the one Desktop runs first: ``GET <url>/api/status`` with the credential the entry
-saves (``X-Hermes-Session-Token`` for a token-mode remote, ``Authorization: Bearer`` for an
-oauth-mode sign-in in ``gateway-connection-tokens.json``) plus its extra headers. ``local`` is the
-serving gateway itself. SSH entries use the shared reach module's managed tunnel and its
+saves (``X-Hermes-Session-Token`` for a token-mode remote, or the captured optional token of an
+auth-proxy remote, ``Authorization: Bearer`` for an oauth-mode sign-in in
+``gateway-connection-tokens.json``) plus its extra headers. An auth-proxy connection with no
+captured token relies on the proxy cookie Desktop keeps, so it cannot be tested here. ``local`` is
+the serving gateway itself. SSH entries use the shared reach module's managed tunnel and its
 session token, then run the same authenticated HTTP probe; so does a Hermes Cloud machine row (any
 row with the machine link): the relay's machine pass, refused while the machine sleeps.
 """
@@ -30,6 +32,11 @@ def _credential_headers(connection_id: str) -> tuple[str, dict[str, str]]:
         if not snap["tokens"]:
             raise store.ConnectionStoreError("This connection is not signed in. Sign in to it first.")
         headers["Authorization"] = f"Bearer {snap['tokens']['accessToken']}"
+    elif snap["entry"].get("authMode") == "proxy":
+        if snap["token"]:
+            headers["X-Hermes-Session-Token"] = snap["token"]
+        else:
+            raise store.ConnectionStoreError(store.PROXY_COOKIE_ONLY_MESSAGE)
     elif snap["token"]:
         headers["X-Hermes-Session-Token"] = snap["token"]
     else:
@@ -52,6 +59,10 @@ async def _probe(base_url: str, headers: dict[str, str]) -> dict[str, Any]:
             raise store.ConnectionStoreError(f"Could not reach the gateway: {exc}") from exc
     if resp.status_code in (401, 403):
         raise store.ConnectionStoreError(f"The gateway refused the saved credential (HTTP {resp.status_code}).")
+    if 300 <= resp.status_code < 400:
+        raise store.ConnectionStoreError(
+            f"The gateway redirected (HTTP {resp.status_code}) instead of answering — its auth proxy needs "
+            "a browser sign-in in Hermes Desktop.")
     if resp.status_code >= 400:
         raise store.ConnectionStoreError(f"The gateway answered HTTP {resp.status_code}.")
     try:

@@ -22,6 +22,7 @@ import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
+import { ProxyReauthOverlay } from '@/components/proxy-reauth-overlay'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
 import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { ShellModalHosts } from '@/components/shell-modal-hosts'
@@ -1317,7 +1318,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             />
           )}
         </div>
-
         {/* The full real overlay set (mirrors DesktopController's `overlays`). */}
         <RemoteDisplayBanner />
         <MainWindowOverlays
@@ -1348,6 +1348,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <UpdatesOverlay />
         <GatewayConnectingOverlay />
         <StartupOverlay />
+        <ProxyReauthOverlay />
         <UpdateHoldOverlay />
         <CommandPalette />
         <PluginInstallModal />

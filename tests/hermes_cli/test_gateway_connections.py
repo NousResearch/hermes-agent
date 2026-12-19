@@ -94,6 +94,71 @@ def test_saves_keep_electrons_rules(home):
         store.set_launch_mode("sometimes")
 
 
+def test_an_auth_proxy_remote_saves_without_a_token_and_keeps_an_optional_captured_one(home):
+    connection, registry = store.save_connection(
+        {"kind": "remote", "label": "Proxy", "url": "https://proxy.example/hermes", "authMode": "proxy"})
+    assert connection == {"id": "proxy", "kind": "remote", "label": "Proxy", "url": "https://proxy.example/hermes",
+                          "authMode": "proxy", "tokenSet": False, "tokenPreview": None, "headerNames": []}
+    stored = next(c for c in registry["connections"] if c["id"] == "proxy")
+    assert stored == {"id": "proxy", "kind": "remote", "label": "Proxy", "url": "https://proxy.example/hermes",
+                      "authMode": "proxy"}
+
+    captured, _registry = store.save_connection(
+        {"kind": "remote", "label": "Proxy token", "url": "https://proxy2.example", "authMode": "proxy",
+         "token": "  proxy-token-123456  "})
+    assert captured["authMode"] == "proxy"
+    assert captured["tokenSet"] is True and captured["tokenPreview"] == "...123456"
+    raw = json.loads(store.store_path().read_text())
+    entry = next(c for c in raw["connections"] if c["id"] == "proxy-token")
+    assert entry["token"] == {"encoding": "plain", "value": "proxy-token-123456"}
+    listed = store.public_registry(store.read_registry())
+    assert next(c for c in listed["connections"] if c["id"] == "proxy-token")["authMode"] == "proxy"
+    assert "proxy-token-123456" not in json.dumps(listed)
+
+
+def test_switching_to_auth_proxy_clears_a_token_and_unknown_modes_still_mean_token(home):
+    store.save_connection({"kind": "remote", "label": "Legacy", "url": "https://legacy.example", "token": "legacy-t"})
+    connection, _registry = store.save_connection({"id": "legacy", "kind": "remote", "label": "Legacy",
+                                                    "authMode": "proxy"})
+    assert connection["authMode"] == "proxy" and connection["tokenSet"] is False
+    assert store.connection_secret("legacy") == {"token": None, "headers": {}}
+    raw = json.loads(store.store_path().read_text())
+    assert "token" not in next(c for c in raw["connections"] if c["id"] == "legacy")
+
+    with pytest.raises(store.ConnectionStoreError, match="session token is required"):
+        store.save_connection({"kind": "remote", "label": "Unknown", "url": "https://unknown.example",
+                               "authMode": "saml"})
+    connection, _registry = store.save_connection({"kind": "remote", "label": "Unknown 2", "url": "https://unknown2.example",
+                                                    "authMode": "saml", "token": "tok"})
+    assert connection["authMode"] == "token"
+
+
+def test_a_proxy_connections_captured_token_is_kept_only_for_the_same_proxy_url(home):
+    store.save_connection({"kind": "remote", "label": "Proxy", "url": "https://proxy.example/hermes",
+                           "authMode": "proxy", "token": "captured-token-123456"})
+
+    # Omitting the token (or an empty value) on the same proxy entry keeps the captured one.
+    connection, _registry = store.save_connection({"id": "proxy", "kind": "remote", "label": "Proxy renamed"})
+    assert connection["authMode"] == "proxy" and connection["tokenSet"] is True
+    assert store.connection_secret("proxy")["token"] == "captured-token-123456"
+    connection, _registry = store.save_connection({"id": "proxy", "kind": "remote", "label": "Proxy renamed",
+                                                    "token": "   "})
+    assert connection["tokenSet"] is True
+    assert store.connection_secret("proxy")["token"] == "captured-token-123456"
+
+    # An explicit new token replaces the captured one.
+    connection, _registry = store.save_connection({"id": "proxy", "kind": "remote", "label": "Proxy renamed",
+                                                    "token": "fresh-token-abcdef"})
+    assert connection["tokenSet"] is True and connection["tokenPreview"] == "...abcdef"
+    assert store.connection_secret("proxy")["token"] == "fresh-token-abcdef"
+
+    # Moving the proxy connection to another URL clears the token captured at the old one.
+    connection, _registry = store.save_connection({"id": "proxy", "kind": "remote", "label": "Proxy renamed",
+                                                    "url": "https://other.example/hermes"})
+    assert connection["authMode"] == "proxy" and connection["tokenSet"] is False
+    assert store.connection_secret("proxy")["token"] is None
+
+
 def test_an_undecrypted_desktop_envelope_reads_as_unset_and_survives_python_writes(home):
     """Desktop keeps a secret its keychain would not open as the original envelope; the Webapp
     neither uses nor drops it."""
@@ -187,6 +252,11 @@ def test_the_route_speaks_the_ipc_shapes_behind_the_gate_and_never_returns_a_sec
     assert saved.status_code == 200 and body["ok"] is True
     assert body["connection"]["headerNames"] == ["CF-Access-Client-Secret"]
     assert "secret-token-value" not in saved.text and "header-secret" not in saved.text
+
+    proxied = tab.post("/api/gateway-connections", json={
+        "kind": "remote", "label": "Proxied", "url": "http://p:1", "authMode": "proxy"})
+    assert proxied.status_code == 200 and proxied.json()["connection"]["authMode"] == "proxy"
+    assert proxied.json()["connection"]["tokenSet"] is False
 
     dup = tab.post("/api/gateway-connections", json={"kind": "remote", "label": "homelab", "url": "http://x:1", "token": "t"})
     assert dup.status_code == 400 and "Homelab" in dup.json()["detail"]

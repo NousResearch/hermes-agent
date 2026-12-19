@@ -703,7 +703,10 @@ async function proveRestSignIn(
   profile: string,
   timeoutMessage: string
 ): Promise<void> {
-  if (target.authMode === 'oauth' && (target.kind === 'remote' || target.kind === 'cloud')) {
+  if (
+    (target.authMode === 'oauth' || target.authMode === 'proxy') &&
+    (target.kind === 'remote' || target.kind === 'cloud')
+  ) {
     await withTimeout(getProfiles({ connectionId: target.id, profile }), SOURCE_SWITCH_DIAL_TIMEOUT_MS, timeoutMessage)
   }
 }

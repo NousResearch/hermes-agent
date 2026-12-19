@@ -259,6 +259,21 @@ function ComposeCard({ dialogs, fields }: { dialogs: ReactNode; fields: ReactNod
  * machines / SSH hosts). Storage-level management — the active/primary
  * switchover UX is the connection-mode controls above this section.
  */
+function needsPlainTextTokenConsent(
+  allowPlainTextToken: boolean,
+  secureTokenStorage: boolean | undefined,
+  kind: DesktopConnectionKind,
+  credentials: { authMode: string; token: string }
+): boolean {
+  return (
+    !allowPlainTextToken &&
+    secureTokenStorage === false &&
+    kind === 'remote' &&
+    (credentials.authMode === 'token' || credentials.authMode === 'proxy') &&
+    Boolean(credentials.token.trim())
+  )
+}
+
 interface ConnectionsRegistrySectionProps {
   /** Page-owned rows the redesign files under Advanced, after the launch policy's own row. */
   advanced?: ReactNode
@@ -302,7 +317,7 @@ export function ConnectionsRegistrySection({
   // The draft's auth mode lives inside the remote-setup state below; the
   // sign-in identity callback runs at login time (after that state exists),
   // so it reads the mode through this ref rather than the render-time closure.
-  const remoteAuthModeRef = useRef<'oauth' | 'token'>('token')
+  const remoteAuthModeRef = useRef<'oauth' | 'proxy' | 'token'>('token')
 
   const remote = useRemoteSetup({
     host: 'registry',
@@ -445,11 +460,12 @@ export function ConnectionsRegistrySection({
         // storage yet: raise the same opt-in dialog the connection-mode form
         // uses instead of dead-ending the save.
         if (
-          !allowPlainTextToken &&
-          registry?.secureTokenStorage === false &&
-          editor.kind === 'remote' &&
-          remote.credentials.authMode === 'token' &&
-          remote.credentials.token.trim()
+          needsPlainTextTokenConsent(
+            allowPlainTextToken,
+            registry?.secureTokenStorage,
+            editor.kind,
+            remote.credentials
+          )
         ) {
           setPlainTextConfirm(true)
 

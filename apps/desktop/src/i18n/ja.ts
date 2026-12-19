@@ -1269,6 +1269,10 @@ export const jaOverrides = {
         'このゲートウェイはユーザー名とパスワードを使用します。このデスクトップアプリを承認するにはサインインしてください。',
       authNeedsOauth: provider =>
         `このゲートウェイは OAuth を使用します。このデスクトップアプリを承認するには ${provider} でサインインしてください。`,
+      authProxy: '認証プロキシ',
+      authProxyDesc: '認証プロキシ（Authentik、Cloudflare Access、oauth2-proxy など）経由でサインインします。',
+      authProxySignedIn: '認証プロキシ経由でサインイン済みです。',
+      authProxyNeedsSignIn: '認証プロキシ経由でサインインしてください。',
       tokenTitle: 'セッショントークン',
       tokenDesc:
         'REST および WebSocket アクセスに使用するダッシュボードセッショントークン。保存済みトークンを維持するには空欄にしてください。',
@@ -3297,6 +3301,10 @@ export const jaOverrides = {
     authTitle: '認証',
     authNeedsOauth: provider => `このゲートウェイをテストする前に ${provider} でサインインしてください。`,
     authSignedIn: 'ブラウザーサインインが完了しました。',
+    authProxy: '認証プロキシ',
+    authProxyDesc: '認証プロキシ（Authentik、Cloudflare Access、oauth2-proxy など）経由でサインインします。',
+    authProxySignedIn: '認証プロキシ経由でサインイン済みです。',
+    authProxyNeedsSignIn: '認証プロキシ経由でサインインしてください。',
     connected: '接続済み',
     signIn: 'サインイン',
     signInWith: provider => `${provider} でサインイン`,

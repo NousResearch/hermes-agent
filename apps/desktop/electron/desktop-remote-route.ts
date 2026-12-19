@@ -23,7 +23,7 @@ interface SshRouteConfig {
 
 export type DesktopRemoteRoute =
   | {
-      authMode: 'oauth' | 'token'
+      authMode: 'oauth' | 'proxy' | 'token'
       connectionId?: string
       headers?: Record<string, unknown>
       kind: 'cloud' | 'remote'
@@ -78,7 +78,7 @@ function profileOverrideRoute(
   override: NonNullable<ReturnType<typeof profileRemoteOverride>>
 ): DesktopRemoteRoute {
   const kind = profileConfig?.mode === 'cloud' ? 'cloud' : 'remote'
-  const authMode = override.authMode === 'oauth' ? 'oauth' : 'token'
+  const authMode = normAuthMode(override.authMode)
   const route = { ...profileConfig, kind } as StoredRoute
 
   return withConnectionId(

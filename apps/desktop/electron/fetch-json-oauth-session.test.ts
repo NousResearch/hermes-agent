@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 
 import { httpStatusError, readStatusCode } from './api-transport'
-import { wireOauthSessionResponse } from './oauth-session-response'
+import { authProxySignInRequiredError, wireOauthSessionResponse } from './oauth-session-response'
 
 function makeResponse(statusCode = 200, headers: Record<string, string | undefined> = {}) {
   return Object.assign(new EventEmitter(), { statusCode, headers })
@@ -62,6 +62,56 @@ describe('OAuth session response', () => {
     expect(timedOutState.reject).not.toHaveBeenCalled()
     expect(timedOutState.resolve).not.toHaveBeenCalled()
     expect(timedOutState.clearTimer).not.toHaveBeenCalled()
+  })
+
+  it('treats a redirect as an auth-proxy sign-in rejection when requested', () => {
+    const res = makeResponse(302, { location: 'https://idp.example/login' })
+    const resolve = vi.fn()
+    const reject = vi.fn()
+
+    wireOauthSessionResponse(res, {
+      url: 'https://gw.example.com/api/status',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve,
+      reject,
+      treatRedirectAsAuthRejection: true
+    })
+    res.emit('end')
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(reject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: '401: Auth proxy sign-in required (HTTP 302).',
+        statusCode: 401
+      })
+    )
+    expect(authProxySignInRequiredError(307).message).toBe('401: Auth proxy sign-in required (HTTP 307).')
+  })
+
+  it('treats a 200 HTML login page as an auth-proxy sign-in rejection when requested', () => {
+    const res = makeResponse(200, { 'content-type': 'text/html' })
+    const resolve = vi.fn()
+    const reject = vi.fn()
+
+    wireOauthSessionResponse(res, {
+      url: 'https://gw.example.com/api/status',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve,
+      reject,
+      treatRedirectAsAuthRejection: true
+    })
+    res.emit('data', Buffer.from('<html><body>Sign in</body></html>'))
+    res.emit('end')
+
+    expect(resolve).not.toHaveBeenCalled()
+    expect(reject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: '401: Auth proxy sign-in required (HTTP 200).',
+        statusCode: 401
+      })
+    )
   })
 
   it('preserves JSON and HTTP error contracts when end wins settlement', () => {

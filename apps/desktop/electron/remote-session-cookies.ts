@@ -103,10 +103,16 @@ export function parseSetCookie(header: string): ParsedCookie | null {
   return { name, value, path: normalizeCookiePath(path), expired }
 }
 
-/** `protocol//host` origin key for a request URL; null when not http(s). */
+/** `protocol//host` origin key for a request URL; null when not http(s)/ws(s). */
 export function originKeyFor(url: string): string | null {
   try {
     const parsed = new URL(url)
+
+    if (parsed.protocol === 'ws:') {
+      parsed.protocol = 'http:'
+    } else if (parsed.protocol === 'wss:') {
+      parsed.protocol = 'https:'
+    }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null

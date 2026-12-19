@@ -134,7 +134,9 @@ type PluginSocketTarget = null | string | { protocols: string[]; url: string } |
 /** The target a plugin socket dials, or null to stay on polling. A local Electron gateway
  *  (`authMode: 'native'`) mints a one-use URL whose native grant rides a header; the browser
  *  Webapp (`!hostHas('urlTokenAuth')`) mints a single-use scoped ticket carried via subprotocol
- *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). */
+ *  (never in the URL); OAuth remotes in native Electron resolve null (polling fallback). An
+ *  auth-proxy remote dials with its optional captured token omitted when absent — Electron's
+ *  request hook supplies the proxy session cookies on the upgrade. */
 async function pluginSocketUrl(
   connection: HermesConnection,
   pluginId: string,
@@ -165,7 +167,9 @@ async function pluginSocketUrl(
     `${connection.baseUrl.replace(/^http/, 'ws')}${pluginSocketPathFor(`/api/plugins/${pluginId}${suffix}`, scope.profile)}`
   )
 
-  url.searchParams.set('token', connection.token)
+  if (connection.token) {
+    url.searchParams.set('token', connection.token)
+  }
 
   return url.toString()
 }

@@ -1960,6 +1960,11 @@ export const deOverrides = {
         'Dieses Gateway verwendet Benutzername und Passwort. Melden Sie sich an, um diese Desktop-App zu autorisieren.',
       authNeedsOauth: provider =>
         `Dieses Gateway verwendet OAuth. Melden Sie sich mit ${provider} an, um diese Desktop-App zu autorisieren.`,
+      authProxy: 'Auth-Proxy',
+      authProxyDesc:
+        'Melden Sie sich über Ihren Forward-Auth-Proxy an (Authentik, Cloudflare Access, oauth2-proxy und ähnliche).',
+      authProxySignedIn: 'Über Ihren Auth-Proxy angemeldet.',
+      authProxyNeedsSignIn: 'Melden Sie sich über Ihren Auth-Proxy an.',
       tokenTitle: 'Session-Token',
       tokenDesc:
         'Das Dashboard-Session-Token für REST- und WebSocket-Zugriff. Leer lassen, um das gespeicherte Token zu behalten.',
@@ -4741,6 +4746,11 @@ export const deOverrides = {
     authTitle: 'Authentifizierung',
     authNeedsOauth: provider => `Melden Sie sich mit ${provider} an, bevor Sie dieses Gateway testen.`,
     authSignedIn: 'Browser-Sign-in abgeschlossen.',
+    authProxy: 'Auth-Proxy',
+    authProxyDesc:
+      'Melden Sie sich über Ihren Forward-Auth-Proxy an (Authentik, Cloudflare Access, oauth2-proxy und ähnliche).',
+    authProxySignedIn: 'Über Ihren Auth-Proxy angemeldet.',
+    authProxyNeedsSignIn: 'Melden Sie sich über Ihren Auth-Proxy an.',
     connected: 'Verbunden',
     signIn: 'Anmelden',
     signInWith: provider => `Mit ${provider} anmelden`,

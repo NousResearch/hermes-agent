@@ -194,6 +194,61 @@ test('v1 profile SSH pool key is the profile, not conn:id::profile', () => {
   assert.notEqual(v1SshTerminalPoolKey(route, 'worker'), backendScopeKey(route.connectionId, 'worker'))
 })
 
+test('profile proxy override preserves proxy auth mode and keeps its optional token in identity', () => {
+  const block = { mode: 'remote', url: 'https://proxy.test', authMode: 'proxy', token: tokenA }
+  const matching = resolveDesktopRemoteRoute({
+    config: { mode: 'local', profiles: { worker: block } },
+    profile: 'worker',
+    registry: registry('local', [
+      {
+        id: 'proxy-worker',
+        kind: 'remote',
+        label: 'Proxy',
+        url: 'https://proxy.test',
+        authMode: 'proxy',
+        token: tokenA
+      }
+    ])
+  })
+
+  assert.equal(matching?.kind, 'remote')
+  assert.equal(matching?.source, 'profile')
+  assert.equal(matching?.kind === 'remote' ? matching.authMode : null, 'proxy')
+  assert.equal(matching?.connectionId, 'proxy-worker')
+  assert.deepEqual(matching?.kind === 'remote' ? matching.token : null, tokenA)
+
+  const differentToken = resolveDesktopRemoteRoute({
+    config: { mode: 'local', profiles: { worker: block } },
+    profile: 'worker',
+    registry: registry('local', [
+      {
+        id: 'proxy-worker',
+        kind: 'remote',
+        label: 'Proxy',
+        url: 'https://proxy.test',
+        authMode: 'proxy',
+        token: tokenB
+      }
+    ])
+  })
+
+  assert.equal(differentToken?.connectionId, undefined)
+})
+
+test('global proxy remote without a captured token routes with token undefined', () => {
+  const route = resolveDesktopRemoteRoute({
+    config: { mode: 'remote', remote: { url: 'https://proxy.test', authMode: 'proxy' } },
+    registry: registry('local', [
+      { id: 'proxy-primary', kind: 'remote', label: 'Proxy', url: 'https://proxy.test', authMode: 'proxy' }
+    ])
+  })
+
+  assert.equal(route?.kind, 'remote')
+  assert.equal(route?.kind === 'remote' ? route.authMode : null, 'proxy')
+  assert.equal(route?.kind === 'remote' ? route.token : 'missing', undefined)
+  assert.equal(route?.connectionId, undefined)
+})
+
 test('profile route omits identity when two registry entries match exactly', () => {
   const block = { mode: 'remote', url: 'https://worker.test', authMode: 'token', token: tokenA }
 

@@ -171,7 +171,8 @@ function transferRouteChanged(error: unknown) {
 async function validateDestination(target: TransferEndpoint, expected: string) {
   const registry = await window.hermesDesktop?.connections?.list()
   const row = registry?.connections.find(connection => connection.id === target.connectionId)
-  const supported = row?.kind === 'cloud' || (row?.kind === 'remote' && row.authMode === 'oauth')
+  const supported =
+    row?.kind === 'cloud' || (row?.kind === 'remote' && (row.authMode === 'oauth' || row.authMode === 'proxy'))
   if (!expected || !supported || reservationUrl(row.url) !== expected) {
     throw new TransferTargetChanged()
   }

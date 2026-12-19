@@ -1310,6 +1310,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authSignedInOauth: string
       authNeedsPassword: string
       authNeedsOauth: (provider: string) => string
+      authProxy: string
+      authProxyDesc: string
+      authProxySignedIn: string
+      authProxyNeedsSignIn: string
       tokenTitle: string
       tokenDesc: string
       existingToken: (value: string) => string
@@ -3680,6 +3684,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     authTitle: string
     authNeedsOauth: (provider: string) => string
     authSignedIn: string
+    authProxy: string
+    authProxyDesc: string
+    authProxySignedIn: string
+    authProxyNeedsSignIn: string
     connected: string
     signIn: string
     signInWith: (provider: string) => string

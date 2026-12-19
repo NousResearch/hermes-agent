@@ -245,6 +245,115 @@ describe('GatewaySettings', () => {
     expect(testConnectionConfig).not.toHaveBeenCalled()
   })
 
+  it('restores a saved auth-proxy connection without probing and saves it without plain-text token warnings', async () => {
+    const saved = {
+      ...localConnection,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteOauthConnected: true,
+      remoteTokenPlainText: true,
+      remoteUrl: 'https://proxy.example'
+    }
+
+    getConnectionConfig.mockResolvedValue(saved)
+    const probeConnectionConfig = vi.fn()
+    const applyConnectionConfig = vi.fn().mockResolvedValue(saved)
+    Object.assign(window.hermesDesktop, { applyConnectionConfig, probeConnectionConfig })
+    render(<GatewaySettings />)
+    expect(await screen.findByText(en.settings.gateway.authProxySignedIn)).toBeTruthy()
+    expect(screen.queryByText(en.settings.gateway.plainTextStoredTitle)).toBeNull()
+    expect(screen.queryByPlaceholderText('Paste session token')).toBeNull()
+    expect(probeConnectionConfig).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reconnect' }))
+    await waitFor(() =>
+      expect(applyConnectionConfig).toHaveBeenCalledExactlyOnceWith({
+        mode: 'remote',
+        remoteAuthMode: 'proxy',
+        remoteToken: undefined,
+        remoteUrl: 'https://proxy.example'
+      })
+    )
+  })
+
+  it('keeps the auth selector for a saved auth-proxy connection and saves a switched token', async () => {
+    const saved = {
+      ...localConnection,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteOauthConnected: true,
+      remoteUrl: 'https://proxy.example'
+    }
+
+    getConnectionConfig.mockResolvedValue(saved)
+    const probeConnectionConfig = vi.fn()
+    const applyConnectionConfig = vi.fn().mockResolvedValue(saved)
+    Object.assign(window.hermesDesktop, { applyConnectionConfig, probeConnectionConfig })
+    render(<GatewaySettings />)
+    expect(await screen.findByRole('button', { name: 'Auth proxy' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Session token' }))
+    expect(screen.getByRole('button', { name: 'Auth proxy' })).toBeTruthy()
+    fireEvent.change(await screen.findByPlaceholderText('Paste session token'), { target: { value: 'new-token' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save and reconnect' }))
+
+    await waitFor(() =>
+      expect(applyConnectionConfig).toHaveBeenCalledExactlyOnceWith({
+        mode: 'remote',
+        remoteAuthMode: 'token',
+        remoteToken: 'new-token',
+        remoteUrl: 'https://proxy.example'
+      })
+    )
+    expect(probeConnectionConfig).not.toHaveBeenCalled()
+  })
+
+  it('requires auth-proxy sign-in before saving and persists the sign-in captured token', async () => {
+    const saved = {
+      ...localConnection,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteOauthConnected: false,
+      remoteUrl: 'https://proxy.example'
+    }
+    const signedIn = { ...saved, remoteOauthConnected: true }
+    getConnectionConfig.mockResolvedValue(saved)
+    const saveConnectionConfig = vi.fn().mockResolvedValue(signedIn)
+    const oauthLoginConnectionConfig = vi.fn().mockResolvedValue({
+      connected: true,
+      ok: true,
+      sessionToken: 'proxy-session'
+    })
+    Object.assign(window.hermesDesktop, { oauthLoginConnectionConfig, saveConnectionConfig })
+
+    render(<GatewaySettings />)
+    expect(await screen.findByText(en.settings.gateway.authProxyNeedsSignIn)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Save for next restart' }))
+    expect(notifyMock).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'warning', message: en.settings.gateway.incompleteSignIn })
+    )
+    expect(saveConnectionConfig).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sign in' }).at(-1)!)
+    expect(saveConnectionConfig).toHaveBeenCalledExactlyOnceWith({
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteUrl: 'https://proxy.example'
+    })
+    await screen.findByText('Signed in')
+    expect(oauthLoginConnectionConfig).toHaveBeenCalledWith('https://proxy.example', { authMode: 'proxy' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save for next restart' }))
+    await waitFor(() =>
+      expect(saveConnectionConfig).toHaveBeenLastCalledWith({
+        mode: 'remote',
+        remoteAuthMode: 'proxy',
+        remoteToken: 'proxy-session',
+        remoteUrl: 'https://proxy.example'
+      })
+    )
+  })
+
   it('keeps a saved token when blank and requires consent before replacing it in plaintext', async () => {
     const saved = {
       ...localConnection,

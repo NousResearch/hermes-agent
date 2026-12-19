@@ -371,12 +371,12 @@ export function connectionInventory(registry: DesktopConnectionsRegistry): Share
     cloud_synced: saved('cloud').filter(entry => entry.autoDiscovered).length,
     distinct_backends: backends.size,
     launch_mode: registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
-    oauth_auth: remoteLike.filter(entry => entry.authMode === 'oauth').length,
+    oauth_auth: remoteLike.filter(entry => entry.authMode === 'oauth' || entry.authMode === 'proxy').length,
     primary_kind: primary ?? 'unknown',
     saved_cloud: saved('cloud').length,
     saved_remote: saved('remote').length,
     saved_ssh: saved('ssh').length,
-    token_auth: remoteLike.filter(entry => entry.authMode !== 'oauth').length
+    token_auth: remoteLike.filter(entry => entry.authMode !== 'oauth' && entry.authMode !== 'proxy').length
   }
 }
 

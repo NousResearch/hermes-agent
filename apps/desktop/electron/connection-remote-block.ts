@@ -1,8 +1,10 @@
 import { normalizeRemoteBaseUrl, normalizeRemoteHeaders, normalizeRemoteProfileName } from './connection-config'
 
 // Build + validate a `{ url, authMode, token }` remote block. OAuth gateways
-// authenticate via the login-window session cookie (verified at connect time in
-// resolveRemoteBackend), so only token-auth remotes require a saved token.
+// authenticate via the login-window session cookie, and auth-proxy gateways via
+// the proxy's cookie (verified at connect time in resolveRemoteBackend), so only
+// token-auth remotes require a saved token. Proxy entries may still carry the
+// optional Hermes Webapp session token captured during sign-in.
 // `org` (optional) is the Hermes Cloud org slug/id the instance was discovered
 // under — persisted so Settings can reopen into the same org; omitted from the
 // block when empty so plain remote connections stay unchanged.
@@ -16,7 +18,7 @@ export function buildRemoteBlock(
   name?: string,
   remoteProfile?: string
 ) {
-  if (authMode !== 'oauth' && !decrypt(token)) {
+  if (authMode === 'token' && !decrypt(token)) {
     throw new Error('Remote gateway session token is required.')
   }
 

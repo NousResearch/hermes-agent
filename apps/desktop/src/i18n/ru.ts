@@ -1323,6 +1323,11 @@ export const ruOverrides = {
       authNeedsPassword: 'Этот шлюз использует логин и пароль. Войдите, чтобы авторизовать это приложение.',
       authNeedsOauth: provider =>
         `Этот шлюз использует OAuth. Войдите через ${provider}, чтобы авторизовать это приложение.`,
+      authProxy: 'Прокси-аутентификация',
+      authProxyDesc:
+        'Войдите через прокси-аутентификацию (Authentik, Cloudflare Access, oauth2-proxy и аналогичные).',
+      authProxySignedIn: 'Вы вошли через прокси-аутентификацию.',
+      authProxyNeedsSignIn: 'Войдите через прокси-аутентификацию.',
       tokenTitle: 'Токен сессии',
       tokenDesc:
         'Токен сессии дашборда для доступа через REST и WebSocket. Оставьте пустым, чтобы сохранить текущий токен.',
@@ -3499,6 +3504,11 @@ export const ruOverrides = {
     authTitle: 'Аутентификация',
     authNeedsOauth: provider => `Сначала войдите через ${provider}, чтобы проверить этот шлюз.`,
     authSignedIn: 'Вход через браузер завершён.',
+    authProxy: 'Прокси-аутентификация',
+    authProxyDesc:
+      'Войдите через прокси-аутентификацию (Authentik, Cloudflare Access, oauth2-proxy и аналогичные).',
+    authProxySignedIn: 'Вы вошли через прокси-аутентификацию.',
+    authProxyNeedsSignIn: 'Войдите через прокси-аутентификацию.',
     connected: 'Подключено',
     signIn: 'Войти',
     signInWith: provider => `Войти через ${provider}`,

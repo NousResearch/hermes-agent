@@ -1966,6 +1966,11 @@ export const frOverrides = {
         "Ce gateway utilise un nom d'utilisateur et un mot de passe. Connectez-vous pour autoriser cette application desktop.",
       authNeedsOauth: provider =>
         `Ce gateway utilise OAuth. Connectez-vous avec ${provider} pour autoriser cette application desktop.`,
+      authProxy: 'Proxy d’authentification',
+      authProxyDesc:
+        'Connectez-vous via votre proxy d’authentification (Authentik, Cloudflare Access, oauth2-proxy et similaires).',
+      authProxySignedIn: 'Connecté via votre proxy d’authentification.',
+      authProxyNeedsSignIn: 'Connectez-vous via votre proxy d’authentification.',
       tokenTitle: 'Jeton de session',
       tokenDesc:
         "Le jeton de session du tableau de bord utilisé pour l'accès REST et WebSocket. Laissez vide pour conserver le jeton enregistré.",
@@ -4748,6 +4753,11 @@ export const frOverrides = {
     authTitle: 'Authentification',
     authNeedsOauth: provider => `Connectez-vous avec ${provider} avant de tester ce gateway.`,
     authSignedIn: 'Connexion par navigateur terminée.',
+    authProxy: 'Proxy d’authentification',
+    authProxyDesc:
+      'Connectez-vous via votre proxy d’authentification (Authentik, Cloudflare Access, oauth2-proxy et similaires).',
+    authProxySignedIn: 'Connecté via votre proxy d’authentification.',
+    authProxyNeedsSignIn: 'Connectez-vous via votre proxy d’authentification.',
     connected: 'Connecté',
     signIn: 'Se connecter',
     signInWith: provider => `Se connecter avec ${provider}`,

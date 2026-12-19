@@ -38,12 +38,37 @@ import {
 //  - a keyring-less machine requires the explicit unencrypted-token opt-in.
 
 interface LoadedScope {
-  authMode: 'oauth' | 'token'
+  authMode: 'proxy' | 'token'
   hasOverride: boolean
   secureTokenStorage: boolean
   tokenPlainText: boolean
   tokenSet: boolean
   url: string
+}
+
+function savedTokenApplies(loaded: LoadedScope | null, trimmedUrl: string): boolean {
+  return loaded?.tokenSet === true && trimmedUrl === loaded.url
+}
+
+function overrideTokenReady(loaded: LoadedScope | null, token: string, trimmedUrl: string): boolean {
+  return loaded?.authMode === 'proxy' || Boolean(token.trim()) || savedTokenApplies(loaded, trimmedUrl)
+}
+
+function overrideCanSubmit(
+  loaded: LoadedScope | null,
+  urlValid: boolean,
+  tokenReady: boolean,
+  saving: boolean
+): boolean {
+  return Boolean(loaded) && urlValid && tokenReady && !saving
+}
+
+function overrideNeedsPlainTextOptIn(
+  loaded: LoadedScope | null,
+  token: string,
+  allowPlainText: boolean
+): boolean {
+  return Boolean(loaded && loaded.secureTokenStorage === false && token.trim() && !allowPlainText)
 }
 
 export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: string[] }) {
@@ -89,7 +114,7 @@ export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: st
 
         const hasOverride = (config.mode === 'remote' || config.mode === 'cloud') && Boolean(config.remoteUrl)
         setLoaded({
-          authMode: config.remoteAuthMode === 'oauth' ? 'oauth' : 'token',
+          authMode: config.remoteAuthMode === 'proxy' ? 'proxy' : 'token',
           hasOverride,
           secureTokenStorage: config.secureTokenStorage !== false,
           tokenPlainText: config.remoteTokenPlainText === true,
@@ -129,11 +154,11 @@ export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: st
 
   const trimmedUrl = url.trim()
   const urlValid = /^https?:\/\/\S+$/i.test(trimmedUrl)
-  const tokenReady = Boolean(token.trim()) || (loaded?.tokenSet === true && trimmedUrl === loaded.url)
-  const canSubmit = Boolean(loaded) && urlValid && tokenReady && !saving
+  const tokenReady = overrideTokenReady(loaded, token, trimmedUrl)
+  const canSubmit = overrideCanSubmit(loaded, urlValid, tokenReady, saving)
   // Writing a NEW token on a machine without an OS keychain stores it as
   // plain text on disk — that needs the explicit opt-in checked first.
-  const needsPlainTextOptIn = Boolean(loaded && loaded.secureTokenStorage === false && token.trim() && !allowPlainText)
+  const needsPlainTextOptIn = overrideNeedsPlainTextOptIn(loaded, token, allowPlainText)
 
   const performSave = async () => {
     if (!profile) {
@@ -147,7 +172,7 @@ export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: st
       await window.hermesDesktop.applyConnectionConfig({
         mode: 'remote',
         profile,
-        remoteAuthMode: 'token',
+        remoteAuthMode: loaded?.authMode ?? 'token',
         remoteToken: token.trim() || undefined,
         remoteUrl: trimmedUrl,
         ...(allowPlainText ? { allowPlainTextToken: true } : {})
@@ -242,7 +267,13 @@ export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: st
                 <span className="text-(--ui-text-secondary)">{p.urlLabel}</span>
                 <Input
                   autoCorrect="off"
-                  onChange={event => setUrl(event.target.value)}
+                  onChange={event => {
+                    setUrl(event.target.value)
+
+                    if (loaded?.authMode === 'proxy') {
+                      setToken('')
+                    }
+                  }}
                   onKeyDown={event => isSubmitEnter(event) && submit()}
                   placeholder={p.urlPlaceholder}
                   ref={urlRef}
@@ -263,7 +294,7 @@ export function ProfileRemoteOverrideDialog({ profileNames }: { profileNames: st
                   type="password"
                   value={token}
                 />
-                {loaded?.tokenSet && !token.trim() && (
+                {savedTokenApplies(loaded, trimmedUrl) && !token.trim() && (
                   <span className="text-(--ui-text-tertiary)">{p.tokenSavedHint}</span>
                 )}
               </label>

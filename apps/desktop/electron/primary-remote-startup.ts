@@ -1,7 +1,7 @@
 import type { GatewayEndpoint } from './gateway-endpoint'
 
 interface ResolvedPrimaryRemote {
-  authMode?: 'native' | 'oauth' | 'token'
+  authMode?: 'native' | 'oauth' | 'proxy' | 'token'
   baseUrl: string
   connectionId?: string
   /** An SSH connection attached to the host's own gateway (ssh-gateway-attach.ts): its REST and

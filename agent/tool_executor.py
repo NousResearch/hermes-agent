@@ -47,7 +47,7 @@ from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
-from agent.tool_dispatch_evidence import refuse_unrecorded_dispatch
+from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
     _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
@@ -711,7 +711,8 @@ def _dispatch_authorized_once(
     # Before the start is announced: a call refused here never ran, so it must not show as started.
     if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
         return _blocked(dispatch_refusal, dispatch_refusal["error"])
-    _release_post_claim()
+    if not _release_post_claim():
+        return _blocked({"error": DISPATCH_INTERRUPTED}, DISPATCH_INTERRUPTED)
     if ref.name == "memory":
         agent._turns_since_memory = 0
     elif ref.name == "skill_manage":
@@ -845,11 +846,11 @@ def _resolve_sequential_tool_timeout() -> float | None:
 _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connections"})
 
 
-def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, post_claim: _TerminalPostClaim, **outcome) -> _ManagedToolResult:
+def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, dispatched: bool, report: bool, **outcome) -> _ManagedToolResult:
     """Report a call the runner gave up on (timeout / interrupt) unless its worker reported it blocked first; wrap ``message``."""
-    if post_claim.claim():
+    if report:
         ref.emit_post(agent, message, **outcome)
-    return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=True)
+    return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=dispatched)
 
 
 def _poll_sequential_future(agent, future, function_name: str, deadline: float | None, started: float, authorization_gate) -> tuple[str, Any]:
@@ -960,17 +961,18 @@ def _run_sequential_tool_execution_middleware(
             )
             result_cls, outcome = _ToolCancelledResult, dict(
                 duration_ms=int((time.monotonic() - started) * 1000), status="cancelled",
-                error_type="tool_interrupted", error_message=f"Tool execution cancelled: {interrupt_reason}", cancellation=cancellation_cause(agent, started=True),
+                error_type="tool_interrupted", error_message=f"Tool execution cancelled: {interrupt_reason}",
             )
         else:
             assert timeout_s is not None  # only reachable when a deadline exists
             message = f"Error executing tool '{function_name}': timed out after {timeout_s:.1f}s"
             logger.warning("sequential tool %s timed out after %.1fs", function_name, timeout_s)
             result_cls, outcome = _ToolTimeoutResult, dict(
-                duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message, cancellation=cancellation_cause(agent, started=True, issuer="timeout"),
+                duration_ms=int(timeout_s * 1000), status="timeout", error_type="tool_timeout", error_message=message,
             )
         abandoned = True
-        post_claim.abandoned.set()
+        dispatched, report = post_claim.abandon()
+        cause = cancellation_cause(agent, started=dispatched, issuer="timeout" if state == "timeout" else None)
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.
@@ -984,7 +986,7 @@ def _run_sequential_tool_execution_middleware(
         future.cancel()
         if state == "timeout":
             _interrupt_worker_tids(agent, worker_tid)
-        return _abandoned_sequential_result(agent, ref, message, result_cls, post_claim, **outcome)
+        return _abandoned_sequential_result(agent, ref, message, result_cls, dispatched, report, cancellation=cause, **outcome)
     finally:
         # Never join a wedged worker (daemon pool also keeps it out of the atexit join).
         if prepared is None:
@@ -1856,7 +1858,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     committed = _commit_tool_result(
         agent, messages, ref, function_result,
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
-        effect_disposition="unknown" if _execution_timed_out else None, observed=True, facts=managed.facts,
+        effect_disposition=("unknown" if managed.dispatched else "none") if _execution_timed_out else None, observed=True, facts=managed.facts,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,

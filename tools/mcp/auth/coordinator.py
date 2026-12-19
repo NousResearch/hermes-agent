@@ -104,6 +104,31 @@ def stamp_default_user_agent(request):
     return request
 
 
+# The SDK owns these on an OAuth request, or they belong to the MCP session; a configured value never replaces them.
+_UNFORWARDED_HEADERS = frozenset({"authorization", "content-type", "content-length", "host",
+                                  "mcp-session-id", "mcp-protocol-version"})
+
+
+def stamp_configured_headers(request, headers, server_url: str):
+    """Add a server's configured ``headers`` to an OAuth request bound for the MCP server's own origin.
+
+    An auth proxy in front of the MCP host (Cloudflare Access service tokens, an API-gateway key) turns
+    away every request without its headers, and the SDK-built discovery, registration and token requests
+    never carry the client's default headers (see ``stamp_default_user_agent``), so login died on the
+    proxy's 302 (#155708). Same origin only: the headers already go there on every MCP request, while an
+    authorization server elsewhere must never receive them. A header the request already has wins."""
+    if not headers:
+        return request
+    url = request.url
+    origin = type(url)(server_url)  # same URL type as the request, so default ports compare equal
+    if (url.scheme, url.host, url.port) != (origin.scheme, origin.host, origin.port):
+        return request
+    for name, value in headers.items():
+        if name.lower() not in _UNFORWARDED_HEADERS and name not in request.headers:
+            request.headers[name] = value
+    return request
+
+
 def _asm_discovery_failure(response) -> str | None:
     """``"<status> from <url>"`` when *response* is a failed authorization-server metadata fetch."""
     req = getattr(response, "request", None)
@@ -478,6 +503,8 @@ class _ProviderEntry:
 
 class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     _hermes_logger = logger
+    # The server's configured ``headers`` as of its latest connect (class default: tests build via __new__).
+    _hermes_forward_headers: dict = {}
 
     def __init__(
         self,
@@ -870,6 +897,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 f"{self._hermes_server_name}")
         return self._hermes_stamp_token_request(request)
 
+    def set_forward_headers(self, headers) -> None:
+        """Record the server's resolved ``headers`` for its OAuth requests (see ``stamp_configured_headers``).
+        Set on every connect, so a rotated proxy credential reaches the cached provider too."""
+        self._hermes_forward_headers = dict(headers)
+
+    def _hermes_stamp_outgoing(self, request):
+        """Prepare an SDK-built OAuth request: configured headers (own origin only), then the default
+        User-Agent, so a configured User-Agent outranks the default."""
+        stamp_configured_headers(request, self._hermes_forward_headers, self.context.server_url)
+        return stamp_default_user_agent(request)
+
     def _hermes_stamp_token_request(self, request):
         """Stamp a token/refresh request's User-Agent: the configured ``oauth.user_agent`` when set,
         else the shared ``Hermes-Agent/<version>`` default. These requests are built by hand — the
@@ -1145,7 +1183,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
         async def _send(client, url: str, label: str):
             try:
-                return await client.send(stamp_default_user_agent(create_oauth_metadata_request(url)))
+                return await client.send(self._hermes_stamp_outgoing(create_oauth_metadata_request(url)))
             except httpx.HTTPError as exc:
                 logger.debug("MCP OAuth '%s': %s discovery to %s failed: %s", self._hermes_server_name, label, url, exc)
                 return None
@@ -1333,7 +1371,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         except OAuthFlowError as exc:
                             thrown = exc
                             continue
-                        stamp_default_user_agent(out)
+                        self._hermes_stamp_outgoing(out)
                     try:
                         sent = yield out
                     except GeneratorExit:
@@ -1414,7 +1452,10 @@ class MCPOAuthManager:
         self._entries_lock = threading.Lock()
         self._inflight_tasks: set[asyncio.Task] = set()
 
-    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict]) -> Optional[Any]:
+    def get_or_build_provider(self, server_name: str, server_url: str, oauth_config: Optional[dict],
+                              headers: Optional[dict] = None) -> Optional[Any]:
+        """Cached OAuth provider for ``server_name``. ``headers`` (the server's resolved configured headers,
+        from the connect path) replace the provider's set for its OAuth requests on every connect."""
         key = self._key(server_name)
         fp = _config_fingerprint(oauth_config)
         with self._entries_lock:
@@ -1430,6 +1471,8 @@ class MCPOAuthManager:
                 )
             if entry.provider is None:
                 entry.provider = self._build_provider(server_name, entry, key[0])
+            if headers is not None and entry.provider is not None:
+                entry.provider.set_forward_headers(headers)
             return entry.provider
 
     @staticmethod

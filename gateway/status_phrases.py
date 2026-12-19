@@ -98,6 +98,18 @@ _merge_phrase_file(
 )
 
 
+# Select a bundled phrase set in the active profile scope, before applying user overrides.
+_RUSSIAN_PHRASES: dict[str, list[str]] = {}
+_merge_phrase_file(_RUSSIAN_PHRASES, Path(__file__).resolve().parent / "assets" / "status_phrases.ru.yaml",
+                   inherited_mode="replace")
+
+
+def _profile_phrases() -> dict[str, list[str]]:
+    from agent.i18n import get_language
+
+    return _RUSSIAN_PHRASES if get_language() == "ru" and _RUSSIAN_PHRASES else _DEFAULT_PHRASES
+
+
 def _merge_phrase_config(catalog: dict[str, list[str]], section: Any, *, base_dir: Path) -> None:
     """Merge one display.status_phrases-style section (files first, then inline phrases)."""
     if not isinstance(section, Mapping):
@@ -114,7 +126,7 @@ def resolve_status_phrase_catalog(user_config: Mapping[str, Any] | None,
     settings: built-ins, conventional profile-relative user files, global
     ``display.status_phrases`` (or legacy alias ``generic_status_phrases``), then
     ``display.platforms.<platform>.status_phrases``."""
-    catalog = _copy_catalog(_DEFAULT_PHRASES)
+    catalog = _copy_catalog(_profile_phrases())
     hermes_home = get_hermes_home()
     _merge_phrase_paths(catalog, list(_CONVENTIONAL_RELATIVE_PATHS), base_dir=hermes_home)
     display = (user_config or {}).get("display") if isinstance(user_config, Mapping) else None
@@ -142,9 +154,9 @@ def choose_status_phrase(kind: str, *, tool_name: str | None = None, preview: st
                          rng: Any = None, catalog: Mapping[str, list[str]] | None = None) -> str:
     """Pick a short generic status phrase, avoiding recent repeats. ``preview`` and ``args`` are
     accepted for callback compatibility, but their raw contents are never embedded in the result."""
-    phrase_catalog = catalog or _DEFAULT_PHRASES
+    phrase_catalog = catalog or _profile_phrases()
     category = classify_status_context(kind, tool_name=tool_name, preview=preview, args=args)
-    candidates = list(phrase_catalog.get(category) or phrase_catalog.get("generic") or _DEFAULT_PHRASES["generic"])
+    candidates = list(phrase_catalog.get(category) or phrase_catalog.get("generic") or _profile_phrases()["generic"])
     if recent:
         recent_set = set(recent)
         candidates = [p for p in candidates if p not in recent_set] or candidates

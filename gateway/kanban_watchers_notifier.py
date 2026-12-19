@@ -408,6 +408,14 @@ def _first_line(text: str, limit: int) -> str:
     return lines[0][:limit] if lines else text[:limit]
 
 
+def _fmt_status(ev, n) -> tuple:
+    from hermes_cli.kanban_workflow import DEFAULT_STATUSES
+    status = _payload(ev, "status") or ""
+    if isinstance(status, str) and status in DEFAULT_STATUSES:
+        status = t(f"gateway.kanban.ping.status_name.{status}")
+    return t("gateway.kanban.ping.status", head=n.head, status=status), None, None
+
+
 def _fmt_completed(ev, n) -> tuple:
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
@@ -497,7 +505,7 @@ _EVENT_FORMATTERS: dict[str, Callable[[Any, _KanbanNotification], tuple]] = {
     "gave_up": _fmt_gave_up,
     "crashed": lambda ev, n: (t("gateway.kanban.ping.crashed", head=n.head), None, None),
     "timed_out": _fmt_timed_out,
-    "status": lambda ev, n: (t("gateway.kanban.ping.status", head=n.head, status=_payload(ev, "status") or ""), None, None),
+    "status": _fmt_status,
     "review_requested": _fmt_review_requested,
     "changes_requested": _fmt_changes_requested,
     "block_loop_detected": _fmt_block_loop_detected,
@@ -527,10 +535,6 @@ class _KanbanNotification:
         self.task_id = sub["task_id"]
         self.sub_profile = sub.get("notifier_profile") or ""
         self.title = (task.title if task else sub["task_id"])[:120]
-        self.board_tag = t("gateway.kanban.ping.board_tag", board=self.board_slug) if self.board_slug else ""
-        # Attribute the ping to the worker that did the work.
-        tag = t("gateway.kanban.ping.assignee_tag", assignee=task.assignee) if task and task.assignee else ""
-        self.head = t("gateway.kanban.ping.head", board_tag=self.board_tag, assignee_tag=tag, task_id=self.task_id)
         # The wake self-post path needs the key even when every event was skipped.
         self.sub_key = (sub["task_id"], sub["platform"], sub["chat_id"], sub.get("thread_id") or "")
         mode = sub.get("delivery_mode") or "notify"
@@ -543,6 +547,17 @@ class _KanbanNotification:
         self.adapter: Any = None
         self.is_push_adapter = True
         self.wake_kinds: set = set()
+
+    @property
+    def board_tag(self) -> str:
+        return t("gateway.kanban.ping.board_tag", board=self.board_slug) if self.board_slug else ""
+
+    @property
+    def head(self) -> str:
+        # Formatting happens inside the subscriber's language scope, after the row was claimed.
+        assignee = self.task.assignee if self.task else None
+        tag = t("gateway.kanban.ping.assignee_tag", assignee=assignee) if assignee else ""
+        return t("gateway.kanban.ping.head", board_tag=self.board_tag, assignee_tag=tag, task_id=self.task_id)
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 

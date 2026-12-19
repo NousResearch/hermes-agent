@@ -121,9 +121,11 @@ class SessionSource:
             self.guild_id = self.scope_id
 
     @staticmethod
-    def _describe(chat_type: str, user_label: str, chat_label: str) -> str:
+    def _describe(chat_type: str, user_label: str, chat_label: str, shared: bool = False) -> str:
         if chat_type == "dm":
-            return f"DM with {user_label}"
+            # A shared DM (Slack mpim) is one conversation for every member: name the chat, not the
+            # sender, so the prompt does not change with whoever spoke last (#170792).
+            return f"group DM: {chat_label}" if shared else f"DM with {user_label}"
         return f"{_CHAT_TYPE_PREFIX.get(chat_type, '')}{chat_label}"
 
     @property
@@ -132,7 +134,7 @@ class SessionSource:
         if self.platform == Platform.LOCAL:
             return "CLI terminal"
         user, chat = self.user_name or self.user_id or "user", self.chat_name or self.chat_id
-        desc = self._describe(self.chat_type, user, chat)
+        desc = self._describe(self.chat_type, user, chat, self.shared_session)
         return f"{desc}, thread: {self.thread_id}" if self.thread_id else desc
 
     # Wire layout (order matters for byte-stable JSON): always-present, then truthy-only
@@ -417,7 +419,7 @@ def build_session_context_prompt(context: SessionContext, *, redact_pii: bool = 
             # Safe description without raw IDs (note: no thread suffix).
             user = src.user_name or (_hash_sender_id(src.user_id) if src.user_id else "user")
             chat = src.chat_name or _chat_label(src.chat_id)
-            desc = SessionSource._describe(src.chat_type, user, chat)
+            desc = SessionSource._describe(src.chat_type, user, chat, src.shared_session)
         lines.append(f"**Source:** {platform_name} ({_format_untrusted_prompt_value(desc)})")
 
     if src.chat_topic:
@@ -671,12 +673,13 @@ def is_shared_multi_user_session(
     source: SessionSource, *, group_sessions_per_user: bool = True,
     thread_sessions_per_user: bool = False,
 ) -> bool:
-    """True when a non-DM session is shared across participants (mirrors the
-    isolation rules in :func:`build_session_key`)."""
-    if source.chat_type == "dm":
-        return False
+    """True when a session is shared across participants (mirrors the
+    isolation rules in :func:`build_session_key`). A DM is shared only when its
+    source is flagged ``shared_session`` (Slack group DMs, #170792)."""
     if getattr(source, "shared_session", False):
         return True
+    if source.chat_type == "dm":
+        return False
     return not (thread_sessions_per_user if source.thread_id else group_sessions_per_user)
 
 

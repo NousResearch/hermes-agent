@@ -150,7 +150,7 @@ def _display_count_field(persistence, session_id) -> dict:
 def _canonical_session_row(persistence, profile_path):
     """Summary of the profile's canonical "Bot Chat" row (identity is the NAME), or None.
     Follow the local receipt across resets and otherwise only compression edges;
-    worker sources count as absent. ``id`` is the registry row, ``resolved_id`` the live tip.
+    worker sources count as absent. ``id`` is the logical owner, ``resolved_id`` the live tip.
 
     The canonical chat's identity is the NAME: the session titled exactly "Bot Chat" on this profile (core
     UNIQUE(title) makes it a registry of at most one row). Complements ``last_session``: that field answers
@@ -172,12 +172,15 @@ def _canonical_session_row(persistence, profile_path):
         if row.archived and not _resurrect_recoverable_canonical(persistence, profile_path, session_id):
             return None
         from bots.live_delivery import bot_chat_target
-        tip = _try(lambda: bot_chat_target(persistence, session_id), None) or session_id
+        head = bot_chat_target(persistence, session_id)
+        row = persistence.sessions.get(head.owner) or row
+        tip = head.tip
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
         return {
-            "id": session_id, "resolved_id": tip, "root_title": row.title or "",
-            "title": tip_row.title or "", "preview": _latest_message_preview(persistence, tip),
+            "id": head.owner, "resolved_id": tip, "root_title": row.title or "",
+            "title": head.display_title(row.title, row.end_reason, tip_row.title),
+            "preview": _latest_message_preview(persistence, tip),
             "started_at": tip_row.started_at or started,
             "last_active": tip_row.last_activity_at or tip_row.started_at or started,
             "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip)}

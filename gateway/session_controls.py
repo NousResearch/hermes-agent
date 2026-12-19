@@ -777,10 +777,18 @@ class AuthorityConnection:
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
             # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
             sid = found.session_id
-            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
+            if params['title'] == 'Bot Chat':
+                from bots.live_delivery import bot_chat_target
+                head = bot_chat_target(store, sid)
+                session_id, resolved = head.owner, head.tip
+                served = store.sessions.get(head.tip) or row
+            else:
+                session_id = root.session_id if root else sid
+                resolved = sid
+                served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': served.session_id if served and params['title'] == 'Bot Chat' else sid,
+                                  'id': session_id,
+                                  'resolved_id': resolved,
                                   'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,

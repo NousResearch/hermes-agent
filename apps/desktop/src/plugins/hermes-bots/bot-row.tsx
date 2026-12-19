@@ -287,6 +287,7 @@ export function BotRow({ bot, onDelete, onEdit, onGroup, onNewSection, showHandl
                 same left edge as every session name above it in the rail. */}
             <SidebarRowLead>
               <SessionStatusDot
+                logicalSessionId={bot.canonical_session?.id}
                 ownerMarker={ownerMarker}
                 remoteStatus={remoteStatus}
                 storedSessionId={canonicalSessionId}

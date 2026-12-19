@@ -94,6 +94,50 @@ async def test_a_beat_after_a_reset_pins_the_routed_successor_and_lands_once(hea
 
 
 @pytest.mark.asyncio
+async def test_registry_movement_never_changes_the_turn_owner(headless, monkeypatch):
+    import asyncio
+    from bots.live_delivery import _bot_chat_tip
+    from gateway.session_group_controls import _bot_sessions
+    from tui_gateway.server import _canonical_session_row
+    from bots.live_delivery import read_delivery_result
+    from tests.waiting import async_wait_until
+
+    authority = headless.authority
+    local = _local_owner(authority)
+    db = authority.persistence
+    root, child = await _reset_bot_chat(headless)
+    db.sessions.set_title(root, 'Old bot')
+    db.sessions.set_title(child, 'Bot Chat')
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def hold(*args):
+        entered.set()
+        await release.wait()
+        return 'done'
+
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', hold)
+    try:
+        await _deliver(authority, 'd', _bot_chat_tip(_home(authority)))
+        await async_wait_until(entered.is_set, timeout=10, interval=.05)
+        for holder in (child, root, child):
+            if db.sessions.get_by_title('Bot Chat').session_id != holder:
+                db.sessions.set_title(child if holder == root else root, 'Old child' if holder == root else 'Old bot')
+                db.sessions.set_title(holder, 'Bot Chat')
+            title = db.sessions.get(root).title
+            live = await _headless_gateway._rpc(local, 'session.active_list')
+            assert [(r['id'], r['title']) for r in live['sessions'] if r['status'] == 'working'] == [(root, title)]
+            listed = await _headless_gateway._rpc(local, 'session.list', title='Bot Chat')
+            for row in (_bot_sessions(authority, local.actor)['canonical_session'],
+                        _canonical_session_row(db, _home(authority)), listed['sessions'][0]):
+                assert (row['id'], row['resolved_id'], row['title']) == (root, child, title)
+    finally:
+        release.set()
+        await async_wait_until(lambda: (read_delivery_result(_home(authority), 'd' * 32) or {}).get('status') == 'settled',
+                               timeout=10, interval=.05)
+
+
+@pytest.mark.asyncio
 async def test_standalone_peer_forwards_reset_root_once_to_current_owner(headless, monkeypatch):
     from types import SimpleNamespace
     from gateway.config import PlatformConfig
@@ -104,6 +148,17 @@ async def test_standalone_peer_forwards_reset_root_once_to_current_owner(headles
     adapter._session_db = headless.authority.persistence
     ready = SimpleNamespace(state='ready', endpoint=SimpleNamespace(instance_id='fixture'))
     monkeypatch.setattr('hermes_cli.gateway_runtime.discover_gateway_endpoint', lambda home, timeout: ready)
+    from bots import live_delivery
+    discover = live_delivery.find_canonical_live_owner
+
+    def reset_after_discovery(home):
+        pin = discover(home)
+        db = headless.authority.persistence
+        db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id=child,
+                                 entry=dict(db.bindings.receipt(root).entry, session_id='second'))
+        return pin
+
+    monkeypatch.setattr(live_delivery, 'find_canonical_live_owner', reset_after_discovery)
     sent = []
 
     def deliver(home, params):
@@ -115,6 +170,23 @@ async def test_standalone_peer_forwards_reset_root_once_to_current_owner(headles
         result = await adapter._admit_to_live_bot_chat(root, 'peer turn', _headless_gateway.AUTHOR)
         assert sent == [(child, 'peer turn')]
         assert result is not None
+
+        # The in-process adapter must carry its discovery pin too. Reset
+        # just before admission: the FIFO rejects instead of retargeting.
+        from gateway import session_bot
+        from gateway.platforms.api_server_bot_chat import admit_peer_turn
+        admit = session_bot.deliver
+
+        async def reset_before_admission(connection, params):
+            db = headless.authority.persistence
+            db.bindings.reset_target(epoch=headless.authority.epoch, parent_session_id='second',
+                                     entry=dict(db.bindings.receipt(root).entry, session_id='third'))
+            return await admit(connection, params)
+
+        monkeypatch.setattr(session_bot, 'deliver', reset_before_admission)
+        _, record = await admit_peer_turn(headless.authority.runner, root, 'peer turn', _headless_gateway.AUTHOR)
+        assert record['reason'] == 'admission_conflict'
+        assert len(headless.executed) == 1
     finally:
         adapter._response_store.close()
         adapter._run_idempotency_store.close()

@@ -4,9 +4,29 @@ coverage lives in ``tests/browser/test_browser_supervisor.py`` (gated on Chrome 
 """
 from __future__ import annotations
 
+import asyncio
+import threading
+
 # ---------------------------------------------------------------------------
 # Response shaping: CDPSupervisor.evaluate_runtime
 # ---------------------------------------------------------------------------
+
+
+def _start_loop():
+    # evaluate_runtime checks is_running(). Starting the thread alone does not
+    # guarantee that run_forever has begun processing callbacks.
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    loop.call_soon(ready.set)
+
+    def _runner():
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    thread = threading.Thread(target=_runner, daemon=True)
+    thread.start()
+    assert ready.wait(5), "supervisor test loop did not start"
+    return loop, thread
 
 
 def _make_supervisor_with_cdp(cdp_response):
@@ -15,9 +35,6 @@ def _make_supervisor_with_cdp(cdp_response):
     Bypasses ``__init__`` entirely so we don't need a real WS connection.  We
     set just the state ``evaluate_runtime`` reads.
     """
-    import asyncio
-    import threading
-
     from browser.supervisor import CDPSupervisor
 
     sup = object.__new__(CDPSupervisor)
@@ -26,23 +43,11 @@ def _make_supervisor_with_cdp(cdp_response):
     sup._page_session_id = "test-session-id"
     sup._documents = {}
 
-    # Build a real running event loop on a background thread so
-    # asyncio.run_coroutine_threadsafe has somewhere to dispatch.
-    loop = asyncio.new_event_loop()
-
-    def _runner():
-        asyncio.set_event_loop(loop)
-        loop.run_forever()
-
-    thread = threading.Thread(target=_runner, daemon=True)
-    thread.start()
-
     async def _fake_cdp(method, params=None, *, session_id=None, timeout=10.0):
         return cdp_response
 
     sup._cdp = _fake_cdp  # type: ignore[method-assign]
-    sup._loop = loop
-    sup._thread = thread
+    sup._loop, sup._thread = _start_loop()
     return sup
 
 
@@ -85,8 +90,6 @@ class TestEvaluateRuntimeResponseShaping:
 
 
     def test_no_session_attached_returns_error(self):
-        import asyncio
-        import threading
         from browser.supervisor import CDPSupervisor
 
         sup = object.__new__(CDPSupervisor)
@@ -94,29 +97,19 @@ class TestEvaluateRuntimeResponseShaping:
         sup._active = True
         sup._page_session_id = None  # ← attach hasn't happened yet
 
-        loop = asyncio.new_event_loop()
-        thread = threading.Thread(
-            target=lambda: (asyncio.set_event_loop(loop), loop.run_forever()),
-            daemon=True,
-        )
-        thread.start()
-        sup._loop = loop
+        sup._loop, sup._thread = _start_loop()
         try:
             out = sup.evaluate_runtime("1+1")
             assert out["ok"] is False
             assert "session" in out["error"].lower()
         finally:
-            loop.call_soon_threadsafe(loop.stop)
-            thread.join(timeout=2)
+            _stop_supervisor(sup)
 
 
 def _make_supervisor_with_cdp_fn(cdp_fn):
     """Like ``_make_supervisor_with_cdp`` but lets the test supply a coroutine
     function as ``_cdp`` so behaviour can vary by params (e.g. returnByValue).
     """
-    import asyncio
-    import threading
-
     from browser.supervisor import CDPSupervisor
 
     sup = object.__new__(CDPSupervisor)
@@ -125,18 +118,8 @@ def _make_supervisor_with_cdp_fn(cdp_fn):
     sup._page_session_id = "test-session-id"
     sup._documents = {}
 
-    loop = asyncio.new_event_loop()
-
-    def _runner():
-        asyncio.set_event_loop(loop)
-        loop.run_forever()
-
-    thread = threading.Thread(target=_runner, daemon=True)
-    thread.start()
-
     sup._cdp = cdp_fn  # type: ignore[method-assign]
-    sup._loop = loop
-    sup._thread = thread
+    sup._loop, sup._thread = _start_loop()
     return sup
 
 

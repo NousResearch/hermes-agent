@@ -26,6 +26,7 @@ import uuid
 from typing import Any, Callable, Optional
 
 from hermes_cli.config import DEFAULT_CONFIG
+from browser import screen as _bs_screen, screen_lease as _bs_lease
 from browser.session_real_profile import real_profile_key
 from hermes_constants import hermes_home_key
 from utils import env_int
@@ -96,32 +97,69 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
 
 
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
-    """True while a human holds the Bot Desktop lease over the browser ``session_info`` shares with them; the
-    janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
+    """True while a human holds control (via Bot Desktop OR the cross-platform browser screen) or is
+    actively watching this profile's browser; the janitor treats that as activity so reaping never
+    kills a browser mid-watch or mid-login (#110064, #149488)."""
+    if _bs_lease.human_holds() or _bs_screen.has_active_viewer():
+        return True
     if not shares_bot_desktop_browser(session_info):
         return False
-    from bots.desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
+    return _bd_lease.human_holds()
+
+
+def should_skip_per_turn_browser_cleanup() -> bool:
+    """True when per-turn browser teardown must defer to the inactivity janitor: headed mode,
+    an active human browser/desktop lease, an attached browser viewer, or a recently polled/minted
+    browser-screen observer handshake (so a fast turn does not kill Chromium mid-attach)."""
+    from browser.session_cloud import is_headed_mode  # health: allow PLC0415 -- avoids import cycle with session_cloud
+    if (
+        is_headed_mode()
+        or _bs_lease.human_holds()
+        or _bs_screen.has_active_viewer()
+        or _bs_screen.has_pending_observer()
+    ):
+        return True
+    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
     return _bd_lease.human_holds()
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is the bot's LOCAL browser.
+    """Run ``fn`` under the human-control fence (cross-platform browser screen lease for any browser,
+    plus Bot Desktop lease when ``session_info`` shares the profile's Bot Desktop display).
 
-    While a human holds the lease every action AND read against it is refused (the page may show their
-    credential); the fence brackets the whole run so a takeover mid-command also voids the result.
+    While a human holds control every action AND read is refused (the page may show their credential);
+    the fence brackets the whole run so a takeover mid-command also voids the result.
     """
-    if not shares_bot_desktop_browser(session_info):
-        return fn()
-    from bots.desktop import lease as _bd_lease
     try:
-        admitted = _bd_lease.assert_agent_may_act()
-    except _bd_lease.HumanHasControl as e:
+        admitted_browser = _bs_lease.assert_agent_may_act()
+    except _bs_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
+
+    bd_lease = None
+    admitted_desktop = None
+    if shares_bot_desktop_browser(session_info):
+        from bots.desktop import lease as bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
+        try:
+            admitted_desktop = bd_lease.assert_agent_may_act()
+        except bd_lease.HumanHasControl as e:
+            return {"success": False, "error": str(e), "code": "human_has_control"}
+
     result = fn()
-    if _bd_lease.get().epoch != admitted.epoch:
-        return {"success": False, "code": "human_has_control",
-                "error": "A human took over the bot's screen while this browser command ran; its result was "
-                         "discarded. Tell the user what you need; retry once they hand back."}
+    if _bs_lease.get().epoch != admitted_browser.epoch:
+        return {
+            "success": False,
+            "code": "human_has_control",
+            "error": "A human took control of the browser while this browser command ran; its result was "
+                     "discarded. Wait for them to hand back, then retry.",
+        }
+    if admitted_desktop is not None and bd_lease is not None and bd_lease.get().epoch != admitted_desktop.epoch:
+        return {
+            "success": False,
+            "code": "human_has_control",
+            "error": "A human took over the bot's screen while this browser command ran; its result was "
+                     "discarded. Tell the user what you need; retry once they hand back.",
+        }
     return result
 
 

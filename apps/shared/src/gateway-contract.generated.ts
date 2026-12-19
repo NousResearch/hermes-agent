@@ -485,6 +485,261 @@ export interface ProjectFacts {
   verifyCommands: string[]
   contextFiles: string[]
 }
+/** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
+export interface DisplayStatus {
+  profile: string
+  supported: boolean
+  installed: boolean
+  missing: string[]
+  running: boolean
+  pid?: number | null
+  display?: string | null
+  socket?: string | null
+  geometry: string
+  install_command?: string | null
+  browser?: string | null
+  blocker?: string | null
+  memory_available_mb?: number | null
+  memory_limit_mb?: number | null
+  placement?: string
+  image_switch?: DisplayImageSwitch | null
+  lease: DisplayLease
+  profile_key: string
+}
+/** A persisted Docker sandbox kept on the previous default image; the user decides the switch. */
+export interface DisplayImageSwitch {
+  current_image: string
+  target_image: string
+  containers: number
+}
+/** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
+export interface DisplayLease {
+  holder: LeaseHolder
+  viewer_id?: null
+  viewer_hash?: string | null
+  since: number
+  epoch: number
+  reason?: string
+}
+export type LeaseHolder = 'agent' | 'human'
+/** ``data_url`` is null while the screen is stopped or while a human holds the lease (``suppressed``): the frame may show what they are typing. */
+export interface DisplayThumbnailResult {
+  data_url?: string | null
+  suppressed?: string | null
+}
+export interface DisplayStopParams {
+  profile?: string | null
+  force?: boolean | null
+}
+export interface DisplayStopResult {
+  profile: string
+  supported: boolean
+  installed: boolean
+  missing: string[]
+  running: boolean
+  pid?: number | null
+  display?: string | null
+  socket?: string | null
+  geometry: string
+  install_command?: string | null
+  browser?: string | null
+  blocker?: string | null
+  memory_available_mb?: number | null
+  memory_limit_mb?: number | null
+  placement?: string
+  image_switch?: DisplayImageSwitch | null
+  lease: DisplayLease
+  profile_key: string
+  stopped: boolean
+}
+export interface DisplayObserveParams {
+  profile?: string | null
+  viewer_id?: string | null
+}
+export interface DisplayObserveResult {
+  profile: string
+  supported: boolean
+  installed: boolean
+  missing: string[]
+  running: boolean
+  pid?: number | null
+  display?: string | null
+  socket?: string | null
+  geometry: string
+  install_command?: string | null
+  browser?: string | null
+  blocker?: string | null
+  memory_available_mb?: number | null
+  memory_limit_mb?: number | null
+  placement?: string
+  image_switch?: DisplayImageSwitch | null
+  lease: DisplayLease
+  profile_key: string
+  ticket: string
+  path: string
+  viewer_id: string
+}
+export interface DisplaySwitchSandboxImageParams {
+  profile?: string | null
+  approve?: boolean
+}
+export interface DisplaySwitchSandboxImageResult {
+  profile: string
+  supported: boolean
+  installed: boolean
+  missing: string[]
+  running: boolean
+  pid?: number | null
+  display?: string | null
+  socket?: string | null
+  geometry: string
+  install_command?: string | null
+  browser?: string | null
+  blocker?: string | null
+  memory_available_mb?: number | null
+  memory_limit_mb?: number | null
+  placement?: string
+  image_switch?: DisplayImageSwitch | null
+  lease: DisplayLease
+  profile_key: string
+  docker_image: string
+}
+export interface DisplayInstallResult {
+  started: boolean
+  command?: string | null
+  profile_key: string
+}
+export interface DisplayLeaseAcquireParams {
+  profile?: string | null
+  viewer_id: string
+  reason?: string | null
+}
+export interface DisplayLeaseResult {
+  lease: DisplayLease
+}
+export interface DisplayLeaseReleaseParams {
+  profile?: string | null
+  viewer_id?: string | null
+  force?: boolean | null
+}
+export interface BrowserTabsParams {
+  profile?: string | null
+  session_id?: string | null
+  only_owned?: boolean | null
+  viewer_id?: string | null
+}
+export interface BrowserTabsResult {
+  profile_key: string
+  running: boolean
+  lease: BrowserLease
+  tabs?: BrowserTabInfo[]
+}
+/** ``browser/screen_lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on the gateway while ``viewer_hash`` lets the holder recognize itself. */
+export interface BrowserLease {
+  holder: LeaseHolder
+  viewer_id?: null
+  viewer_hash?: string | null
+  target_id?: string | null
+  since: number
+  last_activity: number
+  idle_timeout_s: number
+  epoch: number
+  reason?: string
+}
+/** One streamable page target on a live browser belonging to this profile. */
+export interface BrowserTabInfo {
+  target_id: string
+  url?: string
+  title?: string
+  session_id?: string | null
+  owned?: boolean
+  driven?: boolean
+  resizable?: boolean
+  backend?: BrowserBackendKind
+}
+export type BrowserBackendKind = 'local' | 'real_profile' | 'cloud' | 'cdp_override'
+export interface BrowserObserveParams {
+  profile?: string | null
+  target_id: string
+  viewer_id?: string | null
+  max_width?: number | null
+  max_height?: number | null
+  quality?: number | null
+}
+export interface BrowserObserveResult {
+  ticket: string
+  path: string
+  viewer_id: string
+  profile_key: string
+  tab: BrowserTabInfo
+  lease: BrowserLease
+}
+export interface BrowserControlStatusParams {
+  profile?: string | null
+  viewer_id?: string | null
+}
+export interface BrowserControlResult {
+  profile_key: string
+  lease: BrowserLease
+  by_you: boolean
+  viewer_id?: string | null
+}
+export interface BrowserControlAcquireParams {
+  profile?: string | null
+  viewer_id?: string | null
+  target_id?: string | null
+  reason?: string | null
+}
+export interface BrowserControlReleaseParams {
+  profile?: string | null
+  viewer_id?: string | null
+  force?: boolean | null
+}
+export interface BrowserInputParams {
+  profile?: string | null
+  target_id: string
+  viewer_id: string
+  events: BrowserInputEvent[]
+  check_focus?: boolean | null
+}
+export interface BrowserInputEvent {
+  kind: BrowserInputKind
+  x?: number | null
+  y?: number | null
+  button?: string | null
+  click_count?: number | null
+  action?: BrowserMouseAction | null
+  t?: number | null
+  delta_x?: number | null
+  delta_y?: number | null
+  key?: string | null
+  text?: string | null
+}
+export type BrowserInputKind = 'click' | 'mouse' | 'wheel' | 'key' | 'text'
+export type BrowserMouseAction = 'down' | 'move' | 'up'
+export interface BrowserInputResult {
+  sent: number
+  navigated?: boolean
+  blocked_by_dialog?: boolean
+  focused_field?: BrowserFieldKind | null
+  focus_read?: boolean
+}
+export type BrowserFieldKind = 'text' | 'username' | 'password' | 'code'
+export interface BrowserActionParams {
+  profile?: string | null
+  target_id: string
+  viewer_id: string
+  action: BrowserActionKind
+  width?: number | null
+  height?: number | null
+}
+export type BrowserActionKind = 'resize' | 'clear_resize' | 'reload' | 'focused_field'
+export interface BrowserActionResult {
+  ok?: boolean
+  width?: number | null
+  height?: number | null
+  field?: BrowserFieldKind | null
+}
 /** ``key`` selects one getter from ``_CONFIG_GETTERS``; ``cwd`` feeds the ``project`` getter, ``session_id`` lets ``reasoning`` / ``fast`` answer with the session's live pin. */
 export interface ConfigGetParams {
   profile?: string | null
@@ -1494,143 +1749,6 @@ export interface ConnectorChange {
 export interface ConnectorPolicySetResult {
   revision: string
   effective: ConnectorPolicyEffectiveUnrestricted | ConnectorPolicyEffectiveDenyAll | ConnectorPolicyEffectiveAllow | ConnectorPolicyEffectiveDeny
-}
-/** ``bots/desktop/runtime.py::DesktopStatus`` plus the lease and the profile it speaks for. */
-export interface DisplayStatus {
-  profile: string
-  supported: boolean
-  installed: boolean
-  missing: string[]
-  running: boolean
-  pid?: number | null
-  display?: string | null
-  socket?: string | null
-  geometry: string
-  install_command?: string | null
-  browser?: string | null
-  blocker?: string | null
-  memory_available_mb?: number | null
-  memory_limit_mb?: number | null
-  placement?: string
-  image_switch?: DisplayImageSwitch | null
-  lease: DisplayLease
-  profile_key: string
-}
-/** A persisted Docker sandbox kept on the previous default image; the user decides the switch. */
-export interface DisplayImageSwitch {
-  current_image: string
-  target_image: string
-  containers: number
-}
-/** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
-export interface DisplayLease {
-  holder: LeaseHolder
-  viewer_id?: null
-  viewer_hash?: string | null
-  since: number
-  epoch: number
-  reason?: string
-}
-export type LeaseHolder = 'agent' | 'human'
-/** ``data_url`` is null while the screen is stopped or while a human holds the lease (``suppressed``): the frame may show what they are typing. */
-export interface DisplayThumbnailResult {
-  data_url?: string | null
-  suppressed?: string | null
-}
-export interface DisplayStopParams {
-  profile?: string | null
-  force?: boolean | null
-}
-export interface DisplayStopResult {
-  profile: string
-  supported: boolean
-  installed: boolean
-  missing: string[]
-  running: boolean
-  pid?: number | null
-  display?: string | null
-  socket?: string | null
-  geometry: string
-  install_command?: string | null
-  browser?: string | null
-  blocker?: string | null
-  memory_available_mb?: number | null
-  memory_limit_mb?: number | null
-  placement?: string
-  image_switch?: DisplayImageSwitch | null
-  lease: DisplayLease
-  profile_key: string
-  stopped: boolean
-}
-export interface DisplayObserveParams {
-  profile?: string | null
-  viewer_id?: string | null
-}
-export interface DisplayObserveResult {
-  profile: string
-  supported: boolean
-  installed: boolean
-  missing: string[]
-  running: boolean
-  pid?: number | null
-  display?: string | null
-  socket?: string | null
-  geometry: string
-  install_command?: string | null
-  browser?: string | null
-  blocker?: string | null
-  memory_available_mb?: number | null
-  memory_limit_mb?: number | null
-  placement?: string
-  image_switch?: DisplayImageSwitch | null
-  lease: DisplayLease
-  profile_key: string
-  ticket: string
-  path: string
-  viewer_id: string
-}
-export interface DisplaySwitchSandboxImageParams {
-  profile?: string | null
-  approve?: boolean
-}
-export interface DisplaySwitchSandboxImageResult {
-  profile: string
-  supported: boolean
-  installed: boolean
-  missing: string[]
-  running: boolean
-  pid?: number | null
-  display?: string | null
-  socket?: string | null
-  geometry: string
-  install_command?: string | null
-  browser?: string | null
-  blocker?: string | null
-  memory_available_mb?: number | null
-  memory_limit_mb?: number | null
-  placement?: string
-  image_switch?: DisplayImageSwitch | null
-  lease: DisplayLease
-  profile_key: string
-  docker_image: string
-}
-export interface DisplayInstallResult {
-  started: boolean
-  command?: string | null
-  profile_key: string
-}
-export interface DisplayLeaseAcquireParams {
-  profile?: string | null
-  viewer_id: string
-  reason?: string | null
-}
-export interface DisplayLeaseResult {
-  lease: DisplayLease
-}
-export interface DisplayLeaseReleaseParams {
-  profile?: string | null
-  viewer_id?: string | null
-  force?: boolean | null
 }
 export interface GroupsCapabilitiesParams {
   profile?: string | null
@@ -6424,24 +6542,6 @@ export interface DisplayInstallSudoParams {
   session_id: string
   profile_key: string
 }
-/** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
-export interface ConnectionUpdatePayload {
-  op_id: string
-  seq: number
-  deadline_at: number
-  settled: boolean
-  settled_at?: number | null
-  settled_by?: ConnectionSettleReason | null
-  targets: ConnectionOperationTarget[]
-  owner: SessionOwner | AccountOwner
-  target?: string | null
-  from?: ConnectionTargetState | null
-  to?: ConnectionTargetState | null
-  actor?: ConnectionActor | null
-  detail?: string | null
-}
-/** ``tools/connectors/contract.py::Actor``. */
-export type ConnectionActor = 'user' | 'backend_watcher' | 'clock'
 export interface RequestCancelPayload {
   id: string
   method: string
@@ -6480,6 +6580,28 @@ export interface DisplayInstallDonePayload {
   code: number
   status: DisplayStatus
 }
+export interface BrowserLeasePayload {
+  profile_key: string
+  lease: BrowserLease
+}
+/** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
+export interface ConnectionUpdatePayload {
+  op_id: string
+  seq: number
+  deadline_at: number
+  settled: boolean
+  settled_at?: number | null
+  settled_by?: ConnectionSettleReason | null
+  targets: ConnectionOperationTarget[]
+  owner: SessionOwner | AccountOwner
+  target?: string | null
+  from?: ConnectionTargetState | null
+  to?: ConnectionTargetState | null
+  actor?: ConnectionActor | null
+  detail?: string | null
+}
+/** ``tools/connectors/contract.py::Actor``. */
+export type ConnectionActor = 'user' | 'backend_watcher' | 'clock'
 /** ``tui_gateway/entry.py`` (stdio) / ``tui_gateway/ws.py`` (WebSocket) first frame. */
 export interface GatewayReadyPayload {
   skin: SkinPayload
@@ -6492,6 +6614,7 @@ export interface GatewayReadyPayload {
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
   resumed_handshake?: boolean | null
+  browser_screen?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -7015,8 +7138,22 @@ export interface RpcMethods {
   'bot_relay.reply': { params: BotRelayReplyParams; result: OkResult }
   /** Replace the calling Desktop's rows in this gateway's view of agents on other connections; answers the accepted row count. */
   'bot_relay.roster.sync': { params: BotRelayRosterSyncParams; result: BotRelayRosterSyncResult }
+  /** Run a lease-gated tab action (resize, clear_resize, reload, focused_field). */
+  'browser.action': { params: BrowserActionParams; result: BrowserActionResult }
+  /** Take human control of this profile's browser, fencing agent browser calls until release. */
+  'browser.control.acquire': { params: BrowserControlAcquireParams; result: BrowserControlResult }
+  /** Hand control back to the agent and restore any viewport override set by this viewer. */
+  'browser.control.release': { params: BrowserControlReleaseParams; result: BrowserControlResult }
+  /** Read who currently holds control of this profile's browser. */
+  'browser.control.status': { params: BrowserControlStatusParams; result: BrowserControlResult }
+  /** Send lease-gated mouse, wheel, keyboard, or text events to a browser tab over CDP. */
+  'browser.input': { params: BrowserInputParams; result: BrowserInputResult }
   /** Inspect, attach to, or drop the CDP browser the tools use; ``messages`` narrate a connect. */
   'browser.manage': { params: BrowserManageParams; result: BrowserManageResult }
+  /** Mint a single-use ticket for /api/browser/ws and a connection-bound viewer id. */
+  'browser.observe': { params: BrowserObserveParams; result: BrowserObserveResult }
+  /** List streamable open page targets on this profile's live browsers without launching one. */
+  'browser.tabs': { params: BrowserTabsParams; result: BrowserTabsResult }
   /** Lock one answer of a batch clarify request (editable until every question is locked). */
   'clarify.lock': { params: ClarifyLockParams; result: ClarifyLockResult }
   /** Run ``hermes <argv>`` non-interactively and capture its output; ``blocked`` explains a refusal. */
@@ -7547,7 +7684,14 @@ export const RPC_METHODS = [
   'bot_relay.outbox.drain',
   'bot_relay.reply',
   'bot_relay.roster.sync',
+  'browser.action',
+  'browser.control.acquire',
+  'browser.control.release',
+  'browser.control.status',
+  'browser.input',
   'browser.manage',
+  'browser.observe',
+  'browser.tabs',
   'clarify.lock',
   'cli.exec',
   'client.activity',
@@ -8071,6 +8215,8 @@ export interface BackendGatewayEventMap {
   'billing.step_up.verification': BillingStepUpVerificationPayload
   /** A bot-relay outbox envelope is queued; drain it. */
   'bot_relay.outbox.pending': ChangeSignalPayload
+  /** The browser screen control lease changed hands; connected clients refresh. */
+  'browser.lease': BrowserLeasePayload
   /** Browser (CDP) connect / install progress line. */
   'browser.progress': BrowserProgressPayload
   /** A /btw side question was answered. */
@@ -8232,6 +8378,7 @@ export const GATEWAY_EVENT_TYPES = [
   'background.complete',
   'billing.step_up.verification',
   'bot_relay.outbox.pending',
+  'browser.lease',
   'browser.progress',
   'btw.complete',
   'connection.request',

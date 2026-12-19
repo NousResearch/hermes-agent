@@ -805,6 +805,7 @@ from hermes_cli.web_routers import (
     cloud as _cloud_routes,
     actions as _actions_routes,
     audio as _audio_routes,
+    browser_screen as _browser_screen_routes,
     display as _display_routes,
     sessions as _sessions_routes,
     profiles as _profiles_routes,
@@ -852,6 +853,7 @@ app.include_router(_status_routes.router)
 app.include_router(_cloud_routes.router)
 app.include_router(_actions_routes.router)
 app.include_router(_audio_routes.router)
+app.include_router(_browser_screen_routes.router)
 app.include_router(_display_routes.router)
 app.include_router(_actions_routes.status_router)
 app.include_router(_sessions_routes.list_router)

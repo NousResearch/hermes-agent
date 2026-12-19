@@ -4,6 +4,7 @@ Pure command classification for :mod:`approval.gate` — no approval state, conf
 prompting live here.
 """
 
+import ast
 import bisect
 import fnmatch
 import functools
@@ -381,6 +382,13 @@ def detect_hardline_command(command: str) -> tuple:
     try:
         with _parser_budget.parser_budget(command):
             verdict = _detect_hardline_command(command)
+            if verdict == (True, "system shutdown/reboot"):
+                projected = _diagnostic_projection(command)
+                if projected is not None:
+                    try:
+                        verdict = _detect_hardline_command(projected)
+                    except _parser_budget.ParserBudgetExceeded:
+                        complete = False  # Keep the original refusal on a partial rescan.
     except RecursionError:
         verdict = (True, _PARSER_LIMIT_DESCRIPTION)
     except _parser_budget.ParserBudgetExceeded:
@@ -456,6 +464,69 @@ def _may_expand_prompt_string(command: str) -> bool:
 def _names_prompt_expansion(command: str) -> bool:
     text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
     return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
+
+
+_PYTHON_STDIN = re.compile(r"python3 -IBu - <<'([A-Z][A-Z0-9_]{0,15})'")
+_PRINT_LABEL = re.compile(r"print\('[A-Za-z][A-Za-z0-9 _-]{0,127}'\)")
+_DIAGNOSTIC_NODES = (
+    ast.Module, ast.Assign, ast.Assert, ast.Expr, ast.Call, ast.Constant, ast.Name,
+    ast.List, ast.Dict, ast.Tuple, ast.Load, ast.Store, ast.Subscript, ast.Compare,
+    ast.Gt, ast.NotEq, ast.ListComp, ast.GeneratorExp, ast.comprehension,
+)
+
+
+def _diagnostic_projection(command: str) -> str | None:
+    """Remove only standalone literal print labels from a small data-only grammar.
+
+    Never accept a prefix, a reconstructed shell variant or a partial parse. The
+    caller must scan the projection again; other statements are not discarded.
+    """
+    if len(command) > 4096 or not command.isascii():
+        return None
+    lines = command.removesuffix("\n").split("\n")
+    header = _PYTHON_STDIN.fullmatch(lines[0])
+    if not header or len(lines) < 3 or lines[-1] != header[1] or header[1] in lines[1:-1]:
+        return None
+    source = "\n".join(lines[1:-1])
+    if not re.fullmatch(r"[a-zA-Z0-9_ '(),.:{}\[\]=>!\n-]+", source):
+        return None
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, OverflowError):
+        return None
+    labels = set()
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Expr) and _PRINT_LABEL.fullmatch(lines[stmt.lineno]):
+            if not isinstance(stmt.value, ast.Call) or not isinstance(stmt.value.args[0], ast.Constant):
+                return None
+            if stmt.col_offset or stmt.end_lineno != stmt.lineno:
+                return None
+            labels.add(stmt.value)
+    if not labels:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, _DIAGNOSTIC_NODES):
+            return None
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            if node.id in {"print", "all", "len"}:
+                return None
+        if isinstance(node, ast.Call):
+            if not isinstance(node.func, ast.Name) or len(node.args) != 1 or node.keywords:
+                return None
+            if node.func.id == "print":
+                if node not in labels and not (
+                    isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
+                    and node.args[0].func.id == "len"
+                ):
+                    return None
+            elif node.func.id not in {"len", "all"}:
+                return None
+    for label in labels:
+        lines[label.lineno] = "print('status')"
+    projected = "\n".join(lines) + ("\n" if command.endswith("\n") else "")
+    if re.search(r"shutdown|reboot|halt|poweroff", projected, re.IGNORECASE):
+        return None  # Power vocabulary outside a verified label is ambiguous.
+    return projected
 
 
 def _detect_hardline_command(command: str) -> tuple:

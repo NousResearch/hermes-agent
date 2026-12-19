@@ -60,13 +60,17 @@ def fits_socket_budget(resolved_dir: str, budget: Optional[int]) -> bool:
 
 def harness_pid_file(env: dict, suffix: str = ".pid") -> Path:
     """Where the harness publishes the pid of the daemon a call with ``env`` drives
-    (browser_harness ``_ipc``): ``<runtime dir>/bu-<BU_NAME>.pid``, or ``bu.pid`` in an isolated
-    runtime dir that is not shared between names. ``suffix`` names its sibling endpoint files
+    (browser_harness ``_ipc``): always ``<runtime dir>/bu-<BU_NAME>.pid``, even with an explicit
+    runtime dir. ``suffix`` names its sibling endpoint files
     (``.sock`` on POSIX, ``.port`` on Windows)."""
     isolated = env.get("BH_RUNTIME_DIR") or env.get("BH_TMP_DIR")
     runtime = Path(isolated).expanduser() if isolated else Path(_harness_home(env)) / "runtime"
-    shared = not isolated or env.get("BH_RUNTIME_DIR_SHARED") == "1"
-    return runtime / (f"bu-{env.get('BU_NAME', 'default')}{suffix}" if shared else f"bu{suffix}")
+    return runtime / f"bu-{env.get('BU_NAME', 'default')}{suffix}"
+
+
+def harness_owner(env: dict) -> str:
+    """browser_harness._ipc.owner() for the child, not the gateway's process environment."""
+    return env.get("BH_OWNER") or env.get("CLAUDE_CODE_SESSION_ID") or env.get("CODEX_THREAD_ID") or "default"
 
 
 def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
@@ -88,7 +92,7 @@ def harness_current_target(env: dict, timeout: float = 2.0) -> Optional[str]:
             conn.connect(str(harness_pid_file(env, ".sock").resolve()))
         with conn:
             conn.settimeout(timeout)
-            req = {"meta": "current_tab", **({"token": token} if token else {})}
+            req = {"meta": "current_tab", "owner": harness_owner(env), **({"token": token} if token else {})}
             conn.sendall((json.dumps(req) + "\n").encode())
             data = b""
             while not data.endswith(b"\n") and len(data) < 1 << 16:

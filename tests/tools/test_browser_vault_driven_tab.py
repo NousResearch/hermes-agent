@@ -125,13 +125,19 @@ def test_the_driven_tab_wins_across_every_saved_origin_of_the_item(supervisor):
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_harness_current_target_reads_the_daemons_attached_tab():
+@pytest.mark.parametrize(("owners", "expected"), [
+    ({"BH_OWNER": "selected", "CLAUDE_CODE_SESSION_ID": "parent"}, "selected"),
+    ({"CLAUDE_CODE_SESSION_ID": "parent", "CODEX_THREAD_ID": "thread"}, "parent"),
+    ({"CODEX_THREAD_ID": "thread"}, "thread"),
+    ({}, "default"),
+])
+def test_harness_current_target_reads_the_daemons_attached_tab(owners, expected):
     """The daemon socket the harness binds for ``env`` answers ``current_tab`` with its targetId."""
     from hermes_constants import socket_safe_tmpdir
     from tools.browser_harness_dirs import harness_current_target
 
     runtime = tempfile.mkdtemp(prefix="bhct-", dir=socket_safe_tmpdir())
-    env = {"BH_RUNTIME_DIR": runtime, "BH_RUNTIME_DIR_SHARED": "1", "BU_NAME": "s1"}
+    env = {"BH_RUNTIME_DIR": runtime, "BU_NAME": "s1", **owners}
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # windows-footgun: ok — posix-only test
     server.bind(os.path.join(runtime, "bu-s1.sock"))
     server.listen(1)
@@ -148,7 +154,7 @@ def test_harness_current_target_reads_the_daemons_attached_tab():
     try:
         assert harness_current_target(env) == "T-own"
         thread.join(5)
-        assert requests == [{"meta": "current_tab"}]
+        assert requests == [{"meta": "current_tab", "owner": expected}]
         assert harness_current_target({**env, "BU_NAME": "no-daemon"}) is None
     finally:
         server.close()

@@ -278,7 +278,7 @@ class TestRunSingleChildSchemaValidation:
         assert entry["schema_valid"] is True and len(child.calls) == 1
 
 
-    def test_retry_keeps_tool_evidence_before_a_steer_without_exported_index(self):
+    def test_retry_keeps_tool_evidence_before_a_steer_with_missing_or_stale_index(self):
         from agent.subagents.child_run import _build_tool_trace, _validate_child_output_schema
 
         call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "lookup"}}]}
@@ -290,7 +290,10 @@ class TestRunSingleChildSchemaValidation:
 
             def run_conversation(self, user_message, task_id=None, **kwargs):
                 rows = [*kwargs["conversation_history"], *self.responses, call, tool, steer]
-                return {"messages": rows, "final_response": '{"city":"Berlin"}'}
+                result = {"messages": rows, "final_response": '{"city":"Berlin"}'}
+                if self.responses:
+                    result["current_turn_user_idx"] = len(rows) - 1  # stale index now points at /steer
+                return result
 
         # A legacy producer may omit the opener or return no user-originated row at all.
         for prefix, correction in [([], []), ([{"role": "user", "content": "original"}], []),

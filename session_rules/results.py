@@ -51,15 +51,6 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     return fallback
 
 
-def current_turn_user_index(result, messages) -> int | None:
-    """Return the exported user anchor if it still points at a user row, without guessing."""
-    anchor = result.get('current_turn_user_idx')
-    if (type(anchor) is int and 0 <= anchor < len(messages)
-            and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):
-        return anchor
-    return None
-
-
 def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
     """Return the output start and optional opening user index in a conversation result."""
     messages = value['messages']
@@ -67,6 +58,16 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
     if anchor is None:
         anchor = reanchor_current_turn_user_idx(messages, user_message)
     return anchor + 1, anchor if anchor >= 0 else None
+
+
+def current_turn_user_index(result, messages) -> int | None:
+    """Return the exported user anchor if it still points at a non-steer user row, without guessing."""
+    anchor = result.get('current_turn_user_idx')
+    if (type(anchor) is int and 0 <= anchor < len(messages)
+            and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'
+            and messages[anchor].get('display_kind') != STEER_DISPLAY_KIND):
+        return anchor
+    return None
 
 
 def compact_result(result, *, user_message=None):

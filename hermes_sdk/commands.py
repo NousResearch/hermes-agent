@@ -57,6 +57,8 @@ class CliArgument:
     `--no-<name>` and is `None` unless supplied. `kind` converts each value.
     `choices` and `default` use converted values. `optional` applies only to a
     positional. `repeat` collects every option occurrence into a tuple.
+    Omitting a repeated option with no default gives `None`; a tuple default is
+    extended by supplied values (`argparse` `append` semantics).
     """
 
     name: str
@@ -95,6 +97,8 @@ class CliArgument:
             raise ValueError("Repeat an option, not a positional")
         if isinstance(self.default, tuple) and not self.repeat:
             raise ValueError("Tuple defaults require repeat=True")
+        if self.repeat and self.default is not None and not isinstance(self.default, tuple):
+            raise ValueError("repeat defaults must be a tuple")
         values = self.default if isinstance(self.default, tuple) else (self.default,)
         if any(value is not None and type(value) is not self.kind for value in values):
             raise TypeError("CLI defaults must match kind")

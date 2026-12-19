@@ -63,6 +63,26 @@ class _Guarded:
         self._check = check
 
 
+def _insert_setting(target: dict[str, object], key: str, value: object) -> None:
+    parts = key.split(".")
+    node = target
+    for part in parts[:-1]:
+        existing = node.get(part)
+        if not isinstance(existing, dict):
+            existing = {}
+            node[part] = existing
+        node = existing
+    leaf = parts[-1]
+    if isinstance(value, Mapping) and all(isinstance(k, str) for k in value):
+        existing_leaf = node.get(leaf)
+        merged = dict(existing_leaf) if isinstance(existing_leaf, dict) else {}
+        for sub_key, sub_value in value.items():
+            _insert_setting(merged, sub_key, sub_value)
+        node[leaf] = merged
+        return
+    node[leaf] = deepcopy(value)
+
+
 class FakeSettings(_Guarded):
     """In-memory ``SettingsService`` supporting dotted keys and provider settings."""
 
@@ -74,7 +94,9 @@ class FakeSettings(_Guarded):
         _check: Callable[[], None] = _noop,
     ) -> None:
         super().__init__(_check)
-        self._values: dict[str, object] = deepcopy(dict(initial or {}))
+        self._values: dict[str, object] = {}
+        for key, value in (initial or {}).items():
+            _insert_setting(self._values, key, value)
         self._providers: dict[tuple[str, str, str], object] = deepcopy(
             dict(provider_settings or {})
         )
@@ -429,7 +451,6 @@ class FakeServices:
         policy: FakePolicy | None = None,
         oauth: FakeOAuth | None = None,
         providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
-        env: Mapping[str, str] | None = None,
         profile_home: str | Path | None = None,
     ) -> None:
         self._disposed = False
@@ -439,7 +460,6 @@ class FakeServices:
         self._data_dir = self._root / "data"
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._providers = set(providers)
-        self.env: dict[str, str] = dict(env or {})
         self.settings = (
             settings if isinstance(settings, FakeSettings) else FakeSettings(settings)
         )
@@ -615,7 +635,10 @@ class TestHost:
         session_id: str = "",
         cwd: str | Path | None = None,
         surface: str = "test",
-        env: Mapping[str, str] | None = None,
+        llm: FakeLlm | None = None,
+        policy: FakePolicy | None = None,
+        oauth: FakeOAuth | None = None,
+        redaction: FakeRedaction | None = None,
         plugin_id: str = "test-plugin",
         profile_home: str | Path | None = None,
     ) -> None:
@@ -623,7 +646,6 @@ class TestHost:
         self.plugin_id = plugin_id
         self.session_id = session_id
         self.surface = surface
-        self.env: dict[str, str] = dict(env or {})
         self.services = FakeServices(
             settings=settings,
             secrets=secrets,
@@ -631,7 +653,10 @@ class TestHost:
             session_id=session_id,
             cwd=cwd,
             surface=surface,
-            env=env,
+            llm=llm,
+            policy=policy,
+            oauth=oauth,
+            redaction=redaction,
             profile_home=profile_home,
         )
         self._bound = self.services.to_services()

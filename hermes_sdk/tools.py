@@ -493,6 +493,30 @@ def declare_tool(
     )
 
 
+def _is_services_annotation(annotation: object) -> bool:
+    unwrapped = _unwrap_annotation(annotation)
+    if unwrapped is Services:
+        return True
+    if isinstance(unwrapped, str):
+        text = unwrapped.strip()
+        if text.startswith(("Optional[", "typing.Optional[")) and text.endswith("]"):
+            inner = text.split("[", 1)[1][:-1].strip().strip("'\"")
+            return inner == "Services"
+        parts = [
+            part.strip().strip("'\"")
+            for part in text.split("|")
+            if part.strip().strip("'\"") not in ("None", "NoneType")
+        ]
+        return bool(parts) and all(part == "Services" for part in parts)
+    forward = getattr(unwrapped, "__forward_arg__", None)
+    if isinstance(forward, str):
+        return _is_services_annotation(forward)
+    if get_origin(unwrapped) in (Union, UnionType):
+        arms = [arg for arg in get_args(unwrapped) if arg is not NoneType]
+        return bool(arms) and all(_is_services_annotation(arg) for arg in arms)
+    return False
+
+
 def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], bool]:
     """Normalize a declared predicate once, without running it during inspection."""
     if (
@@ -516,7 +540,11 @@ def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], b
         if p.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
     ]
     has_varargs = any(p.kind is Parameter.VAR_POSITIONAL for p in params)
-    if required or positional or has_varargs:
+    single_optional_services = len(positional) == 1 and (
+        positional[0].name == "services"
+        or _is_services_annotation(positional[0].annotation)
+    )
+    if required or has_varargs or single_optional_services:
         return predicate
 
     @wraps(predicate)

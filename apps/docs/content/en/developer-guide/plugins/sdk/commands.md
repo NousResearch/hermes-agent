@@ -17,6 +17,8 @@ A flag is `False` unless supplied. A `negatable` flag also accepts
 `--no-<name>` and is `None` unless supplied. `kind` converts each value.
 `choices` and `default` use converted values. `optional` applies only to a
 positional. `repeat` collects every option occurrence into a tuple.
+Omitting a repeated option with no default gives `None`; a tuple default is
+extended by supplied values (`argparse` `append` semantics).
 
 `from hermes_sdk import CliArgument` or `from hermes_sdk.commands import CliArgument`
 

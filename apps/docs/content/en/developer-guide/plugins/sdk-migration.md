@@ -65,7 +65,7 @@ def review(ctx: HookContext, event: ToolProposed) -> RequestApproval | None:
 
 ## 3. Match the right replacement
 
-In `hermes_sdk`, services are passed explicitly through `ctx` (`ToolCall`, `HookContext`, `MiddlewareContext`, `CommandContext`, `CliContext`, or `SetupContext`) rather than a hidden thread-local getter.
+In `hermes_sdk`, services are passed explicitly through `ctx` (`ToolCall`, `HookContext`, `CommandContext`, `CliContext`, or `SetupContext`) rather than a hidden thread-local getter. `MiddlewareContext` exposes `plugin_id` and `session`, not `services`.
 
 | Legacy surface | SDK equivalent | Notes |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ In `hermes_sdk`, services are passed explicitly through `ctx` (`ToolCall`, `Hook
 
 - **`command.before_dispatch` (`pre_command`) is observer-only.** Returning a value from it is ignored (`-> None`). Do not expect it to block or rewrite slash commands.
 - **Held stream replies:** When an SDK subscriber sets `hold_stream=True` on `model.output`, each transform sees the previous edit, and Hermes withholds the reply if a holding SDK transform fails.
-- **Fail-closed execution middleware:** If an SDK `tool_execution` or `llm_execution` middleware raises before calling `next_call()`, the call fails closed instead of silently skipping the wrapper.
+- **Request vs. execution middleware failure semantics:** `middleware.llm_request` and `middleware.tool_request` follow legacy fail-open semantics on unhandled exceptions or unexpected return types (return `middleware.BlockRequest` to refuse a model request). In contrast, if an SDK `tool_execution` or `llm_execution` middleware raises before calling `next_call()`, the call fails closed instead of silently skipping the wrapper (and `llm_execution` failures stop the turn immediately without retrying as a provider outage).
 - **Deprecated and legacy hooks:** Existing `HOOK.yaml` / `HOOK.yml` bundles and legacy subscribers to the 8 `kanban_*` and 3 `on_stream_*` hooks continue working unchanged. New plugin PRs cannot subscribe to those 11 deprecated hooks or import `gateway.hooks` / `hermes_sdk.kanban` / deprecated `stream.*` selectors. See the [hook targets reference](./sdk/hooks.md).
 - **Experimental platform APIs:** `DirectMessage`, `GraphNotification`, and `PlatformHandler` in `hermes_sdk.platform` are experimental and subject to replacement by generic ingress in a follow-up.
 

@@ -71,12 +71,15 @@ The first command updates `provides_tools`, `provides_hooks` and `provides_middl
 
 ## Test offline with `TestHost`
 
-Use [`TestHost`](./sdk/testing.md#test-host) to exercise `Plugin()` setup, tools, hooks, and commands in memory without importing `hermes_cli` or touching your home directory:
+Use [`TestHost`](./sdk/testing.md#test-host) from the parent directory of `reply-note` to exercise `Plugin()` setup, tools, hooks, and commands in memory without importing `hermes_cli` or touching your home directory:
 
 ```python
+import importlib
+
 from hermes_sdk import model
 from hermes_sdk.testing import TestHost
-from reply_note import plugin
+
+plugin = importlib.import_module("reply-note").plugin
 
 with TestHost(plugin, session_id="s1") as host:
     assert host.call_tool("attach_note", {"text": "draft"}) == "Note queued"
@@ -85,7 +88,7 @@ with TestHost(plugin, session_id="s1") as host:
     ) == ["Ready (draft)"]
 ```
 
-Exiting the `with` block runs registered cleanup callbacks in reverse order, removes temporary `data_dir` / `media_dir` directories, and marks all fake services disposed (subsequent reads or writes raise `RuntimeError`). `TestHost` tests one plugin in isolation; it does not simulate cross-plugin hook reducer ordering or `plugin_host` subprocess RPC.
+Exiting the `with` block runs registered cleanup callbacks in reverse order, removes temporary `data_dir` / `media_dir` directories, and marks all fake services disposed (subsequent reads or writes raise `RuntimeError`). `TestHost.call_tool` returns raw Python values (including `ToolError` instances) rather than host-encoded JSON, and `FakeSecrets` returns `None` for undeclared keys unless you pass `declared=...` (the real host raises `ValueError` for undeclared names). `TestHost` tests one plugin in isolation; it does not simulate cross-plugin hook reducer ordering or `plugin_host` subprocess RPC.
 
 Install the directory using the [plugin installation guide](./index.md). Ask Hermes to call `attach_note` with `text` set to `draft`. Test with `plugins.isolation` set to `in_process` and `host` in separate disposable profiles. A passing validator does not prove your provider can connect or your hook can deliver a message.
 
@@ -130,6 +133,11 @@ Import `middleware` and `tool` from `hermes_sdk`, and decision types from `herme
 A `middleware.llm_request` callback can return `middleware.BlockRequest(message="Stopped locally")`
 to refuse the entire send. `event.has_private_fields` tells you that the host retained
 fields outside the editable view. A replacement alone cannot remove those fields.
+`middleware.llm_request` and `middleware.tool_request` follow legacy fail-open semantics
+on unhandled exceptions or unexpected return types (return `middleware.BlockRequest` to
+refuse a model request), whereas `middleware.tool_execution` and `middleware.llm_execution`
+fail closed when they raise before calling `next_call()` (and `llm_execution` failures stop
+the turn immediately without retrying as a provider outage).
 
 On local routes a plugin may replace its own `X-<id>-Client`, `-Session`, `-Turn` and
 `-Request-ID` attribution through `ReplaceRequest` and `extra_headers`. Values must be
@@ -141,7 +149,7 @@ Headers match without regard to case. Other plugins' existing headers stay intac
 
 For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the host whether the active profile has a plugin registered in that slot. The query works in a hosted CLI too. It does not check credentials or contact the service.
 
-Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines, context references, and secret sources (`SecretSource`). A model package declares `kind: model-provider` and publishes only `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package. Note that `hermes_sdk.providers` currently uses host-owned lazy PEP 562 re-exports from `agent.*` and `providers.base`; ownership inversion into pure SDK-owned ABCs is planned as a follow-up.
+Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines, context references, and secret sources (`SecretSource`). When a provider class lives in a helper module outside `__init__.py`, declare `sdk_provider_role` in `plugin.yaml` (for example `sdk_provider_role: context_engine`) so discovery finds it without importing the package. A model package declares `kind: model-provider` and publishes only `ProviderProfile` instances. Use `plugin.memory(factory)` in a `kind: exclusive` package loaded via `memory.provider` to give each memory manager a fresh instance; keep general tools or hooks in a separate package. Memory selection and shutdown belong to the memory manager. Note that `hermes_sdk.providers` currently uses host-owned lazy PEP 562 re-exports from `agent.*` and `providers.base`; ownership inversion into pure SDK-owned ABCs is planned as a follow-up.
 
 `plugin.platform(Platform(...))` registers an outbound-text-only transport. The gateway owns the adapter and configuration. `@plugin.platform_handler("discord.dm")` observes authorized human DMs. `@plugin.platform_handler("msgraph_webhook")` accepts verified Graph changes; finish durable acceptance before returning. `DirectMessage`, `GraphNotification`, and `PlatformHandler` are **experimental** (subject to replacement by generic ingress in a follow-up and outside the SDK no-removal ratchet). No native client crosses into the isolated host. A dashboard backend or Desktop component keeps its own entry point.
 

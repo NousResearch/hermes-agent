@@ -56,18 +56,7 @@ _ALWAYS_SKIP_DIRS = frozenset({".git", "__pycache__"})
 _BANNED_IMPORT_PREFIXES = ("gateway.hooks", "hermes_cli.plugin_sdk")
 _FORBIDDEN_PACKAGES = frozenset({"nous-hermes-plugin-sdk"})
 _DEPRECATED_STREAM_ATTRS = frozenset({"start", "started", "delta", "end", "ended"})
-_CONTEXT_NAMES = frozenset({
-    "ctx",
-    "services",
-    "secrets",
-    "oauth",
-    "settings",
-    "policy",
-    "session",
-    "llm",
-    "redaction",
-    "state",
-})
+_CONTEXT_NAMES = frozenset({"ctx"})
 _GENERIC_ANNOTATIONS = frozenset({
     "Any",
     "typing.Any",
@@ -78,8 +67,8 @@ _GENERIC_ANNOTATIONS = frozenset({
 _CONTEXT_TYPE_RE = re.compile(
     r"\b(?:PluginContext|Services|ModelServices|SetupContext|HookContext|ToolCall|"
     r"CommandContext|CliContext|MiddlewareContext|RpcContext|SettingsService|"
-    r"SecretsService|LlmService|RedactionService|PolicyService|OAuthService|"
-    r"SessionService|PluginState)\b"
+    r"SecretsService|StateService|LlmService|RedactionService|PolicyService|"
+    r"OAuthService|SessionService|PluginState)\b"
 )
 _PLUGIN_TYPE_RE = re.compile(r"\bPlugin\b")
 _SDK_CONTEXT_DECORATORS = frozenset({
@@ -205,6 +194,29 @@ def _parse_yaml_flow_mapping(stripped: str) -> dict[str, object]:
     return data
 
 
+def _is_zero_indent_list_item(cleaned: str) -> bool:
+    return cleaned.startswith("-") and (len(cleaned) == 1 or cleaned[1].isspace())
+
+
+def _is_private_attr(attr: str) -> bool:
+    return attr.startswith("_") and not (
+        len(attr) > 4 and attr.startswith("__") and attr.endswith("__")
+    )
+
+
+def _hook_namespace_alias(value: ast.expr, env: _ScopeEnv) -> str | None:
+    if isinstance(value, ast.Name):
+        return env.hook_namespaces.get(value.id)
+    if (
+        isinstance(value, ast.Attribute)
+        and value.attr in ("kanban", "stream")
+        and isinstance(value.value, ast.Name)
+        and env.sdk_modules.get(value.value.id) in ("hermes_sdk", "hermes_sdk.hooks")
+    ):
+        return value.attr
+    return None
+
+
 def _parse_yaml_lists_stdlib(text: str) -> dict[str, object]:
     stripped = text.strip()
     if not stripped:
@@ -228,7 +240,7 @@ def _parse_yaml_lists_stdlib(text: str) -> dict[str, object]:
         cleaned = _strip_yaml_comment(raw_line)
         if not cleaned.strip():
             continue
-        if not raw_line[0].isspace():
+        if not raw_line[0].isspace() and not _is_zero_indent_list_item(cleaned):
             key_match = _KEY_LINE_RE.match(cleaned)
             active_key = None
             if not key_match or key_match.group(1) not in _MANIFEST_LIST_KEYS:
@@ -1009,7 +1021,7 @@ def _check_attr_node(
                 f"deprecated hook 'stream.{attrs[0]}' cannot be used by new plugins",
             ))
     elif root.id in env.ctx_names or root.id in env.plugin_names:
-        priv = [i for i, a in enumerate(attrs) if a.startswith("_")]
+        priv = [i for i, a in enumerate(attrs) if _is_private_attr(a)]
         if priv:
             chain = ".".join(attrs[: priv[-1] + 1])
             hits.append((node.lineno, f"private context access: {root.id}.{chain}"))
@@ -1126,8 +1138,9 @@ def _walk_func_def(
     is_decorated_ctx = not env.in_class and any(
         _is_sdk_context_decorator(d, env) for d in node.decorator_list
     )
-    if params and ((module_level and node.name == "register") or is_decorated_ctx):
-        child.ctx_names.add(params[0].arg)
+    pos_params = [*node.args.posonlyargs, *node.args.args]
+    if pos_params and ((module_level and node.name == "register") or is_decorated_ctx):
+        child.ctx_names.add(pos_params[0].arg)
     for param in params:
         if _is_context_param(param):
             child.ctx_names.add(param.arg)
@@ -1158,11 +1171,14 @@ def _walk_assign(
             is_plugin = _is_plugin_ctor_call(value, env.plugin_ctors) or (
                 isinstance(value, ast.Name) and value.id in env.plugin_names
             )
+            hook_ns = _hook_namespace_alias(value, env)
             _drop_names((name,), env)
             if is_ctx:
                 env.ctx_names.add(name)
             if is_plugin:
                 env.plugin_names.add(name)
+            if hook_ns:
+                env.hook_namespaces[name] = hook_ns
 
 
 def _walk_compound(

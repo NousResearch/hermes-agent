@@ -192,8 +192,9 @@ save again.
 :::note[No JSX, no build]
 The disk file is loaded **uncompiled**, so JSX syntax will not parse. Write UI
 with `jsx()` / `jsxs()` calls from `react/jsx-runtime` (or `React.createElement`).
-The only importable specifiers are `@hermes/plugin-sdk`, `react`, and
-`react/jsx-runtime` — everything else fails to resolve, on purpose.
+The only importable specifiers are `@hermes/plugin-sdk`,
+`@hermes/plugin-sdk/status`, `react`, and `react/jsx-runtime` — everything
+else fails to resolve, on purpose.
 :::
 
 ## The plugin contract

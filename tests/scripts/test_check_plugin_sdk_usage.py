@@ -354,18 +354,60 @@ def test_hook_yaml_and_all_11_deprecated_hooks_banned_in_strict_mode(tmp_path: P
         + "def unrelated(stream: MyStream):\n"
         + "    stream.start()\n"
         + "def ok_label(ev):\n"
-        + "    plugin.on(ev, label='on_stream_delta')\n",
+        + "    plugin.on(ev, label='on_stream_delta')\n"
+        + "local_stream = MyStream()\n"
+        + "alias_local = local_stream\n"
+        + "alias_local.start()\n"
+        + "from hermes_sdk import stream as sdk_stream\n"
+        + "def shadowed(sdk_stream: MyStream):\n"
+        + "    s = sdk_stream\n"
+        + "    s.start()\n",
     )
     assert admission.sdk_issues(clean_pkg) == []
+
+    # Direct local aliases of imported kanban / stream (and sdk.stream) are caught
+    alias_pkg = _make_plugin(
+        tmp_path / "alias_hooks",
+        init=_SDK
+        + "from hermes_sdk import hooks, kanban, stream\n"
+        + "s = stream\n"
+        + "plugin.on(s.delta)\n"
+        + "k = kanban\n"
+        + "plugin.on(k.task.claimed)\n"
+        + "hs = hooks.stream\n"
+        + "plugin.on(hs.start)\n"
+        + "def inside():\n"
+        + "    s2 = s\n"
+        + "    return s2.end\n",
+    )
+    alias_text = "\n".join(admission.sdk_issues(alias_pkg))
+    for expected in (
+        "deprecated hook 'stream.delta'",
+        "deprecated hook 'kanban.task.claimed'",
+        "deprecated hook 'stream.start'",
+        "deprecated hook 'stream.end'",
+    ):
+        assert expected in alias_text, f"missing {expected!r} in:\n{alias_text}"
 
 
 def test_private_attribute_scoping_blocks_escapes_and_avoids_false_positives(tmp_path: Path) -> None:
     clean = _make_plugin(
         tmp_path / "fp_free",
         init=_SDK
+        + "from collections import namedtuple\n"
+        + "Row = namedtuple('Row', 'title')\n"
         + "class Item:\n    _size = 1\n"
         + "class ItemServices:\n    _cache = {}\n"
         + "class Box:\n    def register(self, v): self._items.append(v)\n"
+        + "def display(state): return state._asdict()\n"
+        + "def plain_helpers(services, secrets, oauth, settings, policy, session, llm, redaction, state):\n"
+        + "    return (services._a, secrets._a, oauth._a, settings._a, policy._a, session._a, llm._a, redaction._a, state._asdict())\n"
+        + "def dunder_ok(ctx): return (ctx.__class__.__name__, ctx.__doc__, plugin.__class__.__name__)\n"
+        + "row_fn = lambda state: state._asdict()\n"
+        + "@plugin.tool\n"
+        + "def tool_user_arg(state: str): return state._x\n"
+        + "@plugin.tool\n"
+        + "def tool_item_arg(item): return item._x\n"
         + "def third_party(foo, creds, db):\n"
         + "    foo._run(); creds._refresh(); db._read_all(); db._read_one(); db._read_rows()\n"
         + "def read(ctx: Item): return ctx._size\n"
@@ -378,34 +420,72 @@ def test_private_attribute_scoping_blocks_escapes_and_avoids_false_positives(tmp
     bad = _make_plugin(
         tmp_path / "escapes",
         init=_SDK
-        + "from hermes_sdk import Services\n"
+        + "from hermes_sdk import (\n"
+        + "    CliContext, HookContext, LlmService, ModelServices, OAuthService,\n"
+        + "    PolicyService, RedactionService, SecretsService, Services,\n"
+        + "    SessionService, SettingsService, SetupContext, StateService,\n"
+        + "    ToolCall, middleware, tool,\n"
+        + ")\n"
+        + "from hermes_sdk.middleware import MiddlewareContext\n"
         + "def f1(ctx): return ctx.services.secrets._ctx._manager\n"
         + "def f2(ctx): ctx._staged = []\n"
-        + "def f3(services): return services.policy._home\n"
-        + "def f4(secrets): return secrets._ctx\n"
-        + "def f5(oauth, settings, policy, session, llm, redaction, state):\n"
-        + "    return (oauth._c, settings._c, policy._c, session._c, llm._c, redaction._c, state._c)\n"
+        + "def f_dunder_then_priv(ctx): return ctx.__class__._secret\n"
+        + "def f3(s: Services): return s.policy._home\n"
+        + "def f4(sec: SecretsService): return sec._ctx\n"
+        + "def f5(\n"
+        + "    oa: OAuthService, cfg: SettingsService, pol: PolicyService, sess: SessionService,\n"
+        + "    model: LlmService, red: RedactionService, st: StateService, ms: ModelServices,\n"
+        + "):\n"
+        + "    return (oa._c, cfg._c, pol._c, sess._c, model._c, red._c, st._c, ms._c)\n"
         + "def f6(c: 'PluginContext'): return c._abandon_load()\n"
-        + "def f7(s: Services): return s._directory\n"
-        + "def f8(ctx):\n    sec = ctx.services.secrets\n    return sec._ctx\n"
+        + "def f7(call: ToolCall): return call._services\n"
+        + "def f8(hc: HookContext, mc: MiddlewareContext, cc: CliContext, sc: SetupContext):\n"
+        + "    return (hc._x, mc._x, cc._x, sc._x)\n"
+        + "def f9(ctx):\n"
+        + "    sec = ctx.services.secrets\n"
+        + "    st = ctx.services.state\n"
+        + "    services = ctx.services\n"
+        + "    return (sec._ctx, st._path, services._ctx)\n"
+        + "@plugin.on(tool.before_call)\n"
+        + "def on_h(call, ev): return call._services\n"
+        + "@plugin.middleware(middleware.llm_request)\n"
+        + "def mw_h(call, ev): return call._session\n"
+        + "@plugin.setup\n"
+        + "def setup_h(call): return call._services\n"
+        + "@plugin.cli_command('run')\n"
+        + "def cli_h(call, args): return call._echo\n"
+        + "@plugin.tool\n"
+        + "def tool_typed(call: ToolCall): return call._services\n"
+        + "@plugin.tool\n"
+        + "def tool_ctx(ctx): return ctx._services\n"
         + "fn = lambda ctx: ctx._manager\n",
     )
     out = "\n".join(admission.sdk_issues(bad))
     for expected in (
         "ctx.services.secrets._ctx._manager",
         "ctx._staged",
-        "services.policy._home",
-        "secrets._ctx",
-        "oauth._c",
-        "settings._c",
-        "policy._c",
-        "session._c",
-        "llm._c",
-        "redaction._c",
-        "state._c",
-        "c._abandon_load",
-        "s._directory",
+        "ctx.__class__._secret",
+        "s.policy._home",
         "sec._ctx",
+        "oa._c",
+        "cfg._c",
+        "pol._c",
+        "sess._c",
+        "model._c",
+        "red._c",
+        "st._c",
+        "ms._c",
+        "c._abandon_load",
+        "call._services",
+        "hc._x",
+        "mc._x",
+        "cc._x",
+        "sc._x",
+        "st._path",
+        "services._ctx",
+        "call._session",
+        "call._echo",
+        "ctx._services",
         "ctx._manager",
     ):
         assert expected in out, f"missing {expected!r} in:\n{out}"
@@ -506,9 +586,45 @@ def test_forbidden_sdk_package_dependency_and_malformed_files(tmp_path: Path) ->
     assert admission.declares_sdk(bad_syntax) is False
     assert admission.sdk_issues(bad_syntax)
 
-    # Stdlib YAML fallback parses block lists, flow lists, multiline flow lists, JSON, and flow mappings
+    # Stdlib YAML fallback parses block lists, zero-indent block lists, flow lists, multiline flow lists, JSON, and flow mappings
     assert admission._parse_yaml_lists_stdlib("provides_hooks:\n  - kanban_task_claimed  # c\n")["provides_hooks"] == ["kanban_task_claimed"]
+    zero_indent = (
+        "name: demo\n"
+        "other:\n"
+        "- ignored\n"
+        "provides_hooks:\n"
+        "-\n"
+        "- on_stream_delta  # inline comment\n"
+        "- 'kanban_task_claimed'\n"
+        "python_dependencies:\n"
+        "- nous-hermes-plugin-sdk\n"
+        "---\n"
+        "- after_doc_sep\n"
+    )
+    parsed_zero = admission._parse_yaml_lists_stdlib(zero_indent)
+    assert parsed_zero["provides_hooks"] == ["on_stream_delta", "kanban_task_claimed"]
+    assert parsed_zero["python_dependencies"] == ["nous-hermes-plugin-sdk"]
     assert admission._parse_yaml_lists_stdlib("provides_hooks: [on_stream_start, 'on_stream_end']\n")["provides_hooks"] == ["on_stream_start", "on_stream_end"]
     assert admission._parse_yaml_lists_stdlib("provides_hooks: [\n  on_stream_delta,\n]\n")["provides_hooks"] == ["on_stream_delta"]
     assert admission._parse_yaml_lists_stdlib('{"python_dependencies": ["nous-hermes-plugin-sdk"]}')["python_dependencies"] == ["nous-hermes-plugin-sdk"]
     assert admission._parse_yaml_lists_stdlib("{kind: platform, provides_hooks: [kanban_task_blocked]}")["provides_hooks"] == ["kanban_task_blocked"]
+
+
+def test_stdlib_fallback_rejects_zero_indent_manifest_without_hermes_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plugin = _make_plugin(
+        tmp_path / "zero_indent",
+        manifest=(
+            "name: demo\n"
+            "provides_hooks:\n"
+            "- on_stream_delta\n"
+            "python_dependencies:\n"
+            "- nous-hermes-plugin-sdk\n"
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "hermes_yaml", None)
+    issues = admission.sdk_issues(plugin)
+    text = "\n".join(issues)
+    assert "deprecated hook 'on_stream_delta'" in text, text
+    assert "forbidden dependency 'nous-hermes-plugin-sdk'" in text, text

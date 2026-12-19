@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import os
 import re
 import time
 from enum import Enum, IntEnum, StrEnum
@@ -36,6 +37,7 @@ from hermes_sdk import (
     CliResult,
     CommandContext,
     HookContext,
+    OAuthStatus,
     Plugin,
     Services,
     SetupContext,
@@ -66,6 +68,7 @@ from hermes_sdk.testing import (
     FakePolicy,
     FakeRedaction,
     FakeServices,
+    FakeSettings,
     FakeState,
     TestHost,
 )
@@ -122,13 +125,25 @@ def test_cli_argument_docstring_and_validation() -> None:
     doc = CliArgument.__doc__ or ""
     assert "into a tuple" in doc
     assert "into a list" not in doc
+    assert "None" in doc
+    assert "append" in doc
 
+    assert CliArgument("--tag", repeat=True).default is None
     repeated = CliArgument("--tag", repeat=True, default=("a",))
     assert repeated.default == ("a",)
     assert CliArgument("--tag", repeat=True, choices=("a", "b"), default=("a",)).default == ("a",)
     assert CliArgument("--tag", repeat=True, choices=("a", "b"), default=()).default == ()
     assert CliArgument("--mode", choices=("fast", "slow"), default="fast").default == "fast"
     assert CliArgument("--mode", choices=("fast", "slow"), default=None).default is None
+
+    with pytest.raises(ValueError, match="repeat defaults must be a tuple"):
+        CliArgument("--tag", repeat=True, default="base")
+
+    with pytest.raises(ValueError, match="repeat defaults must be a tuple"):
+        CliArgument("--count", repeat=True, kind=int, default=1)
+
+    with pytest.raises(ValueError, match="repeat defaults must be a tuple"):
+        CliArgument("--tag", repeat=True, default=["base"])  # type: ignore[arg-type,invalid-argument-type]
 
     with pytest.raises(ValueError, match="repeat"):
         CliArgument("--tag", repeat=False, default=("a", "b"))
@@ -284,12 +299,22 @@ def test_tools_local_toolparams_under_future_annotations_and_nested_defaults() -
     ) == {"label": "custom", "limit": 5, "tags": ("x",)}
 
 
-def test_availability_check_passes_services_to_optional_param() -> None:
+def test_availability_check_passes_services_to_optional_param(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     seen: list[object] = []
 
     def with_default(services: Services | None = None) -> bool:
         seen.append(services)
         return services is not None
+
+    def with_untyped_default(services=None) -> bool:
+        seen.append(services)
+        return services is not None
+
+    def with_typed_renamed(svc: Services | None = None) -> bool:
+        seen.append(svc)
+        return svc is not None
 
     def zero_arg() -> bool:
         seen.append("zero")
@@ -298,6 +323,26 @@ def test_availability_check_passes_services_to_optional_param() -> None:
     def required_arg(services: Services) -> bool:
         seen.append(services)
         return True
+
+    def required_renamed(svc: Services) -> bool:
+        seen.append(svc)
+        return True
+
+    def variadic(*args: object) -> bool:
+        seen.append(args)
+        return len(args) == 1
+
+    def opt(strict: bool = False) -> bool:
+        seen.append(("opt", strict))
+        return not strict
+
+    def two_optional(services: Services | None = None, strict: bool = False) -> bool:
+        seen.append(("two_opt", services, strict))
+        return services is None and not strict
+
+    env_key = "HERMES_SDK_TEST_AVAIL_KEY"
+    monkeypatch.setenv(env_key, "present")
+    capture_lambda = lambda key=env_key: bool(os.environ.get(key))
 
     def two_required(a: object, b: object) -> bool:
         del a, b
@@ -311,10 +356,32 @@ def test_availability_check_passes_services_to_optional_param() -> None:
         bound = fake.to_services()
         assert availability_check(with_default)(bound) is True
         assert seen[-1] is bound
+        assert availability_check(with_untyped_default)(bound) is True
+        assert seen[-1] is bound
+        assert availability_check(with_typed_renamed)(bound) is True
+        assert seen[-1] is bound
         assert availability_check(zero_arg)(bound) is True
         assert seen[-1] == "zero"
         assert availability_check(required_arg)(bound) is True
         assert seen[-1] is bound
+        assert availability_check(required_renamed)(bound) is True
+        assert seen[-1] is bound
+        assert availability_check(variadic)(bound) is True
+        assert seen[-1] == (bound,)
+        assert availability_check(opt)(bound) is True
+        assert seen[-1] == ("opt", False)
+        assert availability_check(two_optional)(bound) is True
+        assert seen[-1] == ("two_opt", None, False)
+        assert availability_check(capture_lambda)(bound) is True
+
+        # Non-future-annotations exact Services / "Services" / Services | None annotations
+        ns: dict[str, object] = {"Services": Services}
+        exec("def exact(s: Services = None): return s is not None", ns)
+        exec('def quoted(s: "Services" = None): return s is not None', ns)
+        exec("def opt_union(s: Services | None = None): return s is not None", ns)
+        assert availability_check(ns["exact"])(bound) is True  # type: ignore[arg-type,invalid-argument-type]
+        assert availability_check(ns["quoted"])(bound) is True  # type: ignore[arg-type,invalid-argument-type]
+        assert availability_check(ns["opt_union"])(bound) is True  # type: ignore[arg-type,invalid-argument-type]
 
     with pytest.raises(TypeError, match="available expects"):
         availability_check(two_required)
@@ -674,10 +741,8 @@ def test_test_host_lifecycle_tools_hooks_commands_and_disposal(tmp_path: Path) -
         state={"count": 1},
         session_id="sess-1",
         surface="cli",
-        env={"EXTRA": "1"},
     ) as host:
         assert host.disposed is False
-        assert host.env == {"EXTRA": "1"}
         assert host.is_tool_available("greet") is False
         host.services.settings.set("enabled", True)
         assert host.is_tool_available("greet") is True
@@ -778,6 +843,89 @@ def test_fake_services_helpers_and_exports() -> None:
     assert oauth.status("svc").signed_in is False
     assert oauth.sign_in("svc").signed_in is True
     assert oauth.sign_out("svc") is True
+
+
+def test_fake_settings_dotted_seeds_and_test_host_fake_kwargs() -> None:
+    # Dotted seed keys normalize into nested dicts so writes never leave stale values behind.
+    settings = FakeSettings({"ui.font": "small"})
+    assert settings.get("ui.font") == "small"
+    assert settings.get("ui") == {"font": "small"}
+    settings.set("ui.font", "large")
+    assert settings.get("ui.font") == "large"
+    assert settings.get("ui") == {"font": "large"}
+
+    # Overlapping flat and nested seeds merge in insertion order and avoid aliasing caller data.
+    raw_nested = {"size": 12, "tags": ["a"]}
+    merged_a = FakeSettings({"ui": raw_nested, "ui.font": "small"})
+    raw_nested["tags"].append("mutated")
+    assert merged_a.get("ui") == {"size": 12, "tags": ["a"], "font": "small"}
+    assert FakeSettings({"ui.font": "small", "ui": {"size": 12}}).get("ui") == {
+        "font": "small",
+        "size": 12,
+    }
+    assert FakeSettings(
+        {"ui.font": "small", "ui": {"font": "medium", "size": 12}}
+    ).get("ui") == {"font": "medium", "size": 12}
+    assert FakeSettings({"ui": "compact", "ui.font": "small"}).get("ui") == {"font": "small"}
+    assert FakeSettings({"ui.font": "small", "ui": "compact"}).get("ui") == "compact"
+
+    # TestHost wires llm, policy, oauth, and redaction into FakeServices before to_services().
+    plugin = Plugin()
+
+    @plugin.tool
+    def probe(ctx: ToolCall) -> dict[str, object]:
+        reply = ctx.services.llm.complete([{"role": "user", "content": "ping"}])
+        nav = ctx.services.policy.check_navigation("https://blocked.invalid/x")
+        status = ctx.services.oauth.status("gh")
+        clean = ctx.services.redaction.redact("token=TOPSECRET")
+        font = ctx.services.settings.get("ui.font")
+        return {
+            "reply": reply,
+            "version": ctx.services.policy.version(),
+            "blocked": nav["error"],
+            "signed_in": status.signed_in,
+            "clean": clean,
+            "font": font,
+        }
+
+    fake_llm = FakeLlm(default_reply="stubbed")
+    fake_policy = FakePolicy(version="9.9.9", blocked_hosts={"blocked.invalid"})
+    fake_oauth = FakeOAuth(statuses={"gh": OAuthStatus(client="gh", state="signed_in")})
+    fake_redaction = FakeRedaction(secrets=("TOPSECRET",))
+
+    with TestHost(
+        plugin,
+        settings={"ui.font": "small"},
+        llm=fake_llm,
+        policy=fake_policy,
+        oauth=fake_oauth,
+        redaction=fake_redaction,
+    ) as host:
+        host.services.settings.set("ui.font", "large")
+        assert host.call_tool("probe") == {
+            "reply": "stubbed",
+            "version": "9.9.9",
+            "blocked": "Blocked host: blocked.invalid",
+            "signed_in": True,
+            "clean": "token=[REDACTED]",
+            "font": "large",
+        }
+        assert len(fake_llm.calls) == 1
+
+    for action in (
+        lambda: fake_llm.complete([]),
+        lambda: fake_policy.version(),
+        lambda: fake_oauth.status("gh"),
+        lambda: fake_redaction.redact("x"),
+    ):
+        with pytest.raises(RuntimeError, match="disposed"):
+            action()
+
+    # Unused dead `env=` parameter is absent from FakeServices and TestHost.
+    with pytest.raises(TypeError):
+        FakeServices(env={"A": "1"})  # type: ignore[call-arg,unknown-argument]
+    with pytest.raises(TypeError):
+        TestHost(Plugin(), env={"A": "1"})  # type: ignore[call-arg,unknown-argument]
 
 
 # ---------------------------------------------------------------------------

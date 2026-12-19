@@ -195,3 +195,42 @@ def test_base_packages_reuses_yaml_isolates_parse_errors_and_reads_yml(monkeypat
 def test_portable_package_with_python_helpers_needs_no_native_sdk(submit):
     (cmd,), _ = submit("portable.yaml", "two", _LEGACY, manifest="plugin.json")
     assert "--require-sdk" not in cmd and "--json" not in cmd
+
+
+def test_capped_new_pin_admission_precision_and_zero_indent_manifest(submit, monkeypatch):
+    # Namedtuple helper parameter named `state` and dunder access on `ctx` pass cleanly.
+    clean_src = (
+        _SDK
+        + "from collections import namedtuple\n"
+        + "Row = namedtuple('Row', 'title')\n"
+        + "def display(state): return state._asdict()\n"
+        + "def describe(ctx): return ctx.__class__.__name__\n"
+    )
+    (cmd,), output = submit("clean.yaml", "two", clean_src, cap=">=9999")
+    assert "--json" in cmd and "private context access" not in output
+
+    # Alias of `stream` and renamed `@plugin.on` receiver are rejected.
+    alias_src = _SDK + "from hermes_sdk import stream\ns = stream\nplugin.on(s.delta)\n"
+    calls, output = submit("alias.yaml", "two", alias_src, cap=">=9999")
+    assert not calls and "stream.delta" in output
+
+    renamed_src = (
+        _SDK
+        + "from hermes_sdk import tool\n"
+        + "@plugin.on(tool.before_call)\n"
+        + "def guard(call, ev): return call._services\n"
+    )
+    calls, output = submit("renamed_ctx.yaml", "two", renamed_src, cap=">=9999")
+    assert not calls and "call._services" in output
+
+    # Zero-indent YAML block lists are rejected even when falling back to stdlib parsing.
+    monkeypatch.setitem(sys.modules, "hermes_yaml", None)
+    zero_manifest = (
+        "name: demo\n"
+        "provides_hooks:\n"
+        "- on_stream_delta\n"
+        "python_dependencies:\n"
+        "- nous-hermes-plugin-sdk\n"
+    )
+    calls, output = submit("zero.yaml", "two", _SDK, cap=">=9999", manifest_text=zero_manifest)
+    assert not calls and "on_stream_delta" in output and "nous-hermes-plugin-sdk" in output

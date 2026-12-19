@@ -5,18 +5,11 @@ title: RedGreen
 repo: https://github.com/shahaman098/hermes-redgreen
 sha: 671fecc6e9a9592ecf72668e9c976ddc410adfdf
 version: "1.1.1"
-description: >-
-  Prove a fix with a negative control before Hermes can call it done — re-run
-  the test command on the current tree and on the pre-change tree with only
-  new/changed tests overlaid. Disclosure — reads the git repo, re-runs the agent's
-  test command through Hermes' terminal tool (normal approval and sandbox) in
-  isolated worktrees under the system temp directory, writes JSON and HTML
-  certificates to plugin-data/redgreen/ in the active profile's Hermes home; no
-  network calls.
+description: "Prove a fix with a negative control before Hermes can call it done — re-run the test command on the current tree and on the pre-change tree with only new/changed tests overlaid. Disclosure — Snapshots repository changes in local Git objects and runs the test command in the current working tree and a temporary worktree with linked dependencies. Uses the Hermes terminal when available, otherwise a local subprocess. Tests can access the network. Stores session records, commands, output and JSON, HTML and SVG certificates under the active profile. Can open certificates, extend the turn and mark replies."
 maintainer: shahaman098
 tier: community
 category: tools
-requires_hermes: ">=0.18.0"
+requires_hermes: ">=0.21.5"
 docs_url: https://github.com/shahaman098/hermes-redgreen#readme
 image: https://raw.githubusercontent.com/shahaman098/hermes-redgreen/671fecc6e9a9592ecf72668e9c976ddc410adfdf/assets/banner.png
 screenshots:

@@ -239,3 +239,45 @@ def test_an_edit_during_review_stays_pending_after_the_examined_version_clears()
     assert versions.pending() == {'memory': 'v2', 'user': 'u1'}
     versions.mark_examined(versions.pending())
     assert versions.pending() == {}
+
+
+def test_memory_bridge_captures_version_from_own_commit_not_later_or_failed_writer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent.inline_tool_executors import InlineToolContext, _memory
+    from tools.memory_tool_store import MemoryStore, _entries_version
+
+    monkeypatch.setattr('tools.memory_tool.get_memory_dir', lambda: tmp_path)
+    store = MemoryStore()
+    store.load_from_disk()
+    manager, provider = _manager_with_provider()
+    expected_v1 = _entries_version(['Fact A'])
+
+    # Interleave a concurrent writer (and a failing disk write) between memory_tool() returning
+    # and notify_memory_tool_write() running on the same shared MemoryStore.
+    real_write_file = store._write_file
+    def _write_with_interleave(path, entries):
+        real_write_file(path, entries)
+        if entries == ['Fact A']:
+            # Simulate a concurrent writer mutating store entries in memory before failing to persist.
+            store.memory_entries = ['Fact A', 'Uncommitted B']
+
+    monkeypatch.setattr(store, '_write_file', _write_with_interleave)
+    agent = SimpleNamespace(
+        _memory_store=store,
+        _memory_manager=manager,
+        _build_memory_write_metadata=lambda **kw: dict(kw),
+    )
+    ctx = InlineToolContext(effective_task_id='t1', tool_call_id='tc1')
+    _memory(agent, {'target': 'memory', 'action': 'add', 'content': 'Fact A'}, ctx)
+
+    assert len(provider.calls) == 1
+    assert provider.calls[0]['metadata']['scope_version'] == expected_v1
+
+    # Also verify a failed _write_file never mutates in-memory entries or committed_version.
+    store.load_from_disk()
+    before_version = store.committed_version('memory')
+    monkeypatch.setattr(store, '_write_file', lambda p, e: (_ for _ in ()).throw(OSError('disk full')))
+    with pytest.raises(OSError, match='disk full'):
+        store.add('memory', 'Should Not Persist')
+    assert store.committed_version('memory') == before_version
+    assert store.memory_entries == ['Fact A']

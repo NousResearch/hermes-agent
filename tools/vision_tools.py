@@ -1039,10 +1039,17 @@ async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
         logger.info("vision_analyze: native fast path")
         return await _vision_analyze_native(image_url, question, task_id=task_id, region=region)
 
-    # Legacy path: aux LLM describes the image and we return its text.
-    full_prompt = (
-        "Fully describe and explain everything about this image, then answer the "
-        f"following question:\n\n{question}")
+    # Legacy path: aux LLM answers the question from the pixels and we return its text.
+    # Ask the question plainly: a small local VLM told to "fully describe and explain
+    # everything" invents app names, version numbers and panel labels it cannot read
+    # (measured: qwen2.5vl:7b added an invented "key" label under the verbose wrapper
+    # that it did not add when sent the bare question; gemma3:4b misnamed a Blender
+    # screenshot as "Autodesk Maya" under every wording, bare question included).
+    # ``question`` is a self-checked arg and may be absent, and a whitespace-only one
+    # carries no instruction: fall back to a short default so the aux model still gets
+    # a request (the native path simply omits its "Question:" line in that case).
+    question_text = question.strip() if isinstance(question, str) else ""
+    full_prompt = question_text or "Describe this image."
     model = _configured_aux_model(("vision",), ("AUXILIARY_VISION_MODEL",))
     return await vision_analyze_tool(image_url, full_prompt, model, task_id=task_id, region=region)
 

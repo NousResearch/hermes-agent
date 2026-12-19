@@ -112,7 +112,8 @@ class TestPromptThreading:
              patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
              patch("speech.transcription.transcriber._load_local_whisper_model",
                    return_value=mock_model), \
-             patch("speech.transcription.transcriber._local_model", None):
+             patch("speech.transcription.transcriber._local_model", None), \
+             patch("speech.transcription.transcriber._local_model_name", None):
             result = transcription_tools.transcribe_audio(audio)
 
         assert result["success"] is True
@@ -568,7 +569,8 @@ def test_real_fixture_plugins_thread_prompt_in_registration_order(
              patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
              patch("speech.transcription.transcriber._load_local_whisper_model",
                    return_value=mock_model), \
-             patch("speech.transcription.transcriber._local_model", None):
+             patch("speech.transcription.transcriber._local_model", None), \
+             patch("speech.transcription.transcriber._local_model_name", None):
             result = transcription_tools.transcribe_audio(audio)
     finally:
         plugins_mod._plugin_manager = old_manager

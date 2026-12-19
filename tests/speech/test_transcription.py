@@ -129,7 +129,8 @@ class TestTranscribeLocal:
         fake_fw = _fake_faster_whisper_module(mock_model)
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
              patch.dict("sys.modules", {"faster_whisper": fake_fw}), \
-             patch("speech.transcription.transcriber._local_model", None):
+             patch("speech.transcription.transcriber._local_model", None), \
+             patch("speech.transcription.transcriber._local_model_name", None):
             from speech.transcription.transcriber import _transcribe_local
             result = _transcribe_local(str(audio_file), "base")
 

@@ -69,15 +69,15 @@ class TestUnloadLocalModel:
         with patch.object(tt, "_local_model", mock_model), \
              patch.object(tt, "_local_model_name", "base"):
             _unload_local_model()
-        assert tt._local_model is None
-        assert tt._local_model_name is None
+            assert tt._local_model is None
+            assert tt._local_model_name is None
 
     def test_safe_when_already_none(self):
         with patch.object(tt, "_local_model", None), \
              patch.object(tt, "_local_model_name", None):
             # Must not raise
             _unload_local_model()
-        assert tt._local_model is None
+            assert tt._local_model is None
 
 
 

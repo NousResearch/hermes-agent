@@ -119,6 +119,15 @@ async def note_if_unviewed(authority, ref, row):
     if live is not None and (live.subscribers or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
+        if (live is not None
+                and _producer((row['payload'].get('local_automation_v1') or {}).get('identity')) == 'kanban-wake'
+                and ref.session_id not in authority.pending_closes):
+            from gateway.config import Platform
+            if live.source.platform == Platform.LOCAL:
+                # The claimed wake reopened the local row without attaching a viewer.
+                # Its new work must not inherit the previous viewer's settled close fence.
+                from tools.async_delegation import allow_for_session
+                allow_for_session((authority.profile_id, ref.session_id))
         return None
     from gateway.session_runtime_workers import tracked_write
     if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)

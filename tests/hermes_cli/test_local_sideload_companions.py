@@ -153,34 +153,48 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
 
 
 @pytest.mark.parametrize("deleted, path, kept", [
-    ("Blue", "Blue.mmproj-F16.gguf", True),                     # Red declares it by another spelling
-    ("Xenon", "Xenon.mmproj-F16.gguf", True),                   # Xenon-Q4_K_M picks it by name
-    ("Qwen3.8-27B-UD-Q4_K_M", "mmproj-Qwen3.8-27B-BF16.gguf", True),  # Custom declares it
-    ("Orion", "Orion.custom.gguf", True),                       # the user's own file
-    ("Zed", "Zed.mmproj-F16.gguf", False),                      # fetched for Zed, used by nobody else
+    ("Zed", "Zed.mmproj-F16.gguf", True),          # fetched for Zed, but the file may be shared
+    ("Orion", "Orion.custom.gguf", True),          # the user's own file
+    ("Qwen3.8-27B-UD-Q4_K_M", "mmproj-Qwen3.8-27B-BF16.gguf", False),  # a catalog delete, as on main
 ])
-def test_deleting_a_model_keeps_every_companion_still_in_use(sideloaded, monkeypatch, deleted, path, kept):
-    """A delete removes a companion only when Hermes downloaded it and no remaining model loads it."""
+def test_deleting_a_sideloaded_model_never_takes_a_companion_file(sideloaded, monkeypatch, deleted, path, kept):
+    """A sideloaded model's delete drops its file and declaration only; a catalog delete is main's."""
     from hermes_cli.web_routers import local_models
 
     monkeypatch.setattr(local_models, "_refresh_runtime", lambda *a, **k: None)
     assets = bootstrap.assets_dir()
-    for name in ("Blue", "Red", "Xenon", "Xenon-Q4_K_M", "Qwen3.8-27B-UD-Q4_K_M", "Custom", "Orion", "Zed"):
+    for name in ("Zed", "Orion", "Qwen3.8-27B-UD-Q4_K_M", "Custom"):
         _touch(sideloaded / f"{name}.gguf")
-    for name in ("Blue.mmproj-F16.gguf", "Xenon.mmproj-F16.gguf", "Zed.mmproj-F16.gguf"):
+    for name in ("Zed.mmproj-F16.gguf", "Orion.custom.gguf", "mmproj-Qwen3.8-27B-BF16.gguf"):
         _touch(assets / name)
-        sideload.declare(name.split(".")[0], "mmproj", name)
-        sideload.record_download(name.split(".")[0], name)
-    _touch(assets / "mmproj-Qwen3.8-27B-BF16.gguf")  # the catalog model's own projector
-    _touch(assets / "Orion.custom.gguf")
-    sideload.declare("Red", "mmproj", "../assets/Blue.mmproj-F16.gguf")
-    sideload.declare("Custom", "mmproj", str(assets / "mmproj-Qwen3.8-27B-BF16.gguf"))
-    sideload.declare("Orion", "mmproj", "Orion.custom.gguf")  # by hand; Hermes never fetched it
+    sideload.declare("Zed", "mmproj", "Zed.mmproj-F16.gguf")
+    sideload.declare("Orion", "mmproj", "Orion.custom.gguf")
+    sideload.declare("Custom", "mtp_head", "bad\0path")  # a hand edit no path can name: skipped, kept
 
     asyncio.run(local_models.local_models_delete(deleted))
 
     assert not (sideloaded / f"{deleted}.gguf").exists()
     assert (assets / path).exists() is kept
+    assert deleted not in sideload.load_declared() and "Custom" in sideload._load_raw()
+
+
+def test_a_companion_landing_after_its_model_was_deleted_is_not_declared(sideloaded, monkeypatch):
+    from hermes_cli.local_runtime import hf_browse
+    from hermes_cli.web_routers import local_models
+
+    monkeypatch.setattr(hf_browse, "list_repo_tree", lambda repo: [{"path": "Gone.gguf"}, {"path": "mmproj-F16.gguf"}])
+    monkeypatch.setattr(local_models, "_download_optional", lambda job, plan: [_touch(d) for _, d, _ in plan])
+    model = _touch(sideloaded / "Gone.gguf")
+
+    def fetch():
+        local_models._fetch_browsed_companions(local_models._job("model-download", "Gone"), "org/Gone", "Gone.gguf", "Gone")
+
+    fetch()
+    assert sideload.load_declared()["Gone"] == {"mmproj": "Gone.mmproj-F16.gguf"}
+    sideload.forget("Gone")
+    model.unlink()  # the delete landed while the transfer ran
+    fetch()
+    assert "Gone" not in sideload.load_declared()
 
 
 def test_a_sideloaded_model_with_a_projector_reports_vision(sideloaded, monkeypatch):

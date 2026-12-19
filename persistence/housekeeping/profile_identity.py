@@ -27,8 +27,11 @@ __all__ = [
     "rehome_text",
 ]
 
-#: A path's remainder after a moved prefix: up to whitespace, a quote or a bracket.
-_REST = r"[^\s\"'<>|*?()\[\]]*"
+_SEGMENT = r"[^\s\"'<>|*?()\[\],;]*"
+#: A path's remainder after a moved prefix: up to whitespace, a quote, a bracket, a comma or a
+#: semicolon; a space continues it only when a later directory separator shows the path goes on
+#: (``My Pics\\cat.png``), so the prose after a path is never taken for it.
+_REST = _SEGMENT + r"(?: [^\s\"'<>|*?()\[\],;/\\]*[/\\]" + _SEGMENT + r")*"
 #: What may come right before a path: anything but a character of a longer path.
 _START = r"(?<![\w.~-])"
 
@@ -125,6 +128,6 @@ class ProfileIdentityRepository(Protocol):
         """Rewrite what the profile's store says about where it lives, after its home moved (a copy to another machine), in one write. Every occurrence of each ``old`` prefix of *prefixes* becomes its ``new`` prefix in every stored copy of a message (its content and the ``api_content`` the model replays), in the form it is stored: structured (list/dict) content is decoded, its strings rewritten and re-encoded, so a Windows or non-ASCII path escaped inside JSON matches too. Each ``old`` home of *homes* stamped in a frozen config credential reference (its ``home`` and ``profile``) becomes its ``new`` home. Literal, case-sensitive replacement; a pair whose sides are empty or equal is skipped. Returns the number of message rows and receipts changed. Idempotent once no ``old`` remains."""
         ...
 
-    def purge_profile(self, profile: str) -> ProfilePurgeCounts:
-        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``; never touch session rows. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
+    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
+        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
         ...

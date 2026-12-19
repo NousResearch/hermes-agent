@@ -239,7 +239,7 @@ class InMemoryProfileIdentityRepository:
             row.update(state="abandoned", updated_at=now)
         return {"delivery_obligations": len(unfinished)}
 
-    def purge_profile(self, profile: str) -> ProfilePurgeCounts:
+    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
         name = (profile or "").strip()
         if not name:
             return ProfilePurgeCounts()
@@ -249,6 +249,8 @@ class InMemoryProfileIdentityRepository:
             for key in [k for k in entries if k.startswith(ns)]:
                 del entries[key]
                 routed += 1
+        if routes_only:
+            return ProfilePurgeCounts(gateway_routing=routed, **self._purge_topics(name, ns))
         heartbeats = self._table("gateway_heartbeats")
         beats = [key for key, row in heartbeats.items() if row.get("profile") == name]
         for key in beats:

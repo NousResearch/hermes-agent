@@ -145,14 +145,20 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
 
     key = f"migrated_profile:{profile}"
     now = _now()
-    imported = set()
+    imported: dict[str, str] = {}  # legacy id -> id in the shared store
     with write_txn(conn):
         if _get_meta(conn, key) == signature:
             return
         for row in projects:
             pid = str(row["id"])
-            imported.add(pid)
-            if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is None:
+            held = conn.execute("SELECT name, created_at FROM projects WHERE id = ?", (pid,)).fetchone()
+            if held is not None and (held[0], int(held[1])) != (
+                    row["name"] or pid, int(_legacy_value(row, "created_at") or now)):
+                # Another project already has this id (a file copied from another host): never
+                # attach to or add folders to it; the agent's project gets an id of its own.
+                pid, held = "p_" + secrets.token_hex(4), None
+            imported[str(row["id"])] = pid
+            if held is None:
                 conn.execute(
                     "INSERT INTO projects (id, slug, name, description, icon, color, board_slug, "
                     "primary_path, created_at, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -171,8 +177,8 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                 (pid, profile, int(_legacy_value(row, "created_at") or now)),
             )
         for folder in folders:
-            pid = str(folder["project_id"])
-            if pid in imported:
+            pid = imported.get(str(folder["project_id"]))
+            if pid:
                 conn.execute(
                     "INSERT OR IGNORE INTO project_folders (project_id, path, label, is_primary, added_at) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -195,7 +201,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
         ).fetchone():
             conn.execute(
                 "INSERT OR IGNORE INTO project_active_by_profile (profile, project_id) VALUES (?, ?)",
-                (profile, active),
+                (profile, imported[str(active)]),
             )
         _upsert_meta_locked(conn, key, signature)
 

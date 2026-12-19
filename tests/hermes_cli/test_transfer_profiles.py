@@ -760,6 +760,14 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     (alpha / "attachments").mkdir()
     (alpha / "attachments" / "keys.json").write_text(attachment, encoding="utf-8")
     (alpha / "attachments" / "photo.db").write_bytes(b"not a database")
+    homes.use(homes.target)  # a cloud project that happens to hold alpha's project id
+    with projects_db.connect_closing(profile="default") as conn:
+        conn.execute("INSERT INTO projects (id, slug, name, created_at) VALUES (?, 'cloud', 'cloud-only', 1)",
+                     (mine["alpha"],))
+        conn.execute("INSERT INTO project_agents (project_id, profile, added_at) VALUES (?, 'default', 1)",
+                     (mine["alpha"],))
+        conn.commit()
+    homes.use(homes.source)
     try:
         assert _send(http, homes, [("alpha", "alpha-two"), ("default", "laptop")])["result"]["failed"] == []
     finally:
@@ -776,10 +784,14 @@ def test_every_store_and_file_arrives_as_the_user_has_it(http, homes):
     assert (copied / "attachments" / "keys.json").read_text(encoding="utf-8") == attachment
     assert (copied / "attachments" / "photo.db").read_bytes() == b"not a database"
     homes.use(homes.target)
-    for owner, name in (("alpha", "alpha-two"), ("default", "laptop")):  # its own projects, ids kept
+    for owner, name in (("alpha", "alpha-two"), ("default", "laptop")):  # its own projects
         with projects_db.connect_closing(profile=name) as conn:
             got = [(p.id, p.name) for p in projects_db.list_projects(conn, profile=name)]
-        assert got == [(mine[owner], f"{owner}-only")], name
+        assert [label for _id, label in got] == [f"{owner}-only"], name
+        assert (got[0][0] == mine[owner]) is (owner == "default"), name  # ids kept unless taken
+    with projects_db.connect_closing(profile="default") as conn:  # the cloud's own project untouched
+        cloud = projects_db.get_project(conn, mine["alpha"], profile="default")
+    assert cloud.name == "cloud-only" and not cloud.folders
 
 
 def test_the_cli_offers_distinct_names_undoes_nothing_unknown_and_refuses_without_a_terminal():

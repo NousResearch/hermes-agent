@@ -126,6 +126,48 @@ class TestAnchorArithmetic:
         assert anchored_context_tokens(messages, None) is None
 
 
+def test_persisted_anchor_matches_prior_encoding_and_detects_nested_edits():
+    messages = [
+        {"role": "user", "content": "café\n漢", "timestamp": 123},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "t", "function": {"name": "f", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t", "content": "a\udfff", "api_content": "ok"},
+    ]
+    # Captured by b5aad5e931 before the encoder change.
+    anchor = {
+        "prompt_tokens": 30000, "completion_tokens": 50, "base_count": 3, "base_last_role": "tool",
+        "base_last_fp": "b5775d5cb7d288f31f4ab5c2b8682a3444f0a4c949b600913a7f1d44fe9d5118",
+        "base_prefix_fp": "6bf118bcc72bbc306f6c6b83b89c180ff39ec83990957801b09c0f44553a49ef",
+    }
+    assert capture_usage_anchor(30000, 50, messages) == anchor
+    assert anchored_context_tokens(messages, anchor) == 30050
+    messages[1]["tool_calls"][0]["function"]["arguments"] = "[]"
+    assert anchored_context_tokens(messages, anchor) is None
+
+
+def test_last_tool_payload_is_serialized_once_per_anchor_operation():
+    class ToolResult:
+        conversions = 0
+
+        def __str__(self):
+            self.conversions += 1
+            return "result"
+
+    result = ToolResult()
+    messages = [{"role": "user", "content": "check"}, {"role": "tool", "content": result}]
+    anchor = capture_usage_anchor(100, 5, messages)
+    assert result.conversions == 1
+    assert anchored_context_tokens(messages, anchor) == 105
+    assert result.conversions == 2
+
+    class ReplacingResult:
+        def __str__(self):
+            messages[-1] = {"role": "tool", "content": "new result"}
+            return "result"
+
+    messages[-1]["content"] = ReplacingResult()
+    assert anchored_context_tokens(messages, anchor) is None
+
+
 class TestAnchorInvalidation:
     def test_compaction_rewrite_fails_closed(self):
         messages = _history_with_images(4)

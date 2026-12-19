@@ -151,7 +151,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 agent._todo_store.write([{"id": "1", "content": "step", "status": "pending"}])
             history, tail, wire, clean, kind, note = _corpus_turn(data)
             fold = data.draw(st.booleans(), label="fold todo")
-            mode = data.draw(st.sampled_from([None, "strip", "drop"]), label="compaction")
+            mode = data.draw(st.sampled_from([None, "strip", "inplace", "decline", "drop"]), label="compaction")
             steer = data.draw(st.booleans(), label="steer")
             compressed = data.draw(st.booleans(), label="compressed receipt")
             if tail and data.draw(st.booleans(), label="restored tail"):
@@ -167,7 +167,6 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
             agent.session_id, agent._session_db_created = "corpus", False
             agent._persist_session(messages, messages[:-1])  # the turn-start flush: history stays as it was
             before = sum(str(m["content"]).count(clean) for m in messages[:-1])
-            unsteered = sum(str(m["content"]).count(clean) for m in messages[:-1] if m.get("display_kind") != "steer")
             if fold:  # compaction's own todo refresh (it may strip a stale folded block): the baseline
                 _fold_todo_snapshot(agent, messages)
             stripped = sum(str(m["content"]).count(clean) for m in history) - sum(
@@ -181,6 +180,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
             assert anchor >= 0 and prep.current_turn_user_idx == agent._persist_user_message_idx == anchor, label
             assert messages[:len(history)] == history, label  # history rows: text and platform ids untouched
             assert "\n".join(str(m["content"]) for m in messages).count(clean) == before - stripped + 1, label
+            unsteered = "\n".join(str(m["content"]) for m in messages if m.get("display_kind") != "steer").count(clean)
             for produced in [{"role": "assistant", "content": "", "tool_calls": [  # rows the turn appends
                     {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
                     {"role": "tool", "tool_call_id": "c1", "content": "file body"},
@@ -188,6 +188,13 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 append_message(messages, produced)
             agent._persist_session(messages, None)  # the incremental flush issues this turn's output uids
             def engine(rows, **_kw):
+                if mode == "inplace":  # strips uids by editing the rows it was handed
+                    for m in rows:
+                        m.pop("message_uid", None)
+                    return rows
+                if mode == "decline":  # a uid-less projection of the whole input, nothing for the history alone
+                    return [{"role": m["role"], "content": m.get("content")} for m in rows] if rows[-1:] and rows[
+                        -1].get("role") == "tool" else []
                 if mode == "strip":  # a context engine rebuilding rows from role/content only
                     return [{k: m[k] for k in ("role", "content", "display_kind", "tool_calls", "tool_call_id") if k in m}
                             for m in rows]
@@ -196,13 +203,19 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 return head + [{"role": "user", "content": "[CONTEXT COMPACTION] summary"}] + rows[anchor + 1:]
 
             if mode:  # through the production wrapper: an engine that rebuilt every row is asked for the history alone
-                messages = compress_keeping_turn(agent, engine, messages, {})
+                candidate = compress_keeping_turn(agent, engine, messages, {})
+                # decline: an empty retry (or, with no history, the unchanged input) is a candidate compaction rejects
+                assert mode != "decline" or not candidate or candidate == messages, label
+                if mode == "decline":
+                    mode = None  # compaction rejected it: the transcript stays as it was
+                else:
+                    messages = candidate
             for m in messages if mode else ():  # the compaction write: rows it inserts get uids the store mints
                 m.setdefault("message_uid", mint_uid())
                 m["_db_persisted"] = True
             idx = _reanchor(agent, messages, wire)
             anchor = holder(messages, uid)
-            assert idx == anchor and (mode != "strip" or anchor >= 0), label
+            assert idx == anchor and (mode not in ("strip", "inplace") or anchor >= 0), label
             for produced in [{"role": "assistant", "content": "checking after compaction", "tool_calls": [  # continues
                     {"id": "c2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
                     {"role": "tool", "tool_call_id": "c2", "content": "filesize 243"}]:
@@ -224,7 +237,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                 [anchor] if anchor >= 0 else []), label
             if mode is None:  # closed and overridden: still once (a /steer that repeats the text is its own row)
                 assert "\n".join(str(m["content"]) for m in messages if m.get("display_kind") != "steer").count(
-                    clean) == unsteered - stripped + 1, label
+                    clean) == unsteered, label
             if anchor >= 0:  # the row the flush writes holds the turn's text as often as the live row
                 assert _db_flush_row(agent, messages[anchor], True)["content"].count(clean) == str(
                     messages[anchor]["content"]).count(clean), label
@@ -266,6 +279,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
 
     import contextvars
     import copy
+    import functools
     from concurrent.futures import ThreadPoolExecutor
 
     from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
@@ -306,8 +320,18 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
         agent._session_db_created = True
         outer = current_turn_token()
         with patch.object(agent, "_save_trajectory"), patch.object(agent, "_cleanup_task_resources"):
-            result = agent.run_conversation(notice, conversation_history=history, persist_user_platform_id="pid-new",
-                                            persist_user_display_kind="internal_notification")
+            # The built-in compressor keeps the turn's uid: one call, never the uid-dropping retry.
+            builtin_calls, real_compress = [], compressor.compress
+
+            @functools.wraps(real_compress)
+            def counted_compress(*args, **kwargs):
+                builtin_calls.append(len(args[0]))
+                return real_compress(*args, **kwargs)
+
+            with patch.object(compressor, "compress", counted_compress):
+                result = agent.run_conversation(notice, conversation_history=history, persist_user_platform_id="pid-new",
+                                                persist_user_display_kind="internal_notification")
+        assert len(builtin_calls) == 1, builtin_calls
         result, usage = APIServerAdapter._finish_turn_result(
             None, agent, result, sid, route=None, requested_runtime=None, route_source=None, confirmed_runtime_lock=False)
         messages = result["messages"]
@@ -353,6 +377,12 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                 self.compression_count += 1
                 if self.shape == "repeat":  # ends on the earlier identical ask, the staged row dropped
                     return [dict(m) for m in messages[2:7]]
+                if self.shape == "inplace":  # strips uids by editing its input rows, then returns them
+                    for row in messages[-4:]:
+                        row.pop("message_uid", None)
+                    return messages[-4:]
+                if self.shape == "decline":  # a uid-less tail for the whole input, nothing for the history alone
+                    return [] if len(messages) <= 8 else [{k: m[k] for k in ("role", "content")} for m in messages[-8:]]
                 if self.shape == "strip":
                     return [{k: m[k] for k in ("role", "content") if k in m} for m in messages[-4:]]
                 return [dict(m) for m in messages[-4:]]
@@ -367,6 +397,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                                                 for i in range(8)])
                 restored = [m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model]
                 agent.context_compressor, agent._last_flushed_db_idx = _Tail(shape), len(restored)
+                agent._last_compaction_in_place = False  # run_conversation resets it at every turn start
                 with patch("hermes_cli.plugins.invoke_hook", return_value=[{"context": "PLUGIN-CTX"}]):
                     ctx = build_turn_context(
                         agent=agent, user_message=ask_now, system_message=None, conversation_history=restored, task_id=None,
@@ -383,7 +414,9 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
 
                     first = wire()
                     stored_rows = json.dumps([r.as_wire_row() for r in db.messages.read_transcript(engine_sid)])
-                    assert agent._last_compaction_in_place and idx == len(msgs) - 1 and msgs[idx]["message_uid"] == agent._current_turn_message_uid
+                    # decline: the empty history-only retry is a rejected candidate, so nothing is compacted
+                    assert agent._last_compaction_in_place is (len(msgs) < len(restored) + 1) is (shape != "decline"), shape
+                    assert idx == len(msgs) - 1 and msgs[idx]["message_uid"] == agent._current_turn_message_uid, shape
                     assert agent._current_turn_message_uid == agent._current_turn_staged["message_uid"], shape  # immutable
                     assert "PLUGIN-CTX" in json.dumps(first[-1]["content"]) and "PLUGIN-CTX" in stored_rows, shape
                     assert restored[6]["message_uid"] not in agent._current_turn_uids, shape
@@ -405,8 +438,10 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                     boundary = refused_turn_boundary_row_id(msgs, idx, agent=agent)
                     assert db.messages.retain_refused_turn_for_display(engine_sid, notice="declined", boundary_row_id=boundary)
                     resumed = json.dumps([m.as_openai_message() for m in db.messages.read_resume_conversations(engine_sid).model])
+                    if shape == "decline":  # every earlier row survives, none was summarized away
+                        assert all(str(m["content"]) in resumed for m in restored if isinstance(m["content"], str)), shape
                     for kept in (json.dumps(clean), resumed):  # the refused ask, its tool output and the /steer are gone
-                        assert kept.count(ask_now if isinstance(ask_now, str) else "what is this") <= 1, shape  # row 6
+                        assert kept.count(json.dumps(ask_now) if isinstance(ask_now, str) else "what is this") <= 1, shape  # row 6
                         assert "file contents" not in kept and "use staging" not in kept and "PLUGIN-CTX" not in kept, shape
                     # No row proves the turn (a projection without it): the context rides the same projected row, wire
                     # only, on every iteration until the projection is replaced; the row itself is never touched.
@@ -419,7 +454,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
                     assert "PLUGIN-CTX" in json.dumps(wire()[-4]["content"]), shape  # the projected row, before the round
                     assert projected[:len(untouched)] == untouched, shape
 
-        for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "repeat") for ask_now in (
+        for n, (shape, ask_now) in enumerate((shape, ask_now) for shape in ("keep", "strip", "inplace", "repeat", "decline") for ask_now in (
                 "continue", [{"type": "text", "text": "what is this"}, image])):
             contextvars.copy_context().run(engine_turn, n, shape, ask_now)  # its own turn-token context
     finally:

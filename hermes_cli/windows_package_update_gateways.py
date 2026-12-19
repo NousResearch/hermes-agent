@@ -15,7 +15,7 @@ gives the paused gateways their drain window, and only stops what is still runni
 
 Run with the BUNDLED payload python, by the desktop app, before it quits for the update:
 
-    python.exe -P -m hermes_cli.windows_package_update_gateways pause --owner-pid <pid> --record <file>
+    python.exe -P -m hermes_cli.windows_package_update_gateways pause --owner-pid <pid> --record <file> [--wait-seconds <s>]
     python.exe -P -m hermes_cli.windows_package_update_gateways cancel --record <file>
 
 ``cancel`` undoes a pause when the update fails before the app quits, and starts again a gateway
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import ntpath
 import os
 import sys
 import time
@@ -56,25 +57,13 @@ def package_gateways(processes: Iterable, own_package: str, exe_of: Callable[[in
     return selected
 
 
-def _process_exe(pid: int, *, strict: bool = False) -> str | None:
+def _process_exe(pid: int) -> str | None:
     import psutil
 
     try:
         return psutil.Process(pid).exe()
-    except psutil.NoSuchProcess:
-        return None
     except (psutil.Error, OSError):
-        if strict:
-            raise
         return None
-
-
-def _scan_package_gateways(own_package: str, *, strict: bool) -> list[PackageGateway]:
-    from hermes_cli.gateway import find_profile_gateway_processes
-
-    processes = find_profile_gateway_processes(strict=True) if strict else find_profile_gateway_processes()
-    exe_of: Callable[[int], str | None] = (lambda pid: _process_exe(pid, strict=True)) if strict else _process_exe
-    return package_gateways(processes, own_package, exe_of, os.environ)
 
 
 def _process_started(pid: int) -> float | None:
@@ -98,120 +87,66 @@ def _gateway_mode(home: Path, pid: int) -> tuple[bool, bool]:
     return running_gateway_is_sessions_only(home, pid), isinstance(argv, list) and "--idle-exit" in argv
 
 
-def _wait_for_exit(pid: int, started: float | None, deadline: float) -> bool:
-    """Wait until ``pid`` (still carrying birth time ``started``) exits, or ``deadline`` expires."""
+def _package_processes(own_package: str, owner_pid: int) -> list[dict]:
+    """The processes still running from ``own_package``'s folder, other than the app (``owner_pid``'s
+    executable) and this helper: what Windows refuses to replace the package under, the rule the
+    relaunch waiter's Wait-PackageRelease applies. Whatever started them, a profile scan cannot hide one."""
     import psutil
 
-    try:
-        proc = psutil.Process(pid)
-        if started is not None and abs(proc.create_time() - started) >= 1.0:
-            return True  # PID was reused; the gateway has already exited
-        remaining = max(0.0, deadline - time.monotonic())
-        proc.wait(timeout=remaining)
-        return True
-    except psutil.NoSuchProcess:
-        return True
-    except psutil.TimeoutExpired:
-        return False
+    skip = {os.getpid(), *(parent.pid for parent in psutil.Process().parents())}
+    owner_exe = _process_exe(owner_pid)
+    found = []
+    for proc in psutil.process_iter():
+        exe = None if proc.pid in skip else _process_exe(proc.pid)
+        if exe and exe != owner_exe and package_full_name(exe, os.environ) == own_package:
+            found.append({"pid": proc.pid, "exe": ntpath.basename(exe)})
+    return found
+
+
+def _wait_for_release(own_package: str, owner_pid: int, wait_seconds: float) -> list[dict]:
+    """Wait up to ``wait_seconds`` for every other process of this package to exit; what is left."""
+    deadline = time.monotonic() + wait_seconds
+    while (remaining := _package_processes(own_package, owner_pid)) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    return remaining
 
 
 def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     """Pause every gateway of this package and record the ones that accepted for the waiter.
 
-    When ``wait_seconds > 0`` (used by Microsoft Store updates, which run installation before the
-    app quits and therefore before the relaunch waiter enters ``Wait-PackageRelease``), require a
-    known package, wait up to ``wait_seconds`` for every initially found package gateway to exit,
-    and verify via a fresh strict same-package scan that no gateway still holds the package.
+    ``wait_seconds`` is for a Store update, which installs before the app quits and so before the
+    waiter can release the package: wait that long for the paused gateways (and anything else of
+    this package) to exit, and report ``all_exited``. Nothing is stopped: work still running at the
+    deadline fails the update, and the caller's cancel lets those gateways keep serving.
     """
-    import psutil
     from gateway.control_socket import pause_gateway_for_update
+    from hermes_cli.gateway import find_profile_gateway_processes
     from utils import atomic_json_write
 
-    scan_errors = (OSError, RuntimeError, ValueError, psutil.Error)
     record.unlink(missing_ok=True)  # an earlier attempt's record names gateways this one never paused
     own_package = package_full_name(sys.executable, os.environ)
     if own_package is None:
-        if wait_seconds > 0:
-            return {
-                "owner_pid": owner_pid,
-                "package": None,
-                "gateways": [],
-                "all_exited": False,
-                "verified": False,
-                "error": "Current process is not running from an MSIX package.",
-            }
-        return {"package": None, "gateways": []}
-    if wait_seconds > 0:
-        try:
-            discovered = _scan_package_gateways(own_package, strict=True)
-        except scan_errors as exc:
-            return {
-                "owner_pid": owner_pid,
-                "package": own_package,
-                "gateways": [],
-                "all_exited": False,
-                "verified": False,
-                "error": str(exc),
-            }
-    else:
-        discovered = _scan_package_gateways(own_package, strict=False)
+        return {"package": None, "gateways": [], **({"all_exited": False} if wait_seconds > 0 else {})}
     entries = []
-    targets: list[tuple[int, float | None]] = []
     result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
-    for gateway in discovered:
+    for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
         # Read before the pause: a gateway that then exits takes its PID record with it.
         sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
         ack = pause_gateway_for_update(gateway.home)
         accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
-        started = _process_started(gateway.pid)
         entries.append({
-            "pid": gateway.pid, "started": started,
+            "pid": gateway.pid, "started": _process_started(gateway.pid),
             "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
             "sessions_only": sessions_only, "idle_exit": idle_exit,
             # Units are named by count only: their goals and commands are user content.
             "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
         })
-        targets.append((gateway.pid, started))
         # Desktop can time out the helper during the next profile's socket call.
         if accepted:
             atomic_json_write(record, result, ensure_ascii=True)
     if wait_seconds > 0:
-        deadline = time.monotonic() + wait_seconds
-        reported = [
-            {**entry, "exited": _wait_for_exit(pid, started, deadline)}
-            for entry, (pid, started) in zip(entries, targets)
-        ]
-        if not all(entry["exited"] for entry in reported):
-            return {
-                "owner_pid": owner_pid,
-                "package": own_package,
-                "gateways": reported,
-                "all_exited": False,
-                "verified": True,
-            }
-        try:
-            remaining = _scan_package_gateways(own_package, strict=True)
-        except scan_errors as exc:
-            return {
-                "owner_pid": owner_pid,
-                "package": own_package,
-                "gateways": reported,
-                "all_exited": False,
-                "verified": False,
-                "error": str(exc),
-            }
-        remaining_entries = [
-            {"pid": gateway.pid, "profile": gateway.profile, "home": str(gateway.home)}
-            for gateway in remaining
-        ]
-        return {
-            "owner_pid": owner_pid,
-            "package": own_package,
-            "gateways": reported,
-            **({"remaining_gateways": remaining_entries} if remaining_entries else {}),
-            "all_exited": not remaining_entries,
-            "verified": True,
-        }
+        result["remaining"] = _wait_for_release(own_package, owner_pid, wait_seconds)
+        result["all_exited"] = not result["remaining"]
     return result
 
 
@@ -281,11 +216,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     cancel_verb = verbs.add_parser("cancel")
     cancel_verb.add_argument("--record", type=Path, required=True)
     args = parser.parse_args(argv)
-    result = (
-        pause(args.owner_pid, args.record, wait_seconds=args.wait_seconds)
-        if args.verb == "pause"
-        else cancel(args.record)
-    )
+    result = (pause(args.owner_pid, args.record, wait_seconds=args.wait_seconds) if args.verb == "pause"
+              else cancel(args.record))
     print(json.dumps(result))
     return 0
 

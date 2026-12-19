@@ -54,3 +54,37 @@ test('each quitting app names its own pause record, so concurrent installs never
   assert.deepEqual(records, [packageGatewayPauseRecord(77), packageGatewayPauseRecord(78)])
   assert.notEqual(records[0], records[1])
 })
+
+test('a Store update installs only once the helper confirms the package released, and never names a stop command', async (): Promise<void> => {
+  const outcome = async (stdout: string, code = 0): Promise<string> => {
+    const calls: { args?: readonly string[]; timeoutMs?: number }[] = []
+
+    const run = (async (_python: string, _module: string, options: { args?: readonly string[]; timeoutMs?: number }) => {
+      calls.push({ args: options.args, timeoutMs: options.timeoutMs })
+
+      return { code, stdout }
+    }) as unknown as typeof runAppInstallerChecker
+
+    const teardown = packageUpdateGateways({
+      python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 91,
+      log: () => {}, run, record: 'pause.json', waitForExitSeconds: 60, teardown: () => {}, restore: async () => {}
+    }).teardown()
+
+    const verdict = await teardown.then(() => 'installs', (error: Error) => error.message)
+    assert.deepEqual(calls, [{ args: ['pause', '--owner-pid', '91', '--wait-seconds', '60', '--record', 'pause.json'], timeoutMs: 80_000 }])
+
+    return verdict
+  }
+
+  assert.equal(await outcome('{"all_exited": true, "remaining": []}'), 'installs')
+  const busy = await outcome('{"all_exited": false, "remaining": [{"pid": 41, "exe": "python.exe"}]}')
+  assert.match(busy, /still finishing background work/)
+
+  for (const failed of [await outcome('', 1), await outcome('not json'), await outcome('{"package": null, "gateways": []}')]) {
+    assert.match(failed, /could not confirm/)
+  }
+
+  for (const message of [busy, await outcome('', 1)]) {
+    assert.doesNotMatch(message, /gateway stop/)
+  }
+})

@@ -41,6 +41,7 @@ import { $gatewaySwitching } from '@/store/gateway-switch'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { flushPresenceForSubmit } from '@/store/presence'
 import {
   $activeGatewayProfile,
   $gatewaySwapTarget,
@@ -175,6 +176,7 @@ import {
   ambientResumeConnectionId,
   closeSettingsRoute,
   isSameSelectedSession,
+  keepsPaintedResume,
   openResumeGateway,
   primaryResumeParams,
   rememberResolvedResumeOwner,
@@ -762,12 +764,7 @@ export function useSessionActions({
             ...state,
             messages: [
               ...state.messages,
-              {
-                id: firstMessageId,
-                role: 'user',
-                parts: [textPart(text.trim())],
-                timestamp: Date.now() / 1000
-              }
+              { id: firstMessageId, role: 'user', parts: [textPart(text.trim())], timestamp: Date.now() / 1000 }
             ],
             awaitingResponse: true,
             busy: true,
@@ -779,6 +776,7 @@ export function useSessionActions({
         // Submit the exact runtime id returned by session.create so this
         // atomic path cannot fall back to a route token (#85590).
         try {
+          flushPresenceForSubmit()
           await requestGateway('prompt.submit', { session_id: created.session_id, text })
         } catch (error) {
           // A refused prompt leaves no turn behind, so its bubble and spinner go too.
@@ -1092,12 +1090,11 @@ export function useSessionActions({
         selectedStoredSessionIdRef.current, storedSessionId, activeSessionIdRef.current,
         runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
       )
-
-      // A route change is drift only when it leads AWAY from this session. A
-      // caller that navigates and resumes in one tick (branch → child) starts
-      // here on the previous route; the router commits the target route a
-      // render later, and treating that as drift abandoned the child behind a
-      // "Waking up…" overlay that never cleared.
+      const keepsPaintedTranscript = keepsPaintedResume(
+        resumedSameSelectedSession, selectedStoredSessionIdRef.current, storedSessionId, $messages.get().length,
+        activeSessionIdRef.current, runtimeIdByStoredSessionIdRef.current.get(storedSessionId), sessionStateByRuntimeIdRef.current, capturedOwner
+      )
+      // A route change is drift only when it leads AWAY from this session.
       const isCurrentResume = () =>
         resumeRequestRef.current === requestId &&
         selectedStoredSessionIdRef.current === storedSessionId &&
@@ -1172,7 +1169,7 @@ export function useSessionActions({
         busyRef.current = false
         setBusy(false)
 
-        if (!resumedSameSelectedSession) {
+        if (!keepsPaintedTranscript) {
           setMessages([])
         }
       }
@@ -1802,7 +1799,7 @@ export function useSessionActions({
       // session's transcript would leak into this cold resume ("switching
       // sessions shows the same messages"). Clear it so the loader/prefetch
       // paints fresh; guarded so the normal cold path (already cleared) no-ops.
-      if (!resumedSameSelectedSession && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
+      if (!keepsPaintedTranscript && $messages.get().length > 0 && $messages.get() !== provisional.messages) {
         setMessages([])
       }
 

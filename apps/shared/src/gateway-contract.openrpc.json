@@ -9516,6 +9516,18 @@
             "title": "Verbose",
             "type": "boolean"
           },
+          "worker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Worker"
+          },
           "client_env": {
             "anyOf": [
               {

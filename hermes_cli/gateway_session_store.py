@@ -49,7 +49,7 @@ _GENERATION_FENCED = frozenset({"delete", "rewind", "reset", "branch", "model", 
 _COUNTED_REPAIRS = frozenset({"prune_empty_ghost_sessions", "finalize_orphaned_compression_sessions"})
 # Launch options main's ``cli.main`` takes that are creation policy on the gateway session.
 _LAUNCH_POLICY = ("model", "provider", "toolsets", "reasoning", "api_key", "base_url", "max_turns",
-                  "ignore_rules", "checkpoints", "pass_session_id", "skills")
+                  "ignore_rules", "checkpoints", "pass_session_id", "skills", "worker")
 
 
 def _noop(*_a, **_k):

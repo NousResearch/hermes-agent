@@ -1755,6 +1755,8 @@ def main(
     output_format: str = "text",
     ignore_user_config: bool = False,
     ignore_rules: bool = False,
+    worker: Any = None,  # `--worker ROUTE` (str); cmd_chat forwards a mixed-type kwargs dict
+    worker_dry_run: Any = False,
 ):
     """
     Hermes Agent CLI - Interactive AI Assistant
@@ -1817,8 +1819,13 @@ def main(
         if not query:
             raise ValueError("--format stream-json requires -q/--query")
         quiet = True
+    from types import SimpleNamespace
+    from hermes_cli.main_worker_pairing import apply_worker_pairing
+    # `--worker [--dry-run]`: print the paired plan (and stop for a dry run) before any chat is created.
+    apply_worker_pairing(SimpleNamespace(worker=worker, worker_dry_run=worker_dry_run, model=model, provider=provider))
     cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
+    cli._explicit_worker = worker  # `--worker`: the new chat's paired subagent route (session.create policy)
 
     # Join the background worktree creation before anything consumes TERMINAL_CWD.
     # A requested worktree whose setup failed aborts: never silently run without isolation.

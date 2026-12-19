@@ -302,6 +302,22 @@ Resolution order: `delegation.base_url` (direct endpoint) takes precedence unles
 
 Note that the pin is global: with the default strategy `delegate_task` has no per-task model parameter, so every child in a batch runs on the configured delegation model. For quality-sensitive subtasks that need a stronger model, either leave `delegation.model` unset for that session, use a delegation strategy plugin (below), or hand the task to the [kanban board](kanban.md#per-task-model-override), which does support a per-task model override.
 
+### One chat with a paired worker (`hermes chat --worker`)
+
+To pair a planner and a worker for a single new chat without touching your profile, name a route from `model_aliases:` with `--worker`. The chat's own model (`-m`, else your default) plans; every subagent that chat starts runs on the named route:
+
+```yaml
+model_aliases:
+  local-coder: {model: qwen-local, provider: custom, base_url: http://127.0.0.1:8080/v1}
+```
+
+```bash
+hermes chat --worker local-coder --dry-run   # prints planner, worker, local vs metered, then exits
+hermes chat --worker local-coder             # creates the paired chat
+```
+
+`--dry-run` shows where your first prompt goes (the planner) and whether each route is local or metered, and creates no chat. A name that is not under `model_aliases:` refuses the launch (exit 2) instead of using another route, and a worker that cannot be reached fails its tasks: there is no fallback chain on the paired route. `config.yaml` is never written; `/new` and later chats use your `delegation:` settings again. Classic CLI only (`--tui` refuses the flag).
+
 ### Delegation strategies (`delegation.backend`)
 
 `delegation.backend` selects how each task becomes a subagent. `default` (the default) is everything above. Strategy plugins can let the model choose per task, from options you define:

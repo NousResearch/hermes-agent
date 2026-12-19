@@ -17,7 +17,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
                            'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
-                           'client_env', 'client'})
+                           'client_env', 'client', 'worker'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
 FOLLOW_MODEL_SECTIONS = ('model', 'providers', 'custom_providers', 'fallback_providers', 'fallback_model', 'model_aliases')
@@ -38,6 +38,9 @@ LOCAL_DESKTOP_CHAT = 'desktop_local'
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
 # pick receipts.
 SESSION_PINS = 'session_pins'
+# The one configured route (a ``model_aliases`` name) every subagent of this chat runs on, frozen at
+# creation by ``session.create worker=<name>``. The profile's own ``delegation`` section is never rewritten.
+SESSION_WORKER = 'session_worker'
 
 
 def session_pinned(config, field, launched):
@@ -528,6 +531,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
     _apply_launch_overrides(params, config)
+    _bind_session_worker(params, config)
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.
@@ -670,6 +674,36 @@ def _drop_replaced_route_pins(params, config):
         # its wire and context window were declared for that endpoint's model, so they go too.
         for stale in ('api_mode', 'context_length', 'api_key', 'api', 'api_key_from', 'key_env', 'api_key_env'):
             config.setdefault('model', {}).pop(stale, None)
+
+
+def _bind_session_worker(params, config):
+    """Freeze ``worker=<name>``'s configured route into the session's own config. A name the profile does
+    not configure is refused: the chat is never created on another route."""
+    if 'worker' not in params:
+        return
+    name = params['worker']
+    if not isinstance(name, str) or not name.strip():
+        _refuse('worker', 'must be a non-empty route name')
+    from hermes_cli.model_switch import _load_direct_aliases
+    aliases = {key.lower(): alias for key, alias in _load_direct_aliases(config).items()}
+    alias = aliases.get(name.strip().lower())
+    if alias is not None and alias.model:
+        config[SESSION_WORKER] = {'label': name.strip(), 'model': alias.model,
+                                  'provider': alias.provider or 'custom',
+                                  **({'base_url': alias.base_url} if alias.base_url else {})}
+        return
+    configured = ', '.join(sorted(aliases)) or 'none'
+    _refuse('worker', f'no configured route named {name!r} in model_aliases (configured: {configured}); '
+                      'no chat was created')
+
+
+def session_worker(policy=None):
+    """The worker route this turn's chat was created with (a copy), or None."""
+    policy = policy if policy is not None else _ACTIVE_POLICY.get()
+    if policy is None:
+        return None
+    bound = json.loads(policy.config_json).get(SESSION_WORKER)
+    return dict(bound) if isinstance(bound, dict) else None
 
 
 def _apply_launch_overrides(params, config):

@@ -271,6 +271,12 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
         help="OpenAI-compatible endpoint for --provider custom (e.g. http://127.0.0.1:8000/v1).")
     add("--api-key", dest="api_key", default=SUPPRESS, metavar="KEY",
         help="API key for this launch only; not persisted.")
+    add("--worker", dest="worker", default=SUPPRESS, metavar="ROUTE", help=(
+        "Start a new chat whose subagents all run on ROUTE, a model_aliases name from config.yaml "
+        "(the chat's own model, -m or the profile default, stays the planner). The profile is not changed; "
+        "a missing route refuses the launch."))
+    add("--dry-run", dest="worker_dry_run", action="store_true", default=SUPPRESS,
+        help="With --worker: show the planner/worker plan and exit without creating a chat.")
     add("-v", "--verbose", action="store_true", default=SUPPRESS, help="Verbose output")
     add("-Q", "--quiet", action="store_true",
         help="Quiet mode for programmatic use: suppress banner, spinner, and tool previews. Only output the final response and session info.")

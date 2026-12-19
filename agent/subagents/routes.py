@@ -336,12 +336,34 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
         raise DelegationRouteError(f"Task {index}: delegation backend '{provider.name}' failed: {exc}") from exc
 
 
+def _session_worker() -> Optional[dict[str, Any]]:
+    """The worker route this chat was created with (``hermes chat --worker``), or None outside a gateway turn."""
+    from gateway.session_policy import session_worker
+    return session_worker()
+
+
+def _session_worker_routes(task_list: list[dict[str, Any]], bound: dict[str, Any], parent_agent: Any,
+                           ) -> list[TaskRoute]:
+    """Every task on the chat's paired worker route, with no fallback chain: a worker that cannot be reached
+    refuses its tasks rather than running them on another (cloud) route."""
+    label = bound.pop("label", None)
+    route = {**bound, "fallback_providers": []}
+    try:
+        resolved = _resolve_route(route, parent_agent, "session-worker")
+    except ValueError as exc:
+        return [TaskRoute({}, {}, backend="session-worker", label=label,
+                          error=f"Paired worker route {label!r} is unavailable: {exc}") for _ in task_list]
+    return [replace(resolved, label=label) for _ in task_list]
+
+
 def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, Any], parent_agent: Any,
                         ) -> tuple[list[TaskRoute], Optional[str]]:
     """One :class:`TaskRoute` per task from the backend the session's ``delegate_task`` was built from (else
     ``delegation.backend``), or ``([], error)`` when that backend cannot run (fails closed, never another backend).
     A task the backend cannot route gets a route with ``error`` set; its siblings are unaffected. Identical routes
     resolve credentials once per call (the default backend resolves exactly once)."""
+    if (bound := _session_worker()) is not None:
+        return _session_worker_routes(task_list, bound, parent_agent), None
     from agent.delegation_backends import pinned_backend
     if pinned := pinned_backend(parent_agent):
         config = {**config, "backend": pinned}

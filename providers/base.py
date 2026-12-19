@@ -707,8 +707,10 @@ class ProviderProfile:
                     return None
                 url = effective_base.rstrip("/") + "/models"
 
+        import gzip
         import json
         import urllib.request
+        import zlib
 
         from hermes_cli.urllib_security import open_credentialed_url
 
@@ -725,7 +727,20 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                body = resp.read()
+                # Providers that honour ``Accept-Encoding`` (the Kimi Coding profile sends
+                # ``gzip`` in its default headers) answer with a compressed body. Decoding it
+                # straight as UTF-8 raises on the gzip magic bytes, which used to be swallowed
+                # below and silently degraded the picker to the static curated catalog.
+                encoding = (resp.headers.get("Content-Encoding") or "").strip().lower()
+                # Trust the gzip magic number over the header: some intermediaries forward the
+                # compressed bytes but drop the header, and some servers label a plain JSON body
+                # as gzip. A body that really is gzip always starts with 0x1f 0x8b.
+                if encoding == "deflate":
+                    body = zlib.decompress(body)
+                elif encoding in ("", "gzip", "x-gzip") and body[:2] == b"\x1f\x8b":
+                    body = gzip.decompress(body)
+                data = json.loads(body.decode())
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

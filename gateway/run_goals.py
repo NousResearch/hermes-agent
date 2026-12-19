@@ -182,7 +182,7 @@ class GatewayGoalsMixin:
             from gateway.run_heartbeat_acceptance import admit_heartbeat
             if await admit_heartbeat(self, adapter, source, session_id, quick_key):
                 return
-            if not await self._authorize_source_prepared(
+            if not await self._authorize_source_prepared(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     source, lambda: self._revived_sender_authorized(source, "heartbeat", session_id)):
                 return  # an internal turn skips the inbound allowlist: re-check the saved sender
             internal = True
@@ -785,7 +785,7 @@ class GatewayGoalsMixin:
                 if busy:
                     mgr.abandon_tick()  # no committed input to queue behind yet: wait for idle (heartbeat's rule)
                     return
-                if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):
+                if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
                     return
                 # A slash tick is completed below while its command's turn is only spawned: its claim is

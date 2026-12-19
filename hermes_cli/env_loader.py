@@ -305,7 +305,7 @@ def hydrate_profile_secret_sources(hermes_home: str | os.PathLike) -> dict[str, 
 def secret_sources_ready(hermes_home: str | os.PathLike) -> bool:
     """Whether a hydrate of *hermes_home* would return without pulling a source: it is loaded, or its last
     hydration found nothing to pull. A gateway check that cannot await reads this before binding (#152902)."""
-    home_key = hermes_home_key(hermes_home)
+    home_key = hermes_home_key(Path(hermes_home))
     with _SECRET_SOURCE_RECORD_LOCK:
         if home_key in _APPLIED_HOMES or home_key in _SOURCELESS_HOMES:
             return True

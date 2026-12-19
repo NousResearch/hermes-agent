@@ -1173,7 +1173,7 @@ class GatewayBusySessionMixin:
         from gateway.run import _AGENT_PENDING_SENTINEL
         # See #17775. A primary transport can route a turn into a secondary
         # profile, so authorize in the stamped transport scope.
-        if not await self._authorize_source_prepared(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             logger.warning(
                 "Dropping message from unauthorized user in active session: "
                 "user=%s, platform=%s, session=%s", event.source.user_id,

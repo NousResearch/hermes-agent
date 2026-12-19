@@ -665,8 +665,8 @@ class GatewayStartupMixin:
                     getattr(source.platform, "value", source.platform),
                 )
                 continue
-            if not self._authorization_scope_ready(source):  # cold/reloading: re-run once prepared off-loop (#152902)
-                self._defer_until_authorization_ready(source, lambda: self._schedule_resume_pending_sessions(platform))
+            if not self._authorization_scope_ready(source):  # ty: ignore[missing-attribute]  # cold/reloading: re-run once prepared off-loop (#152902)
+                self._defer_until_authorization_ready(source, lambda: self._schedule_resume_pending_sessions(platform))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 break  # the re-run schedules the rest; ones scheduled above are running by then
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue

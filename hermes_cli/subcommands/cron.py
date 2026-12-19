@@ -129,7 +129,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "monitors, incremental digests). First run is unchanged.")
 
     _flag(cron_create, "--paused", default=False,
-        help="Create disabled in one write; resume to schedule, or explicitly run now.")
+        help="Create the job disabled. Resume to enable scheduled and manual runs.")
     cron_create.add_argument("--paused-reason", help="Auditable reason; requires --paused.")
 
     cron_edit = cron_subparsers.add_parser("edit", help="Edit an existing scheduled job")

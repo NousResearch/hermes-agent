@@ -367,6 +367,28 @@ class TestAggregateChatStream:
         assert _should_skip_same_provider_retry(
             "compression", _classify_failure(excinfo.value, "", None, None))
 
+    @pytest.mark.parametrize("local", [False, True], ids=["cloud", "local"])
+    def test_explicit_provider_stale_timeout_is_the_first_token_window(self, local, monkeypatch):
+        """#165708: an explicit ``providers.<id>.stale_timeout_seconds`` is the operator's deadline
+        before the first token too, as in the main loop's stale detector. It must not be raised to
+        the inter-chunk window on a cloud endpoint, nor dropped on a local one."""
+        from agent.auxiliary_client import _RELAY_AUX_CALL_CONTEXT
+        from agent.auxiliary_stream_watchdog import chat_stream_windows
+
+        monkeypatch.delenv("HERMES_STREAM_STALE_TIMEOUT", raising=False)
+        monkeypatch.setattr("agent.auxiliary_client._get_task_no_progress_timeout", lambda task: None)
+        monkeypatch.setattr("agent.model_metadata.is_local_endpoint", lambda _url: local)
+        monkeypatch.setattr("hermes_cli.config.load_config_readonly",
+                            lambda: {"providers": {"custom": {"stale_timeout_seconds": 12}}})
+        client = SimpleNamespace(base_url="http://127.0.0.1:8080/v1")
+        token = _RELAY_AUX_CALL_CONTEXT.set({"stream_provider": "custom"})
+        try:
+            window, first = chat_stream_windows(client, {"model": "m", "timeout": 120.0}, "compression")
+        finally:
+            _RELAY_AUX_CALL_CONTEXT.reset(token)
+        assert first == 12.0
+        assert window == 60.0
+
     @pytest.mark.parametrize("case", ["reasoning_before_first_token", "provider_stale_timeout_before_first_token",
                                       "stall_after_terminal_usage", "late_timer_after_pool_reuse"])
     def test_watchdog_only_cuts_its_own_unfinished_stream(self, sse, case, monkeypatch):

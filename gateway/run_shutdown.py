@@ -152,6 +152,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         # API-server runs still live when the adapters were released; the adapter map is empty by the
         # time the SessionDB close gate runs, so the count has to be taken before ``adapters.clear()``.
         api_live: int = 0
+        change_watcher_live: bool = False
 
         def elapsed(self) -> float:
             return 0.0 if self.started_at is None else time.monotonic() - self.started_at
@@ -1863,6 +1864,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             )
             return
         logger.info("Shutdown phase: executor quiesced at +%.2fs", ctx.elapsed())
+        if ctx.change_watcher_live:
+            logger.warning("Change watcher still reading profile stores, skipping SessionDB close/checkpoint")
+            return
         # Cron jobs (scheduler pool), API-server runs (their own unbounded executor, never joined at disconnect)
         # and deferred hygiene workers (the loop's default executor) never touch self._executor, so the join above
         # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; only ledger
@@ -1984,6 +1988,22 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             "phase_elapsed_s": ctx.elapsed() if ctx.started_at is not None else None,
         }
 
+    async def _stop_change_watcher_and_close(self, timeout: float, ctx: GatewayShutdownMixin._StopContext) -> None:
+        """Stop the groups.changed poller before the shared store sweep, even after the last socket left."""
+        from gateway.run import GatewayRunner, _await_thread_exit
+        # change_watcher functions are rebound to server globals. Do not import a UI during teardown.
+        server = sys.modules.get("tui_gateway.server")
+        stop = getattr(server, "_stop_change_watcher", None)
+        watcher = stop() if stop is not None else None
+        try:
+            if watcher is not None:
+                remaining = resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0
+                ctx.change_watcher_live = not await _await_thread_exit(watcher, timeout=max(0.0, min(3.0, remaining)))
+            GatewayRunner._stop_quiesce_and_close_session_dbs(self, timeout, ctx)
+        finally:
+            if stop is not None:
+                server._release_change_watcher_stop()
+
     async def _stop_impl(self) -> None:
         """Run every ``_stop_*`` phase under the thread-based shutdown watchdog."""
         from gateway.run import GatewayRunner
@@ -2019,7 +2039,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             await settle_gateway_runtime(self, _effective_watchdog_leash(self) - ctx.elapsed(), GatewayRunner._shutdown_interrupt_reason(self))
             await GatewayRunner._stop_finalize_agents_and_adapters(self, ctx)
             await GatewayRunner._stop_release_runtime_state(self, ctx)
-            GatewayRunner._stop_quiesce_and_close_session_dbs(self, timeout, ctx)
+            await GatewayShutdownMixin._stop_change_watcher_and_close(self, timeout, ctx)
             await GatewayRunner._stop_persist_exit_state(self, ctx)
 
     async def stop(

@@ -29,6 +29,29 @@ Trigger this skill when the user asks to create an infographic, visual summary, 
 | Style | 21 options (see Style Gallery), default: craft-handmade |
 | Aspect | Named: landscape (16:9), portrait (9:16), square (1:1). Custom: any W:H ratio (e.g., 3:4, 4:3, 2.35:1) |
 | Language | en, zh, ja, etc. |
+| Locked photo | Off by default. On when the user supplies a photo that must appear unchanged (portrait, product shot, venue). See **Locked Photo Placement** |
+
+## Locked Photo Placement
+
+Image models redraw any photo they are given, so a face or product passed as a reference comes back as a lookalike. When the user's own photo has to appear in the result, never send it to `image_generate` as content to reproduce. Composite it instead:
+
+1. In Step 5, reserve a plain placeholder panel in the prompt (for example "a plain light-gray rectangle, no text, filling the upper-center third") sized to the photo's aspect ratio. Generate the layout as usual.
+2. Read the placeholder's pixel box from the rendered layout (`vision_analyze`) and place the photo with the bundled script. `skill_view` returns this skill's `skill_dir`; run it with a Python that has Pillow (Hermes' own environment does):
+
+```bash
+python3 <skill_dir>/scripts/locked_photo.py place --layout infographic.png --photo portrait.jpg --rect 300,200,300,400 --out flyer.png
+```
+
+3. Show the user `flyer.proof.png` (before | after, placement rectangle outlined, scale printed) and keep `flyer.manifest.json` (source file SHA-256, decoded-pixel SHA-256, rectangle, scale, checks). `verify --out flyer.png` re-checks a finished file later.
+
+Rules the script enforces:
+
+- **Uniform scaling only by default.** The photo is fitted inside the rectangle and centered. It is never cropped, recolored, cut out of its background or flattened from transparency.
+- **No silent crop.** If the photo leaves more than 10% of the rectangle empty on either axis, the script exits 3 with `needs_crop_decision` and a suggested crop box, and writes nothing. Ask the user: crop (show the suggested box), change the rectangle, or accept the gap (`--max-gap`). Only then rerun with `--allow-crop --crop X,Y,W,H`.
+- **Background removal is a separate request.** The script never removes a background, and a photo with transparent pixels is refused. Cutting out a subject needs the user's explicit approval and a different tool, and the result is then a new source photo with its own hash.
+- **Proof before delivery.** Placement succeeds only if the pixels inside the rectangle equal the source (byte-identical at native size, otherwise the deterministic resample of the source) and every pixel outside the rectangle equals the layout. Exit 4 means the check failed: do not deliver the file.
+
+Do not run any further image edit or `image_generate` pass on the composited file: that would redraw the photo again.
 
 ## Layout Gallery
 
@@ -227,6 +250,7 @@ Report: topic, layout, style, aspect, language, output path, files created.
 - `references/base-prompt.md` — Prompt template
 - `references/layouts/<layout>.md` — 21 layout definitions
 - `references/styles/<style>.md` — 21 style definitions
+- `scripts/locked_photo.py` — deterministic placement of a user photo, with proof and manifest (Hermes addition)
 
 ## Pitfalls
 

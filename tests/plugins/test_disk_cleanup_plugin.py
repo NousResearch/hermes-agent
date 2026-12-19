@@ -778,3 +778,45 @@ def test_unrelated_file_not_found_on_a_live_home_still_raises(tmp_path, monkeypa
     monkeypatch.setattr(pi.dg, "quick", _vanished)
     with pytest.raises(FileNotFoundError, match="tracked file vanished"):
         pi._handle_slash("quick")
+
+
+@pytest.mark.parametrize("sub", ("forget /x", "quick", "deep"))
+def test_slash_command_reports_a_busy_tracked_lock(monkeypatch, sub):
+    """A lock held past its budget surfaces as one clear busy reply, not a raw TimeoutError."""
+    pi = _load_plugin_init()
+
+    def _busy(*_args, **_kwargs):
+        raise TimeoutError("disk-cleanup: tracked.json writer lock still held after 10s")
+
+    monkeypatch.setattr(pi.dg, "_tracked_lock", _busy)
+    reply = pi._handle_slash(sub)
+    assert "busy in another Hermes process" in reply
+
+
+def test_slash_track_reports_a_busy_lock_instead_of_not_tracked(_isolate_env, monkeypatch):
+    pi = _load_plugin_init()
+    p = _isolate_env / "busy_scratch.txt"
+    p.write_text("x", encoding="utf-8")
+    monkeypatch.chdir(_isolate_env)  # the slash parser splits raw args on whitespace
+
+    def _busy(*_args, **_kwargs):
+        raise TimeoutError("disk-cleanup: tracked.json writer lock still held after 10s")
+
+    monkeypatch.setattr(pi.dg, "_tracked_lock", _busy)
+    reply = pi._handle_slash("track busy_scratch.txt temp")
+    assert "busy in another Hermes process" in reply
+    assert "Not tracked" not in reply
+
+
+def test_post_tool_call_skips_when_tracked_lock_is_busy(_isolate_env, monkeypatch):
+    """Automatic tracking is best-effort: a busy locked list must never fail the tool call."""
+    pi = _load_plugin_init()
+    p = _isolate_env / "test_busy_lock.py"
+
+    def _busy(*_args, **_kwargs):
+        raise TimeoutError("disk-cleanup: tracked.json writer lock still held after 10s")
+
+    monkeypatch.setattr(pi.dg, "_tracked_lock", _busy)
+    _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
+              create=lambda: p.write_text("x"), task_id="t_busy", session_id="s_busy")
+    assert all("test_busy_lock.py" not in path for bucket in pi._recent_test_tracks.values() for path in bucket)

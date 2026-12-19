@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
-from utils.files import atomic_json_write
+from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -255,17 +255,13 @@ def track(path_str: str, category: str, silent: bool = False) -> bool:
         _log(f"REJECT: {path} (outside HERMES_HOME)")
         return False
     size = path.stat().st_size if path.is_file() else 0
-    try:
-        with _tracked_lock():
-            tracked = load_tracked()
-            if any(item["path"] == str(path) for item in tracked):
-                return False
-            tracked.append({"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
-                            "category": category, "size": size})
-            save_tracked(tracked)
-    except TimeoutError as exc:
-        _log(f"SKIP: {path} ({exc})")
-        return False
+    with _tracked_lock():
+        tracked = load_tracked()
+        if any(item["path"] == str(path) for item in tracked):
+            return False
+        tracked.append({"path": str(path), "timestamp": datetime.now(UTC).isoformat(),
+                        "category": category, "size": size})
+        save_tracked(tracked)
     _log(f"TRACKED: {path} ({category}, {fmt_size(size)})")
     if not silent:
         print(f"Tracked: {path} ({category}, {fmt_size(size)})")

@@ -515,7 +515,10 @@ class GatewaySecondaryReconnectMixin:
         # Hydrate external secret sources off-loop so they cannot starve heartbeats.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            profile_config = load_gateway_config().platforms.get(platform)
+            # Off the loop too: the load reads config.yaml, .env, every bundled plugin.yaml and PM's
+            # Node stamp under YAML_ENV_LOCK, and on a saturated disk that holds the loop past the
+            # liveness watchdog (#148575). to_thread copies the context, so it keeps this scope.
+            profile_config = (await asyncio.to_thread(load_gateway_config)).platforms.get(platform)
             if profile_config is None or not profile_config.enabled:
                 if predecessor is None:
                     self._stand_down_unbuilt_secondary(profile_name, platform, "disabled in config")

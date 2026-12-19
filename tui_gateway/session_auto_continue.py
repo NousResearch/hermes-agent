@@ -215,7 +215,16 @@ def _sanitize_queued_entry_vs_inflight_user(entry: Any, original: str) -> dict |
         return entry
     # A lossless text-merge may have glued the live original onto a later follow-up: keep the remainder.
     rest = next((text[len(original + sep):] for sep in ("\n\n", "\n") if text.startswith(original + sep)), text).strip()
-    return None if not rest or rest == original else (entry if rest == text.strip() else {**entry, "text": rest})
+    if not rest or rest == original:
+        return None
+    if rest == text.strip():
+        return entry
+    # Never let the removed self-copy survive in the independent answer projection.
+    cleaned = {**entry, "text": rest}
+    if "_goal_replies" in entry:
+        replies = entry["_goal_replies"]
+        cleaned["_goal_replies"] = replies[1:] if replies and replies[0][1] == original else []
+    return cleaned
 
 
 def _drop_queued_duplicates_of_inflight_user(session: dict) -> None:
@@ -491,6 +500,7 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     ``steer`` → inject after the current atomic action. ``queued=True`` (client queue drain) forces queue mode: a "run
     after" message must NEVER become a live correction."""
     from agent.reply_quote import REPLY_METADATA_KEY
+    submitted_at = time.time()  # ty: ignore[unresolved-reference]  # server globals
     mode = "queue" if queued else _load_busy_input_mode()
     # A quote reply cannot ride a correction: the steer/redirect path carries no display metadata,
     # so queue it as the next turn instead of silently dropping its reply target.
@@ -541,6 +551,9 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
+            if not (turn_author or display_kind):
+                # One merged text slot can straddle a question. Keep its original submissions.
+                envelope.setdefault("_goal_replies", []).append((submitted_at, text))
             _persist_queued_user_row(session, envelope, display_kind)
         session["last_active"] = time.time()
     # Attachments need their own model invocation: queue without cancelling so the user gets both results in order.
@@ -596,9 +609,7 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
     # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
-    replies = [e["text"] for e in batch if not (e.get("_automatic") or e.get("_queued_display_kind") or e.get("turn_author"))]
-    if notes is not None or len(replies) != len(batch):
-        kwargs["goal_reply"] = _ac_batch_text(replies)
+    kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
     metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]

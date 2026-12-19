@@ -1,11 +1,11 @@
 name: librarian
 title: The Librarian
 repo: https://github.com/code-ministry-ltd/the-librarian
-sha: c77ab063ad25521fed8e09b6a8616f936e0c703f
+sha: e2fbd6ad7c13552dbc668d7bf11bc79ef5de5467
 subdir: integrations/hermes/librarian
 version: "2.0.0"
 requires_hermes: ">=0.21.6"
-description: "Cross-session transcript search and token analytics for The Librarian 2.0. Provides four read-only MCP tools, a session-start primer, automatic client-redacted capture and /librarian-private. Once the provider is configured, it sends completed turns and token usage to your chosen Librarian server unless capture is disabled. Private sessions send only anonymous usage. Requests authenticate with a Bearer header and refuse redirects. The plugin reads your Hermes configuration and The Librarian's client settings and stores per-session capture state locally. Stdlib-only at runtime."
+description: "Cross-session transcript search and token analytics for The Librarian 2.0. Provides four read-only MCP tools, a session-start primer, automatic client-redacted capture and /librarian-private. Each Hermes profile requires explicit endpoint and profile-scoped token setup before sending any data; machine-wide account settings and shell-inherited tokens are never used. Once configured, completed turns and token usage are sent to your chosen Librarian server unless capture is disabled. Private mode strips prose, tool calls, project names and real session IDs, but still uploads usage-only events containing token counts, timestamps, model, harness, an anonymized event ID and the machine label. Requests authenticate with the profile's Bearer token and refuse redirects. A team admin or profile LIBRARIAN_ALLOW_PRIVATE_MODE=false setting can block new private spans; already-private sessions pause capture instead of becoming public, and team policy cannot force local auto-capture on. Machine-wide client.json is read only for the autoSave: false opt-out. Per-profile privacy ledgers, policy cache and capture state are stored under $HERMES_HOME/librarian/. Stdlib-only at runtime."
 maintainer: JimJafar
 tier: community
 category: memory
@@ -27,5 +27,5 @@ capabilities:
     - LIBRARIAN_AGENT_TOKEN
 known_issues:
   - Requires a Librarian 2.0 server. Before updating from the 1.x plugin, follow the migration guide at https://librarian-docs.codeministry.net/start-here/upgrading-from-v1/.
-  - Run `hermes memory setup` to select `librarian` and configure the 2.0 `/mcp` endpoint and device token. Saved Hermes settings take precedence over The Librarian client settings.
+  - Run `hermes memory setup` in each Hermes profile to select `librarian` and configure its 2.0 `/mcp` endpoint and profile-scoped `LIBRARIAN_AGENT_TOKEN` (no machine-wide account fallback or shell-inherited token).
   - Enable the `librarian` plugin as well as choosing the memory provider if you want the `/librarian-private` command.

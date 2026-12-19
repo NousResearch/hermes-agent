@@ -3,7 +3,7 @@
 import functools
 import re
 import types
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -268,6 +268,8 @@ class _TelegramApplication(Protocol):
 
 
 class _ButtonGate(Protocol):
+    def button_handler(self, callback: Callable[..., Coroutine[Any, Any, None]], pattern: str) -> object: ...
+
     def _is_callback_user_authorized(self, user_id: str, *, chat_id: str | None = None,
                                      chat_type: str | None = None, thread_id: str | None = None,
                                      user_name: str | None = None) -> bool: ...
@@ -287,10 +289,8 @@ class TelegramButtons:
         self.active = False
 
     def __call__(self, native: _TelegramApplication, adapter: _ButtonGate) -> None:
-        from plugins.platforms.telegram.adapter import CallbackQueryHandler
-
         pattern = f"^{re.escape(self.prefix)}:"
-        native.add_handler(CallbackQueryHandler(functools.partial(self.tap, adapter), pattern=pattern))
+        native.add_handler(adapter.button_handler(functools.partial(self.tap, adapter), pattern))
 
     async def tap(self, adapter: _ButtonGate, update: _TelegramUpdate, _context: object) -> None:
         query = update.callback_query

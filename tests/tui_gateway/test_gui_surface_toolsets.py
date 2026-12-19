@@ -51,7 +51,7 @@ class TestDesktopUiToolset:
     def test_no_platform_bundle_carries_it(self):
         """Messaging/CLI bundles must not pick these up by listing them."""
         for name, spec in TOOLSETS.items():
-            if name == "desktop_ui":
+            if name in {"desktop_ui", "browse"}:  # browse: the typed-browser subset as a Desktop preset
                 continue
             assert GUI_TOOLS.isdisjoint(set(spec.get("tools") or ())), name
 
@@ -92,6 +92,27 @@ class TestResolverPlumbing:
             "project",
         ]
         assert server._load_enabled_toolsets("tui") == ["coding", "project"]
+
+    def test_browse_profile_keeps_its_preset_in_a_code_workspace(self, no_desktop_env):
+        """The coding posture must not swap a browse-only profile onto coding tools; other profiles keep it."""
+        import agent.coding_context as cc
+        import hermes_cli.config as config_mod
+
+        no_desktop_env.setattr(cc, "coding_selection", lambda **_: ["coding"])  # a code workspace in focus mode
+        no_desktop_env.setattr(config_mod, "load_config",
+                               lambda: {"platform_toolsets": {"cli": ["browse", "delegation"]}})
+        assert server._load_enabled_toolsets("desktop") == ["browse", "delegation"]
+        from tools.toolsets import _get_platform_tools
+        assert _get_platform_tools({"platform_toolsets": {"cli": ["browse", "delegation"]}}, "cli") == {
+            "browse", "delegation"}  # the saved preset survives the configurable-toolset filter
+        with_implicit = {"platform_toolsets": {"cli": ["browse", "delegation"]}, "toolsets": ["kanban"],
+                         "mcp_servers": {"probe": {"command": "true", "enabled": True}},
+                         "agent": {"disabled_toolsets": ["delegation"]}}
+        assert _get_platform_tools(with_implicit, "cli", include_default_mcp_servers=True) == {"browse"}
+
+        no_desktop_env.setattr(config_mod, "load_config",
+                               lambda: {"platform_toolsets": {"cli": ["web", "terminal", "delegation"]}})
+        assert server._load_enabled_toolsets("desktop") == ["catalog", "coding", "desktop_ui", "project"]
 
     def test_config_path_folds_in_the_session_surface(self, no_desktop_env):
         import agent.coding_context as cc

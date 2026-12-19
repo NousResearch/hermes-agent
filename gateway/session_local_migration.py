@@ -205,11 +205,14 @@ def desktop_bot_chat(authority, session_id, policy):
     if not canonical_bot_chat(authority_persistence(authority), session_id):
         return policy
     toolsets = policy.toolsets
-    if 'toolsets' not in json.loads(policy.request_json) and policy.editor_mcp_json is None:
-        # The Desktop's own toolsets, under ``_resolve_toolsets``'s rule for an unpicked selection.
+    config = json.loads(policy.config_json)
+    from tools.toolsets import saved_preset
+    if 'toolsets' not in json.loads(policy.request_json) and policy.editor_mcp_json is None and not saved_preset(config):
+        # The Desktop's own toolsets, under ``_resolve_toolsets``'s rule for an unpicked selection (a saved
+        # preset such as ``browse`` is the whole surface there too).
         from agent.skill_utils import parse_config_string_list
         from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-        agent = json.loads(policy.config_json).get('agent')
+        agent = config.get('agent')
         disabled = set(parse_config_string_list((agent if isinstance(agent, dict) else {}).get('disabled_toolsets')))
         toolsets = tuple(sorted(set(toolsets) | (set(CLIENT_SURFACE_TOOLSETS) - (disabled - {'desktop_ui'}))))
     return replace(policy, source='gui', platform=SURFACES['gui'], toolsets=toolsets)

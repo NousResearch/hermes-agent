@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from tui_gateway import user_device_sidecar
 from tui_gateway.transport import current_transport
 
@@ -355,7 +357,10 @@ def _with_session_toolsets(selection, platform: str) -> list[str]:
     so the same subtraction is applied to the fold-in itself — otherwise ``disabled_toolsets:
     [project]`` is a no-op on desktop/TUI, the only surfaces where the client toolsets exist
     (#54433). ``desktop_ui`` is kept regardless: it is the client's own control surface, not a
-    model toolset."""
+    model toolset. A selection naming the ``browse`` preset is already the whole surface: folding
+    ``desktop_ui`` in would hand back terminal-pane and other non-browsing channels."""
+    if "browse" in selection:
+        return list(selection)
     fold_in = _gui_surface_toolsets(platform) - set(selection)
     disabled = set(_load_disabled_toolsets() or [])
     if disabled:
@@ -409,6 +414,16 @@ def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[st
     return (built_in + mcp_valid) or False
 
 
+def _browse_preset_saved() -> bool:
+    """The profile chose the ``browse`` preset (``platform_toolsets.cli`` names it): the coding posture
+    must not swap in its toolsets in a code workspace, or a typed-only profile silently gains shell/files."""
+    with contextlib.suppress(Exception):
+        from hermes_cli.config import load_config
+        from tools.toolsets import saved_preset
+        return saved_preset(load_config())
+    return False
+
+
 def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
     """The agent's toolsets for this session (None = all): an explicit HERMES_TUI_TOOLSETS pin; else the
     coding posture (coding_context collapses to coding toolset + enabled MCP servers in a code workspace);
@@ -418,7 +433,7 @@ def _load_enabled_toolsets(platform: str | None = None) -> list[str] | None:
     session_platform = platform or _resolve_session_platform()
     explicit = [item.strip() for item in os.environ.get("HERMES_TUI_TOOLSETS", "").split(",") if item.strip()]
     fallback_notice = None
-    if not explicit:
+    if not explicit and not _browse_preset_saved():
         with contextlib.suppress(Exception):
             from agent.coding_context import coding_selection
             selection = coding_selection(platform=session_platform)

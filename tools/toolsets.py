@@ -87,6 +87,16 @@ _CODING_TOOLS = _core_without("image_generate", "text_to_speech", "cronjob_manag
 # config: another surface lacking them made no configuration choice.
 CLIENT_SURFACE_TOOLSETS = frozenset({"project", "desktop_ui", "catalog"})
 
+# Named presets a profile saves in platform_toolsets to choose a whole constrained surface.
+PRESET_TOOLSETS = frozenset({"browse"})
+
+
+def saved_preset(config: dict, platform: str = "cli") -> bool:
+    """The profile saved a preset in ``platform_toolsets.<platform>``: it is the whole surface, so session
+    builders skip the coding posture and the client fold-in instead of widening it."""
+    saved = (config.get("platform_toolsets") or {}).get(platform) if isinstance(config, dict) else None
+    return isinstance(saved, (list, tuple)) and bool(PRESET_TOOLSETS.intersection(map(str, saved)))
+
 # Core toolset definitions: individual tools or references to other toolsets.
 TOOLSETS = {
     # Basic toolsets - individual tool categories
@@ -159,6 +169,14 @@ TOOLSETS = {
         ["read_terminal", "close_terminal", "desktop_preview", "drive_preview",
          "annotate_preview", "read_window_below", "focus_pane", "react_to_message",
          "gui_tour", "show_tip", "set_theme"],
+    ),
+    # Constrained browsing preset: the in-app Browser through typed actions only. A session whose
+    # toolsets name it gets no client fold-in (agent_factory::_with_session_toolsets), and its workers
+    # inherit it through the delegation broker, which never grants a tool the parent lacks.
+    "browse": _ts(
+        "Constrained browsing: the in-app Browser through typed navigation, interaction and page-text "
+        "extraction only. No page scripts, files, shell or code execution (Desktop sessions only)",
+        ["desktop_preview", "drive_preview"],
     ),
     "onboarding": _ts("First-run onboarding cards; folded in only for the onboarding chat (tui_gateway/methods_onboarding.py)",
                       ["setup_beat"], platforms=frozenset({"desktop"})),
@@ -1029,15 +1047,22 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     else:
         enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
 
-    _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
+    # A saved preset (``browse``) is not a `hermes tools` checkbox, so the configurable filter would drop it.
+    # It is the whole surface: only the names saved beside it; no recovered native, plugin, MCP or
+    # context-engine toolsets ride in implicitly (agent.disabled_toolsets still applies below).
+    preset = explicitly_configured and bool(PRESET_TOOLSETS.intersection(toolset_names))
+    if preset:
+        enabled_toolsets = {ts for ts in toolset_names if ts in PRESET_TOOLSETS or ts in enabled_toolsets}
+    else:
+        _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
+    if plugin_ts_keys and not preset:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
     # An explicitly saved empty list means zero toolsets with no MCP merge
     # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
+    if not (explicitly_configured and not toolset_names) and not preset:
         enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
@@ -1056,7 +1081,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # The active engine's tools come with the engine, not a switch: a saved list without ``context_engine``
     # and an ``agent.disabled_toolsets`` entry for it (both written by the old toggles) cannot turn them
     # off, so this runs after the suppression list. An explicit EMPTY list still means no tools at all.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    if _context_engine_active(config) and not (explicitly_configured and not toolset_names) and not preset:
         enabled_toolsets.add("context_engine")
 
     if explicitly_configured and toolset_names:

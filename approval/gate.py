@@ -21,6 +21,10 @@ from typing import Any, Callable, Iterable, Optional
 
 from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
+from agent.safe_worker_policy import _current_policy
+from hermes_cli.config import get_config_path
+from hermes_cli.config_effective import _effective
+from hermes_cli.config_strict_read import require_readable_strict_config
 from approval import context as approval_context
 from approval.context import (
     _get_session_platform, _is_cron_approval_context,
@@ -524,12 +528,16 @@ def load_permanent(patterns: set):
 
 
 def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
-    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing."""
+    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing.
+
+    ``always`` writes only the profile's permanent allowlist, never a session grant as well: a
+    shadow session grant would keep the pattern approved in this chat after the operator removes
+    the ``command_allowlist`` entry. The in-memory permanent set still covers a save that failed.
+    A separate, earlier ``session`` answer is its own grant and is left alone."""
     for key in keys:
-        if choice not in ("session", "always"):
-            continue
-        approve_session(session_key, key)
-        if choice == "always":
+        if choice == "session":
+            approve_session(session_key, key)
+        elif choice == "always":
             approve_permanent(key)
             # Pass only this process's grants, taken against the baseline of the same snapshot. A
             # check that syncs a hand removal before the save runs advances the baseline, so a
@@ -541,10 +549,27 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
 
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------
 
+def _worker_live_config() -> dict | None:
+    """The live profile config an ordinary managed worker takes ``command_allowlist`` from, else None.
+
+    Such a worker binds its session's frozen launch config, but ``command_allowlist`` is approval
+    state, not launch policy: the owner seeds it from the LIVE profile file at bootstrap
+    (``gateway.session_managed_worker._worker_config``), and removing an entry there must withdraw
+    the grant mid-turn too. So that one key is read from the live file (effective pipeline, as the
+    bootstrap does); every other key stays frozen. A bypass worker (safe mode,
+    ``--ignore-user-config``) never follows the profile file, at bootstrap or here."""
+    policy = _current_policy()
+    if policy is None or policy.ignore_user_config:
+        return None
+    return _effective(require_readable_strict_config(get_config_path()))
+
+
 def _read_permanent_allowlist() -> set:
     """``command_allowlist`` of the active profile's config as a set (empty on malformed input)."""
-    from hermes_cli.config import load_config_readonly
-    config = load_config_readonly()
+    config = _worker_live_config()
+    if config is None:
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
     raw = config.get("command_allowlist")
     legacy = isinstance(raw, str)
     if legacy:
@@ -611,7 +636,10 @@ def save_permanent_allowlist(patterns: set):
     try:
         from hermes_cli.config import load_config, save_config
         config = load_config()
-        on_disk = set(config.get("command_allowlist", []) or [])
+        # A frozen worker's load_config() is its creation snapshot; merging grants over that
+        # snapshot's list would restore entries revoked since (in memory, and as the baseline).
+        live = _worker_live_config()
+        on_disk = set((live if live is not None else config).get("command_allowlist", []) or [])
         with _lock:
             key = _baseline_key()
             baseline = _permanent_baseline_by_home.get(key, set())

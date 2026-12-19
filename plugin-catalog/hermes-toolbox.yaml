@@ -1,14 +1,14 @@
 name: hermes-toolbox
 title: Hermes Toolbox
 repo: https://github.com/medking82/hermes-toolbox
-sha: cfef00634d4885cccd39b2bbf2d055cac5f6e65f
-version: "5.5.0"
+sha: df026e5471b5ef3db9ae20769687120120a02728
+version: "5.5.1"
 requires_hermes: ">=1.0.7"
 maintainer: medking82
 tier: community
 category: desktop
 description: "Adds one tool, subscription_team, and per-chat switches (off by default) so the main model can ask the tier above for advice or hand subtasks to cheaper models on the same Codex, Claude, or local Magpie subscription. Reads the chat's live subscription credential directly to list that account's models and usage, wraps ContextCompressor._apply_summary_route at class level with load-time ABI/dry-run checks and pre/post_auxiliary_call observers to pick a cheaper same-subscription summary model (caching model lists without tokens on disk), and offers an optional Jev gate via local Magpie. Uses undocumented Hermes modules. Calls use your subscription quota."
-image: https://raw.githubusercontent.com/medking82/hermes-toolbox/cfef00634d4885cccd39b2bbf2d055cac5f6e65f/docs/hero.jpg
+image: https://raw.githubusercontent.com/medking82/hermes-toolbox/df026e5471b5ef3db9ae20769687120120a02728/docs/hero.jpg
 known_issues:
   - "Tested on Linux x64 with Hermes 1.0.7 and a Codex subscription. Claude, AGY, and local Magpie routes have unit tests only."
   - "Depends on Hermes internals (credential pool, delegation, compressor); ABI/self-checks disable injection on mismatch."

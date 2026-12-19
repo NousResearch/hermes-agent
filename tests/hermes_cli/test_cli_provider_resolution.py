@@ -876,3 +876,40 @@ def test_custom_endpoint_key_env_is_a_valid_posix_name_for_ip_endpoints():
     for identity in ("127.0.0.1_8080", "0.0.0.0", "10.0.0.7:11434", "", "-–-"):
         assert _ENV_VAR_NAME_RE.match(custom_endpoint_key_env(identity)), identity
 
+
+
+def test_cmd_model_discovers_plugins_before_picker(monkeypatch):
+    """Plugin-backed secret sources (Proton Pass, 1Password, …) register during plugin
+    discovery; the picker's credential checks must see them, so cmd_model discovers first."""
+    from hermes_cli import plugins as plugins_mod
+
+    calls = []
+    monkeypatch.setattr(hermes_main, "_require_tty", lambda *a: None)
+    monkeypatch.setattr(plugins_mod, "discover_plugins", lambda *a, **k: calls.append("discover"))
+    monkeypatch.setattr(
+        "hermes_cli.setup.run_setup_action_with_navigation",
+        lambda *a, **k: calls.append("picker"),
+    )
+
+    hermes_main.cmd_model(SimpleNamespace(refresh=False))
+
+    assert calls == ["discover", "picker"]
+
+
+def test_cmd_chat_discovers_plugins_before_launch(monkeypatch):
+    """`hermes chat --provider X` resolves the provider's credential during startup; plugin
+    secret sources only exist after discovery, so cmd_chat discovers before doing anything."""
+    from hermes_cli import plugins as plugins_mod
+
+    calls = []
+    monkeypatch.setattr(plugins_mod, "discover_plugins", lambda *a, **k: calls.append("discover"))
+    monkeypatch.setattr("hermes_cli.stream_json.stream_json_requested", lambda args: True)
+    monkeypatch.setattr(
+        "hermes_cli.gateway_chat_startup.launch_gateway_chat",
+        lambda args: calls.append("launch") or 0,
+    )
+
+    with pytest.raises(SystemExit):
+        hermes_main.cmd_chat(SimpleNamespace())
+
+    assert calls == ["discover", "launch"]

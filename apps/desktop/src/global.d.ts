@@ -693,7 +693,9 @@ declare global {
             filePath: string,
             scope: HermesReviewScope,
             baseRef?: null | string,
-            staged?: boolean
+            staged?: boolean,
+            // Display-only: hide whitespace-only differences. Writes always act on the raw file.
+            options?: { ignoreWhitespace?: boolean }
           ) => Promise<string>
           stage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           unstage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>

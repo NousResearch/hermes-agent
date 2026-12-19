@@ -1180,3 +1180,47 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+const GUARD_BEFORE = 'function guard(x) {\n  if (x > 0) {\n    return x\n  }\n  return 0\n}\n'
+const GUARD_AFTER = 'function guard(x) {\n    if (x >= 0) {\n        return x\n    }\n    return 0\n}\n'
+
+test('ignoring whitespace leaves only the logic edit of a reindented file, in every scope', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'guard.js'), GUARD_BEFORE)
+  fs.writeFileSync(path.join(dir, 'spaces.js'), GUARD_BEFORE)
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-qm', 'guard')
+  const base = git(dir, 'rev-parse', 'HEAD').trim()
+
+  fs.writeFileSync(path.join(dir, 'guard.js'), GUARD_AFTER)
+  fs.writeFileSync(path.join(dir, 'spaces.js'), GUARD_BEFORE.replace(/^ {2}/gm, '\t'))
+  fs.writeFileSync(path.join(dir, 'new.js'), 'fresh\n')
+
+  const changed = (diff: string) => diff.split('\n').filter(line => /^[+-](?![+-])/.test(line))
+  const raw = await reviewDiff(dir, 'guard.js', 'uncommitted', null, false, 'git')
+  const quiet = await reviewDiff(dir, 'guard.js', 'uncommitted', null, false, 'git', { ignoreWhitespace: true })
+
+  assert.equal(changed(raw).length, 8, raw)
+  assert.deepEqual(changed(quiet), ['-  if (x > 0) {', '+    if (x >= 0) {'], quiet)
+
+  // A whitespace-only file has nothing left to show; it is not mistaken for an untracked file.
+  assert.equal(await reviewDiff(dir, 'spaces.js', 'uncommitted', null, false, 'git', { ignoreWhitespace: true }), '')
+  assert.ok((await reviewDiff(dir, 'new.js', 'uncommitted', null, false, 'git', { ignoreWhitespace: true })).includes('+fresh'))
+
+  // Counts in the list stay raw: the reindent still counts every line it touched.
+  const listed = (await reviewList(dir, 'uncommitted', null, 'git')).files.find(file => file.path === 'guard.js')
+
+  assert.deepEqual([listed?.added, listed?.removed], [4, 4])
+
+  git(dir, 'add', 'guard.js')
+  assert.deepEqual(
+    changed(await reviewDiff(dir, 'guard.js', 'uncommitted', null, true, 'git', { ignoreWhitespace: true })),
+    ['-  if (x > 0) {', '+    if (x >= 0) {']
+  )
+  git(dir, 'commit', '-qam', 'reindent')
+  assert.deepEqual(
+    changed(await reviewDiff(dir, 'guard.js', 'lastTurn', base, false, 'git', { ignoreWhitespace: true })),
+    ['-  if (x > 0) {', '+    if (x >= 0) {']
+  )
+})

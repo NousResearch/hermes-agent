@@ -89,8 +89,10 @@ export function registerGitIpc(deps: GitIpcDeps) {
   ipcMain.handle('hermes:git:review:list', async (_event, repoPath, scope, baseRef) =>
     (await loadReviewOps()).reviewList(repoPath, scope, baseRef, resolveGitBinary())
   )
-  ipcMain.handle('hermes:git:review:diff', async (_event, repoPath, filePath, scope, baseRef, staged) =>
-    (await loadReviewOps()).reviewDiff(repoPath, filePath, scope, baseRef, staged, resolveGitBinary())
+  ipcMain.handle('hermes:git:review:diff', async (_event, repoPath, filePath, scope, baseRef, staged, options) =>
+    (await loadReviewOps()).reviewDiff(repoPath, filePath, scope, baseRef, staged, resolveGitBinary(), {
+      ignoreWhitespace: options?.ignoreWhitespace === true
+    })
   )
   // Working-tree-vs-HEAD diff for one file (the preview's "show the diff" view).
   ipcMain.handle('hermes:git:fileDiff', async (_event, repoPath, filePath) =>

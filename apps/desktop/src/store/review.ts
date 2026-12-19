@@ -36,6 +36,7 @@ const COMMIT_DEFAULT_KEY = 'hermes.desktop.reviewCommitDefault'
 const TREE_MODE_KEY = 'hermes.desktop.reviewTreeMode'
 const SCOPE_KEY = 'hermes.desktop.reviewScope'
 const SELECTED_KEY = 'hermes.desktop.reviewSelectedPath'
+const IGNORE_WHITESPACE_KEY = 'hermes.desktop.reviewIgnoreWhitespace'
 const REVIEW_REFRESH_DEBOUNCE_MS = 100
 const SHIP_INFO_STALE_MS = 30_000
 
@@ -135,6 +136,20 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
+
+// Display-only formatting filter: hide whitespace-only differences in the selected file's diff.
+// Off by default; it never touches the file list's +/- counts (those stay raw) or any write
+// (stage, unstage and revert act on the whole file by path, not on the shown text).
+export const $reviewIgnoreWhitespace = persistentAtom(IGNORE_WHITESPACE_KEY, false, Codecs.bool)
+// Files the user asked to see raw while the filter is on. Cleared whenever the filter flips.
+export const $reviewWhitespaceRevealed = atom<ReadonlySet<string>>(new Set())
+// Whether the diff on screen was fetched with whitespace hidden, so the indicator describes the
+// text actually shown rather than the setting the next fetch will use.
+export const $reviewDiffWhitespaceHidden = atom(false)
+export const $reviewDiffFailed = atom(false)
+
+const hidesWhitespaceFor = (path: string): boolean =>
+  $reviewIgnoreWhitespace.get() && !$reviewWhitespaceRevealed.get().has(path)
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -316,6 +331,8 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   if (!ctx) {
     if (ownsSelection()) {
       $reviewDiff.set(null)
+      $reviewDiffFailed.set(true)
+      $reviewDiffLoading.set(false)
     }
 
     return
@@ -323,16 +340,28 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
   $reviewDiffLoading.set(true)
 
+  const ignoreWhitespace = hidesWhitespaceFor(file.path)
+
   try {
     const { scope, baseRef } = reviewReadParams()
-    const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
+    const readDiff = (ignoreWhitespace: boolean) =>
+      ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged, { ignoreWhitespace })
+    const diff = await readDiff(ignoreWhitespace)
+
+    // Both transports can return empty text for an unavailable repository. Only
+    // attribute an empty view to filtering if there is a raw change to reveal.
+    const unconfirmed = ignoreWhitespace && !diff && ownsSelection() && !(await readDiff(false))
 
     if (ownsSelection()) {
+      $reviewDiffFailed.set(unconfirmed && (file.added > 0 || file.removed > 0))
       $reviewDiff.set(diff || '')
+      $reviewDiffWhitespaceHidden.set(ignoreWhitespace && !unconfirmed)
     }
   } catch {
     if (ownsSelection()) {
+      $reviewDiffFailed.set(true)
       $reviewDiff.set('')
+      $reviewDiffWhitespaceHidden.set(false)
     }
   } finally {
     if (ownsSelection()) {
@@ -345,7 +374,43 @@ export function clearReviewSelection(): void {
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(null)
   $reviewDiff.set(null)
+  $reviewDiffFailed.set(false)
   $reviewDiffLoading.set(false)
+}
+
+function refetchSelectedDiff(): void {
+  const selected = $reviewSelectedPath.get()
+  const file = selected ? $reviewFiles.get().find(candidate => candidate.path === selected) : null
+
+  if (file) {
+    void selectReviewFile(file)
+  }
+}
+
+/** Header toggle: hide (or show again) whitespace-only differences in every file's diff. Turning it
+ *  either way also drops every per-file reveal, so the pane returns to one consistent mode. */
+export function toggleReviewIgnoreWhitespace(): void {
+  $reviewIgnoreWhitespace.set(!$reviewIgnoreWhitespace.get())
+  $reviewWhitespaceRevealed.set(new Set())
+  refetchSelectedDiff()
+}
+
+/** Per-file reveal while the filter is on: show `path`'s raw diff (`reveal`), or hide its whitespace
+ *  again. The setting for every other file is unchanged. */
+export function setReviewWhitespaceRevealed(path: string, reveal: boolean): void {
+  const next = new Set($reviewWhitespaceRevealed.get())
+
+  if (reveal) {
+    next.add(path)
+  } else {
+    next.delete(path)
+  }
+
+  $reviewWhitespaceRevealed.set(next)
+
+  if ($reviewSelectedPath.get() === path) {
+    refetchSelectedDiff()
+  }
 }
 
 // ── View state ───────────────────────────────────────────────────────────────
@@ -830,6 +895,9 @@ $sessionStates.subscribe(states => {
 // straight to its loading skeleton instead of blipping the previous repo's
 // diff into the new one.
 function onReviewRepoMoved(): void {
+  // Reveals name paths in the old repo; the new repo starts in the pane-wide mode.
+  $reviewWhitespaceRevealed.set(new Set())
+
   if ($reviewOpen.get()) {
     clearReviewSelection()
     $reviewFiles.set([])

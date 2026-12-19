@@ -94,6 +94,26 @@ afterEach(() => {
 })
 
 describe('requestGatewayForProfile', () => {
+  it.each(['session.resume', 'session.activate', 'prompt.submit'])(
+    'names the primary owner on %s even on a shared remote socket',
+    async method => {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'work')
+      setPrimaryGatewayConnection({
+        mode: 'remote',
+        profile: 'work',
+        sharedRemote: true,
+        baseUrl: 'https://gateway.invalid',
+        token: 'fixture'
+      } as never)
+
+      await requestGatewayForProfile('work', method, { session_id: 'same', profile: 'stale' })
+
+      expect(primary.request).toHaveBeenCalledWith(method, { session_id: 'same', profile: 'work' })
+      expect(secondaryGateways).toHaveLength(0)
+    }
+  )
+
   it('requests through a pooled profile gateway without changing the active gateway', async () => {
     const primary = makePrimary()
     setPrimaryGateway(primary as never, 'default')
@@ -364,9 +384,9 @@ describe('requestGatewayForAgent', () => {
 
     expect(result).toEqual({
       method: 'session.resume',
-      params: { session_id: 'stored-session' }
+      params: { session_id: 'stored-session', profile: 'default' }
     })
-    expect(primary.request).toHaveBeenCalledWith('session.resume', { session_id: 'stored-session' })
+    expect(primary.request).toHaveBeenCalledWith('session.resume', { session_id: 'stored-session', profile: 'default' })
     expect(getConnectionFor).not.toHaveBeenCalled()
     expect(secondaryGateways).toHaveLength(0)
     expect($gateway.get()).toBe(primary)

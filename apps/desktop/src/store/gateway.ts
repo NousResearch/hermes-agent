@@ -874,8 +874,9 @@ function createSecondary(profile: string, connectionId: null | string = null): S
 type ProfileRoute = { gateway: HermesGateway | null; key: string; release: () => void; scopeProfile: boolean }
 
 // The primary profile's route needs no lookup: answered without an await (see retainGatewayForSessionTurnNow).
+// Still name its owner: a multiplexed socket's launch profile need not be the UI's primary profile.
 const primaryProfileRoute = (key: string): null | ProfileRoute =>
-  key === g.primaryProfile ? { gateway: g.primaryGateway, key, release: () => undefined, scopeProfile: false } : null
+  key === g.primaryProfile ? { gateway: g.primaryGateway, key, release: () => undefined, scopeProfile: true } : null
 
 async function gatewayForProfile(
   profile: string,
@@ -886,7 +887,7 @@ async function gatewayForProfile(
   const noRelease = () => undefined
 
   if (key === g.primaryProfile) {
-    return { gateway: g.primaryGateway, key, release: noRelease, scopeProfile: false }
+    return { gateway: g.primaryGateway, key, release: noRelease, scopeProfile: true }
   }
 
   // sharedPrimaryRoute is itself a dial into main (it joins the primary's boot), so a

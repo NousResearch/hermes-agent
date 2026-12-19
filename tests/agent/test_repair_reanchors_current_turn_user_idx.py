@@ -111,7 +111,7 @@ def _corpus_turn(data: st.DataObject):
     return history, tail, wire, clean, kind, note
 
 
-@settings(max_examples=50, derandomize=False)
+@settings(max_examples=30, derandomize=False)  # one real agent and store per example: bounded for the per-file budget
 @given(data=st.data())
 def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataObject):
     """#140650: Only the current opening uid may receive the persist override. If compaction

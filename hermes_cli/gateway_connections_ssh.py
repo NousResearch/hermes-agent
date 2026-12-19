@@ -22,6 +22,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from hermes_cli.gateway_connections_ssh_remote import (
     DEFAULT_READY_TIMEOUT_S,
@@ -44,10 +45,17 @@ from hermes_cli.gateway_connections_ssh_transport import (
 )
 from utils.atomic_rename import publish_file_exclusive
 
+if TYPE_CHECKING:
+    import httpx
+
 __all__ = ["SshReachError", "SshTarget", "close_all", "disconnect", "ensure_tunnel", "tunnel_status"]
 
 HEALTH_TIMEOUT_S = 30.0
 _HTTP_TIMEOUT_S = 5.0
+# Idle probe connections outlive a liveness window: the renderer's reconnect probes are minutes
+# apart, so the pool's keep-alive expiry is a fraction of the forward's ControlPersist window
+# (CONTROL_PERSIST_S) instead of httpx's 5s default, which would re-dial between any two probes.
+_PROBE_KEEPALIVE_EXPIRY_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -68,6 +76,7 @@ class _Tunnel:
     connected: Connected
     host: str
     fingerprint: tuple
+    probe_pool: httpx.Client
 
 
 _tunnels: dict[str, _Tunnel] = {}
@@ -119,34 +128,50 @@ def ownership_id(root: Path, connection_id: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
-def _http_get(url: str, token: str = ""):
+def _new_probe_pool() -> httpx.Client:
+    """One keep-alive pool for a tunnel's probe traffic, closed with the tunnel (see _Tunnel).
+
+    Every fresh probe connection is also a fresh remote dial: the forward turns each new local
+    TCP into a new sshd-to-serve connection on the remote host, so a fresh-socket probe per
+    relayed request left two TIME_WAIT sockets there per request. The pool rides one long-lived
+    connection instead; its verdicts are confirmed on fresh sockets in _live_reuse."""
+    import httpx
+
+    return httpx.Client(timeout=_HTTP_TIMEOUT_S, trust_env=False,
+                        limits=httpx.Limits(max_connections=4, max_keepalive_connections=2,
+                                            keepalive_expiry=_PROBE_KEEPALIVE_EXPIRY_S))
+
+
+def _http_get(url: str, token: str = "", *, pool: httpx.Client | None = None):
     import httpx
 
     headers = {"X-Hermes-Session-Token": token} if token else {}
+    if pool is not None:
+        return pool.get(url, headers=headers)
     return httpx.get(url, headers=headers, timeout=_HTTP_TIMEOUT_S, trust_env=False)
 
 
-def _health_ok(base_url: str) -> bool:
+def _health_ok(base_url: str, *, pool: httpx.Client | None = None) -> bool:
     import httpx
 
     try:
-        response = _http_get(f"{base_url}/api/health")
+        response = _http_get(f"{base_url}/api/health", pool=pool)
     except httpx.HTTPError:
         return False
     return response.status_code == 200 and response.json().get("ok") is True
 
 
-def _wait_for_health(base_url: str) -> None:
+def _wait_for_health(base_url: str, *, pool: httpx.Client | None = None) -> None:
     deadline = time.monotonic() + HEALTH_TIMEOUT_S
     while time.monotonic() < deadline:
-        if _health_ok(base_url):
+        if _health_ok(base_url, pool=pool):
             return
         time.sleep(0.25)
     raise SshReachError("ready-timeout", f"The forwarded remote serve never answered /api/health ({HEALTH_TIMEOUT_S:.0f}s).")
 
 
-def _probe_reuse_proof(base_url: str, token: str, spawn_nonce: str) -> str:
-    response = _http_get(f"{base_url}/api/ssh/ownership", token)
+def _probe_reuse_proof(base_url: str, token: str, spawn_nonce: str, *, pool: httpx.Client | None = None) -> str:
+    response = _http_get(f"{base_url}/api/ssh/ownership", token, pool=pool)
     if response.status_code in (401, 403, 404):
         return "authenticated-stale"
     response.raise_for_status()
@@ -171,16 +196,29 @@ def _target(tunnel: _Tunnel) -> SshTarget:
     return SshTarget(c.base_url, c.token, c.local_port, c.remote_port, c.pid, c.reused, c.hermes_version)
 
 
-def _live_reuse(tunnel: _Tunnel) -> bool:
-    if not tunnel.ssh.is_alive() or not _health_ok(tunnel.connected.base_url):
+def _tunnel_proves_alive(tunnel: _Tunnel, pool: httpx.Client | None) -> bool:
+    """Both liveness probes of a cached tunnel, riding *pool* when one is given."""
+    if not _health_ok(tunnel.connected.base_url, pool=pool):
         return False
     import httpx
 
     try:
-        verdict = _probe_reuse_proof(tunnel.connected.base_url, tunnel.connected.token, tunnel.connected.spawn_nonce)
+        verdict = _probe_reuse_proof(tunnel.connected.base_url, tunnel.connected.token,
+                                     tunnel.connected.spawn_nonce, pool=pool)
     except httpx.HTTPError:
         return False
     return verdict == "authenticated-ok"
+
+
+def _live_reuse(tunnel: _Tunnel) -> bool:
+    if not tunnel.ssh.is_alive():
+        return False
+    if _tunnel_proves_alive(tunnel, tunnel.probe_pool):
+        return True
+    # A pooled keep-alive entry can be the failure (network change, restarted serve), not the
+    # tunnel: a dead pooled verdict is confirmed on fresh sockets before the teardown path runs,
+    # so one stalled pooled connection must not be the verdict.
+    return _tunnel_proves_alive(tunnel, None)
 
 
 def _teardown(tunnel: _Tunnel) -> None:
@@ -190,6 +228,7 @@ def _teardown(tunnel: _Tunnel) -> None:
         disconnect_remote(tunnel.ssh, tunnel.ownership_id)
     finally:
         tunnel.ssh.close()
+        tunnel.probe_pool.close()
 
 
 def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
@@ -210,6 +249,7 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
                 # Same target, failed liveness: drop only this forward; the redial below
                 # exec-verifies (or evicts) the shared master and re-proves the serve with its token.
                 existing.ssh.cancel_forward(existing.connected.local_port, existing.connected.remote_port)
+                existing.probe_pool.close()
         return _bootstrap(connection, store_root(root), existing)
 
 
@@ -221,16 +261,21 @@ def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTar
     ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
     ssh.open()
     reuse_token = previous.connected.token if previous else ""
+    probe_pool = _new_probe_pool()
     try:
         connected = connect(ConnectDeps(
-            ssh=ssh, ownership_id=oid, pick_local_port=pick_local_port, wait_for_health=_wait_for_health,
-            probe_reuse_proof=_probe_reuse_proof, profile=str(connection.get("remoteProfile") or ""),
+            ssh=ssh, ownership_id=oid, pick_local_port=pick_local_port,
+            wait_for_health=lambda base_url: _wait_for_health(base_url, pool=probe_pool),
+            probe_reuse_proof=lambda base_url, token, nonce: _probe_reuse_proof(base_url, token, nonce,
+                                                                               pool=probe_pool),
+            profile=str(connection.get("remoteProfile") or ""),
             remote_hermes_path=str(connection.get("remoteHermesPath") or ""), reuse_token=reuse_token,
             ready_timeout_s=DEFAULT_READY_TIMEOUT_S))
     except BaseException:
         ssh.close()
+        probe_pool.close()
         raise
-    tunnel = _Tunnel(ssh, oid, connected, str(connection.get("host") or ""), _fingerprint(connection))
+    tunnel = _Tunnel(ssh, oid, connected, str(connection.get("host") or ""), _fingerprint(connection), probe_pool)
     _tunnels[connection_id] = tunnel
     return _target(tunnel)
 

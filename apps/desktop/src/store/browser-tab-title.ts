@@ -23,10 +23,17 @@ import { hostHas } from '@/lib/host-capabilities'
 
 import { $tabFlashText } from './browser-tab-attention'
 import { normalizeProfileKey } from './profile'
-import { $sessions, sessionMatchesStoredId } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  $unlistedSessionOwnerRows,
+  ownerLookupSessionRows,
+  sessionMatchesStoredId
+} from './session'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedStoredSessionId } from './session-focus'
-import { $attentionSessionIds, $sessionTiles, $workingSessionIds } from './session-states'
+import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
 
 const APP_NAME = 'Hermes'
 
@@ -50,25 +57,37 @@ export function browserTabTitle({ caption, needsInput, unread, working }: Browse
   return [unread > 0 ? `(${unread})` : '', mark, name].filter(Boolean).join(' ')
 }
 
+// Every loaded session slice, not just recents: a telegram/signal or cron
+// conversation is listed only in its own slice, and the in-app workspace tab
+// already titles itself from this same lookup (app/contrib/controller.tsx).
+const $ownerLookupRows = computed(
+  [$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows],
+  () => ownerLookupSessionRows()
+)
+
 const $focusedCaption = computed(
-  [$focusedStoredSessionId, $sessions, $sessionTiles, $workspaceOwnerLabels],
-  (focused, sessions, tiles) => {
+  [$focusedStoredSessionId, $ownerLookupRows, $sessionTiles, $botChatScopes, $workspaceOwnerLabels],
+  (focused, sessions, tiles, botChatScopes) => {
     if (!focused) {
       return ''
     }
 
     const row = sessions.find(session => sessionMatchesStoredId(session, focused))
     const tile = tiles.find(candidate => candidate.storedSessionId === focused)
-    // Hidden relationship chats (canonical Bot Chats) are absent from the list;
-    // their tab keeps a stable title, which the owner label then replaces.
-    const title = row?.title?.trim() || tile?.workspaceTabTitle || ''
+    // Hidden relationship chats (canonical Bot Chats) are absent from the list
+    // and, when they land in main, have no tile either: their Bot Mode scope is
+    // remembered per stored id in $botChatScopes, and its stable title is what
+    // the owner label then replaces. Same precedence as sessionTabScope: a
+    // legacy tile without a mode never shadows the remembered scope.
+    const scope = tile?.workspaceMode ? tile : (botChatScopes[focused] ?? tile)
+    const title = row?.title?.trim() || scope?.workspaceTabTitle || ''
 
     if (!title) {
       return ''
     }
 
-    const caption = workspaceOwnerTitle(title, tile)
-    const profile = normalizeProfileKey(row?.profile ?? tile?.ownerProfile)
+    const caption = workspaceOwnerTitle(title, scope)
+    const profile = normalizeProfileKey(row?.profile ?? scope?.ownerProfile)
 
     // A bot's own name already says whose chat this is.
     return caption === title && profile !== 'default' ? `${caption} — ${profile}` : caption

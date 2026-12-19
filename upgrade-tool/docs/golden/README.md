@@ -173,8 +173,23 @@ FTS5 index, pass `fts="logical"` to `assert_owned_matches`, `compare`, `differen
 `assert_matches` or `expected`/`snapshot`. On both sides, each FTS5 table's `<name>_data` then holds
 its token postings (`fts5vocab` instance rows keyed by `term`, `doc`, `col`, `offset`) and
 `<name>_idx` the outcomes of FTS5's `integrity-check` (with `rank=1`, so an external-content index
-is checked against its content) and of reading the postings: `ok` or the SQLite result code. The
-check runs on a private copy; the store is never opened for writing. Schema text and catalog rows,
+is checked against its content) and of reading the postings: `ok` or the `SQLITE_CORRUPT*` code
+with which SQLite rejected the index. Postings that cannot be read are one `unreadable` row, never
+an empty index. Any other failure (interrupted, busy, out of memory, no FTS5 module) means the check
+did not run: it raises `FtsCheckUnavailable` naming the store, table and check, and is never
+compared or cached; so does a cleanup that fails after it (the check's diagnostic is kept, the
+cleanup's failure added as a note). The golden side must also have readable postings. A table is
+FTS5 when its declaration names the `fts5` module, read with SQLite's own token rules (comments,
+quoting, a BOM before a token; only TAB/LF/FF/CR/space start whitespace, while U+00A0 and other
+non-ASCII characters are part of a name). Such a table needs SQLite to classify it as virtual and its
+`_data`, `_idx` and `_config` as shadow tables (read with the direct `PRAGMA main.table_list`, never
+a `pragma_*` table-valued name that a user table, `pragma_table_list` say, can shadow): a missing
+or misclassified one raises `FtsCheckUnavailable` before any row is read, as does a failure to
+read the table's own rows, so a damaged index is never returned as an unchecked byte dump. A virtual
+table that SQLite gives `_data`/`_idx` shadows but whose declaration is not read as `fts5` raises
+too. Ordinary or orphaned tables with those suffixes, and other modules' shadows (fts4, rtree), keep
+their bytes. The check runs on a private copy; the store is never opened for writing. Schema text
+and catalog rows,
 the virtual table's content, `_docsize` and `_config` are still compared exactly, and ownership
 grants keep using the shadow table names. The default (`fts="bytes"`) is the canonical dump pinned
 by `manifest.json`. `assert_rest_untouched` has no such option: an index the pass does not own must

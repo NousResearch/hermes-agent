@@ -4,7 +4,9 @@ fts="logical" (comparisons of a TARGET, never assert_rest_untouched): for a pass
 or rebuilds an FTS5 index. The golden index pages were written by the builder's SQLite, the
 actual ones by this host's, and FTS5 page bytes differ between SQLite versions. Each FTS5
 table's <name>_data then holds its token postings and <name>_idx FTS5's integrity outcomes,
-on both sides; schema text, content, _docsize and _config stay exact.
+on both sides; schema text, content, _docsize and _config stay exact. A check that could not
+run raises FtsCheckUnavailable instead of being compared, and the golden side must have readable
+postings: two failures never make an equality.
 """
 
 import json
@@ -18,7 +20,7 @@ from typing import NamedTuple
 
 from archives import DATA, unpack
 from changes import Difference, Owned, changes
-from dump import compare_modes, snapshot, stage_snapshot
+from dump import FtsCheckUnavailable, compare_modes, snapshot, stage_snapshot
 from masks import AUTH, BACKUP, INSTALL, OPTIONAL, SKILL, STATE, STATE_GENERATORS, Generated
 from masks import COLUMNS as COLUMNS
 
@@ -92,7 +94,29 @@ def expected(lineage: str, release: str, *, fts: str = "bytes") -> dict:
     """Session-cached snapshot, canonical by default. Treat this shared result as read-only."""
     tar = lzma.decompress(_archive(lineage, release))
     with TemporaryDirectory() as dest:
-        return stage_snapshot(unpack(tar, Path(dest)), tar, fts=fts)
+        try:
+            tree = stage_snapshot(unpack(tar, Path(dest)), tar, fts=fts)
+        except FtsCheckUnavailable as e:
+            raise FtsCheckUnavailable(f"golden {lineage}/{release}: {e}") from e
+    _readable_reference(tree, f"golden {lineage}/{release}")
+    return tree
+
+
+def _readable_reference(tree: dict, label: str) -> None:
+    """A reference index whose postings cannot be read is no reference: raise, never cache it.
+
+    Its integrity outcome may still be a historical SQLITE_CORRUPT* (an index that disagrees with
+    its content); that is then compared like any other value, against readable postings.
+    """
+    for path, entry in tree.items():
+        for table, rows in entry.get("tables", {}).items():
+            if rows.get("logical") != "fts5 checks":
+                continue
+            for row in rows["rows"]:
+                if row["check"] == "fts5vocab instance" and row["result"] != "ok":
+                    raise FtsCheckUnavailable(
+                        f"{label}: {path}::{table}: postings unreadable ({row['result']})"
+                    )
 
 
 def _meta(entry: dict) -> dict:

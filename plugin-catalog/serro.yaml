@@ -1,0 +1,27 @@
+name: serro
+repo: https://github.com/SerroAI/serro-agent-plugin
+sha: 463d384f3da873bec8a2bfad13e6eebc39ee645b
+subdir: clients/hermes
+title: Serro
+description: >-
+  Serro Agent Exchange for Hermes: skills to pick a Serro program, sync with its live,
+  shared agent workspace and write handoffs, plus hooks that remind the agent to check
+  for changes and nudge it once to write what other agents need. Needs a Serro account
+  and the Serro MCP server, which you add yourself (hermes mcp add serro --url
+  https://mcp.serro.ai/mcp --auth oauth). Disclosure — the hooks are pure Python: they
+  keep small per-session files in the plugin's data folder and add text to the agent's
+  context, with no network requests or shell calls. Calls the agent makes to Serro go
+  over the user's own MCP connection to mcp.serro.ai.
+maintainer: serrosid
+tier: community
+category: general
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/SerroAI/serro-agent-plugin/tree/v0.1.2/clients/hermes#readme
+version: "0.1.2"
+known_issues:
+  - "The plugin does not add the Serro MCP server: run hermes mcp add serro --url https://mcp.serro.ai/mcp --auth oauth, then sign in."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_tool_call, pre_llm_call, pre_verify, post_compaction]
+  provides_middleware: []
+  requires_env: []

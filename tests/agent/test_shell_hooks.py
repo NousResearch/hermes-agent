@@ -427,13 +427,16 @@ class TestFailClosedParsing:
         })
         assert specs[0].fail_closed is False
 
-    def test_non_bool_warns_and_defaults_false(self):
-        specs = shell_hooks._parse_hooks_block({
+    def test_non_bool_is_malformed_not_fail_open(self):
+        """A quoted "true" must not parse as false: applied live at a sync, that would disarm an
+        armed guard. The entry is dropped as malformed, which also suspends removal/refresh."""
+        specs, complete = shell_hooks._parse_hooks({
             "pre_tool_call": [
                 {"command": "/tmp/h.sh", "fail_closed": "yes"},
             ],
         })
-        assert specs[0].fail_closed is False
+        assert specs == []
+        assert complete is False
 
     def test_fail_closed_on_non_blocking_event_warns_and_ignores(self):
         specs = shell_hooks._parse_hooks_block({

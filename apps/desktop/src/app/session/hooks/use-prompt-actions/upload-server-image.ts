@@ -39,7 +39,9 @@ export async function uploadServerOwnedImage(
   assertUnnamedPrimaryUnchanged()
 
   const profile =
-    typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || destination.source.profile || $activeGatewayProfile.get()
+    typeof owner === 'object' && owner
+      ? owner.targetProfile || owner.profile
+      : owner || destination.source.profile || $activeGatewayProfile.get()
 
   const dataUrl = clip
     ? await readFileDataUrlForAttach(path)

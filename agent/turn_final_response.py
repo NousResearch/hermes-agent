@@ -21,7 +21,9 @@ from agent.turn_empty_response import (
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
-from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
+from session_rules.turns import (
+    _EMPTY_TOOL_RESPONSE_NUDGE, _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content,
+)
 
 _REPETITION_STOPPED = repetition_copy(
     "before delivery",
@@ -35,6 +37,18 @@ _HANDOFF_ECHO_RETRY_HINT = (
     "[System: Your previous reply repeated the context-compaction handoff instead of answering. "
     "That summary is reference only. Reply to the latest user message now.]"
 )
+
+# Request-tail hint (never stored) when the model answers with the post-tool empty-response nudge.
+_NUDGE_ECHO_RETRY_HINT = (
+    "[System: Your previous reply repeated an internal retry instruction instead of answering. "
+    "Your next reply is shown to the user exactly as written. Use the tool results above to "
+    "answer the latest user message now.]"
+)
+# Opening sentences of the nudge and of the re-ask hint: a reply quoting either (verbatim, inside a
+# narrated plan, or without the hint's "[System:" frame) is an echo. A small model that echoed the
+# nudge can echo the hint too (seen with llama3.2:1b), so the hint is matched as well.
+_EMPTY_TOOL_NUDGE_HEAD = " ".join(_EMPTY_TOOL_RESPONSE_NUDGE.split(".", 1)[0].split()).casefold()
+_NUDGE_ECHO_HINT_HEAD = "your previous reply repeated an internal retry instruction"
 
 # Ephemeral retry scaffolding rows popped before the final answer becomes durable.
 _EPHEMERAL_SCAFFOLDING_FLAGS = (
@@ -162,6 +176,36 @@ def _handoff_echo_action(agent: Any, final_response: Any) -> Literal["keep", "re
     return "retry"
 
 
+def _empty_nudge_echo_action(agent: Any, final_response: Any) -> Literal["keep", "retry", "empty"]:
+    """Never publish the post-tool empty-response nudge the model echoed as its answer (#168361).
+    Only after this turn sent that nudge (``_post_tool_empty_retried``), so a reply that merely
+    discusses the wording elsewhere is untouched. ``retry``: the first echo asks again with a
+    request-tail hint (never stored) saying the reply goes straight to the user. ``empty``: a repeat
+    (of the nudge or of that hint) takes the empty-response path. ``keep``: not an echo."""
+    if not getattr(agent, "_post_tool_empty_retried", False):
+        return "keep"
+    visible = " ".join(agent._strip_think_blocks(final_response or "").split()).casefold()
+    if _EMPTY_TOOL_NUDGE_HEAD not in visible and _NUDGE_ECHO_HINT_HEAD not in visible:
+        return "keep"
+    # Partial-stream recovery must not resurrect the echo as the answer.
+    agent._current_streamed_assistant_text = ""
+    if getattr(agent, "_nudge_echo_retried", False):
+        logger.warning("Model echoed the empty-response nudge or its re-ask hint again; treating the reply as empty")
+        return "empty"
+    agent._nudge_echo_retried = True
+    logger.warning("Model answered with the empty-response nudge (%d chars); asking it to reply", len(visible))
+    agent._buffer_diagnostic_status("↻ Model repeated an internal retry instruction — asking it to answer")
+    agent._empty_response_retry_hint = _NUDGE_ECHO_RETRY_HINT
+    return "retry"
+
+
+def _echoed_frame_action(agent: Any, final_response: Any) -> Literal["keep", "retry", "empty"]:
+    """A reply that echoes text Hermes wrote for the model (the compaction handoff, then the
+    post-tool empty-response nudge) is re-asked once and never published."""
+    action = _handoff_echo_action(agent, final_response)
+    return action if action != "keep" else _empty_nudge_echo_action(agent, final_response)
+
+
 def _absorb_continuation_fragments(final_response: Any, parts: Any, messages: Any) -> tuple[Any, bool]:
     """Stitch length-continuation fragments in front of the closing piece; True when there were
     any. The continuation recovered, so the fragment rows stay in the transcript, unflagged."""
@@ -212,7 +256,7 @@ def finish_text_response(
     # Unmute: _mute_post_response from a housekeeping tool turn must not silence
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
-    if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+    if (_echo := _echoed_frame_action(agent, final_response)) == "retry":
         final_response = None
         return _verdict("continue")
     if _echo == "empty":

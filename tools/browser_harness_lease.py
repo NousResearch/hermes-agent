@@ -98,7 +98,7 @@ def acquire(pid_file: Path) -> Lease:
             _close(lease_fd)
             with contextlib.suppress(OSError):
                 path.unlink()
-        if gate_held:
+        if gate_held and gate_fd is not None:
             with contextlib.suppress(OSError):
                 unlock_fd(gate_fd)
         _close(gate_fd)
@@ -176,7 +176,7 @@ def expiry_window(pid_file: Path, idle_s: float) -> Iterator[bool]:
             logger.debug("harness lease gate unusable for %s, daemon kept: %s", pid_file, exc)
         yield held and _proved_idle(pid_file, idle_s)
     finally:
-        if held:
+        if held and gate_fd is not None:
             with contextlib.suppress(OSError):
                 unlock_fd(gate_fd)
         _close(gate_fd)

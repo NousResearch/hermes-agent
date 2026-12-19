@@ -154,7 +154,18 @@ def connect_failure_reason(driver_cmd: Optional[str], start_failure: str) -> str
     return start_failure
 
 
-_PERMISSIONS_HOST_ARG = "__permissions-host-request"  # cua-driver-rs check_permissions.rs (0.52.0 through 0.76.3)
+# A PRIVATE argv sentinel of cua-driver (platform-macos/src/tools/check_permissions.rs PERMISSIONS_HOST_REQUEST_ARG),
+# with the host's result-file rules (cli.rs run_permissions_host_request_if_requested). Identical in 0.52.0 and the
+# pinned 0.76.3; re-validate both on every pin bump (test_permission_host_sentinel_is_validated_for_the_pinned_driver).
+_PERMISSIONS_HOST_ARG = "__permissions-host-request"
+PERMISSIONS_HOST_VALIDATED_VERSIONS = ("0.52.0", "0.76.3")
+
+
+def _darwin_user_temp_dir() -> str:
+    """The per-user temp dir LaunchServices gives an app it starts (its TMPDIR), whatever this process's TMPDIR
+    is: ``getconf DARWIN_USER_TEMP_DIR`` (Apple system_cmds getconf; CPython's os.confstr has no such name)."""
+    done = _cb()._run_quiet(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], timeout=5, swallow=_QUIET_ERRORS)
+    return (getattr(done, "stdout", "") or "").strip() if done is not None and done.returncode == 0 else ""
 
 
 def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = False,
@@ -167,9 +178,11 @@ def run_bundled_permission_host(app_path: str, *, probe_direct_capture: bool = F
     any CuaDriver.app location but only a ``cua-driver-permissions-*.json`` result file directly in ITS
     temporary directory, which for an app LaunchServices starts is the user's Darwin temp dir. Returns the
     host's ``structuredContent`` or None (with a logged reason)."""
-    temp_dir = tempfile.gettempdir()
-    with contextlib.suppress(ValueError, OSError, AttributeError):
-        temp_dir = os.confstr("CS_DARWIN_USER_TEMP_DIR") or temp_dir
+    temp_dir = _darwin_user_temp_dir()
+    if not temp_dir:
+        logger.warning("cannot find the macOS per-user temp dir (getconf DARWIN_USER_TEMP_DIR) for the cua-driver "
+                       "permission host")
+        return None
     result_file = os.path.join(temp_dir, f"cua-driver-permissions-{os.getpid()}-{uuid.uuid4().hex}.json")
     try:
         os.close(os.open(result_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))

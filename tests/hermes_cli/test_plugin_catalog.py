@@ -565,3 +565,53 @@ def test_text_catalog_uses_current_live_pins_without_reading_tree(command, tmp_p
     monkeypatch.setattr(pc, "load_catalog", lambda: [tree])
     commands.cmd_search("good-plugin", json_output=True)
     assert json.loads(capsys.readouterr().out)["results"][0]["title"] == "From checkout"
+
+
+def test_get_catalog_entry_skips_unrelated_yaml_files(tmp_path, monkeypatch):
+    """Single-entry lookup parses only <name>.yaml on a direct hit, skips non-matching files on a
+    miss, and still finds entries whose filename differs from their declared name or uses escapes."""
+    (tmp_path / "direct.yaml").write_text(
+        f"name: direct\nrepo: https://github.com/o/direct\nsha: {SHA}\ndescription: d\nmaintainer: m\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "hermes-alias.yaml").write_text(
+        f"name: real-alias\nrepo: https://github.com/o/alias\nsha: {SHA}\ndescription: d\nmaintainer: m\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "escaped.yaml").write_text(
+        f'name: "\\u0065sc-name"\nrepo: https://github.com/o/esc\nsha: {SHA}\ndescription: d\nmaintainer: m\n',
+        encoding="utf-8",
+    )
+    for i in range(5):
+        (tmp_path / f"unrelated-{i}.yaml").write_text(
+            f"name: unrelated-{i}\nrepo: https://github.com/o/u{i}\nsha: {SHA}\ndescription: d\nmaintainer: m\n",
+            encoding="utf-8",
+        )
+
+    parsed: list[str] = []
+    real_read_yaml = pc._read_yaml
+
+    def _counting_read_yaml(path):
+        parsed.append(path.name)
+        return real_read_yaml(path)
+
+    monkeypatch.setattr(pc, "_read_yaml", _counting_read_yaml)
+
+    hit = pc.get_catalog_entry("direct", catalog_dir=tmp_path)
+    assert hit is not None and hit.name == "direct"
+    assert parsed == ["direct.yaml"]
+
+    parsed.clear()
+    alias = pc.get_catalog_entry("real-alias", catalog_dir=tmp_path)
+    assert alias is not None and alias.name == "real-alias"
+    assert "hermes-alias.yaml" in parsed
+    assert not any(name.startswith("unrelated-") for name in parsed)
+
+    parsed.clear()
+    escaped = pc.get_catalog_entry("esc-name", catalog_dir=tmp_path)
+    assert escaped is not None and escaped.name == "esc-name"
+    assert parsed == ["escaped.yaml"]
+
+    parsed.clear()
+    assert pc.get_catalog_entry("no-such-plugin", catalog_dir=tmp_path) is None
+    assert not any(name.startswith("unrelated-") for name in parsed)

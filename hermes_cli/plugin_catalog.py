@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -364,8 +365,54 @@ def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
     return _removed_from_list(data.get("removed")) if isinstance(data, dict) else []
 
 
+def _load_catalog_file(path: Path) -> Optional[PluginCatalogEntry]:
+    data = _read_yaml(path)
+    return entry_from_mapping(data, str(path)) if data is not None else None
+
+
 def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional[PluginCatalogEntry]:
-    return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
+    """Look up one catalog entry by *name* without parsing every YAML in ``plugin-catalog/``.
+
+    Checks ``<name>.yaml`` first (matching nearly all entries in O(1)), then scans remaining
+    ``*.yaml`` files with a raw-bytes prefilter so misses (such as unknown CLI commands checking
+    for a memory-plugin install hint) do not parse thousands of unrelated YAML files.
+    """
+    if not _NAME_RE.fullmatch(name):
+        return None
+    root = catalog_dir or get_catalog_dir()
+    if not root.is_dir():
+        return None
+    direct_name = ""
+    if name != "removed":
+        candidate = root / f"{name}.yaml"
+        if candidate.is_file():
+            direct_name = candidate.name
+            entry = _load_catalog_file(candidate)
+            if entry is not None and entry.name == name:
+                return entry
+    # Single-line UTF-8 prefilter: a file that contains neither *name* nor a YAML/JSON escape
+    # sequence cannot parse to ``entry.name == name`` (valid names match ``_NAME_RE``, no spaces).
+    needle = name.encode("utf-8")
+    try:
+        yaml_names = sorted(
+            de.name for de in os.scandir(root)
+            if de.name.endswith(".yaml") and de.name != "removed.yaml" and de.name != direct_name
+        )
+    except OSError:
+        return None
+    for fname in yaml_names:
+        path = root / fname
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
+            continue
+        if needle not in raw and b"\\u" not in raw and b"\\x" not in raw and b"\\U" not in raw:
+            continue
+        entry = _load_catalog_file(path)
+        if entry is not None and entry.name == name:
+            return entry
+    return None
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:

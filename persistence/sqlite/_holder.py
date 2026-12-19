@@ -101,6 +101,8 @@ _READ_BUSY_TIMEOUT_S = 5.0
 # read raises StoreContention (transient) rather than pinning a request thread.
 _CHECKPOINT_LOCK_TIMEOUT_S = 1.0
 _READ_WRITER_LOCK_TIMEOUT_S = 5.0
+# How many SQLite VM steps pass between checks of a read deadline (``StoreHolder.read_deadline``).
+_READ_DEADLINE_PROGRESS_OPS = 1000
 
 
 # Live-DB guard knobs live HERE (not in ``_state.guard``): the hermetic conftest monkeypatches
@@ -778,7 +780,40 @@ class StoreHolder:
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
         ``pooled_only``: None instead of the writer connection when no pooled reader is available; with
         ``pooled_wait`` it first waits for a returned slot like a plain read does."""
-        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
+        ctx = self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
+        if getattr(self._snapshot_pins, "deadline", None) is None:
+            return ctx
+        return self._read_ctx_under_deadline(ctx)
+
+    @contextmanager
+    def read_deadline(self, deadline: float) -> Generator[None, None, None]:
+        """Every read this thread makes through this holder inside the block is interrupted once
+        ``time.monotonic()`` passes *deadline*: SQLite raises ``OperationalError("interrupted")`` from
+        the statement then running. Open it before ``transcript_read_snapshot`` so the pinned connection
+        carries it too. Re-entrant only with the same deadline."""
+        previous = getattr(self._snapshot_pins, "deadline", None)
+        self._snapshot_pins.deadline = deadline
+        try:
+            yield
+        finally:
+            self._snapshot_pins.deadline = previous
+
+    @contextmanager
+    def _read_ctx_under_deadline(self, ctx) -> Generator[Optional[sqlite3.Connection], None, None]:
+        """*ctx*'s connection with this thread's read deadline installed as its progress handler; a nested read
+        on the connection that already carries it leaves the handler to the outer one."""
+        with ctx as conn:
+            deadline = self._snapshot_pins.deadline
+            if conn is None or getattr(self._snapshot_pins, "deadline_conn", None) is conn:
+                yield conn
+                return
+            self._snapshot_pins.deadline_conn = conn
+            conn.set_progress_handler(lambda: 1 if time.monotonic() >= deadline else 0, _READ_DEADLINE_PROGRESS_OPS)
+            try:
+                yield conn
+            finally:
+                conn.set_progress_handler(None, 0)
+                self._snapshot_pins.deadline_conn = None
 
     def _release_thread_read_conn(self) -> None:
         depth = getattr(self._thread_read_conn, "depth", 0) - 1

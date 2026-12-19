@@ -200,8 +200,13 @@ def test_repair_budget_grants_startup_paths_first_and_bounds_every_stage(monkeyp
     monkeypatch.setattr("sys.stderr", Closed())
     maint.repair_windows_home_acl(budget_s=60)  # a tail retry of the same obligation keeps its id: skipped
     assert len(granted) == len(named)
-    from hermes_cli import venv_sync
-    venv_sync.clear_completion(tmp_path)  # that tail finished; the next update arms its own
-    pending.write_text("source update tail not finished\n")
-    maint.repair_windows_home_acl(budget_s=0)  # the next update resumes, despite the closed stderr
+    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: "update-2")
+    maint.repair_windows_home_acl(budget_s=0)  # a new update over the still-pending tail resumes
     assert len(granted) > len(named)
+    before = len(granted)
+    from hermes_cli import venv_sync
+    venv_sync.clear_completion(tmp_path)  # that tail finished; a receiptless change arms its own
+    monkeypatch.setattr(update_receipt, "current_correlation_id", lambda: None)
+    pending.write_text("source update tail not finished\n")
+    maint.repair_windows_home_acl(budget_s=0)  # resumes too, despite the closed stderr
+    assert len(granted) > before

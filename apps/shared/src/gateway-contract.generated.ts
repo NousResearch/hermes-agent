@@ -682,6 +682,7 @@ export interface FreeTierStatusResult {
   challenge?: FreeTierChallengePayload | null
   nudge_due_in?: number | null
   connector_nudge_due_in?: number | null
+  notices?: FreeTierNotice[] | null
 }
 /** ``hermes_cli/anon_challenge.py::BrowserChallenge.as_payload``: the ``free_tier.challenge`` event, and ``free_tier.status``'s ``challenge`` field for a client that connected after it. */
 export interface FreeTierChallengePayload {
@@ -693,6 +694,28 @@ export interface FreeTierChallengePayload {
   attempt?: number
   [key: string]: unknown
 }
+/** One backend-authored free-tier announcement (trial heads-up, trial ended, payment confirmed). Desktop drops a malformed entry and any link off the Portal origin. */
+export interface FreeTierNotice {
+  id: string
+  placement: FreeTierNoticePlacement
+  title: string
+  body?: string | null
+  compact_title?: string | null
+  compact_body?: string | null
+  badge?: string | null
+  tone?: FreeTierNoticeTone | null
+  cta_label?: string | null
+  cta_url?: string | null
+  secondary_cta_label?: string | null
+  secondary_cta_url?: string | null
+  dismissible?: boolean | null
+  expires_at?: number | null
+  experiment?: string | null
+  experiment_variant?: string | null
+}
+/** Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the composer's place on a chat owned by the connection that sent it. */
+export type FreeTierNoticePlacement = 'limit_card' | 'tray'
+export type FreeTierNoticeTone = 'neutral' | 'warning' | 'danger' | 'success'
 export interface FreeTierChallengeResultParams {
   profile?: string | null
   url: string
@@ -2181,7 +2204,7 @@ export interface ClientActivityParams {
   sessions: string[]
   idle_seconds: number
   basis: 'system' | 'page'
-  can_alert?: boolean
+  can_alert?: boolean | null
   away?: boolean
 }
 export type EmptyResult = Record<string, never>
@@ -2744,6 +2767,7 @@ export interface ProjectInfo {
   archived?: boolean
   created_at: number
   folders?: ProjectFolder[]
+  agents?: string[] | null
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -2772,6 +2796,7 @@ export interface ProjectsCreateParams {
   color?: string | null
   board_slug?: string | null
   use?: boolean
+  agents?: string[] | null
 }
 export interface OptionalProjectResult {
   project?: ProjectInfo | null
@@ -2802,6 +2827,12 @@ export interface ProjectsArchiveParams {
   profile?: string | null
   id: string
   restore?: boolean
+}
+/** The full set of agents (profiles) the project should be shared with; never empty. */
+export interface ProjectsSetAgentsParams {
+  profile?: string | null
+  id: string
+  agents: string[]
 }
 /** No ``id`` (or null) clears the active project. */
 export interface ProjectsSetActiveParams {
@@ -3085,6 +3116,7 @@ export interface PromptSubmitParams {
   voice_turn?: boolean | null
   voice_aside?: VoiceAside | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
   truncate_before_message_id?: string | null
@@ -4920,6 +4952,7 @@ export interface AgentPluginRow {
   servers: PluginServerRow[]
   catalog_name?: string | null
   catalog_tier?: string | null
+  catalog_default?: boolean | null
   installed_sha?: string | null
   catalog_sha?: string | null
   catalog_version?: string | null
@@ -5441,6 +5474,7 @@ export interface CronStatusResult {
   result: unknown[] | null
   job_flags?: Record<string, unknown> | null
   job?: Record<string, unknown> | null
+  consumes_prepared?: string | null
   [key: string]: unknown
 }
 export interface CronAdmissionParams {
@@ -5857,6 +5891,7 @@ export interface CanonicalSubmitParams {
   voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
@@ -5910,6 +5945,7 @@ export interface CanonicalReplaceQueuedParams {
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
+  reply_to?: Record<string, unknown> | null
 }
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]
@@ -7287,6 +7323,8 @@ export interface RpcMethods {
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
+  /** Share a project with exactly these agents, or unshare it from the omitted ones. */
+  'projects.set_agents': { params: ProjectsSetAgentsParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
@@ -7663,6 +7701,7 @@ export const RPC_METHODS = [
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
+  'projects.set_agents',
   'projects.set_primary',
   'projects.tree',
   'projects.update',

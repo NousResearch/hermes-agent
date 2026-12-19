@@ -697,8 +697,10 @@ def _resolve_child_runtime(
 
     # A pinned route carries its own key; the parent's key may follow only to the origin it is used on.
     if override_provider or override_base_url:
-        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key,
-                                                             for_pin=True)
+        # getattr like the other pin-path reads: a parent without base_url compares from its live client (or no
+        # origin, so its key stays home) instead of crashing the pinned child build.
+        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
+                                                             parent_api_key, for_pin=True)
         if not same_base_url_origin(parent_url or "", effective_base_url or ""):
             parent_api_key = None
     kwargs: dict[str, Any] = {

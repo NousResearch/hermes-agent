@@ -94,6 +94,13 @@ a complete writable environment outside the signed package. Its first generation
 retains the shipped extras along with the new requirements. Later generations
 use the recorded extra selection as their baseline.
 
+An in-app update installs a new payload with no environment of its own. On its
+first launch, when an enabled plugin declares `python_dependencies` the shipped
+environment cannot satisfy, startup syncs those plugin dependencies
+automatically, with a bounded number of retries. With
+`security.allow_lazy_installs: false`, that automatic sync is refused; run
+`hermes pm repair` to build the environment explicitly.
+
 Termux uses a separate bionic build and a sealed APT package. Docker bakes its
 runtime into the image and disables on-demand dependency installation. Nix
 provides its runtime through derivations. See the

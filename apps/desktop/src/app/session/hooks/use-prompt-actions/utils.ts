@@ -10,6 +10,7 @@ import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
 import { shellCopy } from '@/lib/shell-copy'
 import type { VoiceAside } from '@/lib/voice-aside'
 import type { ComposerAttachment } from '@/store/composer'
+import type { ReplyTarget } from '@/store/reply-target'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
@@ -905,6 +906,10 @@ export interface SubmitTextOptions {
   /** Said aloud to a voice chat as an aside's follow-up (lib/voice-aside.ts): the bubble is the
    *  words, flagged; the backend frames them for the model. */
   voiceAside?: VoiceAside
+  /** Quote-reply target (HADESK-838): the transcript shows the typed text alone; the
+   *  persisted row carries `display_metadata.reply_to` for the header, and the backend
+   *  frames the quoted excerpt for the model. Optional to every older backend. */
+  replyTo?: ReplyTarget
   fromQueue?: boolean
   interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
@@ -976,5 +981,41 @@ export async function submitWithAgentNoteFallback<T>(
     const { api_text: inlined, ...rest } = params
 
     return send({ ...rest, text: inlined })
+  }
+}
+
+/** A backend that predates `reply_to` refusing it before any handler ran: the tui gateway's Pydantic
+ *  `prompt.submit` answers 4000, the canonical gateway refuses unknown submit fields as 4001
+ *  invalid_params (`gateway/session_controls.py`). */
+function isReplyToRefusal(error: unknown): boolean {
+  if (!(error instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  return (
+    (error.code === 4000 && error.message.startsWith('invalid params for prompt.submit: reply_to:')) ||
+    (error.code === 4001 && (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_params')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that does not accept `reply_to` gets the send once more
+ * without it (the quote degrades to a plain message), keeping every other param — `submission_id`
+ * included — intact.
+ */
+export async function submitWithReplyToFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (!('reply_to' in params) || !isReplyToRefusal(error)) {
+      throw error
+    }
+
+    const { reply_to: _replyTo, ...rest } = params
+
+    return send(rest)
   }
 }

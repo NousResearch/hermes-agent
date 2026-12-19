@@ -19,6 +19,7 @@ from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE,
 )
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
 
 # Failure codes minted by loop sites that are not provider verdicts (see module docstring).
 SITE_FAILURE_CODES = frozenset({
@@ -60,10 +61,6 @@ def stamp_failure(result: dict[str, Any], reason: str, retryable: bool) -> dict[
 FAILED_TURN_NOTICE = (
     "Your request was not processed. Send it again if you still want me to carry it out."
 )
-PARTIAL_FAILED_TURN_NOTICE = (
-    "This turn did not complete. Some actions may already have run; verify their effects "
-    "before resending."
-)
 # A turn no person sent (a cron run, a process completion, a webhook delivery) lost across a gateway
 # restart, or fenced inside the running owner (a lost managed worker): it settles interrupted and is
 # never re-run, so nobody is asked to resend it (#134889 GW-10). Neutral: not every path restarted.
@@ -71,12 +68,6 @@ AUTOMATION_INTERRUPTED_NOTICE = (
     "An automated delivery was interrupted and was not run again. Some "
     "actions may already have run; verify their effects."
 )
-# Durable tail roles a failed turn leaves open: its accepted ``user`` row, or the ``tool`` row of a
-# call that ran before the failure. An ``assistant`` tail is already closed (a reply or a boundary).
-OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
-# ``messages.display_kind`` of that row: display-only (stripped before every provider request),
-# so renderers show a Hermes notice and room pollers never read it as the model's reply.
-FAILED_TURN_DISPLAY_KIND = "failed_turn"
 
 
 # ---- safety-refused turn, retained for display only -------------------------------------------

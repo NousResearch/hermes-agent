@@ -18,6 +18,8 @@ from urllib.parse import quote
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
+_GITHUB_ACTIONS_APP_ID = 15368
+_RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 
 
 def validate_contract(value: str | None) -> str:
@@ -40,10 +42,18 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
                                 text=True, encoding="utf-8", errors="replace", timeout=30,
                                 check=True, env=_gh_env(profile_home))
     except subprocess.CalledProcessError as exc:
+        stderr = exc.stderr or ""
+        denied = re.search(r"HTTP (40[134])", stderr)
+        normalized = {
+            re.sub(r"\s*\(HTTP 403\)\s*$", "", line.removeprefix("gh: ").strip())
+            for line in stderr.splitlines()
+        }
+        if ("/rules/branches/" in endpoint and denied and denied[1] == "403" and
+                _RULES_PLAN_MESSAGE in normalized):
+            raise _GateFeatureUnavailable("repository rules require a paid plan") from None
         # 401/403/404 = the login cannot see this repository (wrong profile identity
         # or missing grant), not a transient API failure. Persist only the status
         # code + endpoint, never gh's stderr (credentials/host details).
-        denied = re.search(r"HTTP (40[134])", exc.stderr or "")
         if denied:
             raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
@@ -59,6 +69,11 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+
+class _GateFeatureUnavailable(RuntimeError):
+    """The authenticated repository is visible, but this API is not included
+    in its GitHub plan. This is a capability boundary, not an auth failure."""
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -164,47 +179,84 @@ def collect_acceptance(contract: str, published_pr: str | None,
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
         required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
-        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
-                     paginate=True, profile_home=profile_home)
+        rules_available = True
+        try:
+            rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
+                         paginate=True, profile_home=profile_home)
+        except _GateFeatureUnavailable:
+            rules_available = False
+            rules = []
         for page in rules:
             for rule in page:
                 if rule["type"] == "required_status_checks":
                     required.update((r["context"], r.get("integration_id"))
                                     for r in rule["parameters"]["required_status_checks"])
-        receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
-        if not required:
-            receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
-            return receipt
         pages = _api(f"repos/{repo}/commits/{sha}/check-runs?per_page=100&filter=latest",
                      paginate=True, profile_home=profile_home)
         runs = [run for page in pages for run in page["check_runs"]]
         if len({r["id"] for r in runs}) != pages[0]["total_count"]:
             raise ValueError("Incomplete check-run pagination")
-        statuses = [{**s, "sha": sha} for page in _api(f"repos/{repo}/commits/{sha}/statuses?per_page=100",
-                                                       paginate=True, profile_home=profile_home) for s in page]
+        fallback_runs = None
+        if not required and not rules_available:
+            # GitHub Free does not expose repository rules for private repos. Keep
+            # completion fail-closed by requiring every non-neutral GitHub Actions
+            # job that exists on the exact PR head. No job means no acceptance.
+            fallback_runs = [run for run in runs if run.get("name") and
+                             (run.get("app") or {}).get("id") == _GITHUB_ACTIONS_APP_ID and
+                             run.get("conclusion") not in {"neutral", "skipped"}]
+            receipt["acceptance_mode"] = "github-free-actions"
+            receipt["required"] = [{"context": run["name"], "app_id": _GITHUB_ACTIONS_APP_ID,
+                                    "check_run_id": run["id"]} for run in fallback_runs]
+        else:
+            receipt["acceptance_mode"] = "repository-rules"
+            receipt["required"] = [{"context": c, "app_id": a}
+                                   for c, a in sorted(required, key=str)]
+        if fallback_runs is not None and not fallback_runs:
+            receipt["detail"] = "GitHub Free fallback requires at least one non-neutral GitHub Actions job on the exact PR head."
+            return receipt
+        if fallback_runs is None and not required:
+            if rules_available:
+                receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
+            else:
+                receipt["detail"] = "GitHub Free fallback requires at least one non-neutral GitHub Actions job on the exact PR head."
+            return receipt
         outcomes = []
-        for context, app_id in sorted(required, key=str):
-            matching = [r for r in runs if r["name"] == context and
-                        (app_id in (None, -1) or r["app"]["id"] == app_id)]
-            # Status APIs expose an actor, not the originating integration ID.
-            observed = [s for s in statuses if s["context"] == context]
-            latest = max(observed, key=lambda s: s["id"]) if observed else None
-            selected = matching + ([latest] if latest and app_id in (None, -1) else [])
-            if not selected:
-                if latest and app_id is not None and app_id != -1:
-                    outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
-                else:
-                    outcomes.append("missing")
-                    receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
-            for check in selected:
+        if fallback_runs is not None:
+            for check in fallback_runs:
                 is_run = "conclusion" in check
                 outcome = check.get("conclusion") if is_run else check["state"]
                 classification = _classify(check, sha, outcome, is_run)
                 outcomes.append(classification)
-                receipt["checks"].append({"name": context, "id": check["id"],
+                receipt["checks"].append({"name": check["name"], "id": check["id"],
                     "url": check.get("html_url") or check.get("target_url"),
                     "head_sha": check.get("head_sha", check.get("sha")),
                     "classification": classification, "conclusion": outcome})
+        else:
+            statuses = [{**s, "sha": sha} for page in _api(
+                f"repos/{repo}/commits/{sha}/statuses?per_page=100", paginate=True,
+                profile_home=profile_home) for s in page]
+            for context, app_id in sorted(required, key=str):
+                matching = [r for r in runs if r["name"] == context and
+                            (app_id in (None, -1) or r["app"]["id"] == app_id)]
+                # Status APIs expose an actor, not the originating integration ID.
+                observed = [s for s in statuses if s["context"] == context]
+                latest = max(observed, key=lambda s: s["id"]) if observed else None
+                selected = matching + ([latest] if latest and app_id in (None, -1) else [])
+                if not selected:
+                    if latest and app_id is not None and app_id != -1:
+                        outcomes.append(_record_unverifiable_status(receipt, latest, sha, app_id))
+                    else:
+                        outcomes.append("missing")
+                        receipt["checks"].append({"name": context, "classification": "missing", "head_sha": sha})
+                for check in selected:
+                    is_run = "conclusion" in check
+                    outcome = check.get("conclusion") if is_run else check["state"]
+                    classification = _classify(check, sha, outcome, is_run)
+                    outcomes.append(classification)
+                    receipt["checks"].append({"name": context, "id": check["id"],
+                        "url": check.get("html_url") or check.get("target_url"),
+                        "head_sha": check.get("head_sha", check.get("sha")),
+                        "classification": classification, "conclusion": outcome})
         # Re-read after all pages: old-head successes are never transferable.
         current = _api(f"repos/{repo}/pulls/{number}", profile_home=profile_home)
         if current["head"]["sha"] != sha or current["base"]["ref"] != branch or (current["state"] == "closed" and not current.get("merged")):

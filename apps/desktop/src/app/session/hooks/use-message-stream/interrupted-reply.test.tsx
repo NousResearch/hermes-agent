@@ -88,7 +88,7 @@ describe('Stop: the screen shows the partial the session saves (#121594)', () =>
     expect(stream.state().busy).toBe(false)
   })
 
-  it('adds the bubble when Stop landed before anything was painted', async () => {
+  it('does not paint a synthetic user-stop line as an assistant bubble', async () => {
     await mountHarness()
     emit({ payload: {}, session_id: SID, type: 'message.start' })
     // Queued for the next flush, not yet painted.
@@ -97,9 +97,15 @@ describe('Stop: the screen shows the partial the session saves (#121594)', () =>
     await flushDeltas()
     expect(assistantTexts()).toEqual([])
 
-    emit({ payload: { status: 'interrupted', text: 'Hello there' }, session_id: SID, type: 'message.complete' })
+    emit({
+      payload: { status: 'interrupted', text: 'Operation interrupted: stopped by user.' },
+      session_id: SID,
+      type: 'message.complete'
+    })
 
-    expect(assistantTexts()).toEqual(['Hello there'])
+    expect(assistantTexts()).toEqual([])
+    expect(assistantTexts().join('')).not.toContain('waiting for model response')
+    expect(assistantTexts().join('')).not.toContain('Operation interrupted')
   })
 
   it('never shortens or rewrites the shown partial', async () => {

@@ -52,6 +52,7 @@ export function createClientSessionState(
     deferredBatchPrompt: false,
     pendingBranchGroup: null,
     interrupted: false,
+    interruptedByUser: false,
     interimBoundaryPending: false,
     needsInput: false,
     runtimeStartedAt: Date.now(),

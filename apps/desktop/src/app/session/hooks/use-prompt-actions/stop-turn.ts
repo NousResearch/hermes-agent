@@ -47,6 +47,7 @@ export function stoppedTurnState(state: ClientSessionState): ClientSessionState 
     pendingBranchGroup: null,
     needsInput: false,
     interrupted: true,
+    interruptedByUser: true,
     turnStartedAt: null,
     turnLive: false
   }
@@ -157,6 +158,7 @@ export function revertStoppedTurn(
     pendingBranchGroup: before.pendingBranchGroup,
     needsInput: before.needsInput,
     interrupted: before.interrupted,
+    interruptedByUser: before.interruptedByUser,
     turnStartedAt: before.turnStartedAt,
     turnLive: before.turnLive
   }

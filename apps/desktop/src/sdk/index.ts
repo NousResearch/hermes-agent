@@ -1885,7 +1885,8 @@ export {
   forgetBotChatUnread,
   forgetSessionUnread,
   markSessionUnreadFinished,
-  setBotChatUnreadOwners
+  setBotChatUnreadOwners,
+  waitForBotChatReply
 } from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a

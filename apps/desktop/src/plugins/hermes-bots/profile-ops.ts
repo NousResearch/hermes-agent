@@ -11,14 +11,7 @@
 import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
-import {
-  $focusedBotOwner,
-  $openBotChat,
-  $selectedBot,
-  clearSelectedRosterBot,
-  focusedRosterOwner,
-  rosterWatermarks
-} from './bot-state'
+import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, focusedRosterOwner } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
@@ -35,7 +28,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { botUnreadConnection, botUnreadProfile } from './remote-roster'
+import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
@@ -616,7 +609,7 @@ export async function deleteBot(bot: RosterRow) {
   }
 
   forgetBotUnread(bot)
-  rosterWatermarks.delete(botSelectionKey(bot))
+  rosterWatermarks.delete(botUnreadKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
   avatarValidated.delete(botMetaKey(bot))

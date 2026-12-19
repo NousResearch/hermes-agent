@@ -1,4 +1,5 @@
 import { observeCanonicalAdmissions } from '@/api/canonical-protocol'
+import { getSessionMessages } from '@/api/sessions'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { isMessagingSource } from '@/lib/session-source'
 import { stableArray } from '@/lib/stable-array'
@@ -11,6 +12,7 @@ import {
   $cronSessions,
   $lastReadAtBySessionId,
   $markAllReadVersion,
+  $messages,
   $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
@@ -23,8 +25,9 @@ import {
 } from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import type { SessionOwnerScope } from './session-request-router'
-// Cycle (session-states imports this module): $sessionTiles is read only inside functions.
-import { $sessionTiles } from './session-states'
+// Cycle (session-states imports this module): read these only inside functions.
+import { $focusedSessionState, $sessionTiles } from './session-states'
+import { pageHonorsLatestOrder } from './transcript-tail'
 import { isBrowserWindow, isSecondaryWindow } from './windows'
 
 /**
@@ -466,16 +469,111 @@ interface BotChatUnreadOwner {
   alias: string
   id: string
   tip?: string
-  onRead?: () => void
+  focused: boolean
+  onStart: () => void
+  consumePolledFinish: () => boolean
+  onRead: () => void
   onRotate: (tip: string) => void
 }
 
 // Hidden chats have no session-list row to map a runtime tip back to its
 // durable root. This window's current roster is for unread identity only.
 let botChats: readonly BotChatUnreadOwner[] = []
+const liveFinishes = new Set<string>()
 
 export function setBotChatUnreadOwners(owners: readonly BotChatUnreadOwner[]) {
   botChats = owners
+  if (!owners.length) {
+    liveFinishes.clear()
+  }
+}
+
+interface BotChatTip {
+  connectionId?: string
+  id: string
+  profile: string
+}
+
+// A paginated transcript may never contain the entire session. Even a
+// short one can omit folded rows counted by the multiplexed roster.
+// Compare the painted reply with one fresh row from the owning gateway.
+async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
+  if (!connectionId) {
+    return
+  }
+
+  const page = await getSessionMessages(
+    id,
+    { connectionId, profile },
+    { limit: 1, order: 'latest', includeCompacted: true },
+    { passive: true }
+  ).catch(() => null)
+  if (!page || page.session_id !== id || (page.profile && page.profile !== profile) || !pageHonorsLatestOrder(page)) {
+    return
+  }
+
+  const row = page.messages.at(-1)
+  if (row?.role === 'assistant' && (!row.session_id || row.session_id === id)) {
+    return row.row_id ?? row.id
+  }
+}
+
+// A main-surface refresh arms a resume, it doesn't await it. Either REST
+// or the resume can paint first, even before the status response arrives.
+export function waitForBotChatReply(owner: BotChatTip, count: number, focused: () => boolean, timeoutMs: number) {
+  const id = $focusedStoredSessionId.get()
+  const tile = $focusedSessionIsTile.get()
+  const messages = () => (tile ? $focusedSessionState.get()?.messages : $messages.get())
+
+  return new Promise<boolean>(resolve => {
+    let latest: number | undefined
+    let done = false
+    const finish = (painted: boolean) => {
+      done = true
+      clearTimeout(timer)
+      stopFocus()
+      stopPaint()
+      resolve(painted)
+    }
+    const check = () => {
+      if ($focusedStoredSessionId.get() !== id || $focusedSessionIsTile.get() !== tile || !focused()) {
+        finish(false)
+
+        return
+      }
+
+      const rows = messages()
+      const reply = rows?.at(-1)
+      if (!rows || reply?.role !== 'assistant' || reply.pending || reply.durableComplete === false) {
+        return
+      }
+
+      // A different tail alone could be an intermediate reply. Count the
+      // folded tool rows too; when coverage is uncertain, keep the notice.
+      if ((latest != null && latest === reply.rowId) || rows.reduce((n, row) => n + (row.serverRowSpan ?? 1), 0) >= count) {
+        finish(true)
+      }
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    const stopFocus = $focusedStoredSessionId.listen(check)
+    const stopPaint = tile ? $focusedSessionState.listen(check) : $messages.listen(check)
+    check()
+    if (!done) {
+      void latestReplyId(owner).then(rowId => {
+        if (!done && rowId != null) {
+          latest = rowId
+          check()
+        }
+      })
+    }
+  })
+}
+
+// Only live finishes can be dismissed before the roster has counted the reply.
+function ackLiveFinish(marker: string) {
+  if (liveFinishes.delete(marker)) {
+    botChats.find(chat => ownerUnreadId(chat.id, chat.profile, chat.connectionId) === marker)?.onRead()
+  }
 }
 
 function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
@@ -494,6 +592,10 @@ function botChatUnreadOwner(id: string, owner: SessionOwnerScope) {
   )
 }
 
+export function beginBotChatTurn(storedId: string, owner: SessionOwnerScope) {
+  botChatUnreadOwner(storedId, owner)?.onStart()
+}
+
 /** A runtime can compress and finish before the roster learns its new tip. */
 export function rotateBotChatUnread(previous: string, next: string, owner: SessionOwnerScope) {
   if (owner && typeof owner !== 'string') {
@@ -505,11 +607,17 @@ export function rotateBotChatUnread(previous: string, next: string, owner: Sessi
 export function lightUnreadCompletion(storedId: string, owner: SessionOwnerScope) {
   const chat = botChatUnreadOwner(storedId, owner)
   if (chat) {
+    if (chat.consumePolledFinish()) {
+      return
+    }
+
     // A namesake in focus is not a read. The roster checks both the root and the current tip.
-    if (chat.onRead) {
+    if (chat.focused) {
       chat.onRead()
     } else {
-      markSessionUnreadFinished(chat.id, chat.profile, chat.connectionId)
+      const marker = ownerUnreadId(chat.id, chat.profile, chat.connectionId)
+      liveFinishes.add(marker)
+      writeUnread(marker, chat.profile, marker)
     }
 
     return
@@ -575,6 +683,7 @@ function ackOwnerMarkers() {
   for (const [profile, ids] of Object.entries($unreadFinishedMarkers.get())) {
     const kept = ids.filter(id => !id.startsWith(OWNER_MARKER))
     if (kept.length !== ids.length) {
+      ids.forEach(ackLiveFinish)
       setMarkerBucket(profile, kept)
     }
   }
@@ -593,6 +702,9 @@ export function markSessionUnreadFinished(
 ): void {
   if (connectionId && profileHint) {
     const id = ownerUnreadId(storedSessionId, profileHint, connectionId)
+    // The roster has counted this reply. Dismissing the dot must not
+    // sample (or forgive on timeout) the next, still-unseen turn.
+    liveFinishes.delete(id)
     writeUnread(id, profileHint, id)
 
     return
@@ -673,6 +785,7 @@ export function ackStoredSessionId(
     const next = markers.filter(id => id !== storedSessionId)
 
     if (next.length !== markers.length) {
+      ackLiveFinish(storedSessionId)
       setMarkerBucket(profile, next)
     }
   }
@@ -779,6 +892,9 @@ export function ackAllSessionsRead({ includeUnloadedProfiles = false }: AckAllSe
 export function forgetBotChatUnread(profile: string, connectionId: string) {
   const markers = $unreadFinishedMarkers.get()[profile] ?? []
   const ids = [...markers, ...$unreadFinishedSessionIds.get()].filter(id => markerConnection(profile, id) === connectionId)
+  for (const id of ids) {
+    liveFinishes.delete(id)
+  }
   forgetSessionUnread(ids, profile)
 }
 

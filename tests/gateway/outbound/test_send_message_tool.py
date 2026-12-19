@@ -239,6 +239,21 @@ def _make_config():
     ), telegram_cfg
 
 
+def _booked_ledger_rows(dl):
+    """Every row the ledger holds, read beside the store interface. Empty when nothing was ever
+    booked — the store creates ``delivery_obligations`` on the first write, so a send that books
+    nothing leaves no table behind."""
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    with raw_holder(storage_handle(dl._scope().profile_dir))._read_ctx() as conn:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_obligations'"
+        ).fetchone():
+            return []
+        return conn.execute("SELECT * FROM delivery_obligations").fetchall()
+
+
 def _install_telegram_mock(monkeypatch, bot):
     parse_mode = SimpleNamespace(MARKDOWN_V2="MarkdownV2", HTML="HTML")
     constants_mod = SimpleNamespace(ParseMode=parse_mode)
@@ -392,6 +407,38 @@ class TestSendMessageTool:
             media_files=[(str(report.resolve()), False)], force_document=False,
         )
         assert _emit_result(raw, json_mode=True, quiet=True) != 0
+
+    def test_partial_send_with_dropped_media_books_no_ledger_row(self, tmp_path, monkeypatch):
+        """The outbound ledger row is booked on the FINAL success verdict, after the
+        #115908 partial-attachment downgrade: a send the caller's exit code does not
+        book as success must not appear as a delivered row either."""
+        monkeypatch.setenv("HERMES_MEDIA_DELIVERY_STRICT", "0")
+        config, _telegram_cfg = _make_config()
+        report = tmp_path / "report.pdf"
+        report.write_bytes(b"%PDF report")
+        missing = tmp_path / "missing.pdf"
+        import gateway.delivery_ledger as dl
+        from persistence_assembly import profile_scope
+
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
+        monkeypatch.setattr(dl, "ledger_enabled", lambda config=None: True)
+        with patch("gateway.config.load_gateway_config", return_value=config), \
+             patch("tools.context.is_interrupted", return_value=False), \
+             patch("gateway.outbound.send.run_async", side_effect=_run_async_immediately), \
+             patch("gateway.outbound.send._send_to_platform", new=AsyncMock(return_value={"success": True})), \
+             patch("gateway.mirror.mirror_to_session", return_value=True):
+            raw = send_message_tool({
+                "action": "send",
+                "target": "telegram:12345",
+                "message": f"report\nMEDIA:{report}\nMEDIA:{missing}",
+            })
+
+        result = json.loads(raw)
+        assert result["success"] is False
+        assert result["partial_success"] is True
+        assert _booked_ledger_rows(dl) == []
 
     def test_top_level_send_failure_redacts_query_token(self):
         config, _telegram_cfg = _make_config()

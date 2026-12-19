@@ -706,6 +706,9 @@ class PluginLoaderMixin:
         if reason:
             loaded.error = reason
             logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
@@ -744,6 +747,9 @@ class PluginLoaderMixin:
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
+                from hermes_cli.plugins_overrides import warn_if_override
+
+                warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
                 return False
             register_fn(ctx)
             return True

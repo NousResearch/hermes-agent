@@ -97,6 +97,34 @@ class TestPartialStreamStubFinishReason:
         )
 
 
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_terminal_message_only_chunk_keeps_streamed_text(_mock_close, mock_create, monkeypatch):
+    """The terminal marker must not discard visible deltas (#171240)."""
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
+    terminal = SimpleNamespace(
+        choices=[SimpleNamespace(
+            index=0, message=SimpleNamespace(role="assistant", content=""), finish_reason="stop"
+        )],
+        model=None,
+        usage=None,
+    )
+    client = MagicMock()
+    client.chat.completions.create.return_value = iter([
+        _make_stream_chunk(content="First line.\n"),
+        _make_stream_chunk(content="Second line."),
+        terminal,
+    ])
+    mock_create.return_value = client
+
+    response = _make_agent()._interruptible_streaming_api_call({})
+
+    assert response.id != PARTIAL_STREAM_STUB_ID
+    assert response.choices[0].finish_reason == "stop"
+    assert response.choices[0].message.content == "First line.\nSecond line."
+    assert client.chat.completions.create.call_count == 1
+
+
 class TestTerminalChunkFenceException:
     """A superseded writer must still accept the provider's terminal
     finish_reason chunk. Fending that chunk leaves finish_reason None

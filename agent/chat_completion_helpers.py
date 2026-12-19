@@ -2996,7 +2996,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
 
             choice = chunk.choices[0]
-            delta = choice.delta
+            delta = getattr(choice, "delta", None)
             # Read finish_reason/usage BEFORE any content-shape `continue`: the SSE-echo
             # guard can swallow a merged finish chunk (vLLM standalone ':' tokens).
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason

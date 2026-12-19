@@ -1,4 +1,10 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, PromptCacheMiss, ToolLabel } from '@hermes/shared'
+import type {
+  ConnectionRequestPayload,
+  FreeTierChallengePayload,
+  FreeTierNotice,
+  PromptCacheMiss,
+  ToolLabel
+} from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'

@@ -1091,6 +1091,36 @@ class TestWrapperScript:
         assert "exec /opt/hermes/bin/hermes -p mybot" in content
 
 
+    @pytest.mark.platforms("posix")
+    def test_sh_wrapper_preserves_custom_hermes_home(self, tmp_path, monkeypatch):
+        custom_root = tmp_path / "opt" / "data"
+        custom_root.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setattr("hermes_cli.profiles.shutil.which", lambda name: "/opt/hermes/bin/hermes")
+        monkeypatch.setenv("HERMES_HOME", str(custom_root))
+        from hermes_cli.profiles import create_wrapper_script
+        wrapper = create_wrapper_script("coder")
+        assert wrapper is not None
+        content = wrapper.read_text(encoding="utf-8-sig")
+        assert f"export HERMES_HOME={custom_root}" in content
+        assert 'exec /opt/hermes/bin/hermes -p coder "$@"' in content
+
+
+    @pytest.mark.platforms("windows")
+    def test_bat_wrapper_preserves_custom_hermes_home(self, tmp_path, monkeypatch):
+        custom_root = tmp_path / "opt" / "data"
+        custom_root.mkdir(parents=True)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(custom_root))
+        from hermes_cli.profiles import create_wrapper_script
+        wrapper = create_wrapper_script("coder")
+        assert wrapper is not None
+        assert wrapper.name == "coder.bat"
+        content = wrapper.read_text(encoding="utf-8")
+        assert f'set "HERMES_HOME={custom_root}"' in content
+        assert "hermes -p coder %*" in content
+
+
     @pytest.mark.platforms("windows")
     def test_remove_finds_bat_on_windows(self, profile_env):
         from hermes_cli.profiles import create_wrapper_script

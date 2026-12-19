@@ -52,7 +52,11 @@ afterEach(() => {
 describe('a settled turn folds its steps, never its prose', () => {
   it.each([
     ['one bubble', [settled('a-1', [text(REPORT), call, text(CLOSER)])]],
-    ['report and call in one bubble, closer in the next', [settled('a-1', [text(REPORT), call]), settled('a-2', [text(CLOSER)])]]
+    ['report and call in one bubble, closer in the next', [settled('a-1', [text(REPORT), call]), settled('a-2', [text(CLOSER)])]],
+    [
+      'report, call and closer each in their own bubble',
+      [settled('a-1', [text(REPORT)]), settled('a-2', [call]), settled('a-3', [text(CLOSER)])]
+    ]
   ])('keeps a report written before the last call in view (%s)', async (_shape, messages) => {
     const { container } = render(
       <ThreadRuntime messages={[userMessage(), ...messages]}>
@@ -64,6 +68,8 @@ describe('a settled turn folds its steps, never its prose', () => {
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
     expect(container.textContent).toContain(REPORT)
     expect(container.textContent).toContain(CLOSER)
-    expect(container.querySelector('[data-slot="aui_work-folded-message"]')).toBeNull()
+    // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding prose.
+    const hiddenWhole = [...container.querySelectorAll('[data-slot="aui_work-folded-message"]')]
+    expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(REPORT))).toHaveLength(0)
   })
 })

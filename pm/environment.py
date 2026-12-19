@@ -57,6 +57,11 @@ _HTTP_FAILURE_MARKERS = ("failed to download", "failed to fetch", "request faile
 # `uv lock` fetches core's git-sourced requirements from GitHub; a reset or stalled connection there
 # fails the whole lock with git's own wording under uv's (#167508).
 _GIT_FETCH_MARKERS = ("git operation failed", "failed to clone", "git fetch")
+# Only a broken connection is worth a retry and the network advice; a bad URL or a missing
+# repository keeps uv's own error.
+_GIT_NETWORK_MARKERS = ("connection was reset", "connection reset", "recv failure", "could not resolve host",
+                        "failed to connect", "connection refused", "connection timed out", "operation timed out",
+                        "rpc failed", "transfer closed", "early eof", "unexpected disconnect", "gnutls", "ssl")
 GIT_FETCH_ATTEMPTS = 3
 
 # The index omitted upload times (no PEP 700 metadata), so the release-age cutoff
@@ -82,7 +87,7 @@ _BYTECODE_COMPILE_MARKER = "failed to bytecode-compile"
 # The download markers ride it too: an online Windows sync promotes its seed
 # only on a download failure, and only when no resolver or build marker shows.
 _STREAM_TAIL_MARKERS = _RESOLVER_MARKERS + (_BYTECODE_COMPILE_MARKER, *_BUILD_MARKERS, *_HTTP_FAILURE_MARKERS,
-                                          *_GIT_FETCH_MARKERS)
+                                          *_GIT_FETCH_MARKERS, *_GIT_NETWORK_MARKERS)
 
 # Retries after purging corrupt cached packages. Each round must name a package
 # not purged before, so this bounds a cache with several damaged entries, never
@@ -150,13 +155,16 @@ def _use_selective_uv_cache_seed(*, target: str, offline: bool, explicit_cache: 
 
 
 def git_fetch_failure(output: str) -> str | None:
-    """The repository a failed ``uv lock`` could not fetch with git, else None (a resolver or build error)."""
+    """The repository a failed ``uv lock`` could not fetch with git over a broken connection, else None
+    (a resolver or build error, a bad URL, a missing repository)."""
     import re
 
     lowered = output.lower()
     if any(marker in lowered for marker in (*_RESOLVER_MARKERS, *_BUILD_MARKERS)):
         return None
     if not any(marker in lowered for marker in _GIT_FETCH_MARKERS):
+        return None
+    if not any(marker in lowered for marker in _GIT_NETWORK_MARKERS):
         return None
     found = re.search(r"(?:https?|ssh|file)://[^\s'\"`@]+", output)
     return found.group(0) if found else "a git repository"

@@ -111,7 +111,9 @@ def test_startup_entry_relaunches_75_under_a_rolling_cap_every_logon_shares(
 
 @pytest.mark.platforms("windows")
 @pytest.mark.parametrize("case", ["update-at-logon", "delegated-update-at-logon", "stale-update-at-logon",
-                                  "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation"])
+                                  "update-during-run", "stop-during-pause", "stop-over-a-damaged-generation",
+                                  "logon-over-two-generation-lines", "logon-over-a-tab-prefixed-generation",
+                                  "stop-when-the-login-item-lookup-fails"])
 def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, monkeypatch, case):
     """``pause-for-update`` drains to 75 too, and a stop leaves no PID to drain in the pause after a
     75: neither may be undone by a relaunch. The marker is the one ``update_lock`` names for this
@@ -133,6 +135,17 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
                      if case == "update-during-run" else ""))
     marker = update_lock.update_marker_path()
     assert marker == root_marker  # the entry watches the marker the updater writes for this home
+    generation = gateway_windows.get_task_script_path().with_suffix(".relaunch-generation")
+    if case == "stop-when-the-login-item-lookup-fails":  # e.g. gateway-service is a file: still drains
+        reached = []
+        monkeypatch.setattr(gateway_windows, "get_task_script_path", lambda: (_ for _ in ()).throw(
+            NotADirectoryError(20, "Not a directory", "gateway-service")))
+        monkeypatch.setattr(gateway_windows, "_collect_gateway_stop_pids", lambda pid: reached.append(pid) or [])
+        gateway_windows.stop()
+        assert reached, "the stop never reached PID discovery"
+        return
+    if case.startswith("logon-over"):  # damaged, never bumped: the entry and Hermes must read it alike
+        generation.write_bytes(b"1\r\n2\r\n" if "lines" in case else b"\t5\r\n")
 
     if case == "stop-over-a-damaged-generation":  # never aborts the stop; read as no generation
         gateway_windows.get_task_script_path().with_suffix(".relaunch-generation").write_bytes(b"\xff\xfe" + b"9" * 40)
@@ -147,6 +160,8 @@ def test_startup_entry_stays_off_a_stopped_gateway_and_a_live_update(tmp_path, m
         expected, code = ["run"], 0
     elif case == "stale-update-at-logon":
         expected, code = ["run", "run"], 0  # a dead updater's claim holds nothing off
+    elif case.startswith("logon-over"):
+        expected, code = ["run", "run"], 0  # launched and relaunched: no stop ever happened
     elif case == "update-during-run":
         expected, code = ["run"], 75  # the update relaunches it after the swap
     else:

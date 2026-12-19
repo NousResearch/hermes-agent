@@ -10,8 +10,10 @@ relaunch-decision``, :func:`decide`), which is rendered and repaired with the ga
 
 * **A stop wins.** The entry reads the stop generation once, at logon, and passes it in.
   ``hermes gateway stop`` bumps it (:func:`cancel_pending_relaunches`) under the same lock the
-  decision holds, so a stop at any point after logon refuses every later launch. A record that is
-  not a short decimal reads as no generation on both sides, and a stop replaces it.
+  decision holds, so a stop at any point after logon refuses every later launch. The entry passes
+  the record's raw first line and Hermes parses both copies with one rule (:func:`_parse_generation`);
+  at logon a damaged or unreadable copy launches, so only a real bump stops. A stop replaces a
+  damaged record.
 * **Only an explicit stop suppresses what main did.** An answer other than launch, wait or stop (a
   broken or missing decision launcher, a crash, a lock that cannot be created) gets the logon its
   one launch with no relaunches, and ends the entry after a 75, as main's one-shot entry did.
@@ -28,12 +30,15 @@ relaunch-decision``, :func:`decide`), which is rendered and repaired with the ga
 from __future__ import annotations
 
 import contextlib
+import logging
 import math
 import os
 import subprocess
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 #: Relaunches the entry grants an exit 75 within any rolling hour before it gives up.
 RESTARTS_PER_HOUR = 5
@@ -86,13 +91,31 @@ def _replace(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def _generation(script_path: Path) -> str:
-    """The stop generation: a decimal of at most 18 digits, else ``""`` (the entry reads it the same way)."""
+def _parse_generation(text: str) -> str | None:
+    """The one rule for a stop generation, applied to the record and to the entry's copy of it: the
+    first line (up to CR or LF, at most 64 characters) without surrounding blanks and tabs, a decimal
+    of at most 18 digits. ``""`` is no record yet; None is a damaged one."""
+    first = text[:64].replace("\r", "\n").split("\n", 1)[0].strip(" \t")
+    return first if 0 < len(first) <= 18 and first.isascii() and first.isdigit() else None
+
+
+def _generation(script_path: Path) -> str | None:
+    """The record's generation (:func:`_parse_generation`), or None when it cannot be read."""
     try:
-        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64].strip()
+        raw = script_path.with_suffix(".relaunch-generation").read_bytes()[:64]
     except FileNotFoundError:
         return ""
-    return raw.decode("ascii") if len(raw) <= 18 and raw.isdigit() else ""
+    except OSError:
+        return None
+    return _parse_generation(raw.decode("latin-1")) if raw else None
+
+
+def _entry_generation(argument: str) -> str | None:
+    """The entry's copy: ``""`` when it found no record, ``=<first line>`` as read (older entries
+    passed the validated digits alone)."""
+    if not argument:
+        return ""
+    return _parse_generation(argument.removeprefix("="))
 
 
 def cancel_pending_relaunches(script_path: Path) -> None:
@@ -102,9 +125,23 @@ def cancel_pending_relaunches(script_path: Path) -> None:
         with _locked(script_path):
             current = _generation(script_path)
             _replace(script_path.with_suffix(".relaunch-generation"),
-                     f"{int(current) + 1 if current and len(current) < 18 else 1}\r\n")
+                     f"{int(current) + 1 if current and len(current) < 18 else 1}\r\n")  # damaged: replaced
     except Exception as exc:  # health: allow BLE001 -- the stop that called this must go on draining
         print(f"⚠ Could not cancel the login item's pending gateway relaunch: {exc}")
+
+
+def cancel_login_item_relaunches() -> None:
+    """``hermes gateway stop``'s optional step: cancel the login item's pending relaunch. Nothing in
+    it (the entry lookup, the launcher path, the record) may keep the stop from draining PIDs."""
+    try:
+        from hermes_cli import gateway_windows
+
+        if gateway_windows.is_startup_entry_installed():
+            cancel_pending_relaunches(gateway_windows.get_task_script_path())
+    except Exception as exc:  # health: allow BLE001 -- the stop goes on to drain the gateway's PIDs
+        logger.warning("Could not cancel the login item's pending gateway relaunch: %s", exc)
+        with contextlib.suppress(Exception):
+            print(f"⚠ Could not cancel the login item's pending gateway relaunch: {exc}")
 
 
 def _update_running(marker: Path) -> bool:
@@ -175,7 +212,11 @@ def decide(script_path: Path, generation: str, phase: str) -> int:
     target = script_path.with_suffix(".vbs")
     try:
         with _locked(script_path):
-            if _generation(script_path) != generation or not target.exists():
+            current, passed = _generation(script_path), _entry_generation(generation)
+            # At logon only a real bump (both copies readable, and different) is a stop: damage on
+            # either side launches, as main did. After a 75 any difference ends the entry.
+            bumped = current != passed and (phase != "logon" or None not in (current, passed))
+            if bumped or not target.exists():
                 return STOP
             if _update_running(update_marker_for(target)):
                 return WAIT if phase == "logon" else STOP
@@ -243,17 +284,19 @@ def build_startup_launcher(script_path: Path, description: str, quote: Callable[
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         "If Not fso.FileExists(target) Then WScript.Quit 0",
         'Set sh = CreateObject("WScript.Shell")',
-        # The stop generation as of this logon (_generation: up to 18 digits, else none); Hermes
-        # refuses every launch once a stop bumped it. An unreadable or empty record is none.
+        # The stop generation as of this logon, passed raw ("=<first line>", "" when there is no
+        # record) for Hermes to parse with the same rule as the record (_entry_generation).
         'gen = ""',
-        "On Error Resume Next",
-        f"gen = Trim(fso.OpenTextFile({generation}, 1).ReadLine)",
-        'If Err.Number <> 0 Then gen = ""',
-        "On Error GoTo 0",
-        'If Len(gen) > 18 Then gen = ""',
-        "For i = 1 To Len(gen)",
-        '  If InStr("0123456789", Mid(gen, i, 1)) = 0 Then gen = ""',
-        "Next",
+        f"If fso.FileExists({generation}) Then",
+        "  On Error Resume Next",
+        "  gen = Null",
+        f"  gen = fso.OpenTextFile({generation}, 1).Read(64)",
+        '  If Err.Number <> 0 Or IsNull(gen) Then gen = "?"',
+        "  On Error GoTo 0",
+        "  i = InStr(Replace(gen, vbCr, vbLf), vbLf)",
+        "  If i > 0 Then gen = Left(gen, i - 1)",
+        '  gen = "=" & Replace(gen, Chr(34), "?")',
+        "End If",
         'phase = "logon"',
         "code = 0",
         "waited = 0",

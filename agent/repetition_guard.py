@@ -154,10 +154,36 @@ def is_runaway_repetition(text: str) -> bool:
     return len(set(lines)) <= len(lines) * _RUNAWAY_DISTINCT_LINE_RATIO
 
 
+# Adjacent-run check: runs of the same non-trivial line repeated back to back (e.g. a
+# changing MEDIA: directive emitted 5x per block, #167167) whose duplicate copies alone cover
+# half the fragment. Only consecutive repeats count, so structured output whose lines recur
+# across records (uniform YAML/JSON exports, batch SQL) is not flagged. Short lines (braces,
+# delimiters) are excluded.
+_ADJACENT_RUN_MIN_LEN = 3
+_ADJACENT_LINE_MIN_LEN = 20
+
+
 def _line_repetition_dominated(text: str, n: int) -> bool:
-    """True when a single normalized line covers half the fragment via repeats."""
-    counts = Counter(norm for norm in (line.strip() for line in text.splitlines()) if norm)
-    return any(c >= _MIN_REPEAT_COUNT and c * len(line) >= n * _DOMINANCE_RATIO for line, c in counts.items())
+    """True when one line repeats enough to cover half the fragment, or when back-to-back
+    runs of a non-trivial line (3+ in a row) collectively cover half the fragment."""
+    lines = [norm for norm in (line.strip() for line in text.splitlines()) if norm]
+    threshold = n * _DOMINANCE_RATIO
+    counts = Counter(lines)
+    if any(c >= _MIN_REPEAT_COUNT and c * len(line) >= threshold for line, c in counts.items()):
+        return True
+    dup_chars = 0
+    dup_lines = 0
+    i = 0
+    while i < len(lines):
+        j = i + 1
+        while j < len(lines) and lines[j] == lines[i]:
+            j += 1
+        run = j - i
+        if run >= _ADJACENT_RUN_MIN_LEN and len(lines[i]) >= _ADJACENT_LINE_MIN_LEN:
+            dup_lines += run - 1
+            dup_chars += (run - 1) * len(lines[i])
+        i = j
+    return dup_lines >= _MIN_REPEAT_COUNT and dup_chars >= threshold
 
 
 class RunawayStreamWatch:

@@ -92,16 +92,9 @@ class SQLiteWorkerExecutionRepository:
     def _persist(self, operation: str, payload: Any, *, epoch: Any, execution_id: Any, session_id: Any,
                  generation: Any, sequence: Any) -> Any:
         with refused():
-            result = mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
-                                             session_id=session_id, generation=generation, sequence=sequence,
-                                             operation=operation, payload=payload)
-            if isinstance(result, dict) and 'annotation_pages' in result:
-                # A long receipt's annotations were committed in pages; the typed API returns them whole.
-                from ._receipt import read_annotation_pages
-                pages = result.pop('annotation_pages')
-                result.pop('annotation_count', None)
-                result['annotations'] = read_annotation_pages(self._store.holder(), execution_id, sequence, pages)
-            return result
+            return mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
+                                           session_id=session_id, generation=generation, sequence=sequence,
+                                           operation=operation, payload=payload)
 
     def _value(self, operation: str, payload: Any, epoch: Any, execution_id: Any, session_id: Any, generation: Any,
                sequence: Any) -> Any:
@@ -212,9 +205,12 @@ class SQLiteWorkerExecutionRepository:
             generation=ExecutionGeneration(child['generation'])))
 
     def persist_operation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, operation: str, payload: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
+        from ._receipt import wire_result
         try:
-            return self._persist(operation, payload, epoch=epoch, execution_id=execution_id, session_id=session_id,  # type: ignore[no-any-return]
-                                 generation=generation, sequence=sequence)
+            # The worker wire's reply: a long annotation list travels as pages (``receipt.annotations``),
+            # never inline, so the frame never grows with the batch. Typed in-process verbs get it whole.
+            return wire_result(self._persist(operation, payload, epoch=epoch, execution_id=execution_id,  # type: ignore[no-any-return]
+                                             session_id=session_id, generation=generation, sequence=sequence))
         except RuntimeError as exc:
             # The publication body's precondition refusals are plain RuntimeErrors; its typed refusals subclass it.
             if operation != 'compression.publish' or type(exc) is not RuntimeError:

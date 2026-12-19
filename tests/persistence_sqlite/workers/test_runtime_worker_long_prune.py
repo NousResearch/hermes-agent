@@ -46,13 +46,21 @@ def _call(n):
     return {'id': f'call_{n}', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}
 
 
-@pytest.mark.parametrize('cap', ['request', 'reply'])
-def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worker, monkeypatch, cap):
+def _page_keys(persistence):
+    with persistence.holder()._read_ctx() as conn:
+        return [k for (k,) in conn.execute("SELECT key FROM state_meta WHERE key LIKE 'worker-annotations:%'")]
+
+
+@pytest.mark.parametrize('cap', ['request', 'reply', 'crash'])
+def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worker, monkeypatch, tmp_path, cap):
     """``request``: over the owner's receipt cap, refused before anything commits (journal untouched),
     never left pending to be resent and refused on every later write; the original transcript stays.
-    ``reply``: the per-row annotations of a long append or archive outgrow an inline reply. The batch
-    still commits in ONE transaction (all rows or none, tool-call uids paired across the whole batch),
-    and its annotations come back in pages, so the reply is the same size however long the batch is."""
+    ``reply``: through the repository boundary the gateway's ``worker.persist`` uses
+    (``persist_operation``), the per-row annotations of a long append never travel inline. The batch
+    still commits in ONE transaction (all rows or none, tool-call uids paired across it), the reply
+    stays small, its annotations come back in pages, and the committed append replays exactly by
+    sequence after another receipt and after the finish. ``crash``: epoch recovery and the orphan
+    discard retire the execution and leave no annotation pages behind."""
     from agent import runtime_session_store
     from agent.runtime_session_store import WorkerPersistenceError
     from persistence.sqlite.workers import _receipt
@@ -70,24 +78,57 @@ def test_a_prune_the_owner_would_refuse_is_released_before_it_is_journaled(worke
         return
     monkeypatch.setattr(_receipt, 'RECEIPT_ANNOTATION_PAGE_BYTES', 2_000, raising=False)  # absent before paging
     monkeypatch.setattr(vocabulary, 'TRANSCRIPT_APPEND_CHUNK_ROWS', 10, raising=False)  # the removed chunking
-    sent, apply = [], store._apply
+    executions = persistence.worker_executions
+    calls, replies = [], []
 
-    def record(operation, payload=None, *args, **kwargs):
-        sent.append(operation)
-        return apply(operation, payload, *args, **kwargs)
-    store._apply = record
+    def gateway(method, **params):  # gateway/session_worker.py's worker.persist
+        calls.append(json.loads(json.dumps(params)))  # as sent (the worker annotates its dicts after)
+        reply = executions.persist_operation(**params)
+        replies.append(len(json.dumps(reply)))
+        return reply
+    store.rpc = gateway
     later = [{'role': 'user', 'content': f'later {n}'} for n in range(45)]
     later[19] = {'role': 'assistant', 'content': '', 'tool_calls': [_call(19)]}
     later[20] = {'role': 'tool', 'tool_call_id': 'call_19', 'content': 'out'}
     assert store.append_messages_batch('owned', later) == 45
+    sent = [c['operation'] for c in calls]
     assert sent.count('transcript.append') == 1 and 'receipt.annotations' in sent, sent
+    assert max(replies) < 3_000, replies  # never the 45 annotations inline
     assert all('_row_id' in m for m in later) and later[20]['_tool_call_uid'] is not None
     assert later[20]['_tool_call_uid'] in json.dumps(later[19]['_tool_call_uids'])
-    stored = persistence.messages.read_transcript('owned')
-    assert [r.id for r in stored][-45:] == [m['_row_id'] for m in later]
-    # One transaction per append: a batch the owner refuses (row 30 is malformed) leaves none of its rows.
-    bad = [{'role': 'user', 'content': f'bad {n}'} for n in range(45)]
-    bad[30] = {'role': 'nobody', 'content': 'x'}
-    with pytest.raises(Exception):
-        store.append_messages_batch('owned', bad)
-    assert not [r for r in persistence.messages.read_transcript('owned') if str(r.content).startswith('bad ')]
+    assert [r.id for r in persistence.messages.read_transcript('owned')][-45:] == [m['_row_id'] for m in later]
+    append = next(c for c in calls if c['operation'] == 'transcript.append')
+    if cap == 'crash':
+        # One transaction per append: a batch the owner refuses (row 30 is malformed) leaves none of its rows.
+        bad = [{'role': 'user', 'content': f'bad {n}'} for n in range(45)]
+        bad[30] = {'role': 'nobody', 'content': 'x'}
+        with pytest.raises(Exception):
+            store.append_messages_batch('owned', bad)
+        assert not [r for r in persistence.messages.read_transcript('owned') if str(r.content).startswith('bad ')]
+        page = dict(append, sequence=append['sequence'] + 1, operation='receipt.annotations',
+                    payload={'sequence': append['sequence'], 'page': 0})
+        assert executions.persist_operation(**page)['annotations']  # the page cache exists now
+        from persistence.sqlite.authority._admission_store import recover_session_inputs
+        from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
+        from persistence.sqlite.workers._runtime_workers import discard_orphan_workers_on_reset
+        holder = persistence.holder()
+        recover_session_inputs(holder, epoch=begin_runtime_epoch(holder, instance_id='rebooted'))
+        holder._execute_write(lambda conn: discard_orphan_workers_on_reset(conn, ['owned']))
+        with holder._read_ctx() as conn:
+            assert conn.execute("SELECT status FROM worker_executions WHERE execution_id='worker'").fetchone()[0] == 'terminal'
+        assert _page_keys(persistence) == []
+        return
+    first = executions.persist_operation(**append)
+    assert 'annotations' not in first and first['annotation_count'] == 45
+    nxt = store.journal['next_sequence']
+    executions.persist_operation(**dict(append, sequence=nxt, operation='transcript.append',
+                                        payload={'messages': [{'role': 'user', 'content': 'another receipt'}],
+                                                 'turn_lease_holder': None}))
+    assert _page_keys(persistence) == []  # the next receipt dropped the page cache
+    assert executions.persist_operation(**append) == first  # exact replay by sequence after another receipt
+    page = executions.persist_operation(**dict(append, sequence=nxt + 1, operation='receipt.annotations',
+                                               payload={'sequence': append['sequence'], 'page': 0}))
+    assert page['annotations'][0]['_row_id'] == later[0]['_row_id']  # rebuilt from the stored receipt
+    executions.persist_operation(**dict(append, sequence=nxt + 2, operation='execution.finish', payload={}))
+    assert _page_keys(persistence) == []
+    assert executions.persist_operation(**append) == first  # and after the finish

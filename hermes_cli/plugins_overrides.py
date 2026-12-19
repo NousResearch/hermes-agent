@@ -30,10 +30,15 @@ def remedy(name: str, path: str | os.PathLike) -> str:
 
 
 def has_bundled_twin(key: str) -> bool:
+    """A bundled plugin the agent scanner ACCEPTS has this key: the bundled scan exactly as
+    ``collect_directory_manifests`` runs it (its own BUNDLED_OWN_DISCOVERY exclusions), not file existence."""
+    from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY
     from hermes_cli.plugins import get_bundled_plugins_dir
+    from hermes_cli.plugins_discovery import scan_directory
+    from hermes_cli.plugins_manifest import manifest_key
 
-    root = get_bundled_plugins_dir() / key
-    return any((root / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
+    found = scan_directory(get_bundled_plugins_dir(), "bundled", skip_names=set(BUNDLED_OWN_DISCOVERY))
+    return any(manifest_key(m) == key for m in found)
 
 
 def warn_if_override(manifest) -> None:

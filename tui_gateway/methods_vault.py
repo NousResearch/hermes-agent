@@ -114,9 +114,11 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     """Unlock a manager with the master password typed in the Settings dialog (consumed by the CLI on stdin).
-    The app owns this unlock: it ends when the last client leaves (``app_vault_lock.py``)."""
+    The app owns this unlock: it ends once no app is connected (``app_vault_lock.py``)."""
     from agent.vault_backends import enabled_backends
     from agent.vault_backends.unlock import owned_by_app
+    from tui_gateway import app_vault_lock
+    from tui_gateway.transport import current_transport
 
     name = str(params.get("name") or "")
     password = str(params.get("password") or "")
@@ -128,6 +130,7 @@ def _(rid, params: dict) -> dict:
     try:
         with owned_by_app():
             backend.unlock(password)  # type: ignore[attr-defined]
+        app_vault_lock.unlock_finished(current_transport())
     except Exception as e:
         return _err(rid, 5095, str(e).replace(password, "[REDACTED]"))
     finally:

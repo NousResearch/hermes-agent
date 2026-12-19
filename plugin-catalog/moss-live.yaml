@@ -1,0 +1,31 @@
+name: moss-live
+title: MOSS Live
+repo: https://github.com/linysky/hermes-moss-live
+sha: 65cacd025ca8d6628f4291cf0ec7fa48500efb88
+description: >-
+  Full-duplex MOSS-Live 1.1 voice in Hermes Desktop. One control in the composer: tap to
+  speak, hear the model answer in Chinese, and see the live transcript. Audio relays through
+  the plugin backend so the key never reaches the renderer; when an ask needs files, the
+  terminal, the web or messages, the voice model delegates the job to Hermes over the local
+  api server and reads the result aloud when it lands. Jobs needing approval are never
+  auto-approved. Disclosure — pressing Start captures microphone audio and streams it from
+  the client through the local backend to api.mosi.cn using MOSS_API_KEY (resolved through
+  Hermes' secret scope, kept server-side); delegated work runs as a normal Hermes turn in
+  the serving profile with that profile's tools and approvals via the local api_server and
+  API_SERVER_KEY, and the spoken result is sent back to MOSS as text. The model also receives
+  the voice instructions and delegation context. Nothing is sent elsewhere and no telemetry
+  is emitted.
+maintainer: linysky
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+version: "0.1.0"
+docs_url: https://github.com/linysky/hermes-moss-live#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MOSS_API_KEY

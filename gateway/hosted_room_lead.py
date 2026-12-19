@@ -33,7 +33,9 @@ ASSIGNMENT_FIELDS = frozenset(
     {"discussion_event_id", "thread_id", "task_id", "lead_member_id", "member_ids", "fallback"})
 _ROUTING_INSTRUCTIONS = (
     "You are the lead of this room. A message arrived that names nobody, so you decide who takes it: pick the "
-    "member(s) whose role the request touches (yourself included when it is yours). Do not answer the message "
+    "member(s) whose role the request touches (yourself included when it is yours). If the user is challenging, "
+    "correcting, or following up on a specific member's recent message, assign that member so they answer for "
+    "their own statement (include yourself too if coordination is needed). Do not answer the message "
     "itself here; whoever you pick answers it next.",
     'Reply with only a JSON object and nothing else, for example {"assign": ["handle"]}.')
 
@@ -65,13 +67,16 @@ def is_routing_task(task: DiscussionTaskPlan) -> bool:
 
 
 def routing_prompt(
-    *, room: DiscussionRoom, lead: DiscussionMember, discussion: _ValidatedEvent, context_lines: Sequence[str]
+    *, room: DiscussionRoom, lead: DiscussionMember, discussion: _ValidatedEvent, context_lines: Sequence[str],
+    recent_lines: Sequence[str] = (),
 ) -> str:
     roster = [f"- @{member.handle}" + (f" ({member.display_name})" if member.display_name else "")
               + (" (you)" if member.member_id == lead.member_id else "") for member in room.members]
+    recent_block = ["Recent room messages (most recent last):", *recent_lines, ""] if recent_lines else []
     return "\n".join([
         f'[Discussion: "{room.name}"] You are @{lead.handle}, the lead of this room.', "",
         *context_lines, "Members:", *roster, "",
+        *recent_block,
         "The message (from the user):", f"  {discussion.payload['text']}", *_attachment_lines(discussion), "",
         *_ROUTING_INSTRUCTIONS])
 

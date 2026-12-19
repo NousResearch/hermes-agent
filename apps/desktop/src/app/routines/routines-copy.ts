@@ -52,7 +52,12 @@ export interface RoutinesCopy {
     runNowHint: string
     viewError: string
     undo: string
+    /** Opens a new chat with the routine's own agent, its composer holding an unsent edit request. */
+    askToEdit: string
+    askToEditHint: string
   }
+  /** The unsent edit request: names the routine and its exact job id so the agent changes this one. */
+  editInChatPrompt: (name: string, id: string) => string
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
@@ -206,8 +211,12 @@ const en: RoutinesCopy = {
     runRoutine: 'Run routine',
     runNowHint: 'Run once now. Your schedule stays the same.',
     viewError: 'View error',
-    undo: 'Undo'
+    undo: 'Undo',
+    askToEdit: 'Ask agent to edit',
+    askToEditHint: 'Opens a chat with this routine’s agent and a draft to finish. Nothing is sent until you send it.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edit my routine "${name}" (job ${id}). If it no longer exists, tell me instead of creating a new one. Change: `,
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
@@ -355,8 +364,12 @@ const fr: RoutinesCopy = {
     runRoutine: 'Exécuter la routine',
     runNowHint: 'Exécuter une fois maintenant. L’horaire ne change pas.',
     viewError: 'Voir l’erreur',
-    undo: 'Annuler'
+    undo: 'Annuler',
+    askToEdit: 'Demander à l’agent de modifier',
+    askToEditHint: 'Ouvre une discussion avec l’agent de cette routine et un brouillon à compléter. Rien n’est envoyé avant que vous l’envoyiez.'
   },
+  editInChatPrompt: (name, id) =>
+    `Modifie ma routine « ${name} » (tâche ${id}). Si elle n’existe plus, dis-le-moi au lieu d’en créer une nouvelle. Changement : `,
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
@@ -504,8 +517,12 @@ const de: RoutinesCopy = {
     runRoutine: 'Routine ausführen',
     runNowHint: 'Jetzt einmal ausführen. Der Zeitplan bleibt gleich.',
     viewError: 'Fehler ansehen',
-    undo: 'Rückgängig'
+    undo: 'Rückgängig',
+    askToEdit: 'Agent bearbeiten lassen',
+    askToEditHint: 'Öffnet einen Chat mit dem Agenten dieser Routine und einem Entwurf zum Ergänzen. Nichts wird gesendet, bevor du es sendest.'
   },
+  editInChatPrompt: (name, id) =>
+    `Ändere meine Routine „${name}“ (Job ${id}). Wenn sie nicht mehr existiert, sag es mir, statt eine neue anzulegen. Änderung: `,
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
@@ -653,8 +670,12 @@ const es: RoutinesCopy = {
     runRoutine: 'Ejecutar rutina',
     runNowHint: 'Ejecutar una vez ahora. Tu horario no cambia.',
     viewError: 'Ver error',
-    undo: 'Deshacer'
+    undo: 'Deshacer',
+    askToEdit: 'Pedir al agente que la edite',
+    askToEditHint: 'Abre un chat con el agente de esta rutina y un borrador para completar. No se envía nada hasta que lo envíes.'
   },
+  editInChatPrompt: (name, id) =>
+    `Edita mi rutina «${name}» (tarea ${id}). Si ya no existe, dímelo en lugar de crear una nueva. Cambio: `,
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
@@ -802,8 +823,12 @@ const ja: RoutinesCopy = {
     runRoutine: 'ルーティンを実行',
     runNowHint: '今すぐ1回実行します。スケジュールは変わりません。',
     viewError: 'エラーを表示',
-    undo: '元に戻す'
+    undo: '元に戻す',
+    askToEdit: 'エージェントに編集を頼む',
+    askToEditHint: 'このルーティンのエージェントとのチャットを開き、下書きを用意します。送信するまで何も送られません。'
   },
+  editInChatPrompt: (name, id) =>
+    `ルーティン「${name}」（ジョブ ${id}）を編集して。もう存在しない場合は、新しく作らずにそう教えて。変更内容：`,
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
@@ -951,8 +976,12 @@ const zh: RoutinesCopy = {
     runRoutine: '运行例行任务',
     runNowHint: '立即运行一次。时间安排保持不变。',
     viewError: '查看错误',
-    undo: '撤销'
+    undo: '撤销',
+    askToEdit: '让智能体编辑',
+    askToEditHint: '打开与此例行任务所属智能体的对话，并准备好草稿。在你发送之前不会发送任何内容。'
   },
+  editInChatPrompt: (name, id) =>
+    `编辑我的例行任务“${name}”（任务 ${id}）。如果它已不存在，请告诉我，不要新建一个。修改内容：`,
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
@@ -1100,8 +1129,12 @@ const zhHant: RoutinesCopy = {
     runRoutine: '執行例行任務',
     runNowHint: '立即執行一次。時間安排維持不變。',
     viewError: '查看錯誤',
-    undo: '復原'
+    undo: '復原',
+    askToEdit: '請智慧體編輯',
+    askToEditHint: '開啟與此例行任務所屬智慧體的對話，並備好草稿。在你送出之前不會送出任何內容。'
   },
+  editInChatPrompt: (name, id) =>
+    `編輯我的例行任務「${name}」（任務 ${id}）。如果它已不存在，請告訴我，不要新建一個。修改內容：`,
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
@@ -1265,8 +1298,12 @@ const ru: RoutinesCopy = {
     runRoutine: 'Запустить задачу',
     runNowHint: 'Запустить один раз сейчас. Расписание не изменится.',
     viewError: 'Открыть ошибку',
-    undo: 'Отменить'
+    undo: 'Отменить',
+    askToEdit: 'Попросить агента изменить',
+    askToEditHint: 'Открывает чат с агентом этой задачи и черновик для дописывания. Ничего не отправится, пока вы не отправите.'
   },
+  editInChatPrompt: (name, id) =>
+    `Измени мою регулярную задачу «${name}» (задание ${id}). Если её больше нет, скажи мне, а не создавай новую. Изменение: `,
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
@@ -1415,8 +1452,12 @@ const ar: RoutinesCopy = {
     runRoutine: 'تشغيل المهمة الروتينية',
     runNowHint: 'تشغيل مرة واحدة الآن. يبقى جدولك كما هو.',
     viewError: 'عرض الخطأ',
-    undo: 'تراجع'
+    undo: 'تراجع',
+    askToEdit: 'اطلب من الوكيل تعديلها',
+    askToEditHint: 'يفتح محادثة مع وكيل هذه المهمة ومسودة لإكمالها. لا يُرسل شيء حتى ترسله.'
   },
+  editInChatPrompt: (name, id) =>
+    `عدّل مهمتي الروتينية «${name}» (المهمة ${id}). إن لم تعد موجودة فأخبرني بدلًا من إنشاء واحدة جديدة. التعديل: `,
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',

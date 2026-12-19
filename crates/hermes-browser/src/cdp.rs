@@ -219,6 +219,45 @@ pub struct CdpClient {
     url_policy: Option<BrowserUrlPolicy>,
 }
 
+#[derive(Debug)]
+struct CdpCommandError {
+    error: HermesError,
+    request_may_have_been_sent: bool,
+    transport_closed: bool,
+}
+
+impl CdpCommandError {
+    fn before_send(error: impl Into<HermesError>) -> Self {
+        Self {
+            error: error.into(),
+            request_may_have_been_sent: false,
+            transport_closed: false,
+        }
+    }
+
+    fn sent(error: impl Into<HermesError>) -> Self {
+        Self {
+            error: error.into(),
+            request_may_have_been_sent: true,
+            transport_closed: false,
+        }
+    }
+
+    fn transport(error: impl Into<HermesError>) -> Self {
+        Self {
+            error: error.into(),
+            request_may_have_been_sent: true,
+            transport_closed: true,
+        }
+    }
+
+    fn into_error(self) -> HermesError {
+        self.error
+    }
+}
+
+type CdpCommandResult<T> = Result<T, CdpCommandError>;
+
 impl std::fmt::Debug for CdpClient {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -254,7 +293,7 @@ impl CdpClient {
             }
         };
         let (target_id, session_id) =
-            match create_and_attach_target(&client, &browser_context_id, true).await {
+            match create_and_attach_target(&client, &browser_context_id, true, false).await {
                 Ok(attached) => attached,
                 Err(error) => {
                     dispose_context_best_effort(&client, &browser_context_id, None).await;
@@ -474,6 +513,7 @@ impl CdpClient {
             session_id, method, params, budget,
         )
         .await
+        .map_err(CdpCommandError::into_error)
     }
 
     /// Execute one CDP command under `budget`, acquiring `self.socket` before
@@ -483,59 +523,72 @@ impl CdpClient {
     /// is written to the wire), this returns [`HermesError::Timeout`] without
     /// dropping the shared WebSocket so a sibling tab's long-running valid CDP
     /// command and shared browser context stay intact. Only a timeout after the
-    /// send/receive phase begins drops the locked socket.
-    pub(crate) async fn command_with_session_timeout_no_drop_on_lock_timeout(
+    /// send/receive phase begins drops the locked socket. Transport failures
+    /// similarly mark the client closed and discard the unusable socket, while
+    /// ordinary CDP JSON-RPC errors leave a healthy transport available.
+    async fn command_with_session_timeout_no_drop_on_lock_timeout(
         &self,
         session_id: Option<&str>,
         method: &str,
         params: Value,
         budget: Duration,
-    ) -> HermesResult<Value> {
+    ) -> CdpCommandResult<Value> {
         if budget.is_zero() {
-            return Err(HermesError::Timeout(format!("CDP command '{method}'")));
+            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
         }
         if method.trim().is_empty() || method.len() > 256 {
-            return Err(HermesError::Validation(
+            return Err(CdpCommandError::before_send(HermesError::Validation(
                 "CDP method must contain between 1 and 256 bytes".to_owned(),
-            ));
+            )));
         }
         let deadline = Instant::now()
             .checked_add(budget)
             .unwrap_or_else(Instant::now);
         let Ok(mut guard) = timeout_at(deadline, self.socket.lock()).await else {
-            return Err(HermesError::Timeout(format!("CDP command '{method}'")));
+            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
         };
         if remaining_until(deadline).is_zero() {
-            return Err(HermesError::Timeout(format!("CDP command '{method}'")));
+            return Err(CdpCommandError::before_send(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let mut request = json!({"id": id, "method": method, "params": params});
         if let Some(session_id) = session_id {
             request["sessionId"] = Value::String(session_id.to_owned());
         }
-        let encoded = serde_json::to_string(&request)?;
+        let encoded = serde_json::to_string(&request).map_err(CdpCommandError::before_send)?;
         if encoded.len() > self.config.max_payload_bytes {
-            return Err(HermesError::Validation(format!(
-                "outbound CDP message exceeds {} bytes",
-                self.config.max_payload_bytes
+            return Err(CdpCommandError::before_send(HermesError::Validation(
+                format!(
+                    "outbound CDP message exceeds {} bytes",
+                    self.config.max_payload_bytes
+                ),
             )));
         }
         let Some(socket) = guard.as_mut() else {
-            return Err(HermesError::Cancelled(
+            return Err(CdpCommandError::before_send(HermesError::Cancelled(
                 "CDP WebSocket is already closed".to_owned(),
-            ));
+            )));
         };
-        if let Ok(result) = timeout_at(deadline, self.command_inner(socket, id, encoded)).await {
-            return result;
+        let Ok(result) = timeout_at(deadline, self.command_inner(socket, id, encoded)).await else {
+            // The outstanding request may still be answered after the
+            // deadline, so no later command may share this stream.
+            self.closed.store(true, Ordering::SeqCst);
+            drop(guard.take());
+            return Err(CdpCommandError::sent(HermesError::Timeout(format!(
+                "CDP command '{method}'"
+            ))));
+        };
+        if result.as_ref().is_err_and(|error| error.transport_closed) {
+            self.closed.store(true, Ordering::SeqCst);
+            drop(guard.take());
         }
-        // The outstanding request may still be answered after the deadline;
-        // drop the desynchronized socket while still holding the lock so the
-        // next command fails cleanly as closed instead of correlating against
-        // a stale response id.
-        self.closed.store(true, Ordering::SeqCst);
-        drop(guard.take());
-        drop(guard);
-        Err(HermesError::Timeout(format!("CDP command '{method}'")))
+        result
     }
 
     async fn close_socket_by(&self, deadline: Instant) -> HermesResult<()> {
@@ -560,11 +613,11 @@ impl CdpClient {
         socket: &mut CdpSocket,
         id: u64,
         encoded: String,
-    ) -> HermesResult<Value> {
+    ) -> CdpCommandResult<Value> {
         socket
             .send(Message::Text(encoded.into()))
             .await
-            .map_err(websocket_error)?;
+            .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
         let mut fetch_reply_ids = BTreeSet::new();
         let mut fetch_interceptions = 0_usize;
         loop {
@@ -572,23 +625,25 @@ impl CdpClient {
                 .next()
                 .await
                 .ok_or_else(|| {
-                    HermesError::Protocol(
+                    CdpCommandError::transport(HermesError::Protocol(
                         "CDP WebSocket ended before a response arrived".to_owned(),
-                    )
+                    ))
                 })?
-                .map_err(websocket_error)?;
+                .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
             let text_payload = match message {
                 Message::Text(text) => {
-                    ensure_bounded(text.len(), self.config.max_payload_bytes)?;
+                    ensure_bounded(text.len(), self.config.max_payload_bytes)
+                        .map_err(CdpCommandError::sent)?;
                     text.to_string()
                 }
                 Message::Binary(bytes) => {
-                    ensure_bounded(bytes.len(), self.config.max_payload_bytes)?;
+                    ensure_bounded(bytes.len(), self.config.max_payload_bytes)
+                        .map_err(CdpCommandError::sent)?;
                     std::str::from_utf8(&bytes)
                         .map_err(|error| {
-                            HermesError::Protocol(format!(
+                            CdpCommandError::sent(HermesError::Protocol(format!(
                                 "CDP binary response is not UTF-8: {error}"
-                            ))
+                            )))
                         })?
                         .to_owned()
                 }
@@ -596,21 +651,25 @@ impl CdpClient {
                     socket
                         .send(Message::Pong(payload))
                         .await
-                        .map_err(websocket_error)?;
+                        .map_err(|error| CdpCommandError::transport(websocket_error(error)))?;
                     continue;
                 }
                 Message::Pong(_) | Message::Frame(_) => continue,
                 Message::Close(frame) => {
-                    return Err(websocket_close_error(frame.as_ref()));
+                    return Err(CdpCommandError::transport(websocket_close_error(
+                        frame.as_ref(),
+                    )));
                 }
             };
-            match parse_inbound_message(&text_payload, id, &mut fetch_reply_ids)? {
+            match parse_inbound_message(&text_payload, id, &mut fetch_reply_ids)
+                .map_err(CdpCommandError::sent)?
+            {
                 InboundMessage::Response(result) => return Ok(result),
                 InboundMessage::FetchPaused(paused) => {
                     if fetch_interceptions >= MAX_FETCH_INTERCEPTIONS_PER_COMMAND {
-                        return Err(HermesError::Protocol(format!(
+                        return Err(CdpCommandError::sent(HermesError::Protocol(format!(
                             "CDP Fetch.requestPaused exceeded {MAX_FETCH_INTERCEPTIONS_PER_COMMAND} events in one command"
-                        )));
+                        ))));
                     }
                     fetch_interceptions += 1;
                     self.handle_fetch_paused(socket, paused, &mut fetch_reply_ids)
@@ -620,9 +679,9 @@ impl CdpClient {
                     session_id: child_session_id,
                 } => {
                     if fetch_interceptions >= MAX_FETCH_INTERCEPTIONS_PER_COMMAND {
-                        return Err(HermesError::Protocol(format!(
+                        return Err(CdpCommandError::sent(HermesError::Protocol(format!(
                             "CDP Target.attachedToTarget exceeded {MAX_FETCH_INTERCEPTIONS_PER_COMMAND} events in one command"
-                        )));
+                        ))));
                     }
                     fetch_interceptions += 1;
                     self.handle_target_attached(socket, &child_session_id, &mut fetch_reply_ids)
@@ -640,7 +699,7 @@ impl CdpClient {
         method: &str,
         params: Value,
         fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> HermesResult<()> {
+    ) -> CdpCommandResult<()> {
         let reply_id = self.next_id.fetch_add(1, Ordering::SeqCst);
         fetch_reply_ids.insert(reply_id);
         let mut request = json!({
@@ -651,12 +710,13 @@ impl CdpClient {
         if let Some(session_id) = session_id {
             request["sessionId"] = Value::String(session_id.to_owned());
         }
-        let encoded = serde_json::to_string(&request)?;
-        ensure_bounded(encoded.len(), self.config.max_payload_bytes)?;
+        let encoded = serde_json::to_string(&request).map_err(CdpCommandError::sent)?;
+        ensure_bounded(encoded.len(), self.config.max_payload_bytes)
+            .map_err(CdpCommandError::sent)?;
         socket
             .send(Message::Text(encoded.into()))
             .await
-            .map_err(websocket_error)
+            .map_err(|error| CdpCommandError::transport(websocket_error(error)))
     }
 
     /// Enable browser-level `Fetch` interception (`sessionId` omitted) at most
@@ -686,7 +746,7 @@ impl CdpClient {
         socket: &mut CdpSocket,
         child_session_id: &str,
         fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> HermesResult<()> {
+    ) -> CdpCommandResult<()> {
         self.send_mid_command(
             socket,
             Some(child_session_id),
@@ -752,7 +812,7 @@ impl CdpClient {
         socket: &mut CdpSocket,
         paused: FetchPausedEvent,
         fetch_reply_ids: &mut BTreeSet<u64>,
-    ) -> HermesResult<()> {
+    ) -> CdpCommandResult<()> {
         let mut allowed = false;
         if let (Some(policy), Some(url)) = (&self.url_policy, paused.url.as_deref())
             && self.validate_fetch_url(policy, url).await
@@ -795,6 +855,13 @@ impl CdpClient {
 pub trait CdpTransport: Send + Sync {
     /// Execute one CDP method and return its `result` object.
     async fn command(&self, method: &str, params: Value) -> HermesResult<Value>;
+
+    /// Whether this transport is already closed and cannot accept commands.
+    ///
+    /// Scripted transports default to alive unless they explicitly track closure.
+    fn is_closed(&self) -> bool {
+        false
+    }
 
     /// Close this transport. Implementations should make repeated closes harmless.
     async fn close(&self) -> HermesResult<()>;
@@ -937,14 +1004,23 @@ impl CdpTransport for CdpClient {
             .await
     }
 
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
     async fn close(&self) -> HermesResult<()> {
         let deadline = close_deadline();
         if let Ok(mut guard) = timeout_at(deadline, self.owned_target.lock()).await
             && let Some(owned) = guard.take()
         {
             drop(guard);
-            close_target_best_effort(self, &owned.target_id, deadline).await;
-            dispose_context_only_best_effort(self, &owned.browser_context_id, deadline).await;
+            cleanup_owned_target(
+                self,
+                Some(&owned.target_id),
+                Some(&owned.browser_context_id),
+                deadline,
+            )
+            .await;
         }
         self.close_socket_by(deadline).await
     }
@@ -973,25 +1049,38 @@ fn fetch_enable_params() -> Value {
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTargetInfos {
+    target_infos: Vec<RawTargetInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawTargetInfo {
+    target_id: String,
+    browser_context_id: Option<String>,
+    opener_id: Option<String>,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
 async fn create_and_attach_target(
     client: &CdpClient,
     browser_context_id: &str,
     enable_fetch: bool,
+    recover_lost_create: bool,
 ) -> HermesResult<(String, String)> {
     if enable_fetch {
         client.ensure_browser_fetch_enabled().await?;
     }
-    let created = client
-        .command_with_session(
-            None,
-            "Target.createTarget",
-            json!({
-                "url": "about:blank",
-                "browserContextId": browser_context_id,
-            }),
-        )
-        .await?;
-    let target_id = extract_non_empty_id(&created, "targetId", "Target.createTarget")?;
+    let targets_before = if recover_lost_create {
+        Some(target_snapshot(client, browser_context_id).await?)
+    } else {
+        None
+    };
+    let target_id =
+        create_target_with_recovery(client, browser_context_id, targets_before.as_ref()).await?;
     let attached = match client
         .command_with_session(
             None,
@@ -1043,6 +1132,80 @@ async fn create_and_attach_target(
     Ok((target_id, session_id))
 }
 
+async fn create_target_with_recovery(
+    client: &CdpClient,
+    browser_context_id: &str,
+    targets_before: Option<&BTreeSet<String>>,
+) -> HermesResult<String> {
+    let created = match client
+        .command_with_session_timeout_no_drop_on_lock_timeout(
+            None,
+            "Target.createTarget",
+            json!({
+                "url": "about:blank",
+                "browserContextId": browser_context_id,
+            }),
+            client.config.timeout,
+        )
+        .await
+    {
+        Ok(created) => created,
+        Err(error) => {
+            if let Some(targets_before) = targets_before
+                && error.request_may_have_been_sent
+                && (matches!(&error.error, HermesError::Timeout(_)) || error.transport_closed)
+            {
+                recover_lost_target(client, browser_context_id, targets_before, close_deadline())
+                    .await;
+            }
+            return Err(error.into_error());
+        }
+    };
+    extract_non_empty_id(&created, "targetId", "Target.createTarget")
+}
+
+async fn target_snapshot(
+    client: &CdpClient,
+    browser_context_id: &str,
+) -> HermesResult<BTreeSet<String>> {
+    let response = client
+        .command_with_session(None, "Target.getTargets", json!({}))
+        .await?;
+    target_ids_for_context(response, browser_context_id)
+}
+
+fn target_ids_for_context(
+    response: Value,
+    browser_context_id: &str,
+) -> HermesResult<BTreeSet<String>> {
+    let infos: RawTargetInfos = serde_json::from_value(response).map_err(|error| {
+        let detail = sanitize_cdp_error_text(&error.to_string());
+        HermesError::Protocol(format!("invalid CDP Target.getTargets response: {detail}"))
+    })?;
+    let mut seen = BTreeSet::new();
+    let mut context_targets = BTreeSet::new();
+    for info in infos.target_infos {
+        if info.target_id.trim().is_empty() {
+            return Err(HermesError::Protocol(
+                "CDP Target.getTargets returned an empty targetId".to_owned(),
+            ));
+        }
+        if !seen.insert(info.target_id.clone()) {
+            let detail = sanitize_cdp_error_text(&info.target_id);
+            return Err(HermesError::Protocol(format!(
+                "CDP Target.getTargets returned duplicate targetId '{detail}'"
+            )));
+        }
+        if info.kind == "page"
+            && info.browser_context_id.as_deref() == Some(browser_context_id)
+            && info.opener_id.as_deref().is_none_or(str::is_empty)
+        {
+            context_targets.insert(info.target_id);
+        }
+    }
+    Ok(context_targets)
+}
+
 fn extract_non_empty_id(response: &Value, field: &str, method: &str) -> HermesResult<String> {
     response
         .get(field)
@@ -1052,9 +1215,59 @@ fn extract_non_empty_id(response: &Value, field: &str, method: &str) -> HermesRe
         .ok_or_else(|| HermesError::Protocol(format!("CDP {method} response returned no {field}")))
 }
 
-async fn close_target_best_effort(client: &CdpClient, target_id: &str, deadline: Instant) {
+enum CleanupClient<'a> {
+    Connected(&'a CdpClient),
+    Reconnected(Box<CdpClient>),
+}
+
+impl CleanupClient<'_> {
+    fn as_ref(&self) -> &CdpClient {
+        match self {
+            Self::Connected(client) => client,
+            Self::Reconnected(client) => client,
+        }
+    }
+}
+
+async fn cleanup_connection(client: &CdpClient, deadline: Instant) -> Option<CleanupClient<'_>> {
+    if !client.is_closed() {
+        return Some(CleanupClient::Connected(client));
+    }
+    reconnect_cleanup_connection(client, deadline)
+        .await
+        .map(|client| CleanupClient::Reconnected(Box::new(client)))
+}
+
+async fn reconnect_cleanup_connection(client: &CdpClient, deadline: Instant) -> Option<CdpClient> {
+    if remaining_until(deadline).is_zero() {
+        return None;
+    }
+    let reconnect =
+        CdpClient::connect_browser_with_policy(client.config.clone(), client.url_policy.clone());
+    match timeout_at(deadline, reconnect).await {
+        Ok(Ok(reconnected)) => Some(reconnected),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "failed to reconnect for CDP cleanup");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("CDP cleanup reconnect timed out");
+            None
+        }
+    }
+}
+
+async fn close_cleanup_connection(connection: CleanupClient<'_>, deadline: Instant) {
+    if let CleanupClient::Reconnected(client) = connection
+        && let Err(error) = client.close_socket_by(deadline).await
+    {
+        tracing::warn!(%error, "failed to close reconnected CDP cleanup WebSocket");
+    }
+}
+
+async fn close_target_on_client(client: &CdpClient, target_id: &str, deadline: Instant) {
     let budget = remaining_until(deadline);
-    if budget.is_zero() || client.is_closed() {
+    if budget.is_zero() {
         return;
     }
     // Never tear down the shared multi-tab socket if `Target.closeTarget` only
@@ -1067,18 +1280,23 @@ async fn close_target_best_effort(client: &CdpClient, target_id: &str, deadline:
             budget,
         )
         .await
+        .map_err(CdpCommandError::into_error)
     {
-        tracing::warn!(%error, target_id, "failed to close CDP target");
+        tracing::warn!(
+            %error,
+            target_id = %sanitize_cdp_error_text(target_id),
+            "failed to close CDP target"
+        );
     }
 }
 
-async fn dispose_context_only_best_effort(
+async fn dispose_context_on_client(
     client: &CdpClient,
     browser_context_id: &str,
     deadline: Instant,
 ) {
     let budget = remaining_until(deadline);
-    if budget.is_zero() || client.is_closed() {
+    if budget.is_zero() {
         return;
     }
     if let Err(error) = client
@@ -1090,8 +1308,98 @@ async fn dispose_context_only_best_effort(
         )
         .await
     {
-        tracing::warn!(%error, browser_context_id, "failed to dispose CDP browser context");
+        tracing::warn!(%error, browser_context_id = %sanitize_cdp_error_text(browser_context_id), "failed to dispose CDP browser context");
     }
+}
+
+async fn cleanup_owned_target(
+    client: &CdpClient,
+    target_id: Option<&str>,
+    browser_context_id: Option<&str>,
+    deadline: Instant,
+) {
+    if remaining_until(deadline).is_zero() {
+        return;
+    }
+    let Some(mut connection) = cleanup_connection(client, deadline).await else {
+        return;
+    };
+    if let Some(target_id) = target_id {
+        close_target_on_client(connection.as_ref(), target_id, deadline).await;
+    }
+    if let Some(browser_context_id) = browser_context_id {
+        if connection.as_ref().is_closed() {
+            let reconnected = reconnect_cleanup_connection(connection.as_ref(), deadline).await;
+            close_cleanup_connection(connection, deadline).await;
+            let Some(reconnected) = reconnected else {
+                return;
+            };
+            connection = CleanupClient::Reconnected(Box::new(reconnected));
+        }
+        dispose_context_on_client(connection.as_ref(), browser_context_id, deadline).await;
+    }
+    close_cleanup_connection(connection, deadline).await;
+}
+
+async fn recover_lost_target(
+    client: &CdpClient,
+    browser_context_id: &str,
+    targets_before: &BTreeSet<String>,
+    deadline: Instant,
+) {
+    let Some(connection) = cleanup_connection(client, deadline).await else {
+        return;
+    };
+    let recovery = connection.as_ref();
+    let response = match recovery
+        .command_with_session_timeout_no_drop_on_lock_timeout(
+            None,
+            "Target.getTargets",
+            json!({}),
+            remaining_until(deadline),
+        )
+        .await
+        .map_err(CdpCommandError::into_error)
+    {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                browser_context_id = %sanitize_cdp_error_text(browser_context_id),
+                "failed to inspect uncertain CDP target creation"
+            );
+            close_cleanup_connection(connection, deadline).await;
+            return;
+        }
+    };
+    let targets_after = match target_ids_for_context(response, browser_context_id) {
+        Ok(targets) => targets,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                browser_context_id = %sanitize_cdp_error_text(browser_context_id),
+                "cannot attribute uncertain CDP target creation"
+            );
+            close_cleanup_connection(connection, deadline).await;
+            return;
+        }
+    };
+    let new_targets = targets_after.difference(targets_before).collect::<Vec<_>>();
+    let [target_id] = new_targets.as_slice() else {
+        tracing::warn!(
+            browser_context_id = %sanitize_cdp_error_text(browser_context_id),
+            new_target_count = new_targets.len(),
+            "cannot attribute uncertain CDP target creation; leaving targets untouched"
+        );
+        close_cleanup_connection(connection, deadline).await;
+        return;
+    };
+    close_target_on_client(recovery, target_id, deadline).await;
+    close_cleanup_connection(connection, deadline).await;
+}
+
+async fn close_target_best_effort(client: &CdpClient, target_id: &str, deadline: Instant) {
+    cleanup_owned_target(client, Some(target_id), None, deadline).await;
 }
 
 async fn dispose_context_best_effort(
@@ -1100,12 +1408,9 @@ async fn dispose_context_best_effort(
     target_id: Option<&str>,
 ) {
     let deadline = close_deadline();
-    if let Some(target_id) = target_id {
-        close_target_best_effort(client, target_id, deadline).await;
-    }
-    dispose_context_only_best_effort(client, browser_context_id, deadline).await;
+    cleanup_owned_target(client, target_id, Some(browser_context_id), deadline).await;
     if let Err(error) = client.close_socket_by(deadline).await {
-        tracing::warn!(%error, browser_context_id, "failed to close CDP browser WebSocket");
+        tracing::warn!(%error, browser_context_id = %sanitize_cdp_error_text(browser_context_id), "failed to close CDP browser WebSocket");
     }
 }
 
@@ -1118,6 +1423,7 @@ struct CdpBrowserContext {
     session_id: String,
     browser_context_id: String,
     client: Arc<CdpClient>,
+    target_open_lock: Mutex<()>,
     state: StdMutex<ContextState>,
     registry: Weak<BrowserContextRegistry>,
 }
@@ -1169,7 +1475,7 @@ struct CdpTargetTransport {
 #[async_trait]
 impl CdpTransport for CdpTargetTransport {
     async fn command(&self, method: &str, params: Value) -> HermesResult<Value> {
-        if self.closed.load(Ordering::SeqCst) {
+        if self.is_closed() {
             return Err(HermesError::Cancelled(
                 "CDP target session is already closed".to_owned(),
             ));
@@ -1180,6 +1486,10 @@ impl CdpTransport for CdpTargetTransport {
             .await
     }
 
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) || self.context.client.is_closed()
+    }
+
     async fn close(&self) -> HermesResult<()> {
         if self.closed.swap(true, Ordering::SeqCst) {
             return Ok(());
@@ -1188,14 +1498,14 @@ impl CdpTransport for CdpTargetTransport {
         // cancelled or timed-out close cannot leak the context entry.
         let dispose_context = self.context.release_tab();
         let deadline = close_deadline();
-        close_target_best_effort(&self.context.client, &self.target_id, deadline).await;
+        cleanup_owned_target(
+            &self.context.client,
+            Some(&self.target_id),
+            dispose_context.then_some(self.context.browser_context_id.as_str()),
+            deadline,
+        )
+        .await;
         if dispose_context {
-            dispose_context_only_best_effort(
-                &self.context.client,
-                &self.context.browser_context_id,
-                deadline,
-            )
-            .await;
             return self.context.client.close_socket_by(deadline).await;
         }
         Ok(())
@@ -1252,7 +1562,7 @@ impl BrowserContextRegistry {
         session_id: &str,
         config: &CdpConfig,
         policy: &BrowserUrlPolicy,
-    ) -> HermesResult<Arc<CdpBrowserContext>> {
+    ) -> HermesResult<(Arc<CdpBrowserContext>, bool)> {
         let lock = self.session_lock(session_id);
         let _guard = lock.lock().await;
         {
@@ -1263,7 +1573,7 @@ impl BrowserContextRegistry {
             if let Some(existing) = contexts.get(session_id)
                 && existing.try_reserve_tab()
             {
-                return Ok(Arc::clone(existing));
+                return Ok((Arc::clone(existing), false));
             }
         }
         let client = Arc::new(
@@ -1280,6 +1590,7 @@ impl BrowserContextRegistry {
             session_id: session_id.to_owned(),
             browser_context_id,
             client,
+            target_open_lock: Mutex::new(()),
             state: StdMutex::new(ContextState {
                 active_tabs: 1,
                 disposed: false,
@@ -1291,7 +1602,7 @@ impl BrowserContextRegistry {
             Err(poisoned) => poisoned.into_inner(),
         };
         contexts.insert(session_id.to_owned(), Arc::clone(&context));
-        Ok(context)
+        Ok((context, true))
     }
 
     pub(crate) async fn open_tab(
@@ -1300,14 +1611,12 @@ impl BrowserContextRegistry {
         config: &CdpConfig,
         policy: &BrowserUrlPolicy,
     ) -> HermesResult<Arc<dyn CdpTransport>> {
-        let context = self.acquire_context(session_id, config, policy).await?;
-        let (target_id, cdp_session_id) = match create_and_attach_target(
-            &context.client,
-            &context.browser_context_id,
-            true,
-        )
-        .await
-        {
+        let (context, _) = self.acquire_context(session_id, config, policy).await?;
+        let created = {
+            let _open_guard = context.target_open_lock.lock().await;
+            create_and_attach_target(&context.client, &context.browser_context_id, true, true).await
+        };
+        let (target_id, cdp_session_id) = match created {
             Ok(attached) => attached,
             Err(error) => {
                 if context.release_tab() {
@@ -1950,6 +2259,47 @@ mod tests {
     }
 
     #[test]
+    fn target_snapshots_are_context_scoped_and_validate_ids() {
+        let snapshot = json!({
+            "targetInfos": [
+                {"targetId": "page-a", "type": "page", "browserContextId": "ctx-a"},
+                {"targetId": "popup-a", "type": "page", "browserContextId": "ctx-a", "openerId": "page-a"},
+                {"targetId": "page-b", "type": "page", "browserContextId": "ctx-b"},
+                {"targetId": "worker-a", "type": "worker", "browserContextId": "ctx-a"}
+            ]
+        });
+        let ids = target_ids_for_context(snapshot, "ctx-a").unwrap();
+        assert_eq!(ids, BTreeSet::from(["page-a".to_owned()]));
+
+        for malformed in [
+            json!({"targetInfos": [{"targetId": "", "type": "page"}]}),
+            json!({"targetInfos": [
+                {"targetId": "duplicate", "type": "page"},
+                {"targetId": "duplicate", "type": "page"}
+            ]}),
+            json!({"targetInfos": [{"type": "page", "browserContextId": "ctx-a"}]}),
+        ] {
+            assert!(target_ids_for_context(malformed, "ctx-a").is_err());
+        }
+
+        let secret = "sk-abcdefghijklmnop";
+        let duplicate = format!("{secret}\r\n\u{1b}[31m{}", "é".repeat(3 * 1024));
+        let error = target_ids_for_context(
+            json!({"targetInfos": [
+                {"targetId": duplicate.clone(), "type": "page"},
+                {"targetId": duplicate.clone(), "type": "page"}
+            ]}),
+            "ctx-a",
+        )
+        .unwrap_err();
+        let rendered = error.to_string();
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(!rendered.contains(secret), "{rendered}");
+        assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
+        assert!(rendered.chars().count() <= MAX_CDP_ERROR_CHARS + 80);
+    }
+
+    #[test]
     fn dom_truncation_preserves_utf8_and_limit() {
         let text = truncate_chars(&"é".repeat(100), 20);
         assert_eq!(text.chars().count(), 20);
@@ -2111,6 +2461,7 @@ mod tests {
             session_id: "sess-1".to_owned(),
             browser_context_id: "ctx-1".to_owned(),
             client: Arc::clone(&client),
+            target_open_lock: Mutex::new(()),
             state: StdMutex::new(ContextState {
                 active_tabs: 2,
                 disposed: false,
@@ -2173,6 +2524,311 @@ mod tests {
             "{commands:?}"
         );
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_create_lock_timeout_never_runs_lost_target_reclaim() {
+        use axum::Router;
+        use axum::extract::State;
+        use axum::extract::ws::{Message as WsMessage, WebSocketUpgrade};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+
+        type Commands = Arc<Mutex<Vec<String>>>;
+
+        async fn upgrade(
+            State(commands): State<Commands>,
+            ws: WebSocketUpgrade,
+        ) -> impl IntoResponse {
+            ws.on_upgrade(move |mut socket| async move {
+                while let Some(Ok(WsMessage::Text(text))) = socket.next().await {
+                    let request: Value = serde_json::from_str(&text).unwrap();
+                    let id = request["id"].as_u64().unwrap();
+                    commands
+                        .lock()
+                        .await
+                        .push(request["method"].as_str().unwrap().to_owned());
+                    let reply = json!({"id": id, "result": {"ok": true}});
+                    if socket
+                        .send(WsMessage::Text(reply.to_string().into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+        }
+
+        let commands = Commands::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/ws", get(upgrade))
+            .with_state(Arc::clone(&commands));
+        let server_task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mut config = CdpConfig::new(format!("http://{address}"));
+        config.timeout = Duration::from_millis(50);
+        let client = CdpClient::connect_websocket(config, &format!("ws://{address}/ws"))
+            .await
+            .unwrap();
+        let error = {
+            let _socket_guard = client.socket.lock().await;
+            create_target_with_recovery(&client, "ctx-1", Some(&BTreeSet::new()))
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+        assert!(error.to_string().contains("Target.createTarget"));
+        assert!(!client.is_closed());
+        assert!(commands.lock().await.is_empty());
+
+        client
+            .command_with_session(None, "Hermes.ping", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(commands.lock().await.as_slice(), ["Hermes.ping"]);
+        client.close().await.unwrap();
+        server_task.abort();
+    }
+
+    #[derive(Clone, Copy)]
+    enum CreateTargetFailure {
+        Timeout,
+        Disconnect,
+    }
+
+    #[derive(Clone)]
+    struct RecoveryServerState {
+        socket_url: String,
+        failure: CreateTargetFailure,
+        commands: Arc<Mutex<Vec<Value>>>,
+        targets: Arc<Mutex<Vec<Value>>>,
+        create_target_seen: Arc<tokio::sync::Notify>,
+        create_target_count: Arc<AtomicU64>,
+    }
+
+    struct RecoveryServer {
+        endpoint: String,
+        state: RecoveryServerState,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl RecoveryServer {
+        async fn start(failure: CreateTargetFailure) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let state = RecoveryServerState {
+                socket_url: format!("ws://{address}/devtools/browser/hermes"),
+                failure,
+                commands: Arc::new(Mutex::new(Vec::new())),
+                targets: Arc::new(Mutex::new(Vec::new())),
+                create_target_seen: Arc::new(tokio::sync::Notify::new()),
+                create_target_count: Arc::new(AtomicU64::new(0)),
+            };
+            let app = axum::Router::new()
+                .route("/json/version", axum::routing::get(recovery_server_version))
+                .route(
+                    "/devtools/browser/hermes",
+                    axum::routing::get(recovery_server_upgrade),
+                )
+                .with_state(state.clone());
+            let task = tokio::spawn(async move {
+                axum::serve(listener, app).await.unwrap();
+            });
+            Self {
+                endpoint: format!("http://{address}"),
+                state,
+                task,
+            }
+        }
+
+        fn config(&self) -> CdpConfig {
+            let mut config = CdpConfig::new(self.endpoint.clone());
+            config.timeout = Duration::from_secs(1);
+            config
+        }
+
+        async fn commands(&self) -> Vec<Value> {
+            self.state.commands.lock().await.clone()
+        }
+    }
+
+    impl Drop for RecoveryServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    async fn recovery_server_version(
+        axum::extract::State(state): axum::extract::State<RecoveryServerState>,
+    ) -> axum::Json<Value> {
+        axum::Json(json!({
+            "Browser": "HermesRecoveryMock/1.0",
+            "Protocol-Version": "1.3",
+            "webSocketDebuggerUrl": state.socket_url,
+        }))
+    }
+
+    async fn recovery_server_upgrade(
+        axum::extract::State(state): axum::extract::State<RecoveryServerState>,
+        websocket: axum::extract::ws::WebSocketUpgrade,
+    ) -> impl axum::response::IntoResponse {
+        websocket.on_upgrade(move |socket| serve_recovery_socket(socket, state))
+    }
+
+    async fn serve_recovery_socket(
+        mut socket: axum::extract::ws::WebSocket,
+        state: RecoveryServerState,
+    ) {
+        use axum::extract::ws::Message as WsMessage;
+
+        while let Some(Ok(WsMessage::Text(text))) = socket.next().await {
+            let request: Value = serde_json::from_str(&text).unwrap();
+            let id = request["id"].as_u64().unwrap();
+            let method = request["method"].as_str().unwrap().to_owned();
+            state.commands.lock().await.push(request.clone());
+            if method == "Target.createTarget" {
+                let sequence = state.create_target_count.fetch_add(1, Ordering::SeqCst);
+                let target_id = if sequence == 0 {
+                    "orphan-1".to_owned()
+                } else {
+                    format!("target-{sequence}")
+                };
+                state.targets.lock().await.push(json!({
+                    "targetId": target_id,
+                    "browserContextId": "ctx-1",
+                    "type": "page",
+                }));
+                state.create_target_seen.notify_one();
+                if sequence == 0 {
+                    match state.failure {
+                        CreateTargetFailure::Timeout => continue,
+                        CreateTargetFailure::Disconnect => {
+                            let _ = socket.send(WsMessage::Close(None)).await;
+                            return;
+                        }
+                    }
+                }
+            }
+            let result = match method.as_str() {
+                "Target.createBrowserContext" => json!({"browserContextId": "ctx-1"}),
+                "Target.getTargets" => {
+                    json!({"targetInfos": state.targets.lock().await.clone()})
+                }
+                "Target.createTarget" => json!({"targetId": "target-1"}),
+                "Target.attachToTarget" => json!({"sessionId": format!("sid-{id}")}),
+                "Target.closeTarget" => {
+                    let target_id = request["params"]["targetId"].as_str().unwrap();
+                    state
+                        .targets
+                        .lock()
+                        .await
+                        .retain(|info| info["targetId"].as_str() != Some(target_id));
+                    json!({"success": true})
+                }
+                _ => json!({}),
+            };
+            let response = json!({"id": id, "result": result});
+            if socket
+                .send(WsMessage::Text(response.to_string().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_fresh_opens_reclaim_creator_target_after_timeout() {
+        let server = RecoveryServer::start(CreateTargetFailure::Timeout).await;
+        let registry = Arc::new(BrowserContextRegistry::default());
+        let first = {
+            let registry = Arc::clone(&registry);
+            let config = server.config();
+            let policy = BrowserUrlPolicy::new();
+            tokio::spawn(async move { registry.open_tab("fresh-session", &config, &policy).await })
+        };
+        server.state.create_target_seen.notified().await;
+
+        let second = {
+            let registry = Arc::clone(&registry);
+            let config = server.config();
+            let policy = BrowserUrlPolicy::new();
+            tokio::spawn(async move { registry.open_tab("fresh-session", &config, &policy).await })
+        };
+        timeout(Duration::from_millis(500), async {
+            loop {
+                let sibling_reserved = {
+                    let contexts = registry.contexts.lock().unwrap();
+                    contexts
+                        .get("fresh-session")
+                        .is_some_and(|context| context.lock_state().active_tabs == 2)
+                };
+                if sibling_reserved {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let Err(first_error) = first.await.unwrap() else {
+            panic!("first open unexpectedly succeeded");
+        };
+        assert!(
+            matches!(first_error, HermesError::Timeout(_)),
+            "{first_error}"
+        );
+        let commands = server.commands().await;
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|command| command["method"] == "Target.createBrowserContext")
+                .count(),
+            1,
+            "the sibling must reserve the creator's context: {commands:?}"
+        );
+        assert!(
+            commands.iter().any(|command| {
+                command["method"] == "Target.closeTarget"
+                    && command["params"]["targetId"] == "orphan-1"
+            }),
+            "the creator's uncertain target was not reclaimed: {commands:?}"
+        );
+        drop(second.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn create_target_peer_disconnect_runs_lost_target_recovery() {
+        let server = RecoveryServer::start(CreateTargetFailure::Disconnect).await;
+        let client = CdpClient::connect_browser_with_policy(server.config(), None)
+            .await
+            .unwrap();
+        let targets_before = target_snapshot(&client, "ctx-1").await.unwrap();
+
+        let error = create_target_with_recovery(&client, "ctx-1", Some(&targets_before))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, HermesError::Cancelled(_) | HermesError::Protocol(_)),
+            "{error}"
+        );
+
+        let commands = server.commands().await;
+        assert!(
+            commands.iter().any(|command| {
+                command["method"] == "Target.closeTarget"
+                    && command["params"]["targetId"] == "orphan-1"
+            }),
+            "disconnect skipped lost-target recovery: {commands:?}"
+        );
+        assert!(server.state.targets.lock().await.is_empty());
     }
 
     #[test]

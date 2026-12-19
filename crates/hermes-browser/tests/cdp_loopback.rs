@@ -254,6 +254,7 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
                     let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
                     json!({"browserContextId": format!("ctx-{seq}")})
                 }
+                "Target.getTargets" => json!({"targetInfos": []}),
                 "Target.createTarget" => {
                     let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
                     json!({"targetId": format!("target-{seq}")})
@@ -439,6 +440,7 @@ async fn protocol_errors_and_close_are_clean_and_idempotent() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Protocol(_)));
+    assert!(!hermes_browser::CdpTransport::is_closed(&client));
     client.close().await.unwrap();
     client.close().await.unwrap();
     let error = client
@@ -446,6 +448,42 @@ async fn protocol_errors_and_close_are_clean_and_idempotent() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Cancelled(_)));
+}
+
+#[tokio::test]
+async fn websocket_peer_close_marks_client_closed_and_drops_socket() {
+    async fn peer_close_upgrade(websocket: WebSocketUpgrade) -> impl IntoResponse {
+        websocket.on_upgrade(|mut socket| async move {
+            if socket.next().await.is_some() {
+                let _ = socket.send(Message::Close(None)).await;
+            }
+        })
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route("/ws", get(peer_close_upgrade));
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let config = CdpConfig::new(format!("http://{address}"));
+    let client = CdpClient::connect_websocket(config, &format!("ws://{address}/ws"))
+        .await
+        .unwrap();
+
+    let error = client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Cancelled(_)), "{error}");
+    assert!(hermes_browser::CdpTransport::is_closed(&client));
+    let error = client
+        .command("Page.stopLoading", json!({}))
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Cancelled(_)), "{error}");
+    client.close().await.unwrap();
+    server.abort();
 }
 
 #[tokio::test]
@@ -549,7 +587,7 @@ async fn command_timeouts_close_socket_for_clean_subsequent_failures() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
-    // Only the hung command (after the 6 isolated target setup commands) reached the server.
+    // Only the hung command (after the 7 isolated target setup commands) reached the server.
     let commands = server.commands().await;
     let non_setup: Vec<_> = commands
         .iter()

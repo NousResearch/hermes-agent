@@ -11,8 +11,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine as _;
 use hermes_browser::{
-    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpConfig,
-    CdpTransport, ComputerUseTool, DesktopBackend, MAX_DOM_SNAPSHOT_CHARS, MouseButton,
+    BrowserDesktopBackend, BrowserSessionManager, BrowserTool, BrowserUrlPolicy, CdpClient,
+    CdpConfig, CdpTransport, ComputerUseTool, DesktopBackend, MAX_DOM_SNAPSHOT_CHARS, MouseButton,
     SessionConfig, VaultPreviewRedactor, Viewport,
 };
 use hermes_core::{
@@ -722,14 +722,32 @@ async fn computer_use_annotate_preview_redacts_before_painting() {
     assert_eq!(painted, ["annotating [REDACTED]"]);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoopbackTarget {
+    target_id: String,
+    browser_context_id: String,
+}
+
+#[derive(Default)]
+struct LoopbackBehavior {
+    create_reply_delay: Option<Duration>,
+    evaluation_reply_delay: Option<Duration>,
+    extra_create_targets: usize,
+    suppress_next_create_target: bool,
+    close_next_target_connection: bool,
+}
+
 /// Minimal loopback CDP peer used by the lazy-connection tool tests.
 struct LoopbackCdpServer {
     endpoint: String,
     commands: Arc<Mutex<Vec<RecordedCommand>>>,
+    behavior: Arc<Mutex<LoopbackBehavior>>,
+    targets: Arc<Mutex<Vec<LoopbackTarget>>>,
     task: JoinHandle<()>,
 }
 
 impl LoopbackCdpServer {
+    #[allow(clippy::too_many_lines)]
     async fn start() -> Self {
         use axum::extract::State;
         use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -742,6 +760,8 @@ impl LoopbackCdpServer {
         struct State_ {
             socket_url: String,
             commands: Arc<Mutex<Vec<RecordedCommand>>>,
+            behavior: Arc<Mutex<LoopbackBehavior>>,
+            targets: Arc<Mutex<Vec<LoopbackTarget>>>,
             next_id: Arc<AtomicUsize>,
         }
 
@@ -786,26 +806,97 @@ impl LoopbackCdpServer {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
                 state.commands.lock().await.push(RecordedCommand {
                     method: method.clone(),
-                    params: request.get("params").cloned().unwrap_or_else(|| json!({})),
+                    params: params.clone(),
                     session_id: request
                         .get("sessionId")
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                 });
+                let (delay, close_target_connection) = {
+                    let mut behavior = state.behavior.lock().await;
+                    match method.as_str() {
+                        "Target.createTarget" => (behavior.create_reply_delay.take(), false),
+                        "Runtime.evaluate" => (behavior.evaluation_reply_delay.take(), false),
+                        "Target.closeTarget" => (
+                            None,
+                            std::mem::take(&mut behavior.close_next_target_connection),
+                        ),
+                        _ => (None, false),
+                    }
+                };
                 let result = match method.as_str() {
                     "Target.createBrowserContext" => {
                         let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
                         json!({"browserContextId": format!("ctx-{seq}")})
                     }
+                    "Target.getTargets" => {
+                        let infos = state
+                            .targets
+                            .lock()
+                            .await
+                            .iter()
+                            .map(|target| {
+                                json!({
+                                    "targetId": target.target_id,
+                                    "type": "page",
+                                    "url": "about:blank",
+                                    "browserContextId": target.browser_context_id,
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        json!({"targetInfos": infos})
+                    }
                     "Target.createTarget" => {
-                        let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
-                        json!({"targetId": format!("target-{seq}")})
+                        let browser_context_id = params
+                            .get("browserContextId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let (extra_targets, suppress_target) = {
+                            let mut behavior = state.behavior.lock().await;
+                            (
+                                std::mem::take(&mut behavior.extra_create_targets),
+                                std::mem::take(&mut behavior.suppress_next_create_target),
+                            )
+                        };
+                        let mut primary_target_id = None;
+                        if !suppress_target {
+                            for index in 0..=extra_targets {
+                                let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
+                                let target_id = format!("target-{seq}");
+                                if index == 0 {
+                                    primary_target_id = Some(target_id.clone());
+                                }
+                                state.targets.lock().await.push(LoopbackTarget {
+                                    target_id,
+                                    browser_context_id: browser_context_id.clone(),
+                                });
+                            }
+                        }
+                        json!({"targetId": primary_target_id.unwrap_or_default()})
                     }
                     "Target.attachToTarget" => {
                         let seq = state.next_id.fetch_add(1, Ordering::SeqCst);
                         json!({"sessionId": format!("sid-{seq}")})
+                    }
+                    "Target.closeTarget" => {
+                        let target_id = params.get("targetId").and_then(Value::as_str);
+                        state
+                            .targets
+                            .lock()
+                            .await
+                            .retain(|target| Some(target.target_id.as_str()) != target_id);
+                        json!({"success": true})
+                    }
+                    "Target.disposeBrowserContext" => {
+                        let context_id = params.get("browserContextId").and_then(Value::as_str);
+                        state.targets.lock().await.retain(|target| {
+                            Some(target.browser_context_id.as_str()) != context_id
+                        });
+                        json!({})
                     }
                     "Page.navigate" => json!({
                         "frameId": "main",
@@ -817,6 +908,12 @@ impl LoopbackCdpServer {
                     }),
                     _ => json!({}),
                 };
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
+                if close_target_connection {
+                    return;
+                }
                 let response = json!({"id": id, "result": result});
                 if socket
                     .send(Message::Text(response.to_string().into()))
@@ -833,9 +930,13 @@ impl LoopbackCdpServer {
         let endpoint = format!("http://{address}");
         let socket_url = format!("ws://{address}/devtools/browser/hermes");
         let commands: Arc<Mutex<Vec<RecordedCommand>>> = Arc::default();
+        let behavior: Arc<Mutex<LoopbackBehavior>> = Arc::default();
+        let target_list: Arc<Mutex<Vec<LoopbackTarget>>> = Arc::default();
         let state = State_ {
             socket_url,
             commands: Arc::clone(&commands),
+            behavior: Arc::clone(&behavior),
+            targets: Arc::clone(&target_list),
             next_id: Arc::new(AtomicUsize::new(1)),
         };
         let app = Router::new()
@@ -849,6 +950,8 @@ impl LoopbackCdpServer {
         Self {
             endpoint,
             commands,
+            behavior,
+            targets: target_list,
             task,
         }
     }
@@ -857,6 +960,42 @@ impl LoopbackCdpServer {
         let mut config = CdpConfig::new(self.endpoint.clone());
         config.timeout = Duration::from_secs(5);
         config
+    }
+
+    fn short_timeout_config(&self) -> CdpConfig {
+        let mut config = self.config();
+        config.timeout = Duration::from_millis(100);
+        config
+    }
+
+    async fn lose_next_create_reply(&self, extra_targets: usize) {
+        let mut behavior = self.behavior.lock().await;
+        behavior.create_reply_delay = Some(Duration::from_millis(300));
+        behavior.extra_create_targets = extra_targets;
+        behavior.suppress_next_create_target = false;
+    }
+
+    async fn lose_next_create_reply_without_target(&self) {
+        let mut behavior = self.behavior.lock().await;
+        behavior.create_reply_delay = Some(Duration::from_millis(300));
+        behavior.suppress_next_create_target = true;
+    }
+
+    async fn close_connection_on_next_target_close(&self) {
+        self.behavior.lock().await.close_next_target_connection = true;
+    }
+
+    async fn delay_next_evaluation(&self) {
+        self.behavior.lock().await.evaluation_reply_delay = Some(Duration::from_millis(300));
+    }
+
+    async fn target_ids(&self) -> std::collections::BTreeSet<String> {
+        self.targets
+            .lock()
+            .await
+            .iter()
+            .map(|target| target.target_id.clone())
+            .collect()
     }
 
     async fn commands(&self) -> Vec<RecordedCommand> {
@@ -868,6 +1007,304 @@ impl Drop for LoopbackCdpServer {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+fn command_count(commands: &[RecordedCommand], method: &str) -> usize {
+    commands
+        .iter()
+        .filter(|command| command.method == method)
+        .count()
+}
+
+#[tokio::test]
+async fn late_exclusive_create_reply_disposes_context_without_retrying() {
+    let server = LoopbackCdpServer::start().await;
+    server.lose_next_create_reply(0).await;
+    let error = CdpClient::connect(server.short_timeout_config())
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    assert!(error.to_string().contains("Target.createTarget"), "{error}");
+
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.createTarget"), 1);
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 0);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 1);
+    let create = commands
+        .iter()
+        .find(|command| command.method == "Target.createTarget")
+        .unwrap();
+    let dispose = commands
+        .iter()
+        .find(|command| command.method == "Target.disposeBrowserContext")
+        .unwrap();
+    assert_eq!(
+        dispose.params["browserContextId"],
+        create.params["browserContextId"]
+    );
+    assert!(server.target_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn closed_client_close_reclaims_owned_target_once() {
+    let server = LoopbackCdpServer::start().await;
+    let client = CdpClient::connect(server.short_timeout_config())
+        .await
+        .unwrap();
+    let initial = server.commands().await;
+    let target_id = initial
+        .iter()
+        .find(|command| command.method == "Target.attachToTarget")
+        .and_then(|command| command.params["targetId"].as_str())
+        .unwrap()
+        .to_owned();
+    let context_id = initial
+        .iter()
+        .find(|command| command.method == "Target.createTarget")
+        .and_then(|command| command.params["browserContextId"].as_str())
+        .unwrap()
+        .to_owned();
+
+    server.delay_next_evaluation().await;
+    let error = client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    assert!(CdpTransport::is_closed(&client));
+    client.close().await.unwrap();
+    client.close().await.unwrap();
+
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 1);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 1);
+    assert!(commands.iter().any(|command| {
+        command.method == "Target.closeTarget" && command.params["targetId"] == target_id
+    }));
+    assert!(commands.iter().any(|command| {
+        command.method == "Target.disposeBrowserContext"
+            && command.params["browserContextId"] == context_id
+    }));
+    assert!(server.target_ids().await.is_empty());
+}
+
+#[tokio::test]
+async fn target_close_disconnect_reconnects_to_dispose_owned_context() {
+    let server = LoopbackCdpServer::start().await;
+    let client = CdpClient::connect(server.config()).await.unwrap();
+    let initial = server.commands().await;
+    let context_id = initial
+        .iter()
+        .find(|command| command.method == "Target.createTarget")
+        .and_then(|command| command.params["browserContextId"].as_str())
+        .unwrap()
+        .to_owned();
+    server.close_connection_on_next_target_close().await;
+
+    client.close().await.unwrap();
+
+    assert!(CdpTransport::is_closed(&client));
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 1);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 1);
+    let dispose = commands
+        .iter()
+        .find(|command| command.method == "Target.disposeBrowserContext")
+        .unwrap();
+    assert_eq!(dispose.params["browserContextId"], context_id);
+    assert!(server.target_ids().await.is_empty());
+}
+
+async fn exercise_shared_late_create(extra_targets: usize) {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.short_timeout_config(),
+    );
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    let targets_before = server.target_ids().await;
+    assert_eq!(targets_before.len(), 1);
+
+    server.lose_next_create_reply(extra_targets).await;
+    let error = tool
+        .execute(json!({"action": "open", "tab": "research"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    assert!(error.to_string().contains("Target.createTarget"), "{error}");
+
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.createTarget"), 2);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 0);
+    let targets_after = server.target_ids().await;
+    let close_count = command_count(&commands, "Target.closeTarget");
+    if extra_targets == 0 {
+        assert_eq!(close_count, 1, "{commands:?}");
+        assert_eq!(targets_after, targets_before);
+        let closed_target = commands
+            .iter()
+            .find(|command| command.method == "Target.closeTarget")
+            .and_then(|command| command.params["targetId"].as_str())
+            .unwrap();
+        assert!(!targets_before.contains(closed_target));
+    } else {
+        assert_eq!(close_count, 0, "{commands:?}");
+        assert_eq!(
+            targets_after.difference(&targets_before).count(),
+            extra_targets + 1
+        );
+    }
+}
+
+#[tokio::test]
+async fn late_shared_create_reply_closes_exactly_one_new_target() {
+    exercise_shared_late_create(0).await;
+}
+
+#[tokio::test]
+async fn late_shared_create_with_multiple_new_targets_does_not_guess() {
+    exercise_shared_late_create(1).await;
+}
+
+#[tokio::test]
+async fn late_shared_create_with_zero_new_targets_leaves_existing_targets_untouched() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.short_timeout_config(),
+    );
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    let targets_before = server.target_ids().await;
+    server.lose_next_create_reply_without_target().await;
+
+    let error = tool
+        .execute(json!({"action": "open", "tab": "research"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.createTarget"), 2);
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 0);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 0);
+    assert_eq!(server.target_ids().await, targets_before);
+}
+
+#[tokio::test]
+async fn closed_registered_tabs_are_reclaimed_and_reopened() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let session_id = ctx.session_id.as_str();
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.short_timeout_config(),
+    );
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    let initial = server.commands().await;
+    let first_target = initial
+        .iter()
+        .find(|command| command.method == "Target.attachToTarget")
+        .and_then(|command| command.params["targetId"].as_str())
+        .unwrap()
+        .to_owned();
+    let first_context = initial
+        .iter()
+        .find(|command| command.method == "Target.createTarget")
+        .and_then(|command| command.params["browserContextId"].as_str())
+        .unwrap()
+        .to_owned();
+
+    server.delay_next_evaluation().await;
+    let error = tool
+        .execute(json!({"action": "evaluate", "expression": "1"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+
+    let navigated = execute(
+        &tool,
+        json!({"action": "navigate", "url": format!("{}/replacement", server.endpoint)}),
+        &ctx,
+    )
+    .await;
+    assert_eq!(navigated["action"], "navigate");
+    let commands = server.commands().await;
+    assert!(commands.iter().any(|command| {
+        command.method == "Target.closeTarget" && command.params["targetId"] == first_target
+    }));
+    assert!(commands.iter().any(|command| {
+        command.method == "Target.disposeBrowserContext"
+            && command.params["browserContextId"] == first_context
+    }));
+    assert!(!server.target_ids().await.contains(&first_target));
+
+    let reopened = execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    assert_eq!(reopened["opened"], false);
+    server.delay_next_evaluation().await;
+    let error = tool
+        .execute(json!({"action": "evaluate", "expression": "2"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    let replaced = execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    assert_eq!(replaced["opened"], true);
+    assert_eq!(
+        command_count(&server.commands().await, "Target.createTarget"),
+        3
+    );
+
+    server.delay_next_evaluation().await;
+    let error = tool
+        .execute(json!({"action": "evaluate", "expression": "3"}), &ctx)
+        .await
+        .unwrap_err();
+    assert!(matches!(&error, HermesError::Timeout(_)), "{error}");
+    let error = sessions
+        .transport(session_id, "main")
+        .await
+        .err()
+        .expect("closed transport should not be reused");
+    assert!(matches!(&error, HermesError::NotFound(_)), "{error}");
+    assert!(error.to_string().contains("is closed"), "{error}");
+    assert_eq!(sessions.session_count().await, 0);
+
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    let closed = execute(&tool, json!({"action": "close", "tab": "main"}), &ctx).await;
+    assert_eq!(closed["closed"], true);
+    let closed_again = execute(&tool, json!({"action": "close", "tab": "main"}), &ctx).await;
+    assert_eq!(closed_again["closed"], false);
+}
+
+#[tokio::test]
+async fn idle_tabs_still_close_and_reopen_normally() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::new(Duration::from_millis(1)));
+    let tool = BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.config(),
+    );
+    execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    let reopened = execute(&tool, json!({"action": "open", "tab": "main"}), &ctx).await;
+    assert_eq!(reopened["opened"], true);
+    assert_eq!(sessions.session_count().await, 1);
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 1);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 1);
 }
 
 #[tokio::test]
@@ -897,6 +1334,7 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
         vec![
             "Target.createBrowserContext",
             "Fetch.enable",
+            "Target.getTargets",
             "Target.createTarget",
             "Target.attachToTarget",
             "Fetch.enable",
@@ -905,19 +1343,19 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
         ]
     );
     assert_eq!(commands[1].session_id, None);
-    assert_eq!(commands[3].params["flatten"], true);
-    assert!(commands[4].session_id.is_some());
-    assert_eq!(commands[5].session_id, commands[4].session_id);
+    assert_eq!(commands[4].params["flatten"], true);
+    assert!(commands[5].session_id.is_some());
+    assert_eq!(commands[6].session_id, commands[5].session_id);
     assert_eq!(
-        commands[5].params,
+        commands[6].params,
         json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
         })
     );
-    assert_eq!(commands[6].session_id, commands[4].session_id);
-    assert_eq!(commands[6].params["url"], target);
+    assert_eq!(commands[7].session_id, commands[5].session_id);
+    assert_eq!(commands[7].params["url"], target);
     let info = sessions
         .info(ctx.session_id.as_str(), "main")
         .await
@@ -973,6 +1411,89 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     let closed = execute(&tool, json!({"action": "close", "tab": "main"}), &ctx).await;
     assert_eq!(closed["closed"], true);
     assert_eq!(sessions.session_count().await, 1);
+}
+
+#[tokio::test]
+async fn concurrent_shared_context_opens_are_serialized_without_closing_siblings() {
+    let directory = TempDir::new().unwrap();
+    let ctx = Arc::new(context(directory.path()));
+    let server = LoopbackCdpServer::start().await;
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let tool = Arc::new(BrowserTool::with_cdp_config(
+        Arc::clone(&sessions),
+        BrowserUrlPolicy::new_allow_private(),
+        server.config(),
+    ));
+    execute(
+        tool.as_ref(),
+        json!({"action": "open", "tab": "main"}),
+        ctx.as_ref(),
+    )
+    .await;
+    server.lose_next_create_reply(0).await;
+
+    let first_task = {
+        let tool = Arc::clone(&tool);
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            execute(
+                tool.as_ref(),
+                json!({"action": "open", "tab": "research"}),
+                ctx.as_ref(),
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if command_count(&server.commands().await, "Target.createTarget") == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let second_task = {
+        let tool = Arc::clone(&tool);
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            execute(
+                tool.as_ref(),
+                json!({"action": "open", "tab": "sibling"}),
+                ctx.as_ref(),
+            )
+            .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let during_create = server.commands().await;
+    assert_eq!(command_count(&during_create, "Target.createTarget"), 2);
+    assert_eq!(command_count(&during_create, "Target.getTargets"), 2);
+
+    first_task.await.unwrap();
+    second_task.await.unwrap();
+    assert_eq!(sessions.session_count().await, 3);
+    assert_eq!(server.target_ids().await.len(), 3);
+    let commands = server.commands().await;
+    assert_eq!(command_count(&commands, "Target.closeTarget"), 0);
+    assert_eq!(command_count(&commands, "Target.disposeBrowserContext"), 0);
+    let first_open_finished = commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| command.method == "Target.setAutoAttach")
+        .nth(1)
+        .map(|(index, _)| index)
+        .unwrap();
+    let second_open_started = commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| command.method == "Target.getTargets")
+        .nth(2)
+        .map(|(index, _)| index)
+        .unwrap();
+    assert!(first_open_finished < second_open_started, "{commands:?}");
 }
 
 #[tokio::test]
@@ -1130,6 +1651,50 @@ async fn sessions_isolate_browser_contexts_and_targets_and_dispose_on_last_tab_c
         disposed.params["browserContextId"],
         created_targets[0].params["browserContextId"]
     );
+}
+
+#[derive(Default)]
+struct ClosedTabTransport {
+    closed: std::sync::atomic::AtomicBool,
+    closes: AtomicUsize,
+}
+
+#[async_trait]
+impl CdpTransport for ClosedTabTransport {
+    async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+        Ok(json!({}))
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    async fn close(&self) -> HermesResult<()> {
+        self.closed.store(true, Ordering::SeqCst);
+        self.closes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn browser_tabs_excludes_closed_transports_and_updates_count() {
+    let directory = TempDir::new().unwrap();
+    let ctx = context(directory.path());
+    let sessions = Arc::new(BrowserSessionManager::default());
+    let transport = Arc::new(ClosedTabTransport::default());
+    sessions
+        .open_session(ctx.session_id.as_str(), "main", transport.clone())
+        .await
+        .unwrap();
+    transport.closed.store(true, Ordering::SeqCst);
+    let tool = BrowserTool::new(Arc::clone(&sessions), BrowserUrlPolicy::new_allow_private());
+
+    let tabs = execute(&tool, json!({"action": "tabs"}), &ctx).await;
+    assert_eq!(tabs["count"], 0);
+    assert_eq!(tabs["tabs"], json!([]));
+    assert_eq!(sessions.list_sessions(None).await.len(), 0);
+    assert_eq!(sessions.session_count().await, 0);
+    assert_eq!(transport.closes.load(Ordering::SeqCst), 1);
 }
 
 struct HangingCloseTransport;

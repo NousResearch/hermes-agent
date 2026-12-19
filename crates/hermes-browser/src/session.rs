@@ -211,9 +211,9 @@ impl BrowserSessionManager {
 
     /// Open a uniquely named tab with an injected real or mock transport.
     ///
-    /// Tabs whose idle deadline has passed are swept before the capacity
-    /// checks, so expired entries never consume global or per-session quota
-    /// slots or collide with a re-opened tab name.
+    /// Tabs whose idle deadline has passed or whose transport has closed are
+    /// swept before the capacity checks, so unavailable entries never consume
+    /// global or per-session quota slots or collide with a re-opened tab name.
     pub async fn open_session(
         &self,
         session_id: &str,
@@ -276,21 +276,23 @@ impl BrowserSessionManager {
         tab: &str,
     ) -> HermesResult<Arc<dyn CdpTransport>> {
         let key = key(session_id, tab);
-        let expired = {
+        let unavailable = {
             let mut sessions = self.sessions.write().await;
-            if sessions
-                .get(&key)
-                .is_some_and(|session| self.is_expired(session))
-            {
-                sessions.remove(&key)
-            } else {
-                None
-            }
+            let reason = sessions.get(&key).and_then(|session| {
+                if self.is_expired(session) {
+                    Some("expired")
+                } else if session.transport.is_closed() {
+                    Some("is closed")
+                } else {
+                    None
+                }
+            });
+            reason.and_then(|reason| sessions.remove(&key).map(|session| (session, reason)))
         };
-        if let Some(session) = expired {
+        if let Some((session, reason)) = unavailable {
             close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
-                "browser tab '{tab}' expired in session '{session_id}'"
+                "browser tab '{tab}' {reason} in session '{session_id}'"
             )));
         }
         let mut sessions = self.sessions.write().await;
@@ -380,8 +382,9 @@ impl BrowserSessionManager {
             })
     }
 
-    /// List metadata in deterministic order, optionally restricted to one namespace.
+    /// List live metadata in deterministic order, optionally restricted to one namespace.
     pub async fn list_sessions(&self, session_id: Option<&str>) -> Vec<BrowserSessionInfo> {
+        self.sweep_unavailable().await;
         self.sessions
             .read()
             .await
@@ -403,31 +406,35 @@ impl BrowserSessionManager {
         }
     }
 
-    /// Remove expired tabs and close their transports concurrently with a
-    /// bounded timeout, logging and ignoring individual close failures so one
-    /// hung transport cannot stall or fail unrelated callers.
+    /// Remove expired or closed tabs and close their transports concurrently
+    /// with a bounded timeout, logging and ignoring individual close failures
+    /// so one hung transport cannot stall or fail unrelated callers.
     pub async fn cleanup_expired(&self) -> HermesResult<usize> {
-        let expired = {
+        Ok(self.sweep_unavailable().await)
+    }
+
+    async fn sweep_unavailable(&self) -> usize {
+        let unavailable = {
             let mut sessions = self.sessions.write().await;
             let keys = sessions
                 .iter()
-                .filter(|(_, session)| self.is_expired(session))
+                .filter(|(_, session)| self.is_expired(session) || session.transport.is_closed())
                 .map(|(key, _)| key.clone())
                 .collect::<Vec<_>>();
             keys.iter()
                 .filter_map(|key| sessions.remove(key))
                 .collect::<Vec<_>>()
         };
-        let count = expired.len();
+        let count = unavailable.len();
         if count > 0 {
             join_all(
-                expired
+                unavailable
                     .into_iter()
                     .map(|session| close_transport_best_effort(session.transport)),
             )
             .await;
         }
-        Ok(count)
+        count
     }
 
     /// Close every managed transport and clear all metadata.
@@ -444,34 +451,37 @@ impl BrowserSessionManager {
         Ok(count)
     }
 
-    /// Return the current number of managed tabs, including not-yet-swept idle tabs.
+    /// Return the current number of live, unexpired managed tabs.
     pub async fn session_count(&self) -> usize {
+        self.sweep_unavailable().await;
         self.sessions.read().await.len()
     }
 
-    /// Update a live tab. Idle-expired tabs are removed and their transport
-    /// closed instead of being resurrected by a touch, mirroring the
-    /// expiry refusal of [`BrowserSessionManager::transport`].
+    /// Update a live tab. Idle-expired and closed tabs are removed and their
+    /// transports closed instead of being resurrected by a touch, mirroring
+    /// [`BrowserSessionManager::transport`].
     async fn update<F>(&self, session_id: &str, tab: &str, update: F) -> HermesResult<()>
     where
         F: FnOnce(&mut BrowserSession),
     {
         let key = key(session_id, tab);
-        let expired = {
+        let unavailable = {
             let mut sessions = self.sessions.write().await;
-            if sessions
-                .get(&key)
-                .is_some_and(|session| self.is_expired(session))
-            {
-                sessions.remove(&key)
-            } else {
-                None
-            }
+            let reason = sessions.get(&key).and_then(|session| {
+                if self.is_expired(session) {
+                    Some("expired")
+                } else if session.transport.is_closed() {
+                    Some("is closed")
+                } else {
+                    None
+                }
+            });
+            reason.and_then(|reason| sessions.remove(&key).map(|session| (session, reason)))
         };
-        if let Some(session) = expired {
+        if let Some((session, reason)) = unavailable {
             close_transport_best_effort(session.transport).await;
             return Err(HermesError::NotFound(format!(
-                "browser tab '{tab}' expired in session '{session_id}'"
+                "browser tab '{tab}' {reason} in session '{session_id}'"
             )));
         }
         self.sessions
@@ -502,7 +512,7 @@ async fn close_transport_checked(transport: Arc<dyn CdpTransport>) -> HermesResu
 
 async fn close_transport_best_effort(transport: Arc<dyn CdpTransport>) {
     if let Err(error) = close_transport_checked(transport).await {
-        tracing::warn!(%error, "failed to close expired browser transport");
+        tracing::warn!(%error, "failed to close unavailable browser transport");
     }
 }
 
@@ -727,6 +737,77 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, HermesError::Validation(_)), "{error}");
+    }
+
+    #[derive(Default)]
+    struct CloseAwareTransport {
+        closed: std::sync::atomic::AtomicBool,
+        closes: AtomicUsize,
+    }
+
+    impl CloseAwareTransport {
+        fn peer_close(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+
+        fn close_count(&self) -> usize {
+            self.closes.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl CdpTransport for CloseAwareTransport {
+        async fn command(&self, _method: &str, _params: Value) -> HermesResult<Value> {
+            Ok(json!({}))
+        }
+
+        fn is_closed(&self) -> bool {
+            self.closed.load(Ordering::SeqCst)
+        }
+
+        async fn close(&self) -> HermesResult<()> {
+            self.closed.store(true, Ordering::SeqCst);
+            self.closes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn closed_tabs_are_absent_from_every_session_entry_point() {
+        let sessions = BrowserSessionManager::with_config(SessionConfig {
+            max_sessions: 1,
+            ..SessionConfig::default()
+        });
+
+        let first = Arc::new(CloseAwareTransport::default());
+        sessions
+            .open_session("one", "main", first.clone())
+            .await
+            .unwrap();
+        first.peer_close();
+        let second = Arc::new(CloseAwareTransport::default());
+        sessions
+            .open_session("one", "main", second.clone())
+            .await
+            .unwrap();
+        assert_eq!(first.close_count(), 1);
+        assert_eq!(sessions.session_count().await, 1);
+
+        second.peer_close();
+        assert_eq!(sessions.list_sessions(None).await.len(), 0);
+        assert_eq!(sessions.list_sessions(Some("one")).await.len(), 0);
+        assert_eq!(second.close_count(), 1);
+        assert_eq!(sessions.session_count().await, 0);
+
+        let third = Arc::new(CloseAwareTransport::default());
+        sessions
+            .open_session("one", "main", third.clone())
+            .await
+            .unwrap();
+        third.peer_close();
+        assert_eq!(sessions.cleanup_expired().await.unwrap(), 1);
+        assert_eq!(third.close_count(), 1);
+        assert_eq!(sessions.session_count().await, 0);
     }
 
     struct HungTransport;

@@ -2,9 +2,22 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `29f2a79b69e108809b49d0c699e496c29540a717`
+Pinned commit: `4ad4c3cc7ed920f45885fa26476041937b27cadd`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `4ad4c3cc7ed`
+
+The interval `29f2a79b69e108809b49d0c699e496c29540a717..4ad4c3cc7ed920f45885fa26476041937b27cadd` contains **2 non-merge commits** (**2 total** including **0 merge commits**). Their diffs touch **5 commit-file entries** across **3 distinct paths** and sum to **`+81/-22`**; the net tree delta is **3 files**, **`+72/-13`** (**net `+59`**). Neither changes `.rs`, `skills/`, `optional-skills/`, or `locales/` paths. No Rust source was changed.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `37527a2a9fd` | delegation schema retry | 3 | `+66/-11` | Shares turn-start resolution between result compaction and child schema retries, reanchors after compaction, and preserves correction openers and tool evidence before a steer. |
+| `4ad4c3cc7ed` | stale steering anchor | 2 | `+15/-11` | Rejects an exported current-turn index that points to a steer instead of the opening user row; extends regression coverage to stale and missing indices. |
+
+### Rust counterpart review
+
+The delegation retry trace repair has no direct counterpart: Rust validates a finished child response once and has no schema-correction retry or Python-style child trace rebuild. The stale-steer guard does expose a policy gap in `crates/hermes-agent/src/turn_policy.rs`: `failed_turn_slice` accepts any in-range `Role::User` anchor, so a steer would incorrectly take precedence over `storage_offset`. That helper is not yet wired into `crates/hermes-agent/src/engine.rs`, whose `append_user_message` records both the opening prompt and drained steers as plain `Message::user` rows without a display kind, so the policy currently cannot distinguish them. Extend the existing retry-guidance wiring follow-up to preserve that steer-versus-opening-user identity, reject stale steer anchors, and retain genuine user anchors after compaction. No Rust source was changed.
 
 ## Synchronization through `29f2a79b69e`
 

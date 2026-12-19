@@ -191,8 +191,8 @@ def _proved_idle(pid_file: Path, idle_s: float) -> bool:
         if not name.lower().startswith(folded):
             return False
         # On case-insensitive, case-preserving volumes (macOS/Windows) a case-variant session shares this
-        # daemon's expiry gate inode; on case-sensitive Linux the two gates are distinct files. Only
-        # FileNotFoundError proves distinctness; any other OSError propagates to fail closed below.
+        # daemon's expiry gate inode; on case-sensitive Linux the two gates are distinct files. A False
+        # from _samefile or a FileNotFoundError proves distinctness; any other OSError fails closed below.
         cand_gate = pid_file.parent / f"{name[:len(pid_file.name)]}.expiry"
         try:
             return _samefile(gate_path, cand_gate)

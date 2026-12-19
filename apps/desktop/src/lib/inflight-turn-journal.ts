@@ -769,6 +769,12 @@ function isCommittedRow(message: ChatMessage): boolean {
   return !isLiveProjectionRow(message) && !message.recovered
 }
 
+// A sealed live segment or persisted tool round can precede a steer.
+// Only cross rows explicitly marked as unfinished, never a final answer.
+function continuesPromptRun(row: ChatMessage): boolean {
+  return row.role === 'user' || row.durableComplete === false || (row.interim === true && !row.durableComplete)
+}
+
 /** Visible tail of the running turn: the streaming assistant row (plus any
  *  interim rows sealed after it) back to the user prompt that started it. */
 function recoverableTail(messages: ChatMessage[], streamId: null | string): ChatMessage[] {
@@ -799,20 +805,14 @@ function recoverableTail(messages: ChatMessage[], streamId: null | string): Chat
     return []
   }
 
+  // A steer can follow prose sealed mid-stream. Keep the opener as the
+  // journal anchor, including the intervening segments in arrival order.
   let start = assistantIndex
-
-  for (let index = assistantIndex - 1; index >= 0; index -= 1) {
-    if (visible[index].role === 'user') {
+  for (let index = assistantIndex - 1; index >= 0; index--) {
+    const row = visible[index]
+    if (row.role === 'user') {
       start = index
-
-      // A mid-turn redirect inserts its correction as another user row right
-      // before the live reply, so the turn can open with a RUN of user rows.
-      // Keep walking back over them: stopping at the nearest one journals the
-      // correction alone and loses the prompt that actually started the turn.
-      while (start > 0 && visible[start - 1].role === 'user') {
-        start -= 1
-      }
-
+    } else if (start !== assistantIndex && !continuesPromptRun(row)) {
       break
     }
   }
@@ -1470,9 +1470,7 @@ function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
   const firstUserIndex = tail.findIndex(message => message.role === 'user')
   const turnStart = firstUserIndex < tailUserIndex ? findPromptIndex(baseMessages, tail[firstUserIndex]) : -1
 
-  // Corrections belong to the opening submission's contiguous user run.
-  // A later prompt can repeat any of their words, even in legacy history.
-  const boundary = turnStart < 0 ? -1 : baseMessages.findIndex((row, i) => i > turnStart && row.role !== 'user')
+  const boundary = turnStart < 0 ? -1 : baseMessages.findIndex((row, i) => i > turnStart && !continuesPromptRun(row))
   const candidates = boundary < 0 ? baseMessages : baseMessages.slice(0, boundary)
 
   for (let index = tailUserIndex; index >= 0; index -= 1) {

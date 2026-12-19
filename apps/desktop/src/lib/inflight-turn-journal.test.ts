@@ -1083,6 +1083,24 @@ describe('mid-turn redirect corrections', () => {
         const next = { ...user('next', ['B', 'C'][n % 2]), submissionId: n % 3 ? 'later-send' : undefined }
         const history = [prompt, ...stored, final, next, live]
         expect.soft(mergeInFlightMessages(history, tail).messages).toEqual(history)
+
+        // A steer can also follow an already streamed segment. Exercise the
+        // write path: the nearest user alone cannot identify this turn.
+        const segment = assistant('inflight-assistant-segment-0-runtime', 'First.', { interim: true })
+        const steer = user('user-inflight-correction-0-runtime', chatMessageText(next))
+        const messages = [prompt, segment, steer, saved]
+        persistInFlightTurnState(journalState({ messages, streamId: saved.id }))
+        vi.advanceTimersByTime(400)
+        expect.soft(readInFlightTurnJournal('stored-1')?.messages[0]).toEqual(prompt)
+        const later = [
+          prompt,
+          assistant('db-start', 'First.', { rowId: 21, durableComplete: [undefined, false][n % 2] }),
+          { ...steer, id: 'db-steer', rowId: 22 },
+          final,
+          next,
+          assistant(live.id, 'New answer', { pending: true })
+        ]
+        expect.soft(recoverInFlightTurnJournal('stored-1', later, { keepPending: true }).messages).toEqual(later)
       }
     }
     const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }

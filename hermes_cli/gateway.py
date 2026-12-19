@@ -1039,9 +1039,9 @@ def _spawn_gateway_restart_watcher(old_pid: int, run_argv: list[str], *, host: b
             from hermes_cli.gateway_windows import windowless_gateway_restart_spec
             run_argv, respawn_cwd, respawn_env_overlay = windowless_gateway_restart_spec(list(run_argv), home=home)
         except Exception:
-            # Fall back to the original argv: a visible window beats a failed respawn.
-            respawn_cwd = ""
-            respawn_env_overlay = {}
+            # Fall back to the original argv. Even an unnormalized restart is detached.
+            respawn_cwd, respawn_env_overlay = "", {}
+        respawn_env_overlay["HERMES_GATEWAY_DETACHED"] = "1"
 
     watcher = watcher_source(old_pid, respawn_cwd=respawn_cwd, respawn_env_overlay=respawn_env_overlay,
                              timeout_s=GATEWAY_RESTART_WATCHER_TIMEOUT_S, project_root=str(PROJECT_ROOT))
@@ -4370,8 +4370,8 @@ def run_gateway(verbose: int = 0, quiet: bool = False, replace: bool = False, fo
         print(f"Error: {exc}", file=sys.stderr, flush=True)
         sys.exit(2)
     version_info.prefetch_version_info()  # the runtime-status write needs it: its git calls overlap the boot
-    from hermes_cli.gateway_windows_unelevated import exit_if_handed_to_shell  # elevated logon task/UAC start
-    exit_if_handed_to_shell(_make_exit_diag())
+    from hermes_cli.gateway_windows_unelevated import prepare_detached_gateway
+    prepare_detached_gateway(_make_exit_diag())
     from hermes_cli.gateway_runtime_replace import sessions_only_owner_replaceable  # a full run replaces an idle one
     replace = replace or (not sessions_only and sessions_only_owner_replaceable())
     _guard_official_docker_root_gateway()

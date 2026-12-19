@@ -17012,6 +17012,12 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', () => {
+    // A Dock click returns to the main window. Use the normal HUD close path
+    // so its renderer can flush drafts and hand the session back.
+    if (hudWindow && !hudWindow.isDestroyed()) {
+      closeHudWindow()
+    }
+
     // Recreate the primary window if it's gone. Guard on mainWindow directly
     // (not just total window count) so a dock click still restores the main
     // window when only secondary session windows remain open.

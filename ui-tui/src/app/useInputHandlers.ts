@@ -14,7 +14,13 @@ import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
 
 import { $agentDockCollapsed } from './agentRoster.js'
-import { $backtrackPrime, $pendingRewind, cancelBacktrackPrime, cancelPendingRewind, primeBacktrack } from './backtrackStore.js'
+import {
+  $backtrackPrime,
+  $pendingRewind,
+  cancelBacktrackPrime,
+  cancelPendingRewind,
+  primeBacktrack
+} from './backtrackStore.js'
 import { getInputSelection } from './inputSelectionStore.js'
 import {
   type ComposerActions,
@@ -377,8 +383,25 @@ export function shouldDetachEditedHistoryInput(historyIdx: null | number, histor
   return historyIdx !== null && value !== history[historyIdx]
 }
 
+/** Panels Ctrl+C closes outright, in priority order, with each one's closed value. */
+const CTRL_C_CLOSES: readonly (readonly [keyof OverlayState, false | null])[] = [
+  ['modelPicker', false],
+  ['petPicker', false],
+  ['artifacts', false],
+  ['billing', null],
+  ['subscription', null],
+  ['skillsHub', false],
+  ['pluginsHub', false],
+  ['connectors', false],
+  ['sessions', false],
+  ['agents', false],
+  ['journey', false]
+]
+
 /** Ctrl+<letter> chords that act without disturbing a typed draft. */
 const CTRL_CHORDS: Record<string, (composer: InputHandlerContext['composer']) => void> = {
+  // Ctrl+N browses saved plans (`/artifacts`) without clearing the draft.
+  n: () => patchOverlayState({ artifacts: true }),
   // Ctrl+O opens the model picker — the same overlay `/model` opens, but
   // reachable without clearing what you've typed to run the command. Works
   // mid-stream: picking a model writes the session model (config.set), which
@@ -517,7 +540,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // legacy server→client request resolves its response frame locally.
       if (overlay.approval.sharedControl) {
         return gateway
-          .rpc<SharedControlRespondResponse>('approval.respond', { choice: 'deny', ...sharedControlParams(overlay.approval) })
+          .rpc<SharedControlRespondResponse>('approval.respond', {
+            choice: 'deny',
+            ...sharedControlParams(overlay.approval)
+          })
           .then(r => r && fresh() && settle())
       }
 
@@ -548,44 +574,11 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       return dismissSensitivePrompt(overlay, gateway.rpc, actions.sys)
     }
 
-    if (overlay.modelPicker) {
-      return patchOverlayState({ modelPicker: false })
-    }
+    // Panels Ctrl+C simply closes, first open one wins.
+    const panel = CTRL_C_CLOSES.find(([key]) => overlay[key])
 
-    if (overlay.petPicker) {
-      return patchOverlayState({ petPicker: false })
-    }
-
-    if (overlay.billing) {
-      return patchOverlayState({ billing: null })
-    }
-
-    if (overlay.subscription) {
-      return patchOverlayState({ subscription: null })
-    }
-
-    if (overlay.skillsHub) {
-      return patchOverlayState({ skillsHub: false })
-    }
-
-    if (overlay.pluginsHub) {
-      return patchOverlayState({ pluginsHub: false })
-    }
-
-    if (overlay.connectors) {
-      return patchOverlayState({ connectors: false })
-    }
-
-    if (overlay.sessions) {
-      return patchOverlayState({ sessions: false })
-    }
-
-    if (overlay.agents) {
-      return patchOverlayState({ agents: false })
-    }
-
-    if (overlay.journey) {
-      return patchOverlayState({ journey: false })
+    if (panel) {
+      return patchOverlayState({ [panel[0]]: panel[1] })
     }
 
     if (overlay.widget) {

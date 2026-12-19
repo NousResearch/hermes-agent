@@ -130,6 +130,7 @@ All slash commands work unchanged. A few are TUI-owned — they produce richer o
 | `/rewind` | Transcript browsing (no prime step): **←/→** pick an earlier prompt, **Enter** puts it in the composer to edit and resend (everything from it on is removed when you send), **f** forks a new session from just before it, **Esc** goes back. Also `Esc`, `Esc` on an empty composer |
 | `/resume` | Session switcher — list open TUI sessions, switch between them, close them, or start another one |
 | `/model` | Modal model picker grouped by provider, with cost hints |
+| `/artifacts` | Browse the plans `/plan` saved in this workspace (`.hermes/plans/`, newest first). **Enter** opens a plan's heading outline (nested headings are indented), **Enter** again jumps to that heading, **[** / **]** step between headings while reading, **Esc** goes back one level and **q** closes. `● new` marks a plan written or changed since this TUI started that you have not opened yet. Read-only and text-only: diagram fences show as their source text and the file's own terminal escapes are dropped. **`Ctrl+N`** opens it without touching your composer draft. Reads the workspace from the TUI's machine, so plans written on a remote terminal backend are not listed |
 | `/skin` | Live preview — theme change applies as you browse |
 | `/verbose details` | Toggle verbose tool-call details (global or per-section) |
 | `/usage` | Rich token / cost / context panel |

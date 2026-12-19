@@ -239,7 +239,8 @@ def checkpoint_agent_kwargs(config):
         "checkpoints_enabled": cp_cfg.get("enabled", defaults["enabled"]),
         "checkpoint_max_snapshots": cp_cfg.get("max_snapshots", defaults["max_snapshots"]),
         "checkpoint_max_total_size_mb": cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"]),
-        "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])}
+        "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"]),
+        "checkpoint_trust_stat_cache": bool(cp_cfg.get("trust_stat_cache", defaults["trust_stat_cache"]))}
 
 
 def routing_agent_kwargs(config, model, provider, base_url):

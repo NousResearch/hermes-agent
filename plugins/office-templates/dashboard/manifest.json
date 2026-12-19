@@ -1,0 +1,13 @@
+{
+  "name": "office-templates",
+  "label": "Office templates",
+  "description": "Read-only gallery of this profile's approved Word, Excel and PowerPoint templates for the Desktop composer",
+  "icon": "Package",
+  "version": "1.0.0",
+  "tab": {
+    "path": "/office-templates",
+    "hidden": true
+  },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

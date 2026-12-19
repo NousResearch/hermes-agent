@@ -2,9 +2,35 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `6030806d3896835294d4af8f54e28b274cc29bf6`
+Pinned commit: `b32b851113b61662b6040e108fc511c1dfcab58e`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `b32b851113b6`
+
+The interval `6030806d3896835294d4af8f54e28b274cc29bf6..b32b851113b61662b6040e108fc511c1dfcab58e` contains **7 non-merge commits** (**7 total** including **0 merge commits**). The individual non-merge commit diffs touch **23 commit-file entries** across **8 distinct files** and sum to **`+592/-121`** (**net `+471`**); the net tree delta is **8 files** (**6 modified, 2 added, 0 deleted**), **`+485/-14`** (**net `+471`**). The **`+107/-107`** difference comes from paths revised more than once: `hermes_cli/plugin_deps_rebuild.py` is added at 161 lines and then edited (`+8/-1`), while `hermes_cli/post_update.py` (`+66/-50` over three edits), `pm/environment.py` (`+72/-14` over five edits), `tests/hermes_cli/test_post_update.py` (`+101/-19` over four edits), and `tests/pm/test_uv_lock_git_fetch_retry.py` (`+131/-28` over six edits) replace lines written earlier in the interval, accounting for the full difference. Neither the individual non-merge diffs nor the final tree delta changes a `.rs`, `skills/`, `optional-skills/`, `locales/`, or `web/` path. No Rust source was changed.
+
+The seven commits are one review series for the Store (MSIX) plugin-package rebuild and its git-fetch retry classification. The series adds a detached, install-wide, claim-and-backoff rebuild of enabled plugins' Python packages after a Store update; the child rechecks the failure backoff under its claim, a failed launch stays owed, and the boot step reports why the platform is off. `uv lock` now retries only a broken git transport (three attempts, 2 s / 4 s apart), keeps git diagnostics in the streamed tail, names the repository in the final error, and never retries permanent repository, HTTP 401/403/404, or certificate failures. The rows below are oldest first and account for every non-merge commit once.
+
+| Upstream commit | Subsystem | Files | `+/-` | Change |
+|---|---|---:|---:|---|
+| `3423ea2cb75` | plugin package rebuild | 6 | `+216/-13` | Adds a boot-maintenance step for a sealed payload, a detached explicit PM sync, failure backoff and explanation for core-to-plugin migrations, and a three-attempt retry for git fetch failures during `uv lock`. |
+| `7e41a5979ab` | streamed tail and module name | 4 | `+10/-4` | Keeps git fetch markers in the streamed output tail and names `hermes_cli.post_update` as the detached rebuild module. |
+| `73c66c1d85f` | retry test timing | 1 | `+1/-1` | Test-only: counts only the retry backoff sleeps, not the stream poll. |
+| `f56e77e4c1c` | transport-only classification | 2 | `+16/-3` | Retries and gives network advice only when git reports a broken connection; a permanent repository error still fails once. |
+| `772c6d36e9d` | install-wide rebuild claim | 5 | `+264/-90` | Moves the rebuild into `hermes_cli/plugin_deps_rebuild.py`: one install-wide claim, doubling 1 h to 1 week backoff, recheck under the claim, verified completion record, orphan-state reclaim, and transport-only git matching with URLs and paths stripped. |
+| `be0de6ab35d` | CI routing | 1 | `+1/-0` | Routes `hermes_cli/plugin_deps_rebuild.py` to the update end-to-end lane. |
+| `b32b851113b` | child recheck and permanent refusals | 4 | `+84/-10` | Rechecks backoff under the child's claim, records a detached spawn failure as owed with the same backoff, and treats HTTP 401/403/404 and certificate errors as permanent before git's generic RPC-failed or hung-up wording. |
+
+### Rust counterpart review
+
+- **No Python PM or CLI tree exists in `crates/` or `src/`.** Searches across the workspace for `plugin_deps_rebuild`, `post_update`, `uv lock`, `sync_venv`, `venv_is_current`, `install_key`, `install_state_dir`, `lazy_installs_allowed`, `enabled_member_dirs`, `sealed`, `MSIX`, `collect_orphan_install_states`, `git_fetch_failure`, `GIT_FETCH_ATTEMPTS`, and `_GIT_NETWORK_MARKERS` return no matches. This worktree has no `pm/`, `hermes_cli/`, or `tests/pm/` tree.
+- **The local plugin manager is a local-directory manifest lifecycle, not a Python package environment.** `PluginManager::install` and `install_update` in `crates/hermes-ecosystem/src/plugins.rs` copy a plugin directory, verify `plugin.json` or `plugin.yaml` against a SHA-256 entry digest, enforce `PluginGuard` capabilities, and atomically update `plugins.lock.json` under a sibling lock. `PluginManifest` has no Python requirements, package build, install key, or environment generation; there is no install-wide rebuild claim, failure record, boot step, or orphan collector to extend. A failed install returns an error to the caller; no automatic retry or backoff queue exists.
+- **The core-to-plugin migration backoff has no Rust counterpart.** Rust has no `left_core_migration` or `memory_provider_migration`, no plugin catalog source, no failure stamp or count, and no gateway-start `_pending` pass. The forward SQLite migrations in `crates/hermes-storage/src/schema.rs` are synchronous, transactional, and idempotent; they are not background plugin-install retries.
+- **Production Git work is local-only, so transport-only retry classification has no caller.** `crates/hermes-ecosystem/src/worktree.rs` builds an argv-only, filtered-environment `git` command (`build_git_command`, `run_git_with_limits`) and runs `worktree add/list/remove/prune`, `rev-parse HEAD`, and `diff`; there is no `git fetch`, `git clone`, remote URL, or network transport in production code, and the repository's `git clone` fixture is test setup only. `crates/hermes-ecosystem/src/updater.rs` and `skills_hub.rs` fetch release and skill assets over HTTP with bounded, SSRF-guarded clients, not git, and the workspace has no `uv` dependency or `uv lock` stage. The streamed-tail marker list belongs to Python PM's streaming install output; Rust's bounded pipe readers preserve output but do not classify PM install failures.
+- **The CI classifier path has no local counterpart.** This worktree has no `scripts/ci/classify_changes.py` or `scripts/` tree, so the update-suite lane routing change is not applicable.
+
+No new Rust follow-up card is recommended from this range. The changes repair the upstream Python package manager, its Store boot maintenance, and a Python migration backoff; Rust has no Python dependency environment, plugin package rebuild, install-wide failure backoff, or network Git fetch to extend. No Rust source was changed.
 
 ## Synchronization through `6030806d3896`
 

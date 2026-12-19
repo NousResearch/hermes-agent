@@ -190,6 +190,7 @@ def _projected_tip_source_sql(session_alias: str = "s") -> str:
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
                 )
                 WHERE child_rank = 1
             ),

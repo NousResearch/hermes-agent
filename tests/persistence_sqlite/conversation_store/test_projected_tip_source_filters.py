@@ -44,6 +44,23 @@ def test_long_chain_source_filters_match_the_python_walk(db, hops):
     assert session_count_by_source(db, exclude_children=True) == {"webui": 1}
 
 
+def test_newer_worker_without_delegate_marker_cannot_replace_chat_tip(db):
+    create_session(db, "chat", "telegram")
+    end_session(db, "chat", "compression")
+    create_session(db, "continuation", "webui", parent_session_id="chat")
+    create_session(db, "worker", "subagent", parent_session_id="chat")
+    db._conn.execute(
+        "UPDATE sessions SET created_source = 'subagent', last_activity_at = ? WHERE id = 'worker'",
+        (time.time() + 60,),
+    )
+    db._conn.commit()
+
+    assert get_compression_tip(db, "chat") == "continuation"
+    assert [row["id"] for row in list_sessions_rich(db, source="webui")] == ["continuation"]
+    assert session_count(db, source="webui", exclude_children=True) == 1
+    assert session_count_by_source(db, exclude_children=True) == {"webui": 1}
+
+
 def test_reset_sibling_cannot_change_projected_source_membership(db):
     create_session(db, "root", "telegram")
     append_message(db, "root", "user", "original conversation")

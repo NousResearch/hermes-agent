@@ -172,6 +172,62 @@
       "decode_fraction": 0.08
     },
     {
+      "id": "nemochonk-nano",
+      "display_name": "NemoChonk Nano",
+      "description": "Mistral's 95B-A7B hybrid mixture-of-experts in native MXFP4; drafts with a shipped MTP head and sees images",
+      "repo": "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+      "variants": [
+        {
+          "quant": "UD-Q4_K_XL",
+          "files": [
+            {
+              "path": "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+              "size_bytes": 49524185280,
+              "revision": "230bd63684ec5070de38c6feecec8ce2767de429"
+            },
+            {
+              "path": "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+              "size_bytes": 3858659584,
+              "revision": "230bd63684ec5070de38c6feecec8ce2767de429"
+            }
+          ],
+          "validated": true
+        }
+      ],
+      "n_ctx_train": 1048576,
+      "full_layers": 8,
+      "recurrent_layers": 32,
+      "per_layer_f16": 1280,
+      "moe": true,
+      "n_vocab": 262144,
+      "architecture": "nemochonk",
+      "window_compute_bytes": 12,
+      "mtp_draft_depth": 2,
+      "mmproj": {
+        "path": "mmproj-BF16.gguf",
+        "size_bytes": 3375479264,
+        "local": "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf",
+        "revision": "230bd63684ec5070de38c6feecec8ce2767de429"
+      },
+      "mtp_head": {
+        "path": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+        "size_bytes": 3530492736,
+        "local": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+        "revision": "230bd63684ec5070de38c6feecec8ce2767de429"
+      },
+      "min_engine": "b13518",
+      "reasoning_efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "reasoning_effort_overrides": {
+        "medium": "high"
+      },
+      "quality": 94,
+      "decode_fraction": 0.12
+    },
+    {
       "id": "nemotron-3.5-bolt-74b-a9b",
       "display_name": "Nemotron 3.5 Bolt",
       "description": "NVIDIA's 74B mixture-of-experts in a 2-bit build; sees images",

@@ -27,7 +27,7 @@ def test_local_gate_reuses_only_the_matching_base_and_rechecks_uncommitted_edits
     run_ty = lint_baseline._run_ty
 
     def record_scan(cwd, *args, **kwargs):
-        scans.append("head" if cwd.samefile(repo) else "base")
+        scans.append("head" if cwd in (repo, tmp_path / "sibling") else "base")
         return run_ty(cwd, *args, **kwargs)
 
     monkeypatch.setattr(lint_baseline, "_run_ty", record_scan)
@@ -40,10 +40,24 @@ def test_local_gate_reuses_only_the_matching_base_and_rechecks_uncommitted_edits
     assert scans.count("base") == 1
     assert scans.count("head") == 2
 
+    # Linked worktrees see the same immutable commit, but the current files are never cached.
+    sibling = tmp_path / "sibling"
+    _git(repo, "worktree", "add", "--detach", str(sibling), base)
+    (sibling / "pkg/mod.py").write_text("BAD = 2  # PLANTED_TY\n", encoding="utf-8")
+    assert lint_baseline.main(["--repo", str(sibling), "ty-gate", "--base", base]) == 1
+    assert scans.count("base") == 1
+    assert scans.count("head") == 3
+
+    project = sibling / "pyproject.toml"
+    pin = lint_baseline.pinned_ty_version(sibling)
+    project.write_text(project.read_text(encoding="utf-8-sig").replace(f"ty=={pin}", "ty==0.0.1"), encoding="utf-8")
+    assert lint_baseline.main(["--repo", str(sibling), "ty-gate", "--base", base]) == 1
+    assert scans.count("base") == 2
+
     _git(repo, "commit", "-qam", "new baseline includes the error")
     mod.write_text("# shifted\nBAD = 1  # PLANTED_TY\n", encoding="utf-8")
     assert lint_baseline.main([*gate, "HEAD"]) == 0
-    assert scans.count("base") == 2
+    assert scans.count("base") == 3
 
 
 def test_local_gate_bypasses_warm_cache_with_external_ty_settings(tmp_path, monkeypatch):

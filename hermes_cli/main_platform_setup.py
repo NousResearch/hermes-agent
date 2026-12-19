@@ -27,71 +27,99 @@ def _yes_no(prompt: str) -> bool:
 
 
 def _whatsapp_choose_mode(get_env_value, save_env_value):
-    """Step 1 of ``hermes whatsapp``: ``"bot"`` / ``"self-chat"``, or None when cancelled."""
-    current_mode = get_env_value("WHATSAPP_MODE") or ""
-    if current_mode:
-        mode_label = "separate bot number" if current_mode == "bot" else "personal number (self-chat)"
-        print(f"\n✓ Mode: {mode_label}")
+    """Choose bot, self-chat, or self-chat with explicitly allowlisted DMs."""
+    mode_labels = {
+        "bot": "separate bot number",
+        "self-chat": "personal number (self-chat)",
+        "self-chat-allowlist": "personal number (self-chat + allowed contacts)",
+    }
+    current_mode = (get_env_value("WHATSAPP_MODE") or "").strip().lower()
+    if current_mode in mode_labels:
+        print(f"\n✓ Mode: {mode_labels[current_mode]}")
         return current_mode
+
     _say("", "How will you use WhatsApp with Hermes?", "",
          "  1. Separate bot number (recommended)",
          "     People message the bot's number directly — cleanest experience.",
          "     Requires a second phone number with WhatsApp installed on a device.", "",
          "  2. Personal number (self-chat)",
-         "     You message yourself to talk to the agent.",
-         "     Quick to set up, but the UX is less intuitive.", "")
+         "     You message yourself to talk to the agent.", "",
+         "  3. Personal number + explicitly allowed contacts",
+         "     You can message yourself, and only contacts you list may DM you.",
+         "     Groups are blocked and '*' is not allowed in this mode.", "")
     try:
-        choice = input("  Choose [1/2]: ").strip()
+        choice = input("  Choose [1/2/3]: ").strip()
     except (EOFError, KeyboardInterrupt):
         print("\nSetup cancelled.")
         return None
-    if choice == "1":
-        save_env_value("WHATSAPP_MODE", "bot")
-        _say("  ✓ Mode: separate bot number", "",
-             "  ┌─────────────────────────────────────────────────┐",
-             "  │  Getting a second number for the bot:           │",
-             "  │                                                 │",
-             "  │  Easiest: Install WhatsApp Business (free app)  │",
-             "  │  on your phone with a second number:            │",
-             "  │    • Dual-SIM: use your 2nd SIM slot            │",
-             "  │    • Google Voice: free US number (voice.google) │",
-             "  │    • Prepaid SIM: $3-10, verify once            │",
-             "  │                                                 │",
-             "  │  WhatsApp Business runs alongside your personal │",
-             "  │  WhatsApp — no second phone needed.             │",
-             "  └─────────────────────────────────────────────────┘")
-        return "bot"
-    save_env_value("WHATSAPP_MODE", "self-chat")
-    print("  ✓ Mode: personal number (self-chat)")
-    return "self-chat"
+
+    modes = {"1": "bot", "2": "self-chat", "3": "self-chat-allowlist"}
+    mode = modes.get(choice)
+    if mode is None:
+        print("  ⚠ Invalid choice. Run 'hermes whatsapp' again to choose a mode.")
+        return None
+
+    save_env_value("WHATSAPP_MODE", mode)
+    print(f"  ✓ Mode: {mode_labels[mode]}")
+    if mode == "bot":
+        _say("",
+             "  Use a second number for the bot, for example with WhatsApp Business.",
+             "  WhatsApp Business can run alongside your personal WhatsApp.")
+    return mode
 
 
 def _whatsapp_allowed_users(wa_mode: str, get_env_value, save_env_value) -> None:
-    """Step 3 of ``hermes whatsapp``: show / set WHATSAPP_ALLOWED_USERS."""
-    current_users = get_env_value("WHATSAPP_ALLOWED_USERS") or ""
+    """Show / set WHATSAPP_ALLOWED_USERS, requiring named contacts in hybrid mode."""
+    current_users = (get_env_value("WHATSAPP_ALLOWED_USERS") or "").strip()
+    hybrid_mode = wa_mode == "self-chat-allowlist"
+
+    def _normalized_users(raw: str) -> str:
+        return ",".join(part.replace(" ", "") for part in raw.split(",") if part.strip())
+
+    current_entries = [part.strip() for part in current_users.split(",") if part.strip()]
+    current_is_valid = bool(current_entries) and "*" not in current_entries
     if current_users:
-        print(f"✓ Allowed users: {current_users}")
-        if not _yes_no("\n  Update allowed users? [y/N] "):
-            return
-        if wa_mode == "bot":
-            phone = line_input("  Phone numbers that can message the bot (comma-separated): ").strip()
+        if hybrid_mode:
+            print(f"✓ Explicit allowlist configured ({len(current_entries)} contact(s)).")
         else:
-            phone = line_input("  Your phone number (e.g. 15551234567): ").strip()
-        if phone:
-            save_env_value("WHATSAPP_ALLOWED_USERS", phone.replace(" ", ""))
-            print(f"  ✓ Updated to: {phone}")
-        return
-    print()
+            print(f"✓ Allowed users: {current_users}")
+        if not hybrid_mode or current_is_valid:
+            if not _yes_no("\n  Update allowed users? [y/N] "):
+                return
+        else:
+            print("  ⚠ This mode requires named contacts; an empty list or '*' is not allowed.")
+
+    if hybrid_mode:
+        while True:
+            raw = line_input(
+                "  Phone numbers allowed to DM this account (comma-separated; '*' is not allowed): "
+            ).strip()
+            users = _normalized_users(raw)
+            entries = users.split(",") if users else []
+            if not entries or "*" in entries:
+                print("  ⚠ Enter at least one contact and do not use '*'.")
+                continue
+            save_env_value("WHATSAPP_ALLOWED_USERS", users)
+            print(f"  ✓ Explicit contact allowlist saved ({len(entries)} contact(s)).")
+            return
+
     if wa_mode == "bot":
-        print("  Who should be allowed to message the bot?")
-        phone = line_input("  Phone numbers (comma-separated, or * for anyone): ").strip()
+        if not current_users:
+            print()
+            print("  Who should be allowed to message the bot?")
+            phone = line_input("  Phone numbers (comma-separated, or * for anyone): ").strip()
+        else:
+            phone = line_input("  Phone numbers that can message the bot (comma-separated): ").strip()
     else:
+        if not current_users:
+            print()
         phone = line_input("  Your phone number (e.g. 15551234567): ").strip()
     if phone:
-        save_env_value("WHATSAPP_ALLOWED_USERS", phone.replace(" ", ""))
-        print(f"  ✓ Allowed users set: {phone}")
-    else:
-        print("  ⚠ No allowlist — the agent will respond to ALL incoming messages")
+        normalized = _normalized_users(phone)
+        save_env_value("WHATSAPP_ALLOWED_USERS", normalized)
+        print(f"  ✓ Allowed users set: {normalized}")
+    elif not current_users:
+        print("  ⚠ No allowlist configured; external messages remain subject to the configured DM policy.")
 
 
 def _whatsapp_warn_customer_facing(wa_mode: str, get_env_value) -> None:

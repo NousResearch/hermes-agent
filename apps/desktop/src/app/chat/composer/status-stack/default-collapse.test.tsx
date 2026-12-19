@@ -100,6 +100,7 @@ it('starts structured goals collapsed and preserves manual queue expansion when 
       error: null,
       loading: false,
       pendingAction: null,
+      refusal: null,
       snapshot: {
         goal: {
           title: 'Structured goal',

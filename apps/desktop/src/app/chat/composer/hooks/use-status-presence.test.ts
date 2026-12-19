@@ -18,6 +18,7 @@ const mockEntry = (overrides?: Partial<SessionControlEntry>): SessionControlEntr
   error: null,
   loading: false,
   pendingAction: null,
+  refusal: null,
   snapshot: {
     goal: null,
     heartbeat: null,

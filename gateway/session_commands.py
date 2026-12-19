@@ -545,9 +545,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import authorize_local_source
+    from gateway.session_local import authorize_local_source, local_source_refusal
     if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+        raise local_source_refusal(live.source)
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.

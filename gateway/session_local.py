@@ -172,6 +172,19 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+def local_source_refusal(source) -> AuthorityRefusal:
+    """The refusal for a chat control that needs a local route.
+
+    ``field`` names the check that fired and ``detail`` the messaging platform the action belongs
+    to (a Webapp viewer looking at a Telegram chat is told to do it from Telegram). A LOCAL route
+    that failed its identity check names no platform: the fallback wording covers it.
+    """
+    platform = getattr(source, 'platform', None)
+    name = getattr(platform, 'value', platform)
+    return AuthorityRefusal('permission_denied', field='source',
+                            detail=str(name) if name and str(name) != Platform.LOCAL.value else None)
+
+
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot

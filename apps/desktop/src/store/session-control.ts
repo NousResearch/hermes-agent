@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
+import { gatewayRefusal, gatewayRefusalDetail } from '@/lib/gateway-rpc'
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
@@ -111,11 +111,19 @@ export interface SessionControlDispatch {
   type: 'exec' | 'send'
 }
 
+export interface SessionControlRefusal {
+  /** Which check refused: the session is not a local route, or the actor lacks the capability. */
+  kind: 'capability' | 'source'
+  /** Platform token the gateway named for a non-local source ('telegram'), else null. */
+  platform: string | null
+}
+
 export interface SessionControlEntry {
   capability: 'unknown' | 'supported' | 'unsupported'
   error: string | null
   loading: boolean
   pendingAction: SessionControlAction | null
+  refusal: SessionControlRefusal | null
   snapshot: SessionControlSnapshot | null
 }
 
@@ -491,7 +499,22 @@ function parseSessionControlDispatch(value: unknown): SessionControlDispatch | n
 }
 
 function emptyEntry(): SessionControlEntry {
-  return { capability: 'unknown', error: null, loading: false, pendingAction: null, snapshot: null }
+  return { capability: 'unknown', error: null, loading: false, pendingAction: null, refusal: null, snapshot: null }
+}
+
+/** The card-facing shape of a refusal: which check refused and, for a non-local source, its platform. */
+export function sessionControlRefusal(error: unknown): SessionControlRefusal | null {
+  const refusal = gatewayRefusal(error)
+
+  if (refusal?.field === 'source') {
+    return { kind: 'source', platform: refusal.detail }
+  }
+
+  if (refusal?.field === 'capability') {
+    return { kind: 'capability', platform: null }
+  }
+
+  return null
 }
 
 function currentVersion(sessionId: string): number {
@@ -520,12 +543,17 @@ function isCurrent(sessionId: string, token: number): boolean {
   return currentVersion(sessionId) === token
 }
 
+function sameRefusal(first: SessionControlRefusal | null, second: SessionControlRefusal | null): boolean {
+  return first?.kind === second?.kind && first?.platform === second?.platform
+}
+
 function sameEntry(first: SessionControlEntry, second: SessionControlEntry): boolean {
   return (
     first.capability === second.capability &&
     first.error === second.error &&
     first.loading === second.loading &&
     first.pendingAction === second.pendingAction &&
+    sameRefusal(first.refusal, second.refusal) &&
     first.snapshot === second.snapshot
   )
 }
@@ -553,6 +581,7 @@ function applyParsedSnapshot(sessionId: string, snapshot: SessionControlSnapshot
     error: null,
     loading: false,
     pendingAction: null,
+    refusal: null,
     snapshot: nextSnapshot
   })
 }
@@ -597,6 +626,7 @@ export function applySessionControlUpdate(sessionId: string, rawSnapshot: unknow
     error: null,
     loading: actionIsPending ? current.loading : false,
     pendingAction: actionIsPending ? current.pendingAction : null,
+    refusal: null,
     snapshot: nextSnapshot
   })
 }
@@ -641,7 +671,8 @@ function beginRead(sessionId: string, background: boolean): number {
   publishEntry(sessionId, {
     ...current,
     error: null,
-    loading: background ? current.loading : true
+    loading: background ? current.loading : true,
+    refusal: null
   })
 
   return token
@@ -655,7 +686,8 @@ function beginAction(sessionId: string, action: SessionControlAction): number {
     ...current,
     error: null,
     loading: true,
-    pendingAction: action
+    pendingAction: action,
+    refusal: null
   })
 
   return token
@@ -683,7 +715,8 @@ function publishFailure(sessionId: string, token: number, error: unknown, clearP
     ...current,
     error: boundedError(error),
     loading: false,
-    pendingAction: clearPendingAction ? null : current.pendingAction
+    pendingAction: clearPendingAction ? null : current.pendingAction,
+    refusal: sessionControlRefusal(error)
   })
 }
 
@@ -718,7 +751,8 @@ function markUnsupported(sessionId: string, token: number): boolean {
     capability: 'unsupported',
     error: null,
     loading: false,
-    pendingAction: null
+    pendingAction: null,
+    refusal: null
   })
 
   return true

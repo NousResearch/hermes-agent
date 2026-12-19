@@ -85,18 +85,40 @@ export function isBusySessionModelSwitch(error: unknown): boolean {
 
 interface GatewayRefusalData {
   detail?: unknown
+  field?: unknown
+  reason?: unknown
+}
+
+/** One gateway refusal's bounded `error.data` (`gateway/session_controls.py::_refusal_data`). */
+export interface GatewayRefusal {
+  detail: string | null
+  field: string | null
+  reason: string | null
+}
+
+const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null)
+
+/** The structured refusal carried by `error` (or by a rethrown error's `cause`), if any.
+ *  A refusal names the check that fired in `data.field` and why in `data.detail`. */
+export function gatewayRefusal(error: unknown): GatewayRefusal | null {
+  let current: unknown = error
+
+  for (let depth = 0; current && depth < 3; depth += 1) {
+    if (current instanceof JsonRpcGatewayError) {
+      const data = (current.data ?? {}) as GatewayRefusalData
+
+      return { detail: text(data.detail), field: text(data.field), reason: text(data.reason) }
+    }
+
+    current = (current as { cause?: unknown }).cause
+  }
+
+  return null
 }
 
 /** The human reason of a gateway refusal (`gateway/session_controls.py::_refusal_data`), or ''.
  *  A refusal carries its reason code as the message (`mcp_servers_unavailable`) and what blocked it
  *  as `data.detail` (`did not connect: <server>`); a toast built from the message alone drops it. */
 export function gatewayRefusalDetail(error: unknown): string {
-  if (!(error instanceof JsonRpcGatewayError)) {
-    return ''
-  }
-
-  // SAFETY: `error.data` is the gateway's own refusal data; an absent or non-string detail reads as empty.
-  const detail = ((error.data ?? {}) as GatewayRefusalData).detail
-
-  return typeof detail === 'string' ? detail : ''
+  return gatewayRefusal(error)?.detail ?? ''
 }

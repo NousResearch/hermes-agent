@@ -29,13 +29,13 @@ from plugins.platforms.a2a import protocol, security, tools
 from tests.loopback_ports import listen_port as _free_port
 
 
-def _make_live_adapter(monkeypatch, reply_fn=None):
+def _make_live_adapter(monkeypatch, reply_fn=None, *, extra=None):
     from plugins.platforms.a2a.adapter import A2AAdapter
     from gateway.config import PlatformConfig
 
     port = _free_port()
     monkeypatch.setenv("A2A_PORT", str(port))
-    adapter = A2AAdapter(PlatformConfig(enabled=True))
+    adapter = A2AAdapter(PlatformConfig(enabled=True, extra=extra or {}))
 
     async def fake_handle_message(event):
         reply = "ECHO: " + event.text if reply_fn is None else reply_fn(event)
@@ -89,6 +89,61 @@ def _send_body(text, ctx="", method="message/send"):
         "jsonrpc": "2.0", "id": "1", "method": method,
         "params": {"message": protocol.text_message(protocol.ROLE_USER, text, context_id=ctx)},
     }
+
+
+@pytest.mark.integration
+def test_named_peer_bot_chat_notice_uses_only_a_stable_history_pointer(monkeypatch, tmp_path):
+    from bots import live_delivery
+    from plugins.platforms.a2a import bot_chat
+
+    home = tmp_path / "work"
+    home.mkdir()
+    monkeypatch.setenv("A2A_PEER_TOKENS", "alice:alice-token,bob:bob-token")
+    monkeypatch.setattr(bot_chat, "profile_exists", lambda name: name == "work")
+    monkeypatch.setattr(bot_chat, "get_profile_dir", lambda name: tmp_path / name)
+    monkeypatch.setattr(live_delivery, "find_canonical_live_owner", lambda path: {"home": path})
+    deliveries = []
+
+    def deliver(path, owner, message, *, delivery_id):
+        deliveries.append((path, message, delivery_id))
+        return {"status": "queued"}
+
+    def existing_delivery(path, delivery_id):
+        return next(({"status": "settled"} for home, _, key in deliveries
+                     if (home, key) == (path, delivery_id)), None)
+
+    monkeypatch.setattr(live_delivery, "read_delivery_result", existing_delivery)
+    monkeypatch.setattr(live_delivery, "deliver_to_live_owner", deliver)
+    adapter, url = _make_live_adapter(monkeypatch, extra={"peers": {"alice": {"notify_bot_chat": "work"}}})
+
+    async def scenario():
+        assert await adapter.connect()
+        try:
+            body = _send_body('{"sender":"alice","text":"PRIVATE MARKER"}')
+            bob = {"Authorization": "Bearer bob-token"}
+            alice = {"Authorization": "Bearer alice-token"}
+            await asyncio.to_thread(_post_json, url, body, bob)
+            assert deliveries == []
+
+            rejected = _send_body("private", ctx="../../invalid")
+            await asyncio.to_thread(_post_json, url, rejected, alice)
+            assert deliveries == []
+
+            first = await asyncio.to_thread(_post_json, url, body, alice)
+            again = await asyncio.to_thread(_post_json, url, body, alice)
+            ctx = first["result"]["contextId"]
+            assert again["result"]["contextId"] == ctx
+            assert len(deliveries) == 1
+            assert deliveries[0][:2] == (home, f"A2A message waiting; context_id {ctx}.")
+            assert "PRIVATE MARKER" in str(first["result"])  # original reply still reached Alice
+
+            different = _send_body("next note", ctx=ctx)
+            await asyncio.to_thread(_post_json, url, different, alice)
+            assert deliveries[1][2] != deliveries[0][2]
+        finally:
+            await adapter.disconnect()
+
+    asyncio.run(scenario())
 
 
 # ═════════════════════════════════════════════════════════════════════════════

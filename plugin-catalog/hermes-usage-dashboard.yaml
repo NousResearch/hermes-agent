@@ -1,0 +1,23 @@
+name: hermes-usage-dashboard
+title: Hermes Usage Dashboard
+repo: https://github.com/mrKyrik/hermes-usage-dashboard
+sha: ae613daabb03906b231ffc66f7453d734f22fe71
+description: >-
+  OpenRouter Activity-style token/request statistics for Hermes Desktop — KPI cards (cost,
+  requests, token volume, cache-hit rate, blended $/1M), daily token bars, top models /
+  providers / sources, and a per-model detail table, plus a status-bar chip with today's
+  tokens. Disclosure: reads the local Hermes state.db read-only (sessions,
+  session_model_usage, messages); no network calls, no credentials, no shell commands, no
+  background processes, no telemetry. UI labels are in Turkish.
+maintainer: mrKyrik
+tier: community
+category: desktop
+version: "1.0.0"
+docs_url: https://github.com/mrKyrik/hermes-usage-dashboard#readme
+screenshots:
+  - https://raw.githubusercontent.com/mrKyrik/hermes-usage-dashboard/ae613daabb03906b231ffc66f7453d734f22fe71/screenshots/dashboard.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
